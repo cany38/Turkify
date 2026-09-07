@@ -77,7 +77,12 @@ export interface Messages {
   };
   home: {
     eyebrow: string;
-    greeting: string;
+    greeting: {
+      morning: string;
+      afternoon: string;
+      evening: string;
+      neutral: string;
+    };
     featured: string;
     allTracks: string;
     allEmpty: string;
@@ -224,7 +229,12 @@ const TR: Messages = {
   },
   home: {
     eyebrow: "Yerel kütüphane • kendi müzik dosyalarından oluşuyor",
-    greeting: "İyi akşamlar",
+    greeting: {
+      morning: "Günaydın",
+      afternoon: "İyi günler",
+      evening: "İyi akşamlar",
+      neutral: "Hoş geldin",
+    },
     featured: "Öne çıkanlar",
     allTracks: "Tüm parçalar",
     allEmpty: "Parça yok.",
@@ -376,7 +386,12 @@ const EN: Messages = {
   },
   home: {
     eyebrow: "Local library • built from your own music files",
-    greeting: "Good evening",
+    greeting: {
+      morning: "Good morning",
+      afternoon: "Good afternoon",
+      evening: "Good evening",
+      neutral: "Welcome",
+    },
     featured: "Featured",
     allTracks: "All songs",
     allEmpty: "No songs.",
@@ -509,3 +524,17 @@ const EN: Messages = {
 };
 
 export const MESSAGES: Record<Locale, Messages> = { tr: TR, en: EN };
+
+export type GreetingPeriod = "morning" | "afternoon" | "evening";
+
+/** Cihazin yerel saatine gore selamlama donemini secer (tek dogruluk kaynagi). */
+export function getGreetingPeriod(hour: number): GreetingPeriod {
+  if (hour >= 5 && hour < 12) return "morning";
+  if (hour >= 12 && hour < 18) return "afternoon";
+  return "evening";
+}
+
+/** Verilen saate gore o dilin karsiligini dondurur. */
+export function getTimeBasedGreeting(messages: Messages, hour: number): string {
+  return messages.home.greeting[getGreetingPeriod(hour)];
+}

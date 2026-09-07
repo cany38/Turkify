@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import type { LocalTrack, MainView, Track } from "../lib/types";
+import { getTimeBasedGreeting } from "../lib/i18n";
 import { LIBRARY_TRACKS, toLocaleLower } from "../data/tracks";
 import { useLibrary } from "../hooks/use-library";
 import { useAudioPlayer } from "../hooks/use-audio-player";
@@ -39,6 +40,26 @@ function toPlayerTrack(track: Track): Track {
   if (track.source === "local") return track;
   const { url, ...rest } = track;
   return { ...rest, source: "local" as const, objectUrl: url };
+}
+
+function subscribeGreetingHour(onStoreChange: () => void): () => void {
+  const handleVisibility = () => {
+    if (document.visibilityState === "visible") {
+      onStoreChange();
+    }
+  };
+  document.addEventListener("visibilitychange", handleVisibility);
+  return () => {
+    document.removeEventListener("visibilitychange", handleVisibility);
+  };
+}
+
+function getGreetingHourSnapshot(): number {
+  return new Date().getHours();
+}
+
+function getGreetingHourServerSnapshot(): null {
+  return null;
 }
 
 export function TurkifyApp() {
@@ -203,6 +224,19 @@ export function TurkifyApp() {
       .filter((t): t is Track => t !== undefined);
   }, [selectedPlaylist, tracksById]);
 
+  // Hydration guvenligi: ilk render notr selamlama gosterir; cihazin yerel
+  // saati istemcide okunup uygulanir.
+  const greetingHour = useSyncExternalStore(
+    subscribeGreetingHour,
+    getGreetingHourSnapshot,
+    getGreetingHourServerSnapshot,
+  );
+
+  const greeting =
+    greetingHour === null
+      ? t.home.greeting.neutral
+      : getTimeBasedGreeting(t, greetingHour);
+
   return (
     <div className="flex min-h-dvh bg-[#121212] text-white">
       <Navigation
@@ -232,7 +266,7 @@ export function TurkifyApp() {
                   id="home-title"
                   className="mt-1 text-3xl font-bold tracking-tight sm:text-4xl"
                 >
-                  {t.home.greeting}
+                  {greeting}
                 </h1>
                 <h2 className="mt-6 text-xl font-bold sm:text-2xl">{t.home.featured}</h2>
                 <ul className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">

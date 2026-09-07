@@ -178,7 +178,7 @@ async function readStoredPayload(page) {
 
 async function gotoHome(page) {
   await page.goto(BASE_URL, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
-  await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+  await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
 }
 
 async function openView(page, navLabel, viewButton) {
@@ -432,7 +432,7 @@ async function main() {
       );
       tracker.step("reload-like");
       await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
-      await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+      await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
       const payloadAfterReload = await readStoredPayload(page);
       assert.ok(payloadAfterReload && payloadAfterReload.includes("ben-boyleyim"), "like reload sonrasi yok");
       evidence.likePayload = payloadAfterReload;
@@ -471,7 +471,7 @@ async function main() {
       await removeBtn.waitFor({ timeout: STEP_TIMEOUT });
       await removeBtn.click();
       await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
-      await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+      await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
       const payloadFinal = await readStoredPayload(page);
       assert.ok(payloadFinal && payloadFinal.includes("QA Liste"), "playlist reload sonrasi yok");
       evidence.playlistPayload = payloadFinal;
@@ -493,7 +493,7 @@ async function main() {
       assert.ok(first && first.includes("rondo-alla-turca"), "seed ilk mount silinmis");
       tracker.step("seed-reload");
       await seedPage.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
-      await seedPage.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+      await seedPage.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
       const second = await readStoredPayload(seedPage);
       assert.ok(second && second.includes("rondo-alla-turca"), "seed reload silinmis");
       evidence.seedPayload = second;
@@ -506,7 +506,7 @@ async function main() {
       await gotoHome(badPage);
       await badPage.evaluate((key) => globalThis.localStorage.setItem(key, "{bozuk-json"), STORAGE_KEY);
       await badPage.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
-      await badPage.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+      await badPage.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
       evidence.corruptOk = true;
       await badContext.close();
 
@@ -688,7 +688,7 @@ async function main() {
       evidence.noPersist = true;
       tracker.step("reload");
       await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
-      await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+      await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
       tracker.step("reselect-message");
       await openView(page, "Ana gezinti", "Kitaplığım");
       await page
@@ -737,7 +737,7 @@ async function main() {
 
         tracker.step("goto-default");
         await page.goto(BASE_URL, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
-        await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+        await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
 
         tracker.step("default-tr");
         await page
@@ -786,11 +786,11 @@ async function main() {
         evidence.storedEn = storedEn;
         assert.strictEqual(storedEn, "en", "localStorage locale en degil (src/lib/i18n.ts:41)");
         await openView(page, "Main navigation", "Home");
-        await page.getByRole("heading", { name: "Good evening" }).waitFor({ timeout: STEP_TIMEOUT });
+        await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
 
         tracker.step("reload-persist-en");
         await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
-        await page.getByRole("heading", { name: "Good evening" }).waitFor({ timeout: STEP_TIMEOUT });
+        await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
         await page
           .getByRole("navigation", { name: "Main navigation" })
           .getByRole("button", { name: "Home", exact: true })
@@ -838,7 +838,7 @@ async function main() {
         evidence.storedBackTr = storedBackTr;
         assert.strictEqual(storedBackTr, "tr", "geri donus storage tr degil");
         await openView(page, "Ana gezinti", "Ana Sayfa");
-        await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+        await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
 
         tracker.step("english-search");
         await openView(page, "Ana gezinti", "Ayarlar");
@@ -846,7 +846,7 @@ async function main() {
         await settingsGroupTr().getByRole("button", { name: "İngilizce" }).click();
         await page.getByRole("heading", { name: "Settings" }).waitFor({ timeout: STEP_TIMEOUT });
         await openView(page, "Main navigation", "Home");
-        await page.getByRole("heading", { name: "Good evening" }).waitFor({ timeout: STEP_TIMEOUT });
+        await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
         await openView(page, "Main navigation", "Search");
         await page.getByRole("heading", { name: "Search" }).waitFor({ timeout: STEP_TIMEOUT });
         const searchInputEn = page.getByLabel("Search songs or artists");
@@ -875,6 +875,101 @@ async function main() {
         await context.close();
       } catch (err) {
         push(failResult("language-switch", tracker, evidence, err));
+      }
+    }
+
+    /* Grup 7: saate gore selamlama (greeting-by-hour) */
+    {
+      const tracker = createStepTracker();
+      const evidence = {};
+      try {
+        const context = await newTrackedContext(browser, {
+          viewport: { width: 1440, height: 900 },
+          timezoneId: "UTC",
+        });
+        const problems = [];
+        const hydrationNotes = [];
+        const watch = (page) => {
+          page.on("console", (msg) => {
+            const text = msg.text();
+            if (/favicon/i.test(text)) return;
+            if (/hydrat/i.test(text) || /did not match/i.test(text)) {
+              hydrationNotes.push(`${msg.type()}: ${text.slice(0, 300)}`);
+            }
+            if (msg.type() === "error") {
+              problems.push(`console: ${text.slice(0, 300)}`);
+            }
+          });
+          page.on("pageerror", (err) => {
+            problems.push(`pageerror: ${String(err && err.message ? err.message : err).slice(0, 300)}`);
+          });
+          page.on("response", (res) => {
+            if (res.status() >= 400 && !/favicon/i.test(res.url())) {
+              problems.push(`http${res.status()}: ${res.url().slice(0, 200)}`);
+            }
+          });
+        };
+        const expectGreeting = async (label, utcHour, utcMinute, expected) => {
+          tracker.step(label);
+          const page = await context.newPage();
+          watch(page);
+          await page.clock.setFixedTime(new Date(Date.UTC(2026, 0, 5, utcHour, utcMinute, 0)));
+          await gotoHome(page);
+          await page.waitForFunction(
+            (exp) => {
+              const el = document.querySelector("#home-title");
+              return el && (el.textContent || "").trim() === exp;
+            },
+            expected,
+            { timeout: STEP_TIMEOUT },
+          );
+          const actual = ((await page.locator("#home-title").textContent()) || "").trim();
+          evidence[label] = actual;
+          assert.strictEqual(actual, expected, `${label} selamlama beklenen degil`);
+          await page.close();
+        };
+        await expectGreeting("greeting-08-00", 8, 0, "Günaydın");
+        await expectGreeting("greeting-14-00", 14, 0, "İyi günler");
+        await expectGreeting("greeting-20-00", 20, 0, "İyi akşamlar");
+        await expectGreeting("greeting-02-00", 2, 0, "İyi akşamlar");
+        await expectGreeting("greeting-04-59", 4, 59, "İyi akşamlar");
+        await expectGreeting("greeting-05-00", 5, 0, "Günaydın");
+        await expectGreeting("greeting-11-59", 11, 59, "Günaydın");
+        await expectGreeting("greeting-12-00", 12, 0, "İyi günler");
+        await expectGreeting("greeting-17-59", 17, 59, "İyi günler");
+        await expectGreeting("greeting-18-00", 18, 0, "İyi akşamlar");
+        tracker.step("greeting-en");
+        const enPage = await context.newPage();
+        watch(enPage);
+        await enPage.clock.setFixedTime(new Date(Date.UTC(2026, 0, 5, 14, 0, 0)));
+        await gotoHome(enPage);
+        await openView(enPage, "Ana gezinti", "Ayarlar");
+        await enPage.getByRole("heading", { name: "Ayarlar" }).waitFor({ timeout: STEP_TIMEOUT });
+        await enPage.getByRole("group", { name: "Dil" }).getByRole("button", { name: "İngilizce" }).click();
+        await enPage.getByRole("heading", { name: "Settings" }).waitFor({ timeout: STEP_TIMEOUT });
+        await openView(enPage, "Main navigation", "Home");
+        await enPage.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
+        await enPage.waitForFunction(
+          (exp) => {
+            const el = document.querySelector("#home-title");
+            return el && (el.textContent || "").trim() === exp;
+          },
+          "Good afternoon",
+          { timeout: STEP_TIMEOUT },
+        );
+        const actualEn = ((await enPage.locator("#home-title").textContent()) || "").trim();
+        evidence["greeting-en"] = actualEn;
+        assert.strictEqual(actualEn, "Good afternoon", "greeting-en selamlama beklenen degil");
+        await enPage.close();
+        tracker.step("console-hydration");
+        evidence.consoleProblems = problems;
+        evidence.hydrationNotes = hydrationNotes;
+        assert.deepStrictEqual(hydrationNotes, [], `hydration uyarisi: ${hydrationNotes.join(" | ").slice(0, 500)}`);
+        assert.deepStrictEqual(problems, [], "console/pageerror");
+        push({ name: "greeting-by-hour", status: "PASS", evidence, completedSteps: tracker.finishedSteps() });
+        await context.close();
+      } catch (err) {
+        push(failResult("greeting-by-hour", tracker, evidence, err));
       }
     }
   } finally {
