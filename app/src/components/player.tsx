@@ -12,6 +12,7 @@ import {
   PrevIcon,
   VolumeIcon,
 } from "./icons";
+import { useI18n } from "./locale-provider";
 
 interface PlayerProps {
   currentTrack: Track | null;
@@ -50,13 +51,14 @@ export function Player({
   onPrev,
   onDismissError,
 }: PlayerProps) {
+  const { t } = useI18n();
   const max =
     duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
 
   return (
     <div
       role="region"
-      aria-label="Çalar"
+      aria-label={t.player.regionLabel}
       className="fixed inset-x-0 bottom-[57px] z-30 border-t border-[#282828] bg-[#181818] px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:bottom-0 md:h-20 md:py-0"
     >
       {playerError && (
@@ -68,7 +70,7 @@ export function Player({
           <button
             type="button"
             onClick={onDismissError}
-            aria-label="Hata bildirimini kapat"
+            aria-label={t.player.dismissError}
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
           >
             <CloseIcon className="h-4 w-4" />
@@ -97,7 +99,7 @@ export function Player({
             </>
           ) : (
             <p className="truncate text-sm text-[#B3B3B3]">
-              Çalmak için bir parça seç
+              {t.player.emptyHint}
             </p>
           )}
         </div>
@@ -108,8 +110,8 @@ export function Player({
               type="button"
               onClick={onPrev}
               disabled={!currentTrack || !canGoPrev}
-              aria-label="Önceki parça"
-              title={canGoPrev ? "Önceki parça" : "Önceki parça yok"}
+              aria-label={t.player.prevTrack}
+              title={canGoPrev ? t.player.prevTrack : t.player.noPrevTrack}
               className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <PrevIcon className="h-5 w-5" />
@@ -120,12 +122,12 @@ export function Player({
               disabled={!currentTrack}
               aria-label={
                 !currentTrack
-                  ? "Çalınacak parça yok"
+                  ? t.player.noTrack
                   : isPlaying
-                    ? "Duraklat"
-                    : "Çal"
+                    ? t.player.pause
+                    : t.player.play
               }
-              title={!currentTrack ? "Önce bir parça seç" : isPlaying ? "Duraklat" : "Çal"}
+              title={!currentTrack ? t.player.selectFirst : isPlaying ? t.player.pause : t.player.play}
               className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {isPlaying ? (
@@ -138,8 +140,8 @@ export function Player({
               type="button"
               onClick={onNext}
               disabled={!currentTrack || !canGoNext}
-              aria-label="Sonraki parça"
-              title={canGoNext ? "Sonraki parça" : "Sonraki parça yok"}
+              aria-label={t.player.nextTrack}
+              title={canGoNext ? t.player.nextTrack : t.player.noNextTrack}
               className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <NextIcon className="h-5 w-5" />
@@ -150,7 +152,7 @@ export function Player({
               {formatDuration(currentTime)}
             </span>
             <label htmlFor="seek" className="sr-only">
-              Parça konumu
+              {t.player.seekLabel}
             </label>
             <input
               id="seek"
@@ -174,8 +176,8 @@ export function Player({
             type="button"
             onClick={onToggleMute}
             aria-pressed={muted}
-            aria-label={muted ? "Sesi aç" : "Sessize al"}
-            title={muted ? "Sesi aç" : "Sessize al"}
+            aria-label={muted ? t.player.unmute : t.player.mute}
+            title={muted ? t.player.unmute : t.player.mute}
             className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
           >
             {muted || volume === 0 ? (
@@ -185,7 +187,7 @@ export function Player({
             )}
           </button>
           <label htmlFor="volume" className="sr-only">
-            Ses düzeyi
+            {t.player.volumeLabel}
           </label>
           <input
             id="volume"
@@ -205,7 +207,7 @@ export function Player({
           {formatDuration(currentTime)}
         </span>
         <label htmlFor="seek-mobile" className="sr-only">
-          Parça konumu
+          {t.player.seekLabel}
         </label>
         <input
           id="seek-mobile"

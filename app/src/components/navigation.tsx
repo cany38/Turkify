@@ -2,6 +2,7 @@
 
 import type { MainView, Playlist } from "../lib/types";
 import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon } from "./icons";
+import { LocaleSwitcher, useI18n } from "./locale-provider";
 
 interface NavigationProps {
   view: MainView;
@@ -11,13 +12,6 @@ interface NavigationProps {
   onNavigate: (view: MainView, playlistId?: string | null) => void;
 }
 
-const MAIN_ITEMS: { id: MainView; label: string; Icon: typeof HomeIcon }[] = [
-  { id: "home", label: "Ana Sayfa", Icon: HomeIcon },
-  { id: "search", label: "Ara", Icon: SearchIcon },
-  { id: "library", label: "Kitaplığım", Icon: LibraryIcon },
-  { id: "liked", label: "Beğendiklerim", Icon: HeartIcon },
-];
-
 export function Navigation({
   view,
   playlists,
@@ -25,18 +19,25 @@ export function Navigation({
   likedCount,
   onNavigate,
 }: NavigationProps) {
+  const { t } = useI18n();
+  const mainItems: { id: MainView; label: string; Icon: typeof HomeIcon }[] = [
+    { id: "home", label: t.nav.home, Icon: HomeIcon },
+    { id: "search", label: t.nav.search, Icon: SearchIcon },
+    { id: "library", label: t.nav.library, Icon: LibraryIcon },
+    { id: "liked", label: t.nav.liked, Icon: HeartIcon },
+  ];
   return (
     <>
       {/* Desktop sidebar */}
       <nav
-        aria-label="Ana gezinti"
-        className="hidden w-[240px] shrink-0 flex-col gap-6 bg-[#181818] p-6 md:flex"
+        aria-label={t.nav.mainNavLabel}
+        className="hidden w-[240px] shrink-0 flex-col gap-6 bg-[#181818] p-6 md:sticky md:top-0 md:flex md:h-[calc(100dvh-5rem)] md:self-start md:overflow-x-hidden md:overflow-y-auto"
       >
         <p className="text-xl font-bold tracking-tight text-white">
           Turkify
         </p>
         <ul className="flex flex-col gap-1">
-          {MAIN_ITEMS.map(({ id, label, Icon }) => {
+          {mainItems.map(({ id, label, Icon }) => {
             const active = view === id;
             return (
               <li key={id}>
@@ -64,11 +65,11 @@ export function Navigation({
         </ul>
         <div className="flex flex-col gap-2">
           <h2 className="px-3 text-xs font-semibold tracking-wider text-[#B3B3B3] uppercase">
-            Listelerim
+            {t.nav.listsHeading}
           </h2>
           {playlists.length === 0 ? (
             <p className="px-3 text-sm text-[#B3B3B3]">
-              Henüz liste yok. Kitaplıktan oluştur.
+              {t.nav.noLists}
             </p>
           ) : (
             <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
@@ -97,15 +98,18 @@ export function Navigation({
             </ul>
           )}
         </div>
+        <div className="mt-auto flex flex-col gap-2">
+          <LocaleSwitcher />
+        </div>
       </nav>
 
       {/* Mobile bottom navigation */}
       <nav
-        aria-label="Mobil gezinti"
+        aria-label={t.nav.mobileNavLabel}
         className="fixed inset-x-0 bottom-0 z-30 box-border h-[57px] border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
       >
         <ul className="grid grid-cols-4">
-          {MAIN_ITEMS.map(({ id, label, Icon }) => {
+          {mainItems.map(({ id, label, Icon }) => {
             const active = view === id;
             return (
               <li key={id}>

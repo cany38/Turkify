@@ -9,6 +9,7 @@ import type {
 } from "../lib/types";
 import { loadLibrary, saveLibrary } from "../lib/storage";
 import { toTurkishLower } from "../data/tracks";
+import { useI18n } from "../components/locale-provider";
 
 const initialState: LibraryState = { likedIds: [], playlists: [] };
 
@@ -17,6 +18,7 @@ function normalizeName(name: string): string {
 }
 
 export function useLibrary() {
+  const { t } = useI18n();
   const [likedIds, setLikedIds] = useState<string[]>(initialState.likedIds);
   const [playlists, setPlaylists] = useState<Playlist[]>(initialState.playlists);
   const [hydrated, setHydrated] = useState(false);
@@ -61,12 +63,12 @@ export function useLibrary() {
     (rawName: string): CreatePlaylistResult => {
       const name = rawName.trim();
       if (name.length === 0) {
-        return { ok: false, message: "Liste adı boş olamaz." };
+        return { ok: false, message: t.playlists.emptyName };
       }
       const normalized = normalizeName(name.slice(0, 60));
       const duplicate = playlists.some((p) => normalizeName(p.name) === normalized);
       if (duplicate) {
-        return { ok: false, message: "Bu adda bir liste zaten var." };
+        return { ok: false, message: t.playlists.duplicateName };
       }
       const playlist: Playlist = {
         id: `pl-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
@@ -75,9 +77,9 @@ export function useLibrary() {
         createdAt: Date.now(),
       };
       setPlaylists((prev) => [...prev, playlist]);
-      return { ok: true, message: `"${playlist.name}" oluşturuldu.`, playlist };
+      return { ok: true, message: t.playlists.created({ name: playlist.name }), playlist };
     },
-    [playlists],
+    [playlists, t],
   );
 
   const deletePlaylist = useCallback((playlistId: string) => {
@@ -87,18 +89,18 @@ export function useLibrary() {
   const addTrackToPlaylist = useCallback(
     (playlistId: string, trackId: string): PlaylistMutationResult => {
       const target = playlists.find((p) => p.id === playlistId);
-      if (!target) return { ok: false, message: "Liste bulunamadı." };
+      if (!target) return { ok: false, message: t.playlists.notFound };
       if (target.trackIds.includes(trackId)) {
-        return { ok: false, message: "Bu parça zaten listede." };
+        return { ok: false, message: t.playlists.alreadyInList };
       }
       setPlaylists((prev) =>
         prev.map((p) =>
           p.id === playlistId ? { ...p, trackIds: [...p.trackIds, trackId] } : p,
         ),
       );
-      return { ok: true, message: `"${target.name}" listesine eklendi.` };
+      return { ok: true, message: t.playlists.addedToList({ name: target.name }) };
     },
-    [playlists],
+    [playlists, t],
   );
 
   const removeTrackFromPlaylist = useCallback(

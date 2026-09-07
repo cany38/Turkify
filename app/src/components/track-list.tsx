@@ -5,6 +5,7 @@ import Image from "next/image";
 import type { Playlist, Track } from "../lib/types";
 import { formatDuration } from "../data/tracks";
 import { HeartIcon, PauseIcon, PlayIcon, PlusIcon, TrashIcon } from "./icons";
+import { useI18n } from "./locale-provider";
 
 interface TrackListProps {
   tracks: Track[];
@@ -35,6 +36,7 @@ export function TrackList({
 }: TrackListProps) {
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
+  const { t } = useI18n();
 
   if (tracks.length === 0) {
     return (
@@ -45,7 +47,7 @@ export function TrackList({
   }
 
   return (
-    <ul className="flex flex-col" aria-label="Parça listesi">
+    <ul className="flex flex-col" aria-label={t.trackList.listLabel}>
       {tracks.map((track, index) => {
         const isCurrent = currentTrackId === track.id;
         const liked = likedIds.includes(track.id);
@@ -62,7 +64,7 @@ export function TrackList({
             </span>
             <Image
               src={track.cover}
-              alt={`${track.album} kapağı`}
+              alt={t.trackList.coverAlt({ album: track.album })}
               width={48}
               height={48}
               className="h-12 w-12 shrink-0 rounded object-cover"
@@ -72,7 +74,7 @@ export function TrackList({
                 {track.title}
                 {track.source === "local" && (
                   <span className="ml-2 rounded bg-[#1DB954]/20 px-1.5 py-0.5 align-middle text-[11px] font-medium text-[#1DB954]">
-                    senin dosyan
+                    {t.trackList.localBadge}
                   </span>
                 )}
               </p>
@@ -87,8 +89,8 @@ export function TrackList({
               <button
                 type="button"
                 onClick={() => onPlay(track)}
-                title={`${track.title} parçasını çal`}
-                aria-label={`${track.title} parçasını çal`}
+                title={t.trackList.playTrack({ title: track.title })}
+                aria-label={t.trackList.playTrack({ title: track.title })}
                 className="flex h-11 w-11 items-center justify-center rounded-full text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828]"
               >
                 {isCurrent && isPlaying ? (
@@ -103,10 +105,10 @@ export function TrackList({
                 aria-pressed={liked}
                 aria-label={
                   liked
-                    ? `${track.title} beğenisini kaldır`
-                    : `${track.title} parçasını beğen`
+                    ? t.trackList.unlikeTrack({ title: track.title })
+                    : t.trackList.likeTrack({ title: track.title })
                 }
-                title={liked ? "Beğeniyi kaldır" : "Beğen"}
+                title={liked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
                 className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] ${
                   liked ? "text-[#1DB954]" : "text-[#B3B3B3] hover:text-white"
                 }`}
@@ -119,8 +121,8 @@ export function TrackList({
                   onClick={() =>
                     onRemoveFromPlaylist(showRemove.playlistId, track.id)
                   }
-                  aria-label={`${track.title} parçasını listeden çıkar`}
-                  title="Listeden çıkar"
+                  aria-label={t.trackList.removeFromList({ title: track.title })}
+                  title={t.trackList.removeFromListTitle}
                   className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
                 >
                   <TrashIcon className="h-5 w-5" />
@@ -133,8 +135,8 @@ export function TrackList({
                     setPickerMessage(null);
                   }}
                   aria-expanded={pickerOpen}
-                  aria-label={`${track.title} parçasını listeye ekle`}
-                  title="Listeye ekle"
+                  aria-label={t.trackList.addToList({ title: track.title })}
+                  title={t.trackList.addToListTitle}
                   className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
                 >
                   <PlusIcon className="h-5 w-5" />
@@ -145,7 +147,7 @@ export function TrackList({
               <div className="basis-full pl-1 sm:pl-10">
                 {playlists.length === 0 ? (
                   <p className="rounded-lg bg-[#181818] px-3 py-2 text-sm text-[#B3B3B3]">
-                    Önce Kitaplıktan bir liste oluştur.
+                    {t.trackList.createFirst}
                   </p>
                 ) : (
                   <div className="flex flex-col gap-2 rounded-lg bg-[#181818] p-3">
@@ -153,7 +155,7 @@ export function TrackList({
                       htmlFor={`playlist-picker-${track.id}`}
                       className="text-sm font-medium text-white"
                     >
-                      Hangi listeye eklensin?
+                      {t.trackList.whichList}
                     </label>
                     <div className="flex flex-col gap-2 sm:flex-row">
                       <select
@@ -169,7 +171,7 @@ export function TrackList({
                         }}
                         className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-[#282828] bg-[#121212] px-3 text-sm text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                       >
-                        <option value="">Liste seç…</option>
+                        <option value="">{t.trackList.chooseList}</option>
                         {playlists.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.name}

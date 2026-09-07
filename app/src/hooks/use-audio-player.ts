@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Track } from "../lib/types";
+import type { Messages } from "../lib/i18n";
+import { useI18n } from "../components/locale-provider";
 
 export function getPlayableUrl(track: Track | null | undefined): string | undefined {
   if (!track) return undefined;
@@ -14,10 +16,11 @@ export function canPlayTrack(track: Track | null | undefined): boolean {
   return typeof url === "string" && url.length > 0;
 }
 
-function getUnplayableMessage(track: Track | null): string {
-  return track?.source === "local"
-    ? "Bu ses dosyası çalınamadı. Dosya bozuk ya da desteklenmeyen biçimde olabilir."
-    : "Bu kayıt için çalınabilir ses bulunamadı.";
+function getUnplayableMessage(
+  track: Track | null,
+  errors: Messages["playerErrors"],
+): string {
+  return track?.source === "local" ? errors.corruptFile : errors.noAudio;
 }
 
 function getPlayErrorName(err: unknown): string | undefined {
@@ -52,6 +55,12 @@ export function useAudioPlayer(options: Options = {}) {
   const [volume, setVolumeState] = useState(0.9);
   const [muted, setMuted] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
+  const { t } = useI18n();
+  const errorsRef = useRef(t.playerErrors);
+
+  useEffect(() => {
+    errorsRef.current = t.playerErrors;
+  }, [t.playerErrors]);
 
   useEffect(() => {
     queueRef.current = queue;
@@ -79,8 +88,8 @@ export function useAudioPlayer(options: Options = {}) {
       setIsPlaying(false);
       setPlayerError(
         track.source === "local"
-          ? "Bu dosya için ses kaynağı bulunamadı. Dosyayı yeniden seç."
-          : "Bu kayıt için çalınabilir ses bulunamadı.",
+          ? errorsRef.current.missingSource
+          : errorsRef.current.noAudio,
       );
       return;
     }
@@ -103,7 +112,7 @@ export function useAudioPlayer(options: Options = {}) {
           if (name === "AbortError") return;
           if (name === "NotSupportedError") {
             setIsPlaying(false);
-            setPlayerError(getUnplayableMessage(track));
+            setPlayerError(getUnplayableMessage(track, errorsRef.current));
             return;
           }
           // Kaynak hatasi (handleError) zaten varsa genel mesajla ezme.
@@ -115,14 +124,14 @@ export function useAudioPlayer(options: Options = {}) {
           setIsPlaying(false);
           setPlayerError(
             name === "NotAllowedError"
-              ? "Tarayıcı çalmayı engelledi. Tekrar dene."
-              : "Çalma başlatılamadı. Tekrar dene.",
+              ? errorsRef.current.blocked
+              : errorsRef.current.startFailed,
           );
         });
       }
     } catch {
       if (requestRef.current !== myRequest) return;
-      setPlayerError("Çalma başlatılamadı. Tekrar dene.");
+      setPlayerError(errorsRef.current.startFailed);
     }
   }, []);
 
@@ -184,7 +193,7 @@ export function useAudioPlayer(options: Options = {}) {
       const track = currentRef.current;
       if (!track) return;
       setIsPlaying(false);
-      setPlayerError(getUnplayableMessage(track));
+      setPlayerError(getUnplayableMessage(track, errorsRef.current));
     };
 
     el.addEventListener("timeupdate", handleTimeUpdate);
@@ -233,8 +242,8 @@ export function useAudioPlayer(options: Options = {}) {
         setIsPlaying(false);
         setPlayerError(
           start.source === "local"
-            ? "Bu dosya için ses kaynağı bulunamadı. Dosyayı yeniden seç."
-            : "Bu kayıt için çalınabilir ses bulunamadı.",
+            ? errorsRef.current.missingSource
+            : errorsRef.current.noAudio,
         );
         return;
       }
@@ -259,7 +268,7 @@ export function useAudioPlayer(options: Options = {}) {
           if (name === "AbortError") return;
           if (name === "NotSupportedError") {
             setIsPlaying(false);
-            setPlayerError(getUnplayableMessage(track));
+            setPlayerError(getUnplayableMessage(track, errorsRef.current));
             return;
           }
           // Kaynak hatasi (handleError) zaten varsa genel mesajla ezme.
@@ -271,8 +280,8 @@ export function useAudioPlayer(options: Options = {}) {
           setIsPlaying(false);
           setPlayerError(
             name === "NotAllowedError"
-              ? "Tarayıcı çalmayı engelledi. Tekrar dene."
-              : "Çalma başlatılamadı. Tekrar dene.",
+              ? errorsRef.current.blocked
+              : errorsRef.current.startFailed,
           );
         });
       }

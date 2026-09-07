@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import type { LocalTrack, MainView, Track } from "../lib/types";
-import { LIBRARY_TRACKS, toTurkishLower } from "../data/tracks";
+import { LIBRARY_TRACKS, toLocaleLower } from "../data/tracks";
 import { useLibrary } from "../hooks/use-library";
 import { useAudioPlayer } from "../hooks/use-audio-player";
+import { LocaleSwitcher, useI18n } from "./locale-provider";
 import { Navigation } from "./navigation";
 import { TrackList } from "./track-list";
 import { Player } from "./player";
@@ -41,6 +42,7 @@ function toPlayerTrack(track: Track): Track {
 }
 
 export function TurkifyApp() {
+  const { locale, t } = useI18n();
   const [view, setView] = useState<MainView>("home");
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -108,12 +110,12 @@ export function TurkifyApp() {
         rejected.push(file.name);
         return;
       }
-      const title = file.name.replace(/\.[^.]+$/, "").trim() || "Adsız kayıt";
+      const title = file.name.replace(/\.[^.]+$/, "").trim() || t.files.untitled;
       added.push({
         id: `local-${base}-${i}-${Math.floor(Math.random() * 10000)}`,
         title: title.slice(0, 80),
-        artist: "Yerel dosya",
-        album: "Cihazımdan",
+        artist: t.files.localArtist,
+        album: t.files.localAlbum,
         duration: 0,
         cover: LOCAL_COVERS[(localTracks.length + added.length) % LOCAL_COVERS.length] ?? "/covers/demo-01.svg",
         source: "local",
@@ -127,16 +129,16 @@ export function TurkifyApp() {
       }
       setLocalTracks((prev) => [...prev, ...added]);
       setFileFeedback(
-        `${added.length} ses dosyası eklendi. Liste “Kitaplığım” bölümünde.`,
+        t.files.added({ count: added.length }),
       );
     }
     if (rejected.length > 0) {
       setFileError(
-        `Desteklenmeyen dosya: ${rejected.slice(0, 3).join(", ")}. Yalnızca ses dosyası seç.`,
+        t.files.unsupported({ names: rejected.slice(0, 3).join(", ") }),
       );
     }
     if (fileInputRef.current) fileInputRef.current.value = "";
-  }, [localTracks.length]);
+  }, [localTracks.length, t]);
 
   const handleRemoveLocal = useCallback(
     (trackId: string) => {
@@ -172,14 +174,14 @@ export function TurkifyApp() {
   );
 
   const searchResults = useMemo(() => {
-    const q = toTurkishLower(query.trim());
+    const q = toLocaleLower(query.trim(), locale);
     if (q.length === 0) return null;
     return allTracks.filter(
-      (t) =>
-        toTurkishLower(t.title).includes(q) ||
-        toTurkishLower(t.artist).includes(q),
+      (tr) =>
+        toLocaleLower(tr.title, locale).includes(q) ||
+        toLocaleLower(tr.artist, locale).includes(q),
     );
-  }, [query, allTracks]);
+  }, [query, allTracks, locale]);
 
   const likedTracks = useMemo(
     () =>
@@ -217,6 +219,9 @@ export function TurkifyApp() {
           <p className="flex min-h-[56px] items-center text-lg font-bold">
             Turkify
           </p>
+          <div className="ml-auto flex min-h-[56px] items-center">
+            <LocaleSwitcher />
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 pt-4 pb-48 sm:px-6 sm:pt-8 md:pb-32">
@@ -224,34 +229,34 @@ export function TurkifyApp() {
             <div className="flex flex-col gap-8">
               <section aria-labelledby="home-title">
                 <p className="text-sm text-[#B3B3B3]">
-                  Yerel kütüphane • kendi müzik dosyalarından oluşuyor
+                  {t.home.eyebrow}
                 </p>
                 <h1
                   id="home-title"
                   className="mt-1 text-3xl font-bold tracking-tight sm:text-4xl"
                 >
-                  İyi akşamlar
+                  {t.home.greeting}
                 </h1>
-                <h2 className="mt-6 text-xl font-bold sm:text-2xl">Öne çıkanlar</h2>
+                <h2 className="mt-6 text-xl font-bold sm:text-2xl">{t.home.featured}</h2>
                 <ul className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-                  {LIBRARY_TRACKS.slice(0, 4).map((t) => (
-                    <li key={t.id}>
+                  {LIBRARY_TRACKS.slice(0, 4).map((track) => (
+                    <li key={track.id}>
                       <button
                         type="button"
-                        onClick={() => playInContext(LIBRARY_TRACKS, t)}
-                        aria-label={`${t.title} parçasını çal`}
-                        title={`${t.title} parçasını çal`}
+                        onClick={() => playInContext(LIBRARY_TRACKS, track)}
+                        aria-label={t.home.playTrack({ title: track.title })}
+                        title={t.home.playTrack({ title: track.title })}
                         className="flex w-full flex-col gap-2 rounded-lg p-2 text-left transition-colors hover:bg-[#282828]/60 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                       >
                         <Image
-                          src={t.cover}
-                          alt={`${t.album} kapağı`}
+                          src={track.cover}
+                          alt={t.home.coverAlt({ album: track.album })}
                           width={300}
                           height={300}
                           className="aspect-square w-full rounded-lg object-cover"
                         />
-                        <span className="truncate text-[15px] font-medium">{t.title}</span>
-                        <span className="truncate text-sm text-[#B3B3B3]">{t.artist}</span>
+                        <span className="truncate text-[15px] font-medium">{track.title}</span>
+                        <span className="truncate text-sm text-[#B3B3B3]">{track.artist}</span>
                       </button>
                     </li>
                   ))}
@@ -260,7 +265,7 @@ export function TurkifyApp() {
 
               <section aria-labelledby="home-all-title">
                 <h2 id="home-all-title" className="text-xl font-bold sm:text-2xl">
-                  Tüm parçalar
+                  {t.home.allTracks}
                 </h2>
                 <div className="mt-2">
                   <TrackList
@@ -269,7 +274,7 @@ export function TurkifyApp() {
                     currentTrackId={player.currentTrackId}
                     isPlaying={player.isPlaying}
                     playlists={library.playlists}
-                    emptyMessage="Parça yok."
+                    emptyMessage={t.home.allEmpty}
                     onPlay={(t) => playInContext(LIBRARY_TRACKS, t)}
                     onToggleLike={library.toggleLike}
                     onAddToPlaylist={addToPlaylistMessage}
@@ -280,7 +285,7 @@ export function TurkifyApp() {
               {localTracks.length > 0 && (
                 <section aria-labelledby="home-local-title">
                   <h2 id="home-local-title" className="text-xl font-bold sm:text-2xl">
-                    Senin dosyaların
+                    {t.home.localTitle}
                   </h2>
                   <div className="mt-2">
                     <TrackList
@@ -289,7 +294,7 @@ export function TurkifyApp() {
                       currentTrackId={player.currentTrackId}
                       isPlaying={player.isPlaying}
                       playlists={library.playlists}
-                      emptyMessage="Henüz dosya eklemedin."
+                      emptyMessage={t.home.localEmpty}
                       onPlay={(t) => playInContext(localTracks, t)}
                       onToggleLike={library.toggleLike}
                       onAddToPlaylist={addToPlaylistMessage}
@@ -304,7 +309,7 @@ export function TurkifyApp() {
             <div className="flex flex-col gap-6">
               <section aria-labelledby="search-title">
                 <h1 id="search-title" className="text-3xl font-bold tracking-tight sm:text-4xl">
-                  Ara
+                  {t.search.title}
                 </h1>
                 <form
                   role="search"
@@ -313,14 +318,14 @@ export function TurkifyApp() {
                 >
                   <SearchIcon className="h-5 w-5 shrink-0 text-[#B3B3B3]" />
                   <label htmlFor="search-input" className="sr-only">
-                    Parça ya da sanatçı ara
+                    {t.search.inputLabel}
                   </label>
                   <input
                     id="search-input"
                     type="search"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Parça ya da sanatçı yaz…"
+                    placeholder={t.search.placeholder}
                     autoComplete="off"
                     className="min-h-[44px] min-w-0 flex-1 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus:outline-none"
                   />
@@ -328,10 +333,10 @@ export function TurkifyApp() {
                     <button
                       type="button"
                       onClick={() => setQuery("")}
-                      aria-label="Aramayı temizle"
+                      aria-label={t.search.clearSearch}
                       className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-sm text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                     >
-                      Temizle
+                      {t.search.clear}
                     </button>
                   )}
                 </form>
@@ -339,13 +344,13 @@ export function TurkifyApp() {
               <section aria-labelledby="search-results-title" aria-live="polite">
                 <h2 id="search-results-title" className="text-xl font-bold sm:text-2xl">
                   {searchResults === null
-                    ? "Ne dinlemek istersin?"
-                    : `${searchResults.length} sonuç`}
+                    ? t.search.promptTitle
+                    : t.search.resultsCount({ count: searchResults.length })}
                 </h2>
                 {searchResults === null ? (
                   <p className="mt-2 flex items-center gap-2 text-[15px] text-[#B3B3B3]">
                     <MusicIcon className="h-5 w-5 shrink-0" />
-                    Sevdiğin parçayı ya da sanatçıyı yaz, listeden seçip dinle.
+                    {t.search.hint}
                   </p>
                 ) : (
                   <div className="mt-2">
@@ -355,7 +360,7 @@ export function TurkifyApp() {
                       currentTrackId={player.currentTrackId}
                       isPlaying={player.isPlaying}
                       playlists={library.playlists}
-                      emptyMessage={`“${query.trim()}” için sonuç yok. Başka bir parça ya da sanatçı dene.`}
+                      emptyMessage={t.search.noResults({ query: query.trim() })}
                       onPlay={(t) => playInContext(searchResults, t)}
                       onToggleLike={library.toggleLike}
                       onAddToPlaylist={addToPlaylistMessage}
@@ -370,11 +375,10 @@ export function TurkifyApp() {
             <div className="flex flex-col gap-8">
               <section aria-labelledby="library-title">
                 <h1 id="library-title" className="text-3xl font-bold tracking-tight sm:text-4xl">
-                  Kitaplığım
+                  {t.library.title}
                 </h1>
                 <p className="mt-2 max-w-2xl text-[15px] text-[#B3B3B3]">
-                  Kendi ses dosyalarını bu cihaza ekle. Dosyalar dışarı gönderilmez;
-                  sayfayı yenileyince listeden kalkar, dinlemek için tekrar seçmen gerekir.
+                  {t.library.description}
                 </p>
                 <div className="mt-4 flex flex-col gap-2">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -383,7 +387,7 @@ export function TurkifyApp() {
                       className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-full bg-white px-6 text-sm font-bold text-black transition-transform hover:scale-105 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#1DB954]"
                     >
                       <UploadIcon className="h-5 w-5" />
-                      Ses dosyası seç
+                      {t.library.chooseFile}
                     </label>
                     <input
                       ref={fileInputRef}
@@ -395,7 +399,7 @@ export function TurkifyApp() {
                       className="sr-only"
                     />
                     <span className="text-sm text-[#B3B3B3]">
-                      Birden fazla dosya seçebilirsin.
+                      {t.library.multiHint}
                     </span>
                   </div>
                   {fileFeedback && (
@@ -413,11 +417,11 @@ export function TurkifyApp() {
 
               <section aria-labelledby="library-local-title">
                 <h2 id="library-local-title" className="text-xl font-bold sm:text-2xl">
-                  Cihazımdaki dosyalar ({localTracks.length})
+                  {t.library.deviceTitle({ count: localTracks.length })}
                 </h2>
                 {localTracks.length === 0 ? (
                   <p className="mt-2 text-[15px] text-[#B3B3B3]">
-                    Henüz dosya yok. Yukarıdan seç, liste burada görünsün.
+                    {t.library.deviceEmpty}
                   </p>
                 ) : (
                   <div className="mt-2">
@@ -427,24 +431,24 @@ export function TurkifyApp() {
                       currentTrackId={player.currentTrackId}
                       isPlaying={player.isPlaying}
                       playlists={library.playlists}
-                      emptyMessage="Henüz dosya yok."
+                      emptyMessage={t.library.noFiles}
                       onPlay={(t) => playInContext(localTracks, t)}
                       onToggleLike={library.toggleLike}
                       onAddToPlaylist={addToPlaylistMessage}
                     />
-                    <ul className="mt-2 flex flex-col gap-1" aria-label="Yerel dosya yönetimi">
-                      {localTracks.map((t) => (
-                        <li key={`manage-${t.id}`} className="flex items-center gap-2 px-2 sm:px-4">
+                    <ul className="mt-2 flex flex-col gap-1" aria-label={t.library.manageLabel}>
+                      {localTracks.map((track) => (
+                        <li key={`manage-${track.id}`} className="flex items-center gap-2 px-2 sm:px-4">
                           <span className="min-w-0 flex-1 truncate text-xs text-[#B3B3B3]">
-                            {t.fileName ?? t.title} • oturumluk kayıt
+                            {t.library.sessionRow({ name: track.fileName ?? track.title })}
                           </span>
                           <button
                             type="button"
-                            onClick={() => handleRemoveLocal(t.id)}
-                            aria-label={`${t.title} dosyasını kaldır`}
+                            onClick={() => handleRemoveLocal(track.id)}
+                            aria-label={t.library.removeFile({ title: track.title })}
                             className="flex min-h-[44px] items-center rounded-full px-3 text-xs text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                           >
-                            Kaldır
+                            {t.library.remove}
                           </button>
                         </li>
                       ))}
@@ -478,10 +482,10 @@ export function TurkifyApp() {
             <div className="flex flex-col gap-6">
               <section aria-labelledby="liked-title">
                 <h1 id="liked-title" className="text-3xl font-bold tracking-tight sm:text-4xl">
-                  Beğendiklerim
+                  {t.liked.title}
                 </h1>
                 <p className="mt-2 text-[15px] text-[#B3B3B3]">
-                  {likedTracks.length} parça • beğeniler bu cihazda saklanır
+                  {t.liked.subtitle({ count: likedTracks.length })}
                 </p>
                 <div className="mt-4">
                   <TrackList
@@ -490,7 +494,7 @@ export function TurkifyApp() {
                     currentTrackId={player.currentTrackId}
                     isPlaying={player.isPlaying}
                     playlists={library.playlists}
-                    emptyMessage="Henüz beğendiğin parça yok. Kalp simgesine dokunarak ekle."
+                    emptyMessage={t.liked.empty}
                     onPlay={(t) => playInContext(likedTracks, t)}
                     onToggleLike={library.toggleLike}
                     onAddToPlaylist={addToPlaylistMessage}
@@ -504,16 +508,16 @@ export function TurkifyApp() {
             <div className="flex flex-col gap-6">
               <section aria-labelledby="playlist-view-title">
                 <h1 id="playlist-view-title" className="text-3xl font-bold tracking-tight sm:text-4xl">
-                  {selectedPlaylist ? selectedPlaylist.name : "Liste"}
+                  {selectedPlaylist ? selectedPlaylist.name : t.playlistView.fallbackTitle}
                 </h1>
                 {!selectedPlaylist ? (
                   <p className="mt-2 text-[15px] text-[#B3B3B3]">
-                    Liste bulunamadı. Kitaplıktan bir liste seç.
+                    {t.playlistView.notFound}
                   </p>
                 ) : (
                   <>
                     <p className="mt-2 text-[15px] text-[#B3B3B3]">
-                      {selectedPlaylistTracks.length} parça
+                      {t.playlistView.trackCount({ count: selectedPlaylistTracks.length })}
                     </p>
                     <div className="mt-4">
                       <TrackList
@@ -522,7 +526,7 @@ export function TurkifyApp() {
                         currentTrackId={player.currentTrackId}
                         isPlaying={player.isPlaying}
                         playlists={library.playlists}
-                        emptyMessage="Bu liste boş. Parça satırlarındaki + düğmesiyle ekle."
+                        emptyMessage={t.playlistView.empty}
                         showRemove={{ playlistId: selectedPlaylist.id }}
                         onPlay={(t) => playInContext(selectedPlaylistTracks, t)}
                         onToggleLike={library.toggleLike}

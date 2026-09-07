@@ -25,6 +25,7 @@ const MEDIA_TIMEOUT = 12000;
 const SERVER_READY_TIMEOUT = 30000;
 
 const STORAGE_KEY = "turkify:library:v1";
+const LOCALE_STORAGE_KEY = "turkify:locale:v1";
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -535,7 +536,7 @@ async function main() {
       tracker.step("row-visible");
       await libSection.getByText("qa-tone-a").first().waitFor({ timeout: STEP_TIMEOUT });
 
-      const playerRegion = page.getByRole("region", { name: "Çalar" });
+      const playerRegion = page.getByRole("region", { name: "Çalar", exact: true });
       tracker.step("play-local");
       await libSection.getByRole("button", { name: "qa-tone-a parçasını çal" }).click();
       await page.waitForFunction(() => {
@@ -702,6 +703,156 @@ async function main() {
     } catch (err) {
       push(failResult("session-persistence", tracker, evidence, err));
     }
+    }
+
+    /* Grup 6: dil degistirme (TR varsayilan, EN gecis, kalicilik, geri donus, EN arama) */
+    {
+      const tracker = createStepTracker();
+      const evidence = {};
+      try {
+        const context = await newTrackedContext(browser, { viewport: { width: 1440, height: 900 } });
+        const page = await context.newPage();
+        const problems = [];
+        const hydrationNotes = [];
+        page.on("console", (msg) => {
+          const text = msg.text();
+          if (/favicon/i.test(text)) return;
+          if (/hydrat/i.test(text) || /did not match/i.test(text)) {
+            hydrationNotes.push(`${msg.type()}: ${text.slice(0, 300)}`);
+          }
+          if (msg.type() === "error") {
+            problems.push(`console: ${text.slice(0, 300)}`);
+          }
+        });
+        page.on("pageerror", (err) => {
+          problems.push(`pageerror: ${String(err && err.message ? err.message : err).slice(0, 300)}`);
+        });
+        page.on("response", (res) => {
+          if (res.status() >= 400 && !/favicon/i.test(res.url())) {
+            problems.push(`http${res.status()}: ${res.url().slice(0, 200)}`);
+          }
+        });
+        const desktopSwitcher = () => page.locator('nav div[role="group"]');
+
+        tracker.step("goto-default");
+        await page.goto(BASE_URL, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
+        await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+
+        tracker.step("default-tr");
+        await page
+          .getByRole("navigation", { name: "Ana gezinti" })
+          .getByRole("button", { name: "Ara", exact: true })
+          .waitFor({ timeout: STEP_TIMEOUT });
+        await page.getByRole("region", { name: "Çalar", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+        const langDefault = await page.evaluate(() => globalThis.document.documentElement.lang);
+        evidence.defaultLang = langDefault;
+        assert.strictEqual(
+          langDefault,
+          "tr",
+          `varsayilan lang TR degil: ${langDefault} (src/lib/i18n.ts:24 src/app/layout.tsx:26)`,
+        );
+        const storedDefault = await page.evaluate(
+          (key) => globalThis.localStorage.getItem(key),
+          LOCALE_STORAGE_KEY,
+        );
+        evidence.defaultStored = storedDefault;
+        assert.strictEqual(storedDefault, null, "ilk yuklemede locale yazilmamali (src/components/locale-provider.tsx:38)");
+
+        tracker.step("switch-to-en");
+        await desktopSwitcher().getByRole("button", { name: "İngilizce" }).click();
+        await page.getByRole("heading", { name: "Good evening" }).waitFor({ timeout: STEP_TIMEOUT });
+
+        tracker.step("verify-en");
+        const mainNavEn = page.getByRole("navigation", { name: "Main navigation" });
+        await mainNavEn.getByRole("button", { name: "Home", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+        await mainNavEn.getByRole("button", { name: "Search", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+        await mainNavEn.getByRole("button", { name: "Your Library", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+        await mainNavEn.getByRole("button", { name: "Liked", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+        await page.getByRole("region", { name: "Player", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+        const langEn = await page.evaluate(() => globalThis.document.documentElement.lang);
+        evidence.langEn = langEn;
+        assert.strictEqual(langEn, "en", `EN lang degil: ${langEn} (src/lib/i18n.ts:24)`);
+        const storedEn = await page.evaluate(
+          (key) => globalThis.localStorage.getItem(key),
+          LOCALE_STORAGE_KEY,
+        );
+        evidence.storedEn = storedEn;
+        assert.strictEqual(storedEn, "en", "localStorage locale en degil (src/lib/i18n.ts:41)");
+
+        tracker.step("reload-persist-en");
+        await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
+        await page.getByRole("heading", { name: "Good evening" }).waitFor({ timeout: STEP_TIMEOUT });
+        await page
+          .getByRole("navigation", { name: "Main navigation" })
+          .getByRole("button", { name: "Home", exact: true })
+          .waitFor({ timeout: STEP_TIMEOUT });
+        const langAfterReload = await page.evaluate(() => globalThis.document.documentElement.lang);
+        evidence.langAfterReload = langAfterReload;
+        assert.strictEqual(
+          langAfterReload,
+          "en",
+          `reload sonrasi EN degil: ${langAfterReload}`,
+        );
+        const storedAfterReload = await page.evaluate(
+          (key) => globalThis.localStorage.getItem(key),
+          LOCALE_STORAGE_KEY,
+        );
+        evidence.storedAfterReload = storedAfterReload;
+        assert.strictEqual(storedAfterReload, "en", "reload sonrasi storage en degil");
+
+        tracker.step("screenshot-en");
+        await page.screenshot({ path: path.join(ARTIFACT_DIR, "desktop-home-en.png") });
+        evidence.shotEn = "desktop-home-en.png";
+
+        tracker.step("back-to-tr");
+        await desktopSwitcher().getByRole("button", { name: "Turkish" }).click();
+        await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+        await page
+          .getByRole("navigation", { name: "Ana gezinti" })
+          .getByRole("button", { name: "Ana Sayfa", exact: true })
+          .waitFor({ timeout: STEP_TIMEOUT });
+        const langBackTr = await page.evaluate(() => globalThis.document.documentElement.lang);
+        evidence.langBackTr = langBackTr;
+        assert.strictEqual(langBackTr, "tr", `geri donus TR degil: ${langBackTr}`);
+        const storedBackTr = await page.evaluate(
+          (key) => globalThis.localStorage.getItem(key),
+          LOCALE_STORAGE_KEY,
+        );
+        evidence.storedBackTr = storedBackTr;
+        assert.strictEqual(storedBackTr, "tr", "geri donus storage tr degil");
+
+        tracker.step("english-search");
+        await desktopSwitcher().getByRole("button", { name: "İngilizce" }).click();
+        await page.getByRole("heading", { name: "Good evening" }).waitFor({ timeout: STEP_TIMEOUT });
+        await openView(page, "Main navigation", "Search");
+        await page.getByRole("heading", { name: "Search" }).waitFor({ timeout: STEP_TIMEOUT });
+        const searchInputEn = page.getByLabel("Search songs or artists");
+        await searchInputEn.fill("RONDO ALLA TURCA");
+        await page
+          .locator('section[aria-labelledby="search-results-title"]')
+          .getByText("Rondo Alla Turca", { exact: false })
+          .first()
+          .waitFor({ timeout: STEP_TIMEOUT });
+        evidence.englishUpperHit = true;
+        await searchInputEn.fill("zz-qqq-yok-123");
+        await page.getByText(/No results for/).waitFor({ timeout: STEP_TIMEOUT });
+        evidence.noResultEn = await page
+          .locator('section[aria-labelledby="search-results-title"]')
+          .getByText(/No results for/)
+          .first()
+          .textContent();
+
+        tracker.step("console-hydration");
+        evidence.consoleProblems = problems;
+        evidence.hydrationNotes = hydrationNotes;
+        assert.deepStrictEqual(hydrationNotes, [], `hydration uyarisi: ${hydrationNotes.join(" | ").slice(0, 500)}`);
+        assert.deepStrictEqual(problems, [], "console/pageerror");
+
+        push({ name: "language-switch", status: "PASS", evidence, completedSteps: tracker.finishedSteps() });
+        await context.close();
+      } catch (err) {
+        push(failResult("language-switch", tracker, evidence, err));
+      }
     }
   } finally {
     await browser.close().catch(() => {});

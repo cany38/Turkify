@@ -1,4 +1,6 @@
 import type { Track } from "../lib/types";
+import { localeTag } from "../lib/i18n";
+import type { Locale } from "../lib/i18n";
 
 /**
  * Kullanıcının kendi yerel müzik dosyaları (`public/audio` altında).
@@ -112,6 +114,11 @@ export const LIBRARY_TRACKS: Track[] = [
 /** Türkçe uyumlu küçük harf (İ/I/ı/i, Ş/ş, Ğ/ğ, Ü/ü, Ö/ö, Ç/ç). */
 export function toTurkishLower(value: string): string {
   return value.toLocaleLowerCase("tr-TR");
+}
+
+/** Dile duyarlı küçük harf; arama normalizasyonu aktif dile göre çalışır. */
+export function toLocaleLower(value: string, locale: Locale): string {
+  return value.toLocaleLowerCase(localeTag(locale));
 }
 
 export function formatDuration(totalSeconds: number): string {

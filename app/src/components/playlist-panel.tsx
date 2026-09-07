@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import type { Playlist, Track } from "../lib/types";
 import { TrackList } from "./track-list";
 import { TrashIcon } from "./icons";
+import { useI18n } from "./locale-provider";
 
 interface PlaylistPanelProps {
   playlists: Playlist[];
@@ -39,6 +40,7 @@ export function PlaylistPanel({
   const [name, setName] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const { t } = useI18n();
 
   const selected = playlists.find((p) => p.id === selectedPlaylistId) ?? null;
   const selectedTracks = selected
@@ -51,7 +53,11 @@ export function PlaylistPanel({
     e.preventDefault();
     const message = onCreate(name);
     setFeedback(message);
-    if (message.includes("oluşturuldu")) setName("");
+    if (
+      message !== t.playlists.emptyName &&
+      message !== t.playlists.duplicateName
+    )
+      setName("");
   };
 
   return (
@@ -61,11 +67,11 @@ export function PlaylistPanel({
           id="playlist-create-title"
           className="text-xl font-bold text-white sm:text-2xl"
         >
-          Yeni liste oluştur
+          {t.playlistPanel.createTitle}
         </h2>
         <form onSubmit={handleCreate} className="mt-4 flex max-w-md flex-col gap-2">
           <label htmlFor="playlist-name" className="text-sm text-[#B3B3B3]">
-            Liste adı
+            {t.playlistPanel.nameLabel}
           </label>
           <div className="flex flex-col gap-2 sm:flex-row">
             <input
@@ -74,7 +80,7 @@ export function PlaylistPanel({
               value={name}
               maxLength={60}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Örn. Sabah koşusu"
+              placeholder={t.playlistPanel.namePlaceholder}
               autoComplete="off"
               className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-[#282828] bg-[#181818] px-3 text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
             />
@@ -82,7 +88,7 @@ export function PlaylistPanel({
               type="submit"
               className="min-h-[44px] shrink-0 rounded-full bg-white px-6 text-sm font-bold text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
             >
-              Oluştur
+              {t.playlistPanel.createButton}
             </button>
           </div>
           {feedback && (
@@ -98,11 +104,11 @@ export function PlaylistPanel({
           id="playlist-list-title"
           className="text-xl font-bold text-white sm:text-2xl"
         >
-          Listelerim ({playlists.length})
+          {t.playlistPanel.listTitle({ count: playlists.length })}
         </h2>
         {playlists.length === 0 ? (
           <p className="mt-2 text-[15px] text-[#B3B3B3]">
-            Henüz liste oluşturmadın. Yukarıdaki formu kullan.
+            {t.playlistPanel.emptyLists}
           </p>
         ) : (
           <ul className="mt-4 flex flex-col gap-2">
@@ -127,12 +133,12 @@ export function PlaylistPanel({
                       {p.name}
                     </span>
                     <span className="shrink-0 text-sm text-[#B3B3B3]">
-                      {p.trackIds.length} parça
+                      {t.playlistPanel.trackCount({ count: p.trackIds.length })}
                     </span>
                   </button>
                   {confirming ? (
                     <span className="flex shrink-0 items-center gap-2">
-                      <span className="text-xs text-[#B3B3B3]">Silinsin mi?</span>
+                      <span className="text-xs text-[#B3B3B3]">{t.playlistPanel.confirmDelete}</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -141,22 +147,22 @@ export function PlaylistPanel({
                         }}
                         className="min-h-[44px] rounded-full bg-white px-4 text-xs font-bold text-black focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                       >
-                        Evet
+                        {t.playlistPanel.confirmYes}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(null)}
                         className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-sm text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                       >
-                        Vazgeç
+                        {t.playlistPanel.confirmCancel}
                       </button>
                     </span>
                   ) : (
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(p.id)}
-                      aria-label={`${p.name} listesini sil`}
-                      title="Listeyi sil"
+                      aria-label={t.playlistPanel.deleteList({ name: p.name })}
+                      title={t.playlistPanel.deleteListTitle}
                       className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                     >
                       <TrashIcon className="h-5 w-5" />
@@ -178,7 +184,7 @@ export function PlaylistPanel({
             {selected.name}
           </h2>
           <p className="mt-1 text-sm text-[#B3B3B3]">
-            {selectedTracks.length} parça
+            {t.playlistPanel.trackCount({ count: selectedTracks.length })}
           </p>
           <div className="mt-4">
             <TrackList
@@ -187,7 +193,7 @@ export function PlaylistPanel({
               currentTrackId={currentTrackId}
               isPlaying={isPlaying}
               playlists={playlists}
-              emptyMessage="Bu liste boş. Parça satırlarındaki + düğmesiyle ekle."
+              emptyMessage={t.playlistView.empty}
               showRemove={{ playlistId: selected.id }}
               onPlay={onPlay}
               onToggleLike={onToggleLike}
