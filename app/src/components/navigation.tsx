@@ -1,7 +1,7 @@
 "use client";
 
 import type { MainView, Playlist } from "../lib/types";
-import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon, SettingsIcon } from "./icons";
+import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon, SettingsIcon, TurkifyLogo } from "./icons";
 import { useI18n } from "./locale-provider";
 
 interface NavigationProps {
@@ -34,8 +34,9 @@ export function Navigation({
         aria-label={t.nav.mainNavLabel}
         className="hidden w-[240px] shrink-0 flex-col gap-6 bg-[#181818] p-6 md:sticky md:top-0 md:flex md:h-[calc(100dvh-5rem)] md:self-start md:overflow-x-hidden md:overflow-y-auto"
       >
-        <p className="text-xl font-bold tracking-tight text-white">
-          Turkify
+        <p className="flex items-center gap-2 text-xl font-bold tracking-tight text-white">
+          <TurkifyLogo className="h-8 w-8 shrink-0" />
+          <span className="whitespace-nowrap">Turkify</span>
         </p>
         <ul className="flex flex-col gap-1">
           {mainItems.map(({ id, label, Icon }) => {

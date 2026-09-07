@@ -4,6 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Track } from "../lib/types";
 import type { Messages } from "../lib/i18n";
 import { useI18n } from "../components/locale-provider";
+import {
+  DEFAULT_REMIX,
+  createRemixChain,
+  readStoredRemix,
+  sanitizeRemix,
+  writeStoredRemix,
+} from "../lib/audio-effects";
+import type { RemixChain, RemixSettings } from "../lib/audio-effects";
 
 export function getPlayableUrl(track: Track | null | undefined): string | undefined {
   if (!track) return undefined;
@@ -31,6 +39,29 @@ function getPlayErrorName(err: unknown): string | undefined {
   return undefined;
 }
 
+interface PitchPreservingMediaElement {
+  preservesPitch?: boolean;
+  webkitPreservesPitch?: boolean;
+  mozPreservesPitch?: boolean;
+}
+
+/** Hiz grafik disi: tarayicinin yuksek kaliteli yeniden orneklemesi kullanilir. */
+function applySpeedToElement(el: HTMLAudioElement, speed: number): void {
+  try {
+    el.playbackRate = speed;
+  } catch {
+    // yok say
+  }
+  try {
+    const target = el as unknown as PitchPreservingMediaElement;
+    target.preservesPitch = false;
+    target.webkitPreservesPitch = false;
+    target.mozPreservesPitch = false;
+  } catch {
+    // yok say
+  }
+}
+
 interface Options {
   onLocalDuration?: (trackId: string, seconds: number) => void;
 }
@@ -55,6 +86,13 @@ export function useAudioPlayer(options: Options = {}) {
   const [volume, setVolumeState] = useState(0.9);
   const [muted, setMuted] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
+  // Ilk render her zaman DEFAULT_REMIX (hidrasyon guvenligi); depolanmis
+  // deger mount sonrasi async okunup uygulanir.
+  const [remix, setRemixState] = useState<RemixSettings>(DEFAULT_REMIX);
+  const remixRef = useRef<RemixSettings>(DEFAULT_REMIX);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const chainRef = useRef<RemixChain | null>(null);
+  const sourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const { t } = useI18n();
   const errorsRef = useRef(t.playerErrors);
 
@@ -70,7 +108,85 @@ export function useAudioPlayer(options: Options = {}) {
     currentRef.current = currentTrack;
   }, [currentTrack]);
 
+  /** Tembel Web Audio kurulumu: yalnizca kullanici kaynakli calma aninda. */
+  const ensureAudioGraph = useCallback(() => {
+    try {
+      if (typeof window === "undefined") return;
+      const el = audioRef.current;
+      if (!el) return;
+      // Hiz grafige bagli degil; Web Audio desteksizse bile uygulanir.
+      applySpeedToElement(el, remixRef.current.speed);
+      const Ctor = window.AudioContext;
+      if (typeof Ctor !== "function") return;
+      let ctx = audioCtxRef.current;
+      if (!ctx) {
+        try {
+          ctx = new Ctor();
+        } catch {
+          // yok say: efektsiz normal oynatma surer
+          return;
+        }
+        audioCtxRef.current = ctx;
+      }
+      if (ctx.state === "suspended") {
+        try {
+          const resumed = ctx.resume();
+          if (resumed && typeof resumed.catch === "function") {
+            resumed.catch(() => {
+              // yok say
+            });
+          }
+        } catch {
+          // yok say
+        }
+      }
+      let chain = chainRef.current;
+      if (!chain) {
+        try {
+          chain = createRemixChain(ctx);
+        } catch {
+          // yok say
+          return;
+        }
+        chainRef.current = chain;
+        try {
+          chain.output.connect(ctx.destination);
+        } catch {
+          // yok say
+        }
+      }
+      // Zincir ilk kurulumda da sonradan da o anki ayarlari yansirsin.
+      {
+        const activeChain = chainRef.current;
+        if (activeChain) {
+          try {
+            activeChain.apply(remixRef.current);
+          } catch {
+            // yok say
+          }
+        }
+      }
+      // createMediaElementSource bir eleman icin yalnizca bir kez cagrilabilir.
+      if (!sourceRef.current) {
+        try {
+          const src = ctx.createMediaElementSource(el);
+          sourceRef.current = src;
+          try {
+            src.connect(chain.input);
+          } catch {
+            // yok say
+          }
+        } catch {
+          // InvalidStateError: zaten bagli; sessiz gec
+        }
+      }
+    } catch {
+      // Web Audio desteksizse uygulama cokmez, normal oynatma surer.
+    }
+  }, []);
+
   const startPlayback = useCallback((track: Track, nextQueue: Track[]) => {
+    ensureAudioGraph();
     const el = audioRef.current;
     const myRequest = ++requestRef.current;
     const url = getPlayableUrl(track);
@@ -102,6 +218,17 @@ export function useAudioPlayer(options: Options = {}) {
     setDuration(track.duration);
     try {
       el.src = url;
+      // Kaynak degisimi hizi sifirlayabilir; guncel ayari kaynagin ardindan
+      // yeniden uygula ki parca degisiminde ayar korunur.
+      applySpeedToElement(el, remixRef.current.speed);
+      const activeChain = chainRef.current;
+      if (activeChain) {
+        try {
+          activeChain.apply(remixRef.current);
+        } catch {
+          // yok say
+        }
+      }
       el.currentTime = 0;
       const promise = el.play();
       if (promise && typeof promise.catch === "function") {
@@ -133,7 +260,7 @@ export function useAudioPlayer(options: Options = {}) {
       if (requestRef.current !== myRequest) return;
       setPlayerError(errorsRef.current.startFailed);
     }
-  }, []);
+  }, [ensureAudioGraph]);
 
   useEffect(() => {
     startPlaybackRef.current = startPlayback;
@@ -144,6 +271,9 @@ export function useAudioPlayer(options: Options = {}) {
     const el = new Audio();
     el.preload = "metadata";
     el.volume = 0.9;
+    // Yeni eleman o andaki hizla baslasin; zincir tembel kuruldugunda da
+    // guncel ayarla baslatilir (ensureAudioGraph).
+    applySpeedToElement(el, remixRef.current.speed);
     audioRef.current = el;
 
     const handleTimeUpdate = () => {
@@ -213,9 +343,68 @@ export function useAudioPlayer(options: Options = {}) {
       el.removeEventListener("error", handleError);
       el.removeAttribute("src");
       el.load();
+      try {
+        chainRef.current?.dispose();
+      } catch {
+        // yok say
+      }
+      chainRef.current = null;
+      sourceRef.current = null;
+      const graphCtx = audioCtxRef.current;
+      audioCtxRef.current = null;
+      if (graphCtx) {
+        try {
+          void graphCtx.close();
+        } catch {
+          // yok say
+        }
+      }
       audioRef.current = null;
     };
   }, []);
+
+  // Hidrasyon guvenligi: depolanmis remix mount sonrasi async okunur
+  // (locale-provider ile ayni iptal edilebilir desen).
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => readStoredRemix())
+      .then((stored) => {
+        if (cancelled) return;
+        if (stored === null) return;
+        remixRef.current = stored;
+        setRemixState(stored);
+        const el = audioRef.current;
+        if (el) applySpeedToElement(el, stored.speed);
+        const chain = chainRef.current;
+        if (chain) {
+          try {
+            chain.apply(stored);
+          } catch {
+            // yok say
+          }
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Etkin ayar her degistiginde (hidrasyonla gelen kayitli ayar dahil) sese
+  // uygula: state degisikligi imperatif zamanlamayi kacirsa bile ses
+  // senkron kalir. State yazimi yok, yalnizca mevcut eleman/zincire uygular.
+  useEffect(() => {
+    const el = audioRef.current;
+    if (el) applySpeedToElement(el, remix.speed);
+    const chain = chainRef.current;
+    if (chain) {
+      try {
+        chain.apply(remix);
+      } catch {
+        // yok say
+      }
+    }
+  }, [remix]);
 
   const playTracks = useCallback(
     (tracks: Track[], startId: string) => {
@@ -258,6 +447,7 @@ export function useAudioPlayer(options: Options = {}) {
     if (!el || !track) return;
     if (!canPlayTrack(track)) return;
     if (el.paused) {
+      ensureAudioGraph();
       setPlayerError(null);
       const myRequest = requestRef.current;
       const promise = el.play();
@@ -288,7 +478,7 @@ export function useAudioPlayer(options: Options = {}) {
     } else {
       el.pause();
     }
-  }, []);
+  }, [ensureAudioGraph]);
 
   const seekTo = useCallback((seconds: number) => {
     const el = audioRef.current;
@@ -358,6 +548,23 @@ export function useAudioPlayer(options: Options = {}) {
 
   const dismissError = useCallback(() => setPlayerError(null), []);
 
+  const setRemix = useCallback((next: RemixSettings) => {
+    const sanitized = sanitizeRemix(next);
+    remixRef.current = sanitized;
+    setRemixState(sanitized);
+    writeStoredRemix(sanitized);
+    const el = audioRef.current;
+    if (el) applySpeedToElement(el, sanitized.speed);
+    const chain = chainRef.current;
+    if (chain) {
+      try {
+        chain.apply(sanitized);
+      } catch {
+        // yok say
+      }
+    }
+  }, []);
+
   /** Kaldirilan yerel dosya queue/current'te takilip tekrar calmasin. */
   const removeTrack = useCallback((trackId: string) => {
     requestRef.current += 1;
@@ -401,6 +608,8 @@ export function useAudioPlayer(options: Options = {}) {
     volume,
     muted,
     playerError,
+    remix,
+    setRemix,
     canGoNext,
     canGoPrev,
     playTracks,

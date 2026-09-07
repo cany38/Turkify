@@ -138,6 +138,15 @@ export function UploadIcon({ className }: IconProps) {
   );
 }
 
+export function RemixIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" className={base(className)} aria-hidden="true">
+      <path d="M6 4v16M12 4v16M18 4v16" />
+      <path d="M4 9h4M10 14h4M16 7h4" />
+    </svg>
+  );
+}
+
 export function SettingsIcon({ className }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
@@ -147,6 +156,21 @@ export function SettingsIcon({ className }: IconProps) {
       <circle cx="15" cy="12" r="2" />
       <path d="M4 18h1M9 18h11" />
       <circle cx="7" cy="18" r="2" />
+    </svg>
+  );
+}
+
+export function TurkifyLogo({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 256 256" className={className ?? "h-8 w-8"} aria-hidden="true" focusable="false">
+      <circle cx="128" cy="128" r="118" fill="#A21016" />
+      <path fill="#FFFFFF" fillRule="evenodd" d="M36 128 a36 36 0 1 0 72 0 a36 36 0 1 0 -72 0 Z M54 128 a29 29 0 1 0 58 0 a29 29 0 1 0 -58 0 Z" />
+      <rect x="116" y="102" width="10" height="52" rx="5" fill="#FFFFFF" />
+      <rect x="132" y="88" width="10" height="80" rx="5" fill="#FFFFFF" />
+      <rect x="148" y="76" width="10" height="104" rx="5" fill="#FFFFFF" />
+      <rect x="164" y="88" width="10" height="80" rx="5" fill="#FFFFFF" />
+      <rect x="180" y="102" width="10" height="52" rx="5" fill="#FFFFFF" />
+      <polygon points="208,114 211.1,123.7 221.3,123.7 213,129.6 216.2,139.3 208,133.3 199.8,139.3 203,129.6 194.7,123.7 204.9,123.7" fill="#FFFFFF" />
     </svg>
   );
 }

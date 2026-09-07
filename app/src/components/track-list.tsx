@@ -4,7 +4,7 @@ import { useState } from "react";
 import Image from "next/image";
 import type { Playlist, Track } from "../lib/types";
 import { formatDuration } from "../data/tracks";
-import { HeartIcon, PauseIcon, PlayIcon, PlusIcon, TrashIcon } from "./icons";
+import { HeartIcon, PlusIcon, TrashIcon } from "./icons";
 import { useI18n } from "./locale-provider";
 
 interface TrackListProps {
@@ -25,7 +25,6 @@ export function TrackList({
   tracks,
   likedIds,
   currentTrackId,
-  isPlaying,
   playlists,
   emptyMessage,
   showRemove,
@@ -55,50 +54,46 @@ export function TrackList({
         return (
           <li
             key={track.id}
-            className={`group flex min-h-[64px] items-center gap-3 rounded-lg px-2 py-2 transition-colors sm:gap-4 sm:px-4 ${
+            className={`group flex min-h-[64px] flex-wrap items-center gap-3 rounded-lg px-2 py-2 transition-colors sm:gap-4 sm:px-4 ${
               isCurrent ? "bg-[#282828]" : "hover:bg-[#282828]/60"
             }`}
           >
             <span className="hidden w-6 shrink-0 text-right text-sm text-[#B3B3B3] tabular-nums sm:block">
               {index + 1}
             </span>
-            <Image
-              src={track.cover}
-              alt={t.trackList.coverAlt({ album: track.album })}
-              width={48}
-              height={48}
-              className="h-12 w-12 shrink-0 rounded object-cover"
-            />
-            <div className="flex min-w-0 flex-1 flex-col">
-              <p className="truncate text-[15px] font-medium text-white">
-                {track.title}
-                {track.source === "local" && (
-                  <span className="ml-2 rounded bg-[#1DB954]/20 px-1.5 py-0.5 align-middle text-[11px] font-medium text-[#1DB954]">
-                    {t.trackList.localBadge}
-                  </span>
-                )}
-              </p>
-              <p className="truncate text-sm text-[#B3B3B3]">
-                {track.artist} • {track.album}
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={() => onPlay(track)}
+              title={t.trackList.playTrack({ title: track.title })}
+              aria-label={t.trackList.playTrack({ title: track.title })}
+              className="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 rounded-md text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+            >
+              <Image
+                src={track.cover}
+                alt=""
+                aria-hidden="true"
+                width={48}
+                height={48}
+                className="h-12 w-12 shrink-0 rounded object-cover"
+              />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-[15px] font-medium text-white">
+                  {track.title}
+                  {track.source === "local" && (
+                    <span className="ml-2 rounded bg-[#1DB954]/20 px-1.5 py-0.5 align-middle text-[11px] font-medium text-[#1DB954]">
+                      {t.trackList.localBadge}
+                    </span>
+                  )}
+                </span>
+                <span className="truncate text-sm text-[#B3B3B3]">
+                  {track.artist} • {track.album}
+                </span>
+              </span>
+            </button>
             <span className="hidden shrink-0 text-sm text-[#B3B3B3] tabular-nums sm:block">
               {formatDuration(track.duration)}
             </span>
             <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => onPlay(track)}
-                title={t.trackList.playTrack({ title: track.title })}
-                aria-label={t.trackList.playTrack({ title: track.title })}
-                className="flex h-11 w-11 items-center justify-center rounded-full text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828]"
-              >
-                {isCurrent && isPlaying ? (
-                  <PauseIcon className="h-5 w-5" />
-                ) : (
-                  <PlayIcon className="h-5 w-5" />
-                )}
-              </button>
               <button
                 type="button"
                 onClick={() => onToggleLike(track.id)}

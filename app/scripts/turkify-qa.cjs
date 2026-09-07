@@ -63,11 +63,105 @@ function makeWavBuffer(seconds, freqHz) {
   return Buffer.concat([header, data]);
 }
 
+function makeDualToneWavBuffer(seconds, freqAHz, freqBHz, ampEach) {
+  const sampleRate = 44100;
+  const samples = Math.floor(sampleRate * seconds);
+  const data = Buffer.alloc(samples * 2);
+  for (let i = 0; i < samples; i += 1) {
+    const v =
+      ampEach * Math.sin((2 * Math.PI * freqAHz * i) / sampleRate) +
+      ampEach * Math.sin((2 * Math.PI * freqBHz * i) / sampleRate);
+    const clamped = Math.max(-1, Math.min(1, v));
+    data.writeInt16LE(Math.floor(clamped * 32767), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
 function writeFixture(name, buffer) {
   ensureDir(ARTIFACT_DIR);
   const filePath = path.join(ARTIFACT_DIR, name);
   fs.writeFileSync(filePath, buffer);
   return filePath;
+}
+
+/* Seviye olcumu icin deterministik genis bantli pembe gurultu uretir.
+ * Sabit tohumlu LCG kullanir (Math.random yok), kosular arasi tekrar
+ * edilebilir. Beyaz gurultu Paul Kellett tek kutuplu yaklasiklik
+ * filtresinden (-3 dB/oktav) gecirilir, DC bloklanir. Sabit genlik
+ * zarfi: fade/zayiflama yok, ham pembe gurultu tepe hedefe normalize
+ * edilir (kirpma yok). */
+function makeLevelNoiseWavBuffer(seconds, peakTarget, seed) {
+  const sampleRate = 44100;
+  const samples = Math.floor(sampleRate * seconds);
+  const raw = new Float32Array(samples);
+  let state = seed >>> 0;
+  const nextWhite = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    const u = state / 4294967296;
+    return u * 2 - 1;
+  };
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  const warmup = sampleRate * 2;
+  for (let i = 0; i < warmup; i += 1) {
+    const w = nextWhite();
+    b0 = 0.99765 * b0 + w * 0.0990460;
+    b1 = 0.96300 * b1 + w * 0.2965164;
+    b2 = 0.57000 * b2 + w * 1.0526913;
+  }
+  let mean = 0;
+  for (let i = 0; i < samples; i += 1) {
+    const w = nextWhite();
+    b0 = 0.99765 * b0 + w * 0.0990460;
+    b1 = 0.96300 * b1 + w * 0.2965164;
+    b2 = 0.57000 * b2 + w * 1.0526913;
+    const p = b0 + b1 + b2 + w * 0.1848;
+    raw[i] = p;
+    mean += p;
+  }
+  mean /= samples;
+  let maxAbs = 0;
+  for (let i = 0; i < samples; i += 1) {
+    raw[i] -= mean;
+    const a = raw[i] < 0 ? -raw[i] : raw[i];
+    if (a > maxAbs) maxAbs = a;
+  }
+  const scale = maxAbs > 0 ? peakTarget / maxAbs : 1;
+  const data = Buffer.alloc(samples * 2);
+  for (let i = 0; i < samples; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, raw[i] * scale));
+    data.writeInt16LE(Math.floor(clamped * 32767), i * 2);
+  }
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
 }
 
 /* Native Audio davranisini koruyan takip. new Audio DOM'a eklenmez. */
@@ -970,6 +1064,466 @@ async function main() {
         await context.close();
       } catch (err) {
         push(failResult("greeting-by-hour", tracker, evidence, err));
+      }
+    }
+
+    /* Grup 8: remix-effects */
+    {
+      const tracker = createStepTracker();
+      const evidence = {};
+      const REMIX_KEY = "turkify:remix:v1";
+      const DEFAULT_REMIX = { speed: 1, reverb: 0, bass: 0 };
+      const PRESET_TABLE = [
+        { name: "Normal", value: { speed: 1, reverb: 0, bass: 0 } },
+        { name: "Slowed + Reverb", value: { speed: 0.8, reverb: 0.4, bass: 0.1 } },
+        { name: "Nightcore", value: { speed: 1.25, reverb: 0.1, bass: 0 } },
+      ];
+      const REMIX_CTX_SCRIPT = `(() => {
+        try {
+          var OrigAC = globalThis.AudioContext;
+          var OrigWK = globalThis.webkitAudioContext;
+          globalThis.__qaAnalysers = globalThis.__qaAnalysers || [];
+          if (!globalThis.__qaConnectHooked && globalThis.AudioNode && globalThis.AudioNode.prototype) {
+            globalThis.__qaConnectHooked = true;
+            var origConnect = globalThis.AudioNode.prototype.connect;
+            globalThis.AudioNode.prototype.connect = function (target) {
+              try {
+                var isDest = target && target.constructor && target.constructor.name === "AudioDestinationNode";
+                if (isDest) {
+                  var ctx = this.context;
+                  var analyser = null;
+                  for (var i = 0; i < globalThis.__qaAnalysers.length; i += 1) {
+                    if (globalThis.__qaAnalysers[i].ctx === ctx) { analyser = globalThis.__qaAnalysers[i].node; break; }
+                  }
+                  if (analyser) {
+                    var rest = Array.prototype.slice.call(arguments, 1);
+                    origConnect.call(this, analyser, rest[0]);
+                    origConnect.call(analyser, target, rest[1]);
+                    return undefined;
+                  }
+                }
+              } catch (e) { /* yoksay, normal bagla */ }
+              return origConnect.apply(this, arguments);
+            };
+          }
+          var wrapCtor = function (Ctor) {
+            if (!Ctor || Ctor.__qaWrapped) return Ctor;
+            var Wrapped = function () {
+              var ctx = new (Function.prototype.bind.apply(Ctor, [null].concat(Array.prototype.slice.call(arguments))))();
+              try {
+                var analyser = ctx.createAnalyser();
+                analyser.fftSize = 2048;
+                globalThis.__qaAnalysers.push({ ctx: ctx, node: analyser });
+              } catch (e) { /* yoksay */ }
+              return ctx;
+            };
+            Wrapped.prototype = Ctor.prototype;
+            Wrapped.__qaWrapped = true;
+            return Wrapped;
+          };
+          if (OrigAC) { globalThis.AudioContext = wrapCtor(OrigAC); }
+          if (OrigWK) { globalThis.webkitAudioContext = wrapCtor(OrigWK); }
+        } catch (e) { /* yoksay */ }
+      })();`;
+      try {
+        const context = await newTrackedContext(browser, { viewport: { width: 1440, height: 900 } });
+        await context.addInitScript({ content: REMIX_CTX_SCRIPT });
+        const page = await context.newPage();
+        const problems = [];
+        page.on("console", (msg) => {
+          const text = msg.text();
+          if (/favicon/i.test(text)) return;
+          if (msg.type() === "error") {
+            problems.push(`console: ${text.slice(0, 300)}`);
+          }
+        });
+        page.on("pageerror", (err) => {
+          problems.push(`pageerror: ${String(err && err.message ? err.message : err).slice(0, 300)}`);
+        });
+        page.on("response", (res) => {
+          if (res.status() === 404) return;
+          if (res.status() >= 400 && !/favicon/i.test(res.url())) {
+            problems.push(`http${res.status()}: ${res.url().slice(0, 200)}`);
+          }
+        });
+        const playerRegion = () => page.getByRole("region", { name: "Çalar", exact: true });
+        const remixBtn = () => playerRegion().getByRole("button", { name: "Remix ayarları" });
+        const prevBtn = () => playerRegion().getByRole("button", { name: "Önceki parça" });
+        const readRemix = () => page.evaluate((k) => globalThis.localStorage.getItem(k), REMIX_KEY);
+        const ensureMenuOpen = async () => {
+          const exp = await remixBtn().getAttribute("aria-expanded");
+          if (exp !== "true") {
+            await remixBtn().click();
+          }
+          await page.locator("#remix-speed").waitFor({ timeout: STEP_TIMEOUT });
+        };
+        const ensureMenuClosed = async () => {
+          const exp = await remixBtn().getAttribute("aria-expanded");
+          if (exp === "true") {
+            await page.keyboard.press("Escape");
+          }
+        };
+        const readPlayback = () => page.evaluate(() => {
+          const list = globalThis.__qaAudios || [];
+          const last = list[list.length - 1];
+          if (!last) return null;
+          return {
+            rate: last.el.playbackRate,
+            pitch: last.el.preservesPitch,
+            domAudios: globalThis.document.querySelectorAll("audio").length,
+          };
+        });
+        const readLevelsOnce = () => page.evaluate(() => {
+          const list = globalThis.__qaAnalysers || [];
+          if (list.length === 0) return null;
+          const analyser = list[list.length - 1].node;
+          const buf = new Float32Array(analyser.fftSize);
+          analyser.getFloatTimeDomainData(buf);
+          let peak = 0;
+          let sum = 0;
+          for (let i = 0; i < buf.length; i += 1) {
+            const a = buf[i] < 0 ? -buf[i] : buf[i];
+            if (a > peak) peak = a;
+            sum += buf[i] * buf[i];
+          }
+          return { peak, rms: Math.sqrt(sum / buf.length) };
+        });
+        const assertCurrentTimeFlows = async (label) => {
+          const t1 = await page.evaluate(() => {
+            const list = globalThis.__qaAudios || [];
+            const last = list[list.length - 1];
+            return last ? last.el.currentTime : 0;
+          });
+          await sleep(300);
+          const t2 = await page.evaluate(() => {
+            const list = globalThis.__qaAudios || [];
+            const last = list[list.length - 1];
+            return last ? last.el.currentTime : 0;
+          });
+          assert.ok(t2 > t1, `${label} olcum oncesi currentTime ilerlemedi: ${t1} -> ${t2}`);
+        };
+        const measureLevels = async (label) => {
+          await assertCurrentTimeFlows(label);
+          const samples = [];
+          let windowPeak = 0;
+          for (let i = 0; i < 5; i += 1) {
+            if (i > 0) await sleep(250);
+            const cur = await readLevelsOnce();
+            assert.ok(cur, `${label} analyser verisi yok`);
+            samples.push(cur.rms);
+            if (cur.peak > windowPeak) windowPeak = cur.peak;
+          }
+          const avgRms = samples.reduce((a, b) => a + b, 0) / samples.length;
+          const averaged = { peak: windowPeak, rms: avgRms, samples: samples.length };
+          evidence[label] = averaged;
+          return averaged;
+        };
+        const applySliders = async (speed, reverb, bass) => {
+          await ensureMenuOpen();
+          await page.locator("#remix-speed").fill(String(speed));
+          await page.locator("#remix-reverb").fill(String(reverb));
+          await page.locator("#remix-bass").fill(String(bass));
+          await page.waitForFunction(
+            (args) => {
+              const raw = globalThis.localStorage.getItem(args.key);
+              if (!raw) return false;
+              try {
+                const v = JSON.parse(raw);
+                return v.speed === args.speed && v.reverb === args.reverb && v.bass === args.bass;
+              } catch (e) {
+                return false;
+              }
+            },
+            { key: REMIX_KEY, speed, reverb, bass },
+            { timeout: STEP_TIMEOUT },
+          );
+        };
+        const ensurePlaying = async () => {
+          const st = await readAudioState(page);
+          const playing = st.audios.some((a) => !a.paused || a.currentTime > 0);
+          if (!playing) {
+            await playerRegion().getByRole("button", { name: "Çal" }).click();
+          }
+          await page.waitForFunction(() => {
+            const list = globalThis.__qaAudios || [];
+            return list.some((r) => r.el.currentTime > 0.1 && !r.el.paused);
+          }, null, { timeout: MEDIA_TIMEOUT });
+        };
+        const MEASURE_START_SEC = 5;
+        const seekToMeasureStart = async () => {
+          const target = await page.evaluate((fixed) => {
+            const list = globalThis.__qaAudios || [];
+            const last = list[list.length - 1];
+            if (!last) return fixed;
+            const el = last.el;
+            let t = fixed;
+            try {
+              const d = el.duration;
+              if (Number.isFinite(d) && d > 0 && d < fixed + 2) {
+                t = Math.max(0, Math.min(fixed, d - 2));
+              }
+            } catch (e) { /* yok say */ }
+            try {
+              el.currentTime = t;
+            } catch (e) { /* yok say */ }
+            try {
+              const p = el.play();
+              if (p && p.catch) p.catch(() => {});
+            } catch (e) { /* yok say */ }
+            return t;
+          }, MEASURE_START_SEC);
+          await page.waitForFunction((t) => {
+            const list = globalThis.__qaAudios || [];
+            return list.some((r) => !r.el.paused && r.el.currentTime >= t + 0.05);
+          }, target, { timeout: MEDIA_TIMEOUT });
+          const t1 = await page.evaluate(() => {
+            const list = globalThis.__qaAudios || [];
+            const last = list[list.length - 1];
+            return last ? last.el.currentTime : 0;
+          });
+          await sleep(300);
+          const t2 = await page.evaluate(() => {
+            const list = globalThis.__qaAudios || [];
+            const last = list[list.length - 1];
+            return last ? last.el.currentTime : 0;
+          });
+          assert.ok(t2 > t1, `olcum oncesi currentTime ilerlemedi: ${t1} -> ${t2}`);
+        };
+
+        tracker.step("remix-goto");
+        await gotoHome(page);
+        tracker.step("remix-play-track");
+        await page.locator('section[aria-labelledby="home-all-title"]')
+          .getByRole("button", { name: "Ben Böyleyim parçasını çal" })
+          .click();
+        await page.waitForFunction(() => {
+          const list = globalThis.__qaAudios || [];
+          return list.some((r) => r.el.currentTime > 0.1);
+        }, null, { timeout: MEDIA_TIMEOUT });
+
+        tracker.step("remix-button-position");
+        const remixBox = await remixBtn().boundingBox();
+        const prevBox = await prevBtn().boundingBox();
+        assert.ok(remixBox && prevBox, "remix/onceki buton rect yok");
+        assert.ok(remixBox.x < prevBox.x, "remix butonu onceki parcanin solunda degil");
+        evidence.position = { remixX: remixBox.x, prevX: prevBox.x };
+        tracker.step("remix-button-attrs");
+        assert.strictEqual(await remixBtn().getAttribute("aria-haspopup"), "dialog", "aria-haspopup dialog degil");
+        assert.strictEqual(await remixBtn().getAttribute("aria-expanded"), "false", "baslangic expanded false degil");
+        assert.ok(remixBox.width >= 44 && remixBox.height >= 44, "dokunma hedefi 44px altinda");
+        evidence.touchTarget = { width: remixBox.width, height: remixBox.height };
+        tracker.step("remix-menu-open");
+        await remixBtn().click();
+        await page.locator("#remix-speed").waitFor({ timeout: STEP_TIMEOUT });
+        assert.strictEqual(await remixBtn().getAttribute("aria-expanded"), "true", "acilinca expanded true degil");
+        tracker.step("remix-menu-escape");
+        await page.keyboard.press("Escape");
+        await page.waitForFunction(() => {
+          const el = document.querySelector('[aria-label="Remix ayarları"]');
+          return el && el.getAttribute("aria-expanded") === "false";
+        }, null, { timeout: STEP_TIMEOUT });
+        const focusBack = await page.evaluate(() => {
+          const el = document.querySelector('[aria-label="Remix ayarları"]');
+          return el && document.activeElement === el;
+        });
+        assert.strictEqual(focusBack, true, "escape sonrasi odak butonda degil");
+        tracker.step("remix-labels");
+        await ensureMenuOpen();
+        for (const id of ["remix-speed", "remix-reverb", "remix-bass"]) {
+          const label = page.locator(`label[for="${id}"]`);
+          assert.ok((await label.count()) > 0, `${id} label yok`);
+        }
+        assert.strictEqual(await page.locator("#remix-speed").getAttribute("min"), "0.5", "speed min");
+        assert.strictEqual(await page.locator("#remix-speed").getAttribute("max"), "1.5", "speed max");
+        assert.strictEqual(await page.locator("#remix-speed").getAttribute("step"), "0.05", "speed step");
+        for (const id of ["#remix-reverb", "#remix-bass"]) {
+          assert.strictEqual(await page.locator(id).getAttribute("min"), "0", `${id} min`);
+          assert.strictEqual(await page.locator(id).getAttribute("max"), "1", `${id} max`);
+          assert.strictEqual(await page.locator(id).getAttribute("step"), "0.05", `${id} step`);
+        }
+
+        tracker.step("remix-presets");
+        for (const preset of PRESET_TABLE) {
+          await ensureMenuOpen();
+          await page.getByRole("button", { name: preset.name, exact: true }).click();
+          await page.waitForFunction(
+            (args) => {
+              const raw = globalThis.localStorage.getItem(args.key);
+              if (!raw) return false;
+              try {
+                const v = JSON.parse(raw);
+                return v.speed === args.value.speed && v.reverb === args.value.reverb && v.bass === args.value.bass;
+              } catch (e) {
+                return false;
+              }
+            },
+            { key: REMIX_KEY, value: preset.value },
+            { timeout: STEP_TIMEOUT },
+          );
+          const raw = await readRemix();
+          assert.deepStrictEqual(JSON.parse(raw), preset.value, `${preset.name} storage eslesmedi`);
+          assert.strictEqual(
+            await page.getByRole("button", { name: preset.name, exact: true }).getAttribute("aria-pressed"),
+            "true",
+            `${preset.name} aria-pressed true degil`,
+          );
+          evidence[`preset-${preset.name}`] = preset.value;
+        }
+
+        tracker.step("remix-speed-applied");
+        await ensureMenuOpen();
+        await page.getByRole("button", { name: "Nightcore", exact: true }).click();
+        await page.waitForFunction(() => {
+          const list = globalThis.__qaAudios || [];
+          return list.length > 0 && list[list.length - 1].el.playbackRate === 1.25;
+        }, null, { timeout: STEP_TIMEOUT });
+        let pb = await readPlayback();
+        assert.ok(pb, "audio kaydi yok");
+        assert.strictEqual(pb.rate, 1.25, "nightcore playbackRate 1.25 degil");
+        assert.strictEqual(pb.pitch, false, "preservesPitch false degil");
+        assert.strictEqual(pb.domAudios, 0, "audio elemani DOMda olmamali (new Audio())");
+        await page.getByRole("button", { name: "Slowed + Reverb", exact: true }).click();
+        await page.waitForFunction(() => {
+          const list = globalThis.__qaAudios || [];
+          return list.length > 0 && list[list.length - 1].el.playbackRate === 0.8;
+        }, null, { timeout: STEP_TIMEOUT });
+        pb = await readPlayback();
+        assert.strictEqual(pb.rate, 0.8, "slowed playbackRate 0.8 degil");
+        assert.strictEqual(pb.pitch, false, "preservesPitch false degil");
+        evidence.playbackRates = { nightcore: 1.25, slowed: 0.8 };
+
+        tracker.step("remix-persist");
+        await ensureMenuOpen();
+        await page.getByRole("button", { name: "Slowed + Reverb", exact: true }).click();
+        await page.waitForFunction(
+          (key) => {
+            const raw = globalThis.localStorage.getItem(key);
+            if (!raw) return false;
+            try {
+              const v = JSON.parse(raw);
+              return v.speed === 0.8 && v.reverb === 0.4 && v.bass === 0.1;
+            } catch (e) {
+              return false;
+            }
+          },
+          REMIX_KEY,
+          { timeout: STEP_TIMEOUT },
+        );
+        const beforeReload = await readRemix();
+        await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
+        await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
+        const afterReload = await readRemix();
+        assert.strictEqual(afterReload, beforeReload, "reload sonrasi remix storage korunmadi");
+        await ensureMenuOpen();
+        assert.strictEqual(await page.locator("#remix-speed").inputValue(), "0.8", "speed slider korunmadi");
+        assert.strictEqual(await page.locator("#remix-reverb").inputValue(), "0.4", "reverb slider korunmadi");
+        assert.strictEqual(await page.locator("#remix-bass").inputValue(), "0.1", "bass slider korunmadi");
+        await page.locator('section[aria-labelledby="home-all-title"]')
+          .getByRole("button", { name: "Ben Böyleyim parçasını çal" })
+          .click();
+        await page.waitForFunction(() => {
+          const list = globalThis.__qaAudios || [];
+          return list.some((r) => r.el.currentTime > 0.1);
+        }, null, { timeout: MEDIA_TIMEOUT });
+        await page.waitForFunction(() => {
+          const list = globalThis.__qaAudios || [];
+          return list.length > 0 && list[list.length - 1].el.playbackRate === 0.8;
+        }, null, { timeout: STEP_TIMEOUT });
+        evidence.persist = JSON.parse(afterReload);
+
+        tracker.step("remix-level-tone");
+        const levelTonePath = writeFixture("qa-level-noise.wav", makeLevelNoiseWavBuffer(10, 0.5, 0x1f3b5a5d));
+        evidence.levelTone = { file: "qa-level-noise.wav", seconds: 10, kind: "pink-noise", peakTarget: 0.5, seed: 523813789 };
+        await openView(page, "Ana gezinti", "Kitaplığım");
+        await page.locator("#local-files").setInputFiles([levelTonePath]);
+        await page.getByText(/ses dosyası eklendi/).waitFor({ timeout: STEP_TIMEOUT });
+        const levelLibSection = page.locator('section[aria-labelledby="library-local-title"]');
+        await levelLibSection.getByText("qa-level-noise").first().waitFor({ timeout: STEP_TIMEOUT });
+        await levelLibSection.getByRole("button", { name: "qa-level-noise parçasını çal" }).click();
+        await page.waitForFunction(() => {
+          const list = globalThis.__qaAudios || [];
+          return list.some(
+            (r) => (r.el.currentSrc || r.el.src || "").startsWith("blob:") && r.el.currentTime > 0.1 && !r.el.paused,
+          );
+        }, null, { timeout: MEDIA_TIMEOUT });
+
+        tracker.step("remix-level-default");
+        await applySliders(1, 0, 0);
+        await ensurePlaying();
+        await seekToMeasureStart();
+        const refLevels = await measureLevels("level-default");
+        assert.ok(refLevels.rms > 0.01, "varsayilan RMS sessiz");
+        assert.ok(refLevels.peak <= 0.99, "varsayilan kirpma");
+        tracker.step("remix-level-reverb");
+        await applySliders(1, 1, 0);
+        await ensurePlaying();
+        await seekToMeasureStart();
+        const reverbLevels = await measureLevels("level-reverb100");
+        tracker.step("remix-level-bass");
+        await applySliders(1, 0, 1);
+        await ensurePlaying();
+        await seekToMeasureStart();
+        const bassLevels = await measureLevels("level-bass100");
+        tracker.step("remix-level-speed");
+        await applySliders(0.5, 0, 0);
+        await ensurePlaying();
+        await seekToMeasureStart();
+        const speedLevels = await measureLevels("level-speed05");
+        tracker.step("remix-level-max");
+        await applySliders(0.5, 1, 1);
+        await ensurePlaying();
+        await seekToMeasureStart();
+        const maxLevels = await measureLevels("level-max");
+        for (const [label, lv] of [
+          ["reverb", reverbLevels],
+          ["bass", bassLevels],
+          ["speed", speedLevels],
+          ["max", maxLevels],
+        ]) {
+          assert.ok(lv.rms > 0.01, `${label} RMS sessiz`);
+          assert.ok(lv.peak <= 0.99, `${label} kirpma: ${lv.peak}`);
+          const ratio = lv.rms / refLevels.rms;
+          assert.ok(ratio >= 0.71 && ratio <= 1.41, `${label} RMS ±3dB disinda: ${lv.rms} / ${refLevels.rms}`);
+        }
+        evidence.reference = refLevels;
+
+        tracker.step("remix-reset");
+        await applySliders(0.5, 1, 1);
+        await ensureMenuOpen();
+        await page.getByRole("button", { name: "Sıfırla", exact: true }).click();
+        await page.waitForFunction(
+          (key) => {
+            const raw = globalThis.localStorage.getItem(key);
+            if (!raw) return false;
+            try {
+              const v = JSON.parse(raw);
+              return v.speed === 1 && v.reverb === 0 && v.bass === 0;
+            } catch (e) {
+              return false;
+            }
+          },
+          REMIX_KEY,
+          { timeout: STEP_TIMEOUT },
+        );
+        const resetRaw = await readRemix();
+        assert.deepStrictEqual(JSON.parse(resetRaw), DEFAULT_REMIX, "reset DEFAULT_REMIX degil");
+        await page.waitForFunction(() => {
+          const list = globalThis.__qaAudios || [];
+          return list.length > 0 && list[list.length - 1].el.playbackRate === 1;
+        }, null, { timeout: STEP_TIMEOUT });
+        evidence.reset = JSON.parse(resetRaw);
+
+        tracker.step("remix-console");
+        evidence.consoleProblems = problems;
+        assert.deepStrictEqual(problems, [], "console/pageerror");
+        tracker.step("remix-screenshot");
+        await ensureMenuOpen();
+        await page.screenshot({ path: path.join(ARTIFACT_DIR, "remix-menu.png") });
+        evidence.shot = "remix-menu.png";
+        push({ name: "remix-effects", status: "PASS", evidence, completedSteps: tracker.finishedSteps() });
+        await context.close();
+      } catch (err) {
+        push(failResult("remix-effects", tracker, evidence, err));
       }
     }
   } finally {

@@ -201,6 +201,19 @@ export interface Messages {
     alreadyInList: string;
     addedToList: (p: { name: string }) => string;
   };
+  remix: {
+    buttonLabel: string;
+    title: string;
+    presetNormal: string;
+    presetSlowed: string;
+    presetNightcore: string;
+    speedLabel: string;
+    reverbLabel: string;
+    bassLabel: string;
+    reset: string;
+    speedValue: (p: { value: string }) => string;
+    percentValue: (p: { value: number }) => string;
+  };
 }
 
 const TR: Messages = {
@@ -357,6 +370,19 @@ const TR: Messages = {
     notFound: "Liste bulunamadı.",
     alreadyInList: "Bu parça zaten listede.",
     addedToList: (p) => `"${p.name}" listesine eklendi.`,
+  },
+  remix: {
+    buttonLabel: "Remix ayarları",
+    title: "Remix",
+    presetNormal: "Normal",
+    presetSlowed: "Slowed + Reverb",
+    presetNightcore: "Nightcore",
+    speedLabel: "Hız",
+    reverbLabel: "Reverb",
+    bassLabel: "Bass boost",
+    reset: "Sıfırla",
+    speedValue: (p) => `${p.value}x`,
+    percentValue: (p) => `%${p.value}`,
   },
 };
 
@@ -520,6 +546,19 @@ const EN: Messages = {
     notFound: "Playlist not found.",
     alreadyInList: "This song is already in the playlist.",
     addedToList: (p) => `Added to "${p.name}".`,
+  },
+  remix: {
+    buttonLabel: "Remix settings",
+    title: "Remix",
+    presetNormal: "Normal",
+    presetSlowed: "Slowed + Reverb",
+    presetNightcore: "Nightcore",
+    speedLabel: "Speed",
+    reverbLabel: "Reverb",
+    bassLabel: "Bass boost",
+    reset: "Reset",
+    speedValue: (p) => `${p.value}x`,
+    percentValue: (p) => `${p.value}%`,
   },
 };
 

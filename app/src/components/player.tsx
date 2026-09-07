@@ -1,7 +1,10 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import type { Track } from "../lib/types";
+import type { RemixSettings } from "../lib/audio-effects";
+import { DEFAULT_REMIX, isDefaultRemix } from "../lib/audio-effects";
 import { formatDuration } from "../data/tracks";
 import {
   CloseIcon,
@@ -10,6 +13,7 @@ import {
   PauseIcon,
   PlayIcon,
   PrevIcon,
+  RemixIcon,
   VolumeIcon,
 } from "./icons";
 import { useI18n } from "./locale-provider";
@@ -31,6 +35,8 @@ interface PlayerProps {
   onNext: () => void;
   onPrev: () => void;
   onDismissError: () => void;
+  remix: RemixSettings;
+  onRemix: (next: RemixSettings) => void;
 }
 
 export function Player({
@@ -50,10 +56,70 @@ export function Player({
   onNext,
   onPrev,
   onDismissError,
+  remix,
+  onRemix,
 }: PlayerProps) {
   const { t } = useI18n();
   const max =
     duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
+
+  const [remixOpen, setRemixOpen] = useState(false);
+  const remixButtonRef = useRef<HTMLButtonElement | null>(null);
+  const remixPanelRef = useRef<HTMLDivElement | null>(null);
+  const remixActive = !isDefaultRemix(remix);
+
+  useEffect(() => {
+    if (!remixOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (
+        remixPanelRef.current?.contains(target) ||
+        remixButtonRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setRemixOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setRemixOpen(false);
+        remixButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [remixOpen]);
+
+  const presets: { label: string; value: RemixSettings }[] = [
+    { label: t.remix.presetNormal, value: { speed: 1, reverb: 0, bass: 0 } },
+    {
+      label: t.remix.presetSlowed,
+      value: { speed: 0.8, reverb: 0.4, bass: 0.1 },
+    },
+    {
+      label: t.remix.presetNightcore,
+      value: { speed: 1.25, reverb: 0.1, bass: 0 },
+    },
+  ];
+  const isPresetActive = (value: RemixSettings): boolean =>
+    remix.speed === value.speed &&
+    remix.reverb === value.reverb &&
+    remix.bass === value.bass;
+
+  const speedText = t.remix.speedValue({
+    value: String(Math.round(remix.speed * 100) / 100),
+  });
+  const reverbText = t.remix.percentValue({
+    value: Math.round(remix.reverb * 100),
+  });
+  const bassText = t.remix.percentValue({
+    value: Math.round(remix.bass * 100),
+  });
 
   return (
     <div
@@ -74,6 +140,134 @@ export function Player({
             className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
           >
             <CloseIcon className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+      {remixOpen && (
+        <div
+          ref={remixPanelRef}
+          role="dialog"
+          aria-labelledby="remix-title"
+          className="absolute bottom-[calc(100%+0.5rem)] left-1/2 z-40 w-[min(19rem,calc(100vw-2rem))] -translate-x-1/2 rounded-lg border border-[#282828] bg-[#282828] p-4 shadow-xl"
+        >
+          <h2 id="remix-title" className="text-sm font-bold text-white">
+            {t.remix.title}
+          </h2>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {presets.map((preset) => {
+              const active = isPresetActive(preset.value);
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => onRemix({ ...preset.value })}
+                  aria-pressed={active}
+                  className={`flex min-h-[44px] items-center justify-center rounded-full px-3 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
+                    active
+                      ? "bg-white text-black"
+                      : "bg-[#181818] text-[#B3B3B3] hover:text-white"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-3 flex flex-col gap-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="remix-speed"
+                  className="text-sm text-[#B3B3B3]"
+                >
+                  {t.remix.speedLabel}
+                </label>
+                <span
+                  aria-hidden="true"
+                  className="text-sm text-white tabular-nums"
+                >
+                  {speedText}
+                </span>
+              </div>
+              <input
+                id="remix-speed"
+                type="range"
+                min={0.5}
+                max={1.5}
+                step={0.05}
+                value={remix.speed}
+                onChange={(e) =>
+                  onRemix({ ...remix, speed: Number(e.target.value) })
+                }
+                aria-valuetext={speedText}
+                className="h-[22px] w-full accent-[#1DB954] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="remix-reverb"
+                  className="text-sm text-[#B3B3B3]"
+                >
+                  {t.remix.reverbLabel}
+                </label>
+                <span
+                  aria-hidden="true"
+                  className="text-sm text-white tabular-nums"
+                >
+                  {reverbText}
+                </span>
+              </div>
+              <input
+                id="remix-reverb"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={remix.reverb}
+                onChange={(e) =>
+                  onRemix({ ...remix, reverb: Number(e.target.value) })
+                }
+                aria-valuetext={reverbText}
+                className="h-[22px] w-full accent-[#1DB954] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="remix-bass"
+                  className="text-sm text-[#B3B3B3]"
+                >
+                  {t.remix.bassLabel}
+                </label>
+                <span
+                  aria-hidden="true"
+                  className="text-sm text-white tabular-nums"
+                >
+                  {bassText}
+                </span>
+              </div>
+              <input
+                id="remix-bass"
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={remix.bass}
+                onChange={(e) =>
+                  onRemix({ ...remix, bass: Number(e.target.value) })
+                }
+                aria-valuetext={bassText}
+                className="h-[22px] w-full accent-[#1DB954] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRemix({ ...DEFAULT_REMIX })}
+            className="mt-1 flex min-h-[44px] w-full items-center justify-center rounded-full px-4 text-sm font-bold text-[#B3B3B3] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+          >
+            {t.remix.reset}
           </button>
         </div>
       )}
@@ -106,6 +300,22 @@ export function Player({
 
         <div className="flex flex-col items-center gap-1 md:flex-1">
           <div className="flex items-center gap-1 sm:gap-2">
+            <button
+              ref={remixButtonRef}
+              type="button"
+              onClick={() => setRemixOpen((open) => !open)}
+              aria-haspopup="dialog"
+              aria-expanded={remixOpen}
+              aria-label={t.remix.buttonLabel}
+              title={t.remix.buttonLabel}
+              className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+                remixActive
+                  ? "text-[#1DB954]"
+                  : "text-[#B3B3B3] hover:text-white"
+              }`}
+            >
+              <RemixIcon className="h-5 w-5" />
+            </button>
             <button
               type="button"
               onClick={onPrev}

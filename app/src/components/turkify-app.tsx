@@ -12,7 +12,7 @@ import { Navigation } from "./navigation";
 import { TrackList } from "./track-list";
 import { Player } from "./player";
 import { PlaylistPanel } from "./playlist-panel";
-import { MusicIcon, SearchIcon, UploadIcon } from "./icons";
+import { MusicIcon, SearchIcon, TurkifyLogo, UploadIcon } from "./icons";
 
 const LOCAL_COVERS = [
   "/covers/demo-01.svg",
@@ -250,7 +250,8 @@ export function TurkifyApp() {
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobil üst bar */}
         <header className="sticky top-0 z-20 flex items-center gap-2 bg-[#121212]/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
-          <p className="flex min-h-[56px] items-center text-lg font-bold">
+          <p className="flex min-h-[56px] items-center gap-2 text-lg font-bold">
+            <TurkifyLogo className="h-6 w-6 shrink-0" />
             Turkify
           </p>
         </header>
@@ -609,6 +610,8 @@ export function TurkifyApp() {
         onNext={player.playNext}
         onPrev={player.playPrev}
         onDismissError={player.dismissError}
+        remix={player.remix}
+        onRemix={player.setRemix}
       />
     </div>
   );
