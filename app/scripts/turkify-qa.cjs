@@ -732,7 +732,8 @@ async function main() {
             problems.push(`http${res.status()}: ${res.url().slice(0, 200)}`);
           }
         });
-        const desktopSwitcher = () => page.locator('nav div[role="group"]');
+        const settingsGroupTr = () => page.getByRole("group", { name: "Dil" });
+        const settingsGroupEn = () => page.getByRole("group", { name: "Language" });
 
         tracker.step("goto-default");
         await page.goto(BASE_URL, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
@@ -758,9 +759,13 @@ async function main() {
         evidence.defaultStored = storedDefault;
         assert.strictEqual(storedDefault, null, "ilk yuklemede locale yazilmamali (src/components/locale-provider.tsx:38)");
 
+        tracker.step("open-settings");
+        await openView(page, "Ana gezinti", "Ayarlar");
+        await page.getByRole("heading", { name: "Ayarlar" }).waitFor({ timeout: STEP_TIMEOUT });
+
         tracker.step("switch-to-en");
-        await desktopSwitcher().getByRole("button", { name: "İngilizce" }).click();
-        await page.getByRole("heading", { name: "Good evening" }).waitFor({ timeout: STEP_TIMEOUT });
+        await settingsGroupTr().getByRole("button", { name: "İngilizce" }).click();
+        await page.getByRole("heading", { name: "Settings" }).waitFor({ timeout: STEP_TIMEOUT });
 
         tracker.step("verify-en");
         const mainNavEn = page.getByRole("navigation", { name: "Main navigation" });
@@ -768,6 +773,8 @@ async function main() {
         await mainNavEn.getByRole("button", { name: "Search", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
         await mainNavEn.getByRole("button", { name: "Your Library", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
         await mainNavEn.getByRole("button", { name: "Liked", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+        await mainNavEn.getByRole("button", { name: "Settings", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
+        await page.getByRole("heading", { name: "Settings" }).waitFor({ timeout: STEP_TIMEOUT });
         await page.getByRole("region", { name: "Player", exact: true }).waitFor({ timeout: STEP_TIMEOUT });
         const langEn = await page.evaluate(() => globalThis.document.documentElement.lang);
         evidence.langEn = langEn;
@@ -778,6 +785,8 @@ async function main() {
         );
         evidence.storedEn = storedEn;
         assert.strictEqual(storedEn, "en", "localStorage locale en degil (src/lib/i18n.ts:41)");
+        await openView(page, "Main navigation", "Home");
+        await page.getByRole("heading", { name: "Good evening" }).waitFor({ timeout: STEP_TIMEOUT });
 
         tracker.step("reload-persist-en");
         await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
@@ -804,12 +813,20 @@ async function main() {
         await page.screenshot({ path: path.join(ARTIFACT_DIR, "desktop-home-en.png") });
         evidence.shotEn = "desktop-home-en.png";
 
+        tracker.step("open-settings-after-reload");
+        await openView(page, "Main navigation", "Settings");
+        await page.getByRole("heading", { name: "Settings" }).waitFor({ timeout: STEP_TIMEOUT });
+
         tracker.step("back-to-tr");
-        await desktopSwitcher().getByRole("button", { name: "Turkish" }).click();
-        await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+        await settingsGroupEn().getByRole("button", { name: "Turkish" }).click();
+        await page.getByRole("heading", { name: "Ayarlar" }).waitFor({ timeout: STEP_TIMEOUT });
         await page
           .getByRole("navigation", { name: "Ana gezinti" })
           .getByRole("button", { name: "Ana Sayfa", exact: true })
+          .waitFor({ timeout: STEP_TIMEOUT });
+        await page
+          .getByRole("navigation", { name: "Ana gezinti" })
+          .getByRole("button", { name: "Ayarlar", exact: true })
           .waitFor({ timeout: STEP_TIMEOUT });
         const langBackTr = await page.evaluate(() => globalThis.document.documentElement.lang);
         evidence.langBackTr = langBackTr;
@@ -820,9 +837,15 @@ async function main() {
         );
         evidence.storedBackTr = storedBackTr;
         assert.strictEqual(storedBackTr, "tr", "geri donus storage tr degil");
+        await openView(page, "Ana gezinti", "Ana Sayfa");
+        await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
 
         tracker.step("english-search");
-        await desktopSwitcher().getByRole("button", { name: "İngilizce" }).click();
+        await openView(page, "Ana gezinti", "Ayarlar");
+        await page.getByRole("heading", { name: "Ayarlar" }).waitFor({ timeout: STEP_TIMEOUT });
+        await settingsGroupTr().getByRole("button", { name: "İngilizce" }).click();
+        await page.getByRole("heading", { name: "Settings" }).waitFor({ timeout: STEP_TIMEOUT });
+        await openView(page, "Main navigation", "Home");
         await page.getByRole("heading", { name: "Good evening" }).waitFor({ timeout: STEP_TIMEOUT });
         await openView(page, "Main navigation", "Search");
         await page.getByRole("heading", { name: "Search" }).waitFor({ timeout: STEP_TIMEOUT });

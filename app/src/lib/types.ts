@@ -41,7 +41,7 @@ export interface LibraryState {
   playlists: Playlist[];
 }
 
-export type MainView = "home" | "search" | "library" | "liked" | "playlist";
+export type MainView = "home" | "search" | "library" | "liked" | "playlist" | "settings";
 
 export interface CreatePlaylistResult {
   ok: boolean;

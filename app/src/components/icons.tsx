@@ -137,3 +137,16 @@ export function UploadIcon({ className }: IconProps) {
     </svg>
   );
 }
+
+export function SettingsIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="M4 6h3M11 6h9" />
+      <circle cx="9" cy="6" r="2" />
+      <path d="M4 12h9M17 12h3" />
+      <circle cx="15" cy="12" r="2" />
+      <path d="M4 18h1M9 18h11" />
+      <circle cx="7" cy="18" r="2" />
+    </svg>
+  );
+}

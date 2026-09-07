@@ -62,6 +62,14 @@ export interface Messages {
     search: string;
     library: string;
     liked: string;
+    settings: string;
+    mobileShort: {
+      home: string;
+      search: string;
+      library: string;
+      liked: string;
+      settings: string;
+    };
     mainNavLabel: string;
     mobileNavLabel: string;
     listsHeading: string;
@@ -113,6 +121,11 @@ export interface Messages {
     title: string;
     subtitle: (p: { count: number }) => string;
     empty: string;
+  };
+  settings: {
+    title: string;
+    languageTitle: string;
+    languageDescription: string;
   };
   playlistView: {
     fallbackTitle: string;
@@ -196,6 +209,14 @@ const TR: Messages = {
     search: "Ara",
     library: "Kitaplığım",
     liked: "Beğendiklerim",
+    settings: "Ayarlar",
+    mobileShort: {
+      home: "Ana Sayfa",
+      search: "Ara",
+      library: "Kitaplığım",
+      liked: "Beğeniler",
+      settings: "Ayarlar",
+    },
     mainNavLabel: "Ana gezinti",
     mobileNavLabel: "Mobil gezinti",
     listsHeading: "Listelerim",
@@ -249,6 +270,12 @@ const TR: Messages = {
     title: "Beğendiklerim",
     subtitle: (p) => `${p.count} parça • beğeniler bu cihazda saklanır`,
     empty: "Henüz beğendiğin parça yok. Kalp simgesine dokunarak ekle.",
+  },
+  settings: {
+    title: "Ayarlar",
+    languageTitle: "Dil",
+    languageDescription:
+      "Uygulama dilini buradan seç. Seçimin bu cihazda saklanır.",
   },
   playlistView: {
     fallbackTitle: "Liste",
@@ -334,6 +361,14 @@ const EN: Messages = {
     search: "Search",
     library: "Your Library",
     liked: "Liked",
+    settings: "Settings",
+    mobileShort: {
+      home: "Home",
+      search: "Search",
+      library: "Library",
+      liked: "Liked",
+      settings: "Settings",
+    },
     mainNavLabel: "Main navigation",
     mobileNavLabel: "Mobile navigation",
     listsHeading: "Playlists",
@@ -393,6 +428,12 @@ const EN: Messages = {
         ? "1 song • likes are stored on this device"
         : `${p.count} songs • likes are stored on this device`,
     empty: "No liked songs yet. Tap the heart icon to add some.",
+  },
+  settings: {
+    title: "Settings",
+    languageTitle: "Language",
+    languageDescription:
+      "Choose the app language here. Your choice is stored on this device.",
   },
   playlistView: {
     fallbackTitle: "Playlist",

@@ -219,9 +219,6 @@ export function TurkifyApp() {
           <p className="flex min-h-[56px] items-center text-lg font-bold">
             Turkify
           </p>
-          <div className="ml-auto flex min-h-[56px] items-center">
-            <LocaleSwitcher />
-          </div>
         </header>
 
         <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 pt-4 pb-48 sm:px-6 sm:pt-8 md:pb-32">
@@ -536,6 +533,25 @@ export function TurkifyApp() {
                     </div>
                   </>
                 )}
+              </section>
+            </div>
+          )}
+
+          {view === "settings" && (
+            <div className="flex flex-col gap-6">
+              <section aria-labelledby="settings-title">
+                <h1 id="settings-title" className="text-3xl font-bold tracking-tight sm:text-4xl">
+                  {t.settings.title}
+                </h1>
+                <h2 className="mt-6 text-xl font-bold sm:text-2xl">
+                  {t.settings.languageTitle}
+                </h2>
+                <p className="mt-2 text-[15px] text-[#B3B3B3]">
+                  {t.settings.languageDescription}
+                </p>
+                <div className="mt-4">
+                  <LocaleSwitcher />
+                </div>
               </section>
             </div>
           )}

@@ -1,8 +1,8 @@
 "use client";
 
 import type { MainView, Playlist } from "../lib/types";
-import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon } from "./icons";
-import { LocaleSwitcher, useI18n } from "./locale-provider";
+import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon, SettingsIcon } from "./icons";
+import { useI18n } from "./locale-provider";
 
 interface NavigationProps {
   view: MainView;
@@ -20,11 +20,12 @@ export function Navigation({
   onNavigate,
 }: NavigationProps) {
   const { t } = useI18n();
-  const mainItems: { id: MainView; label: string; Icon: typeof HomeIcon }[] = [
-    { id: "home", label: t.nav.home, Icon: HomeIcon },
-    { id: "search", label: t.nav.search, Icon: SearchIcon },
-    { id: "library", label: t.nav.library, Icon: LibraryIcon },
-    { id: "liked", label: t.nav.liked, Icon: HeartIcon },
+  const mainItems: { id: MainView; label: string; mobileLabel: string; Icon: typeof HomeIcon }[] = [
+    { id: "home", label: t.nav.home, mobileLabel: t.nav.mobileShort.home, Icon: HomeIcon },
+    { id: "search", label: t.nav.search, mobileLabel: t.nav.mobileShort.search, Icon: SearchIcon },
+    { id: "library", label: t.nav.library, mobileLabel: t.nav.mobileShort.library, Icon: LibraryIcon },
+    { id: "liked", label: t.nav.liked, mobileLabel: t.nav.mobileShort.liked, Icon: HeartIcon },
+    { id: "settings", label: t.nav.settings, mobileLabel: t.nav.mobileShort.settings, Icon: SettingsIcon },
   ];
   return (
     <>
@@ -98,9 +99,6 @@ export function Navigation({
             </ul>
           )}
         </div>
-        <div className="mt-auto flex flex-col gap-2">
-          <LocaleSwitcher />
-        </div>
       </nav>
 
       {/* Mobile bottom navigation */}
@@ -108,8 +106,8 @@ export function Navigation({
         aria-label={t.nav.mobileNavLabel}
         className="fixed inset-x-0 bottom-0 z-30 box-border h-[57px] border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
       >
-        <ul className="grid grid-cols-4">
-          {mainItems.map(({ id, label, Icon }) => {
+        <ul className="grid grid-cols-5">
+          {mainItems.map(({ id, mobileLabel, Icon }) => {
             const active = view === id;
             return (
               <li key={id}>
@@ -123,7 +121,7 @@ export function Navigation({
                   }`}
                 >
                   <Icon className="h-5 w-5" />
-                  <span>{label}</span>
+                  <span>{mobileLabel}</span>
                 </button>
               </li>
             );
