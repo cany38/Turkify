@@ -11,6 +11,15 @@ npm run dev
 
 Tarayıcıda `http://localhost:3000` adresini aç.
 
+### Hızlı başlatma (Windows)
+
+Proje kökündeki (`app` klasörünün yanındaki) `Baslat.cmd` dosyasına çift tıkla.
+İlk çalıştırmada bağımlılıklar kurulur (`app\node_modules` yoksa `npm install`
+çalışır), sonra geliştirme sunucusu 3400-3410 arasından boş olan ilk portta
+başlatılır ve uygulama o adresten tarayıcıda açılır; açılan adres pencerede
+yazar. Pencere açık kaldıkça
+sunucu çalışır; pencereyi kapatınca sunucu durur.
+
 > Not: yeni dependency yok; `npm install` gerekmez (temiz checkout zaten
 > kurulu değilse mevcut `package.json` ile kur).
 
