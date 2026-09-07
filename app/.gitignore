@@ -43,3 +43,6 @@ next-env.d.ts
 # qa artifacts (local)
 /artifacts/
 /.playwright/
+
+# local music library (kisisel dosyalar, repoya girmez)
+/public/audio/

@@ -4,7 +4,6 @@ import { useState } from "react";
 import Image from "next/image";
 import type { Playlist, Track } from "../lib/types";
 import { formatDuration } from "../data/tracks";
-import { canPlayTrack } from "../hooks/use-audio-player";
 import { HeartIcon, PauseIcon, PlayIcon, PlusIcon, TrashIcon } from "./icons";
 
 interface TrackListProps {
@@ -48,7 +47,6 @@ export function TrackList({
   return (
     <ul className="flex flex-col" aria-label="Parça listesi">
       {tracks.map((track, index) => {
-        const playable = canPlayTrack(track);
         const isCurrent = currentTrackId === track.id;
         const liked = likedIds.includes(track.id);
         const pickerOpen = pickerFor === track.id;
@@ -72,11 +70,6 @@ export function TrackList({
             <div className="flex min-w-0 flex-1 flex-col">
               <p className="truncate text-[15px] font-medium text-white">
                 {track.title}
-                {track.source === "demo" && (
-                  <span className="ml-2 rounded bg-[#282828] px-1.5 py-0.5 align-middle text-[11px] font-medium text-[#B3B3B3]">
-                    demo
-                  </span>
-                )}
                 {track.source === "local" && (
                   <span className="ml-2 rounded bg-[#1DB954]/20 px-1.5 py-0.5 align-middle text-[11px] font-medium text-[#1DB954]">
                     senin dosyan
@@ -86,11 +79,6 @@ export function TrackList({
               <p className="truncate text-sm text-[#B3B3B3]">
                 {track.artist} • {track.album}
               </p>
-              {!playable && (
-                <p className="truncate text-xs text-[#B3B3B3]">
-                  Önizleme yok — çalınamaz
-                </p>
-              )}
             </div>
             <span className="hidden shrink-0 text-sm text-[#B3B3B3] tabular-nums sm:block">
               {formatDuration(track.duration)}
@@ -99,18 +87,9 @@ export function TrackList({
               <button
                 type="button"
                 onClick={() => onPlay(track)}
-                disabled={!playable}
-                title={
-                  playable
-                    ? `${track.title} parçasını çal`
-                    : "Bu demo kayıtta çalınabilir ses yok"
-                }
-                aria-label={
-                  playable
-                    ? `${track.title} parçasını çal`
-                    : `${track.title} çalınamaz, önizleme yok`
-                }
-                className="flex h-11 w-11 items-center justify-center rounded-full text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] enabled:hover:bg-[#282828] disabled:cursor-not-allowed disabled:opacity-40"
+                title={`${track.title} parçasını çal`}
+                aria-label={`${track.title} parçasını çal`}
+                className="flex h-11 w-11 items-center justify-center rounded-full text-white transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828]"
               >
                 {isCurrent && isPlaying ? (
                   <PauseIcon className="h-5 w-5" />

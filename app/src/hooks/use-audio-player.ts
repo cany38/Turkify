@@ -3,17 +3,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Track } from "../lib/types";
 
-export const PREVIEW_LIMIT_SECONDS = 30;
-
 export function getPlayableUrl(track: Track | null | undefined): string | undefined {
   if (!track) return undefined;
   if (track.source === "local") return track.objectUrl;
-  return track.previewUrl;
+  return track.url;
 }
 
 export function canPlayTrack(track: Track | null | undefined): boolean {
   const url = getPlayableUrl(track);
   return typeof url === "string" && url.length > 0;
+}
+
+function getUnplayableMessage(track: Track | null): string {
+  return track?.source === "local"
+    ? "Bu ses dosyası çalınamadı. Dosya bozuk ya da desteklenmeyen biçimde olabilir."
+    : "Bu kayıt için çalınabilir ses bulunamadı.";
+}
+
+function getPlayErrorName(err: unknown): string | undefined {
+  if (typeof err === "object" && err !== null && "name" in err) {
+    const name = (err as { name?: unknown }).name;
+    if (typeof name === "string") return name;
+  }
+  return undefined;
 }
 
 interface Options {
@@ -66,9 +78,9 @@ export function useAudioPlayer(options: Options = {}) {
       }
       setIsPlaying(false);
       setPlayerError(
-        track.source === "demo"
-          ? "Bu demo kayıtta çalınabilir ses yok. Kendi ses dosyanı ekleyerek dinleyebilirsin."
-          : "Bu dosya için ses kaynağı bulunamadı. Dosyayı yeniden seç.",
+        track.source === "local"
+          ? "Bu dosya için ses kaynağı bulunamadı. Dosyayı yeniden seç."
+          : "Bu kayıt için çalınabilir ses bulunamadı.",
       );
       return;
     }
@@ -78,21 +90,34 @@ export function useAudioPlayer(options: Options = {}) {
     queueRef.current = nextQueue;
     currentRef.current = track;
     setCurrentTime(0);
-    setDuration(
-      track.source === "demo" && track.duration > 0
-        ? Math.min(track.duration, PREVIEW_LIMIT_SECONDS)
-        : track.duration,
-    );
+    setDuration(track.duration);
     try {
       el.src = url;
       el.currentTime = 0;
       const promise = el.play();
       if (promise && typeof promise.catch === "function") {
-        promise.catch(() => {
+        promise.catch((err: unknown) => {
           // Stale event: başka bir track'e geçildiyse hata yazma.
           if (requestRef.current !== myRequest) return;
+          const name = getPlayErrorName(err);
+          if (name === "AbortError") return;
+          if (name === "NotSupportedError") {
+            setIsPlaying(false);
+            setPlayerError(getUnplayableMessage(track));
+            return;
+          }
+          // Kaynak hatasi (handleError) zaten varsa genel mesajla ezme.
+          try {
+            if (el.error) return;
+          } catch {
+            // yok say
+          }
           setIsPlaying(false);
-          setPlayerError("Tarayıcı çalmayı engelledi. Tekrar dene.");
+          setPlayerError(
+            name === "NotAllowedError"
+              ? "Tarayıcı çalmayı engelledi. Tekrar dene."
+              : "Çalma başlatılamadı. Tekrar dene.",
+          );
         });
       }
     } catch {
@@ -115,18 +140,6 @@ export function useAudioPlayer(options: Options = {}) {
     const handleTimeUpdate = () => {
       const track = currentRef.current;
       if (!track) return;
-      // Demo önizleme en fazla 30 sn.
-      if (track.source === "demo" && el.currentTime >= PREVIEW_LIMIT_SECONDS) {
-        el.pause();
-        try {
-          el.currentTime = Math.min(el.currentTime, PREVIEW_LIMIT_SECONDS);
-        } catch {
-          // yok say
-        }
-        setCurrentTime(el.currentTime);
-        setIsPlaying(false);
-        return;
-      }
       setCurrentTime(el.currentTime);
     };
 
@@ -134,9 +147,7 @@ export function useAudioPlayer(options: Options = {}) {
       const track = currentRef.current;
       if (!track) return;
       const d = Number.isFinite(el.duration) ? el.duration : 0;
-      const capped =
-        track.source === "demo" ? Math.min(d, PREVIEW_LIMIT_SECONDS) : d;
-      setDuration(capped);
+      setDuration(d);
       if (track.source === "local" && d > 0 && onDurationRef.current) {
         onDurationRef.current(track.id, d);
       }
@@ -163,14 +174,17 @@ export function useAudioPlayer(options: Options = {}) {
     };
 
     const handleError = () => {
+      // Kaynak temizligi (aktif parca kaldirma / bosa alma) sonrasi bos-kaynak
+      // error eventi kullaniciya hata olarak gosterilmez.
+      try {
+        if (!el.currentSrc && !el.getAttribute("src")) return;
+      } catch {
+        // yok say
+      }
       const track = currentRef.current;
       if (!track) return;
       setIsPlaying(false);
-      setPlayerError(
-        track.source === "local"
-          ? "Bu ses dosyası çalınamadı. Dosya bozuk ya da desteklenmeyen biçimde olabilir."
-          : "Bu kayıt için çalınabilir ses bulunamadı.",
-      );
+      setPlayerError(getUnplayableMessage(track));
     };
 
     el.addEventListener("timeupdate", handleTimeUpdate);
@@ -215,16 +229,12 @@ export function useAudioPlayer(options: Options = {}) {
         setCurrentTrack(start);
         currentRef.current = start;
         setCurrentTime(0);
-        setDuration(
-          start.source === "demo"
-            ? Math.min(start.duration, PREVIEW_LIMIT_SECONDS)
-            : start.duration,
-        );
+        setDuration(start.duration);
         setIsPlaying(false);
         setPlayerError(
-          start.source === "demo"
-            ? "Bu demo kayıtta çalınabilir ses yok. Kendi ses dosyanı ekleyerek dinleyebilirsin."
-            : "Bu dosya için ses kaynağı bulunamadı. Dosyayı yeniden seç.",
+          start.source === "local"
+            ? "Bu dosya için ses kaynağı bulunamadı. Dosyayı yeniden seç."
+            : "Bu kayıt için çalınabilir ses bulunamadı.",
         );
         return;
       }
@@ -243,10 +253,27 @@ export function useAudioPlayer(options: Options = {}) {
       const myRequest = requestRef.current;
       const promise = el.play();
       if (promise && typeof promise.catch === "function") {
-        promise.catch(() => {
+        promise.catch((err: unknown) => {
           if (requestRef.current !== myRequest) return;
+          const name = getPlayErrorName(err);
+          if (name === "AbortError") return;
+          if (name === "NotSupportedError") {
+            setIsPlaying(false);
+            setPlayerError(getUnplayableMessage(track));
+            return;
+          }
+          // Kaynak hatasi (handleError) zaten varsa genel mesajla ezme.
+          try {
+            if (el.error) return;
+          } catch {
+            // yok say
+          }
           setIsPlaying(false);
-          setPlayerError("Tarayıcı çalmayı engelledi. Tekrar dene.");
+          setPlayerError(
+            name === "NotAllowedError"
+              ? "Tarayıcı çalmayı engelledi. Tekrar dene."
+              : "Çalma başlatılamadı. Tekrar dene.",
+          );
         });
       }
     } else {
@@ -256,12 +283,8 @@ export function useAudioPlayer(options: Options = {}) {
 
   const seekTo = useCallback((seconds: number) => {
     const el = audioRef.current;
-    const track = currentRef.current;
-    if (!el || !track || !Number.isFinite(el.duration)) return;
-    const max =
-      track.source === "demo"
-        ? Math.min(el.duration, PREVIEW_LIMIT_SECONDS)
-        : el.duration;
+    if (!el || !Number.isFinite(el.duration)) return;
+    const max = el.duration;
     const clamped = Math.max(0, Math.min(seconds, max || 0));
     try {
       el.currentTime = clamped;
@@ -333,6 +356,9 @@ export function useAudioPlayer(options: Options = {}) {
     queueRef.current = nextQueue;
     setQueue(nextQueue);
     if (currentRef.current?.id === trackId) {
+      // Hata bastirma icin referansi once temizle: bos-kaynak load() error'u
+      // eski parcaya yazilmasin.
+      currentRef.current = null;
       const el = audioRef.current;
       if (el) {
         try {
@@ -340,10 +366,14 @@ export function useAudioPlayer(options: Options = {}) {
         } catch {
           // yok say
         }
+        try {
+          el.currentTime = 0;
+        } catch {
+          // yok say
+        }
         el.removeAttribute("src");
         el.load();
       }
-      currentRef.current = null;
       setCurrentTrack(null);
       setIsPlaying(false);
       setCurrentTime(0);

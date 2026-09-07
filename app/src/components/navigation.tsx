@@ -34,9 +34,6 @@ export function Navigation({
       >
         <p className="text-xl font-bold tracking-tight text-white">
           Turkify
-          <span className="ml-2 rounded bg-[#282828] px-2 py-0.5 align-middle text-[11px] font-medium text-[#B3B3B3]">
-            demo
-          </span>
         </p>
         <ul className="flex flex-col gap-1">
           {MAIN_ITEMS.map(({ id, label, Icon }) => {
@@ -56,7 +53,7 @@ export function Navigation({
                   <Icon className="h-5 w-5 shrink-0" />
                   <span>{label}</span>
                   {id === "liked" && likedCount > 0 && (
-                    <span className="ml-auto rounded-full bg-[#282828] px-2 py-0.5 text-xs font-medium text-[#B3B3B3]">
+                    <span aria-hidden="true" className="ml-auto rounded-full bg-[#282828] px-2 py-0.5 text-xs font-medium text-[#B3B3B3]">
                       {likedCount}
                     </span>
                   )}
@@ -105,7 +102,7 @@ export function Navigation({
       {/* Mobile bottom navigation */}
       <nav
         aria-label="Mobil gezinti"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 box-border h-[57px] border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
       >
         <ul className="grid grid-cols-4">
           {MAIN_ITEMS.map(({ id, label, Icon }) => {

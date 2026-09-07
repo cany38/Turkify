@@ -3,7 +3,6 @@
 import Image from "next/image";
 import type { Track } from "../lib/types";
 import { formatDuration } from "../data/tracks";
-import { PREVIEW_LIMIT_SECONDS } from "../hooks/use-audio-player";
 import {
   CloseIcon,
   MuteIcon,
@@ -52,22 +51,13 @@ export function Player({
   onDismissError,
 }: PlayerProps) {
   const max =
-    duration > 0
-      ? duration
-      : (currentTrack?.duration ?? 0) > 0
-        ? Math.min(
-            currentTrack?.duration ?? 0,
-            currentTrack?.source === "demo"
-              ? PREVIEW_LIMIT_SECONDS
-              : Number.POSITIVE_INFINITY,
-          )
-        : 0;
+    duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
 
   return (
     <div
       role="region"
       aria-label="Çalar"
-      className="fixed inset-x-0 bottom-14 z-30 border-t border-[#282828] bg-[#181818] px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:bottom-0 md:h-20 md:py-0"
+      className="fixed inset-x-0 bottom-[57px] z-30 border-t border-[#282828] bg-[#181818] px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:bottom-0 md:h-20 md:py-0"
     >
       {playerError && (
         <div

@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Turkify — Kişisel Müzik",
   description:
-    "Turkify demo: kurgusal kayıtlar, liste ve beğeni yönetimi, kendi ses dosyalarını çalma.",
+    "Yerel müzik kütüphanesi: arama, beğeni ve çalma listesi yönetimi, kendi ses dosyalarını çalma.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

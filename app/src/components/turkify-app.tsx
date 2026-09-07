@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import type { MainView, Track } from "../lib/types";
-import { DEMO_TRACKS, toTurkishLower } from "../data/tracks";
+import type { LocalTrack, MainView, Track } from "../lib/types";
+import { LIBRARY_TRACKS, toTurkishLower } from "../data/tracks";
 import { useLibrary } from "../hooks/use-library";
 import { useAudioPlayer } from "../hooks/use-audio-player";
 import { Navigation } from "./navigation";
@@ -17,15 +17,34 @@ const LOCAL_COVERS = [
   "/covers/demo-02.svg",
   "/covers/demo-03.svg",
   "/covers/demo-04.svg",
+  "/covers/demo-05.svg",
+  "/covers/demo-06.svg",
+  "/covers/demo-07.svg",
+  "/covers/demo-08.svg",
+  "/covers/demo-09.svg",
+  "/covers/demo-10.svg",
 ];
 
 const AUDIO_EXT = /\.(mp3|wav|ogg|oga|m4a|aac|flac|webm|opus)$/i;
+
+/**
+ * Kütüphane parçaları kök-göreli `url` taşır (`/audio/...`). Çalar hook'u
+ * kapsam dışı olduğu için ses kaynağını `objectUrl` alanından okur; bu yüzden
+ * oynatma sınırında kütüphane kaydı, aynı ses baytlarına işaret eden bir
+ * `objectUrl` görünümüne çevrilir. Bayt kopyası yok, revoke yok (blob değil,
+ * kalıcı yol). Yerel dosyalar aynen geçer.
+ */
+function toPlayerTrack(track: Track): Track {
+  if (track.source === "local") return track;
+  const { url, ...rest } = track;
+  return { ...rest, source: "local" as const, objectUrl: url };
+}
 
 export function TurkifyApp() {
   const [view, setView] = useState<MainView>("home");
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  const [localTracks, setLocalTracks] = useState<Track[]>([]);
+  const [localTracks, setLocalTracks] = useState<LocalTrack[]>([]);
   const [fileFeedback, setFileFeedback] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -44,7 +63,7 @@ export function TurkifyApp() {
   const player = useAudioPlayer({ onLocalDuration: handleLocalDuration });
 
   const allTracks = useMemo<Track[]>(
-    () => [...DEMO_TRACKS, ...localTracks],
+    () => [...LIBRARY_TRACKS, ...localTracks],
     [localTracks],
   );
 
@@ -80,7 +99,7 @@ export function TurkifyApp() {
     setFileFeedback(null);
     setFileError(null);
     if (!files || files.length === 0) return;
-    const added: Track[] = [];
+    const added: LocalTrack[] = [];
     const rejected: string[] = [];
     const base = Date.now();
     Array.from(files).forEach((file, i) => {
@@ -139,7 +158,7 @@ export function TurkifyApp() {
 
   const playInContext = useCallback(
     (context: Track[], track: Track) => {
-      player.playTracks(context, track.id);
+      player.playTracks(context.map(toPlayerTrack), track.id);
     },
     [player],
   );
@@ -197,9 +216,6 @@ export function TurkifyApp() {
         <header className="sticky top-0 z-20 flex items-center gap-2 bg-[#121212]/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
           <p className="flex min-h-[56px] items-center text-lg font-bold">
             Turkify
-            <span className="ml-2 rounded bg-[#282828] px-2 py-0.5 align-middle text-[11px] font-medium text-[#B3B3B3]">
-              demo
-            </span>
           </p>
         </header>
 
@@ -208,7 +224,7 @@ export function TurkifyApp() {
             <div className="flex flex-col gap-8">
               <section aria-labelledby="home-title">
                 <p className="text-sm text-[#B3B3B3]">
-                  Kurgusal demo kayıtlar • lisanslı müzik yok
+                  Yerel kütüphane • kendi müzik dosyalarından oluşuyor
                 </p>
                 <h1
                   id="home-title"
@@ -218,13 +234,13 @@ export function TurkifyApp() {
                 </h1>
                 <h2 className="mt-6 text-xl font-bold sm:text-2xl">Öne çıkanlar</h2>
                 <ul className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-                  {DEMO_TRACKS.slice(0, 4).map((t) => (
+                  {LIBRARY_TRACKS.slice(0, 4).map((t) => (
                     <li key={t.id}>
                       <button
                         type="button"
-                        onClick={() => playInContext(DEMO_TRACKS, t)}
-                        aria-label={`${t.title} parçasını çalmayı dene`}
-                        title="Demo kayıtta önizleme yok"
+                        onClick={() => playInContext(LIBRARY_TRACKS, t)}
+                        aria-label={`${t.title} parçasını çal`}
+                        title={`${t.title} parçasını çal`}
                         className="flex w-full flex-col gap-2 rounded-lg p-2 text-left transition-colors hover:bg-[#282828]/60 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                       >
                         <Image
@@ -244,17 +260,17 @@ export function TurkifyApp() {
 
               <section aria-labelledby="home-all-title">
                 <h2 id="home-all-title" className="text-xl font-bold sm:text-2xl">
-                  Tüm demolar
+                  Tüm parçalar
                 </h2>
                 <div className="mt-2">
                   <TrackList
-                    tracks={DEMO_TRACKS}
+                    tracks={LIBRARY_TRACKS}
                     likedIds={library.likedIds}
                     currentTrackId={player.currentTrackId}
                     isPlaying={player.isPlaying}
                     playlists={library.playlists}
-                    emptyMessage="Demo parça yok."
-                    onPlay={(t) => playInContext(DEMO_TRACKS, t)}
+                    emptyMessage="Parça yok."
+                    onPlay={(t) => playInContext(LIBRARY_TRACKS, t)}
                     onToggleLike={library.toggleLike}
                     onAddToPlaylist={addToPlaylistMessage}
                   />

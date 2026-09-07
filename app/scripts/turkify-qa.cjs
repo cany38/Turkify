@@ -191,6 +191,72 @@ async function newTrackedContext(browser, options) {
   return context;
 }
 
+/* Adim izleme: raporlamayi zenginlestirir, test mantigini degistirmez.
+ * Kullanim: her anlamli adimdan once tracker.step("kisa-ad") cagrilir.
+ * step() cagrildiginda onceki adim tamamlanmis sayilir, son adim fail
+ * anindaki aktif adimdir. */
+function createStepTracker() {
+  let currentStep = null;
+  const doneSteps = [];
+  return {
+    step(name) {
+      if (currentStep !== null) {
+        doneSteps.push(currentStep);
+      }
+      currentStep = name;
+    },
+    failedStep() {
+      return currentStep;
+    },
+    completedSteps() {
+      return doneSteps.slice();
+    },
+    finishedSteps() {
+      if (currentStep === null) return doneSteps.slice();
+      return doneSteps.concat([currentStep]);
+    },
+  };
+}
+
+function stackLines(err, count) {
+  const raw = err && err.stack ? String(err.stack) : null;
+  if (!raw) return undefined;
+  return raw.split("\n").slice(0, count).join("\n");
+}
+
+function failResult(name, tracker, evidence, err) {
+  const entry = {
+    name,
+    status: "FAIL",
+    error: String(err && err.message ? err.message : err),
+    failedStep: tracker.failedStep(),
+    completedSteps: tracker.completedSteps(),
+    evidence,
+  };
+  const stack = stackLines(err, 5);
+  if (stack) entry.stack = stack;
+  return entry;
+}
+
+function resolveFullChromiumPath() {
+  try {
+    const browsersDir = path.resolve(__dirname, "../.playwright");
+    const entries = fs.readdirSync(browsersDir, { withFileTypes: true });
+    const candidates = entries
+      .filter((e) => e.isDirectory() && e.name.startsWith("chromium-") && !e.name.startsWith("chromium_headless_shell-"))
+      .map((e) => e.name)
+      .sort()
+      .reverse();
+    for (const name of candidates) {
+      const exe = path.join(browsersDir, name, "chrome-win64", "chrome.exe");
+      if (fs.existsSync(exe)) return exe;
+    }
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
+
 async function main() {
   ensureDir(ARTIFACT_DIR);
   const results = [];
@@ -198,23 +264,34 @@ async function main() {
     results.push(entry);
   };
 
+  const fullChromiumPath = resolveFullChromiumPath();
+  const browserNote = fullChromiumPath
+    ? `tam chromium kullanildi: ${fullChromiumPath}`
+    : "tam chromium bulunamadi, varsayilan Playwright launch davranisi";
+
   let ownServer = null;
   const externalUrl = Boolean(process.env.TURKIFY_QA_URL);
   if (!externalUrl) {
     ownServer = startOwnServer();
   }
 
-  const browser = await chromium.launch({
+  const launchOptions = {
     headless: true,
     args: ["--autoplay-policy=no-user-gesture-required"],
-  });
+  };
+  if (fullChromiumPath) {
+    launchOptions.executablePath = fullChromiumPath;
+  }
+  const browser = await chromium.launch(launchOptions);
 
   try {
     await waitServerReady(BASE_URL);
 
     /* Grup 1: responsive layout + console hatalari */
-    try {
+    {
+      const tracker = createStepTracker();
       const evidence = {};
+      try {
       const viewports = [
         { name: "desktop", width: 1440, height: 900, shot: "desktop-home.png" },
         { name: "mobile390", width: 390, height: 844, shot: "mobile-390-home.png" },
@@ -240,13 +317,17 @@ async function main() {
             problems.push(`http${res.status()}: ${res.url()}`);
           }
         });
+        tracker.step(`goto-${vp.name}`);
         await gotoHome(page);
+        tracker.step(`shot-${vp.name}`);
         await page.screenshot({ path: path.join(ARTIFACT_DIR, vp.shot) });
+        tracker.step(`overflow-${vp.name}`);
         const overflow = await page.evaluate(
           () => globalThis.document.documentElement.scrollWidth > globalThis.innerWidth + 1,
         );
         assert.strictEqual(overflow, false, `${vp.name} yatay tasma`);
         if (vp.name !== "desktop") {
+          tracker.step(`overlap-${vp.name}`);
           const rects = await page.evaluate(() => {
             const player = document.querySelector('[aria-label="Çalar"]');
             const navEl = document.querySelector('[aria-label="Mobil gezinti"]');
@@ -265,100 +346,127 @@ async function main() {
           assert.strictEqual(overlap, false, `${vp.name} player/nav cakisiyor`);
         }
         evidence[vp.name] = { shot: vp.shot, consoleProblems: problems };
+        tracker.step(`console-${vp.name}`);
         assert.deepStrictEqual(problems, [], `${vp.name} console/pageerror`);
         await context.close();
       }
-      push({ name: "responsive-layout", status: "PASS", evidence });
+      push({ name: "responsive-layout", status: "PASS", evidence, completedSteps: tracker.finishedSteps() });
     } catch (err) {
-      push({ name: "responsive-layout", status: "FAIL", error: String(err && err.message ? err.message : err) });
+      push(failResult("responsive-layout", tracker, evidence, err));
+    }
     }
 
-    /* Grup 2: navigation + Turkce arama + demo play disabled */
-    try {
+    /* Grup 2: navigation + Turkce arama + katalog play enabled */
+    {
+      const tracker = createStepTracker();
       const evidence = {};
+      try {
       const context = await newTrackedContext(browser, { viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
+      tracker.step("goto-home");
       await gotoHome(page);
+      tracker.step("open-search");
       await openView(page, "Ana gezinti", "Ara");
       await page.getByRole("heading", { name: "Ara" }).waitFor({ timeout: STEP_TIMEOUT });
       const searchInput = page.getByLabel("Parça ya da sanatçı ara");
-      await searchInput.fill("IŞIL");
+      tracker.step("search-upper");
+      await searchInput.fill("BEN BÖYLEYIM");
       const lowerHit = page
         .locator('section[aria-labelledby="search-results-title"]')
-        .getByText("Gece Işıkları", { exact: false });
+        .getByText("Ben Böyleyim", { exact: false });
       await lowerHit.first().waitFor({ timeout: STEP_TIMEOUT });
       evidence.turkishUpper = await page
         .locator('section[aria-labelledby="search-results-title"]')
         .getByText(/sonuç/).first()
         .textContent();
-      await searchInput.fill("IHLAMUR");
+      tracker.step("search-accent");
+      await searchInput.fill("YALNIZSIN");
       await page
         .locator('section[aria-labelledby="search-results-title"]')
-        .getByText("Ihlamur Kokusu")
+        .getByText("Bu Partide Yalnızsın (Orkestral)")
         .first()
         .waitFor({ timeout: STEP_TIMEOUT });
+      tracker.step("search-empty");
       await searchInput.fill("zz-qqq-yok-123");
       await page.getByText(/için sonuç yok/).waitFor({ timeout: STEP_TIMEOUT });
       evidence.noResult = true;
+      tracker.step("open-home");
       await openView(page, "Ana gezinti", "Ana Sayfa");
       const homeAll = page.locator('section[aria-labelledby="home-all-title"]');
-      const demoPlay = homeAll.getByRole("button", { name: "Gece Işıkları çalınamaz, önizleme yok" });
-      await demoPlay.waitFor({ timeout: STEP_TIMEOUT });
-      assert.strictEqual(await demoPlay.isDisabled(), true, "demo play disabled degil");
-      await demoPlay.click({ force: true }).catch(() => {});
-      evidence.demoDisabled = true;
+      tracker.step("catalog-play");
+      const catalogPlay = homeAll.getByRole("button", { name: "Ben Böyleyim parçasını çal" });
+      await catalogPlay.waitFor({ timeout: STEP_TIMEOUT });
+      assert.strictEqual(await catalogPlay.isDisabled(), false, "katalog play disabled olmamali");
+      await catalogPlay.click();
+      await page.waitForFunction(() => {
+        const list = globalThis.__qaAudios || [];
+        return list.some((r) => r.el.currentTime > 0.1);
+      }, null, { timeout: MEDIA_TIMEOUT });
+      evidence.catalogPlay = true;
+      tracker.step("screenshot");
       await page.screenshot({ path: path.join(ARTIFACT_DIR, "home-search.png") });
-      push({ name: "navigation-search-demo", status: "PASS", evidence });
+      push({ name: "navigation-search-demo", status: "PASS", evidence, completedSteps: tracker.finishedSteps() });
       await context.close();
     } catch (err) {
-      push({ name: "navigation-search-demo", status: "FAIL", error: String(err && err.message ? err.message : err) });
+      push(failResult("navigation-search-demo", tracker, evidence, err));
+    }
     }
 
     /* Grup 3: begeni + playlist + storage saglamligi */
-    try {
+    {
+      const tracker = createStepTracker();
       const evidence = {};
+      try {
       const context = await newTrackedContext(browser, { viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
+      tracker.step("goto-home");
       await gotoHome(page);
+      tracker.step("like-click");
       const homeAll = page.locator('section[aria-labelledby="home-all-title"]');
-      await homeAll.getByRole("button", { name: "Gece Işıkları parçasını beğen" }).click();
+      await homeAll.getByRole("button", { name: "Ben Böyleyim parçasını beğen" }).click();
       await page.waitForFunction(
-        (key) => (globalThis.localStorage.getItem(key) || "").includes("demo-01"),
+        (key) => (globalThis.localStorage.getItem(key) || "").includes("ben-boyleyim"),
         STORAGE_KEY,
         { timeout: STEP_TIMEOUT },
       );
+      tracker.step("reload-like");
       await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
       await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
       const payloadAfterReload = await readStoredPayload(page);
-      assert.ok(payloadAfterReload && payloadAfterReload.includes("demo-01"), "like reload sonrasi yok");
+      assert.ok(payloadAfterReload && payloadAfterReload.includes("ben-boyleyim"), "like reload sonrasi yok");
       evidence.likePayload = payloadAfterReload;
+      tracker.step("open-liked");
       await openView(page, "Ana gezinti", "Beğendiklerim");
-      await page.getByText("Gece Işıkları").first().waitFor({ timeout: STEP_TIMEOUT });
+      await page.getByText("Ben Böyleyim").first().waitFor({ timeout: STEP_TIMEOUT });
 
+      tracker.step("playlist-empty");
       await openView(page, "Ana gezinti", "Kitaplığım");
       const nameInput = page.getByLabel("Liste adı");
       await nameInput.fill("   ");
       await page.getByRole("button", { name: "Oluştur", exact: true }).click();
       await page.getByText("Liste adı boş olamaz.").waitFor({ timeout: STEP_TIMEOUT });
+      tracker.step("playlist-create");
       await nameInput.fill("QA Liste");
       await page.getByRole("button", { name: "Oluştur", exact: true }).click();
       await page.getByText(/oluşturuldu/).waitFor({ timeout: STEP_TIMEOUT });
+      tracker.step("playlist-duplicate");
       await nameInput.fill("qa LİSTE");
       await page.getByRole("button", { name: "Oluştur", exact: true }).click();
       await page.getByText("Bu adda bir liste zaten var.").waitFor({ timeout: STEP_TIMEOUT });
       evidence.playlistValidation = true;
 
+      tracker.step("playlist-add");
       await openView(page, "Ana gezinti", "Ana Sayfa");
       const homeAgain = page.locator('section[aria-labelledby="home-all-title"]');
-      const addBtn = homeAgain.getByRole("button", { name: "Boğaz Esintisi parçasını listeye ekle" });
+      const addBtn = homeAgain.getByRole("button", { name: "Winter parçasını listeye ekle" });
       await addBtn.click();
-      const picker = page.locator("#playlist-picker-demo-02");
+      const picker = page.locator("#playlist-picker-vivaldi-winter");
       await picker.waitFor({ timeout: STEP_TIMEOUT });
       await picker.selectOption({ label: "QA Liste" });
       await page.getByText(/listesine eklendi/).waitFor({ timeout: STEP_TIMEOUT });
       await openView(page, "Ana gezinti", "Kitaplığım");
       await page.getByRole("button", { name: /QA Liste/ }).first().click();
-      const removeBtn = page.getByRole("button", { name: "Boğaz Esintisi parçasını listeden çıkar" });
+      const removeBtn = page.getByRole("button", { name: "Winter parçasını listeden çıkar" });
       await removeBtn.waitFor({ timeout: STEP_TIMEOUT });
       await removeBtn.click();
       await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
@@ -366,28 +474,32 @@ async function main() {
       const payloadFinal = await readStoredPayload(page);
       assert.ok(payloadFinal && payloadFinal.includes("QA Liste"), "playlist reload sonrasi yok");
       evidence.playlistPayload = payloadFinal;
+      tracker.step("screenshot");
       await page.screenshot({ path: path.join(ARTIFACT_DIR, "library-playlists.png") });
       await context.close();
 
-      /* Seed storage: v1 demo id yeni context, mount + reload korunur */
+      /* Seed storage: v1 katalog id yeni context, mount + reload korunur */
+      tracker.step("seed-mount");
       const seedContext = await newTrackedContext(browser, { viewport: { width: 1440, height: 900 } });
       await seedContext.addInitScript({
         content: `globalThis.localStorage.setItem(${JSON.stringify(STORAGE_KEY)}, ${JSON.stringify(
-          JSON.stringify({ version: 1, likedIds: ["demo-03"], playlists: [] }),
+          JSON.stringify({ version: 1, likedIds: ["rondo-alla-turca"], playlists: [] }),
         )});`,
       });
       const seedPage = await seedContext.newPage();
       await gotoHome(seedPage);
       const first = await readStoredPayload(seedPage);
-      assert.ok(first && first.includes("demo-03"), "seed ilk mount silinmis");
+      assert.ok(first && first.includes("rondo-alla-turca"), "seed ilk mount silinmis");
+      tracker.step("seed-reload");
       await seedPage.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
       await seedPage.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
       const second = await readStoredPayload(seedPage);
-      assert.ok(second && second.includes("demo-03"), "seed reload silinmis");
+      assert.ok(second && second.includes("rondo-alla-turca"), "seed reload silinmis");
       evidence.seedPayload = second;
       await seedContext.close();
 
       /* Corrupt JSON: crash yok */
+      tracker.step("corrupt-reload");
       const badContext = await newTrackedContext(browser, { viewport: { width: 1440, height: 900 } });
       const badPage = await badContext.newPage();
       await gotoHome(badPage);
@@ -397,26 +509,34 @@ async function main() {
       evidence.corruptOk = true;
       await badContext.close();
 
-      push({ name: "likes-playlists-storage", status: "PASS", evidence });
+      push({ name: "likes-playlists-storage", status: "PASS", evidence, completedSteps: tracker.finishedSteps() });
     } catch (err) {
-      push({ name: "likes-playlists-storage", status: "FAIL", error: String(err && err.message ? err.message : err) });
+      push(failResult("likes-playlists-storage", tracker, evidence, err));
+    }
     }
 
     /* Grup 4: yerel yukleme + gercek playback + kaldirma + bozuk wav */
-    try {
+    {
+      const tracker = createStepTracker();
       const evidence = {};
+      try {
       const wavA = writeFixture("qa-tone-a.wav", makeWavBuffer(3, 440));
       const wavB = writeFixture("qa-tone-b.wav", makeWavBuffer(3, 660));
       const context = await newTrackedContext(browser, { viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
+      tracker.step("goto-home");
       await gotoHome(page);
+      tracker.step("open-library");
       await openView(page, "Ana gezinti", "Kitaplığım");
+      tracker.step("upload-local");
       await page.locator("#local-files").setInputFiles([wavA, wavB]);
       await page.getByText(/ses dosyası eklendi/).waitFor({ timeout: STEP_TIMEOUT });
       const libSection = page.locator('section[aria-labelledby="library-local-title"]');
+      tracker.step("row-visible");
       await libSection.getByText("qa-tone-a").first().waitFor({ timeout: STEP_TIMEOUT });
 
       const playerRegion = page.getByRole("region", { name: "Çalar" });
+      tracker.step("play-local");
       await libSection.getByRole("button", { name: "qa-tone-a parçasını çal" }).click();
       await page.waitForFunction(() => {
         const list = globalThis.__qaAudios || [];
@@ -429,6 +549,7 @@ async function main() {
       evidence.playSrc = firstSrc.src.slice(0, 32);
       evidence.playTime = firstSrc.currentTime;
 
+      tracker.step("pause");
       await playerRegion.getByRole("button", { name: "Duraklat" }).click();
       const tPaused = await page.evaluate(() => {
         const list = globalThis.__qaAudios || [];
@@ -442,6 +563,7 @@ async function main() {
       assert.deepStrictEqual(tPaused2, tPaused, "pause sonrasi ilerledi");
       evidence.pauseOk = true;
 
+      tracker.step("seek");
       await playerRegion.getByRole("button", { name: "Çal" }).click();
       await page.evaluate(() => {
         const list = globalThis.__qaAudios || [];
@@ -454,19 +576,23 @@ async function main() {
       }, null, { timeout: MEDIA_TIMEOUT });
       evidence.seekOk = true;
 
+      tracker.step("volume");
       await playerRegion.locator("#volume").fill("30");
       await page.waitForFunction(() => {
         const list = globalThis.__qaAudios || [];
         return list.some((r) => Math.abs(r.el.volume - 0.3) < 0.05);
       }, null, { timeout: STEP_TIMEOUT });
+      tracker.step("mute");
       await playerRegion.getByRole("button", { name: "Sessize al" }).click();
       await page.waitForFunction(() => {
         const list = globalThis.__qaAudios || [];
         return list.some((r) => r.el.muted === true);
       }, null, { timeout: STEP_TIMEOUT });
       evidence.volumeMuteOk = true;
+      tracker.step("unmute");
       await playerRegion.getByRole("button", { name: "Sesi aç" }).click();
 
+      tracker.step("next");
       const beforeNext = await playerRegion.textContent();
       await playerRegion.getByRole("button", { name: "Sonraki parça" }).click();
       await page.waitForFunction(
@@ -481,6 +607,7 @@ async function main() {
       assert.notStrictEqual(afterNext, beforeNext, "next currentTrack degismedi");
       evidence.nextOk = true;
 
+      tracker.step("ended");
       await page.evaluate(() => {
         const list = globalThis.__qaAudios || [];
         const el = list[list.length - 1].el;
@@ -495,14 +622,18 @@ async function main() {
       evidence.endedOk = true;
 
       /* Aktif parcayi kaldir: paused + src cleared + revoke + orphan yok */
+      tracker.step("remove-active");
       await libSection.getByText("qa-tone-b").first().waitFor({ timeout: STEP_TIMEOUT });
-      const removeTarget = await playerRegion.textContent();
-      const activeTitle = (removeTarget || "").trim().slice(0, 24);
-      const removeBtn = page.getByRole("button", { name: /dosyasını kaldır/ }).first();
+      const activeTitleRaw = await playerRegion.locator("p").first().textContent();
+      const activeTitle = (activeTitleRaw || "").trim();
+      assert.ok(activeTitle && !/Çalmak için/.test(activeTitle), "aktif parca adi okunamadi");
+      const removeBtn = page.getByRole("button", { name: `${activeTitle} dosyasını kaldır` });
       await removeBtn.click();
       await page.waitForFunction(() => {
         const list = globalThis.__qaAudios || [];
-        return list.every((r) => r.el.paused === true && !(r.el.currentSrc || r.el.src));
+        return list.every(
+          (r) => r.el.paused === true && r.el.getAttribute("src") === null && r.el.src === "" && r.el.networkState === 0,
+        );
       }, null, { timeout: STEP_TIMEOUT });
       audio = await readAudioState(page);
       assert.ok(audio.revokes.some((u) => u.startsWith("blob:")), "revoke kaydi yok");
@@ -514,6 +645,7 @@ async function main() {
       await page.screenshot({ path: path.join(ARTIFACT_DIR, "library-player.png") });
 
       /* Bozuk wav: UI error + kontroller viewport icinde */
+      tracker.step("corrupt-error");
       const badWav = writeFixture("qa-bad.wav", Buffer.from("bu gercek wav degil, bozuk icerik 12345"));
       await page.locator("#local-files").setInputFiles([badWav]);
       await page.getByText(/ses dosyası eklendi/).waitFor({ timeout: STEP_TIMEOUT });
@@ -525,40 +657,51 @@ async function main() {
       evidence.corruptWavOk = true;
       await page.screenshot({ path: path.join(ARTIFACT_DIR, "player-error.png") });
 
-      push({ name: "local-playback-lifecycle", status: "PASS", evidence });
+      push({ name: "local-playback-lifecycle", status: "PASS", evidence, completedSteps: tracker.finishedSteps() });
       await context.close();
     } catch (err) {
-      push({ name: "local-playback-lifecycle", status: "FAIL", error: String(err && err.message ? err.message : err) });
+      push(failResult("local-playback-lifecycle", tracker, evidence, err));
+    }
     }
 
     /* Grup 5: kalicilik disi objectURL + yeniden secim mesaji */
-    try {
+    {
+      const tracker = createStepTracker();
       const evidence = {};
+      try {
       const wavC = writeFixture("qa-tone-c.wav", makeWavBuffer(2, 520));
       const context = await newTrackedContext(browser, { viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
+      tracker.step("goto-home");
       await gotoHome(page);
+      tracker.step("open-library");
       await openView(page, "Ana gezinti", "Kitaplığım");
+      tracker.step("upload");
       await page.locator("#local-files").setInputFiles([wavC]);
       await page.getByText(/ses dosyası eklendi/).waitFor({ timeout: STEP_TIMEOUT });
+      tracker.step("no-persist");
       const stored = await readStoredPayload(page);
       if (stored) {
         assert.ok(!stored.includes("blob:") && !stored.includes("local-"), "objectURL/local id persist edilmis");
       }
       evidence.noPersist = true;
+      tracker.step("reload");
       await page.reload({ waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT });
       await page.getByRole("heading", { name: "İyi akşamlar" }).waitFor({ timeout: STEP_TIMEOUT });
+      tracker.step("reselect-message");
       await openView(page, "Ana gezinti", "Kitaplığım");
       await page
         .getByText(/sayfayı yenileyince listeden kalkar/)
         .waitFor({ timeout: STEP_TIMEOUT });
       await page.getByText(/Henüz dosya yok/).first().waitFor({ timeout: STEP_TIMEOUT });
       evidence.reselectMessage = true;
+      tracker.step("screenshot");
       await page.screenshot({ path: path.join(ARTIFACT_DIR, "library-reselect.png") });
-      push({ name: "session-persistence", status: "PASS", evidence });
+      push({ name: "session-persistence", status: "PASS", evidence, completedSteps: tracker.finishedSteps() });
       await context.close();
     } catch (err) {
-      push({ name: "session-persistence", status: "FAIL", error: String(err && err.message ? err.message : err) });
+      push(failResult("session-persistence", tracker, evidence, err));
+    }
     }
   } finally {
     await browser.close().catch(() => {});
@@ -569,6 +712,7 @@ async function main() {
   const report = {
     baseUrl: BASE_URL,
     externalServer: externalUrl,
+    browser: { executablePath: fullChromiumPath || null, note: browserNote },
     summary: { total: results.length, passed: results.length - failed.length, failed: failed.length },
     results,
     artifactsDir: ARTIFACT_DIR,
