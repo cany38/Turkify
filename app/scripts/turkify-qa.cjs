@@ -1240,7 +1240,7 @@ async function main() {
         };
         const ensurePlaying = async () => {
           const st = await readAudioState(page);
-          const playing = st.audios.some((a) => !a.paused || a.currentTime > 0);
+          const playing = st.audios.some((a) => !a.paused);
           if (!playing) {
             await playerRegion().getByRole("button", { name: "Çal" }).click();
           }
@@ -1249,45 +1249,91 @@ async function main() {
             return list.some((r) => r.el.currentTime > 0.1 && !r.el.paused);
           }, null, { timeout: MEDIA_TIMEOUT });
         };
-        const MEASURE_START_SEC = 5;
-        const seekToMeasureStart = async () => {
-          const target = await page.evaluate((fixed) => {
-            const list = globalThis.__qaAudios || [];
-            const last = list[list.length - 1];
-            if (!last) return fixed;
-            const el = last.el;
-            let t = fixed;
+        /* Seviye olcumu oncesi ton parcasinin gercekten caldigini garanti eder.
+         * Uygulamanin kendi kontrollerini kullanir; el.currentTime yazmaz.
+         * Dogrular: secili parca qa-level-noise, blob ses paused degil,
+         * currentTime ilerliyor ve olcum penceresi icin yeterli sure var.
+         * Durmus/bitmis ise ton calma dugmesiyle yeniden baslatir. */
+        const ensureLevelTonePlaying = async (label) => {
+          const toneSection = page.locator('section[aria-labelledby="library-local-title"]');
+          const tonePlayBtn = toneSection.getByRole("button", { name: "qa-level-noise parçasını çal" });
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            let playerText = "";
             try {
-              const d = el.duration;
-              if (Number.isFinite(d) && d > 0 && d < fixed + 2) {
-                t = Math.max(0, Math.min(fixed, d - 2));
+              playerText = (await playerRegion().textContent()) || "";
+            } catch (e) {
+              playerText = "";
+            }
+            const isToneSelected = playerText.includes("qa-level-noise");
+            const snap = await page.evaluate(() => {
+              const list = globalThis.__qaAudios || [];
+              const blobs = list.filter((r) => ((r.el.currentSrc || r.el.src || "").startsWith("blob:")));
+              const cur = blobs.length > 0 ? blobs[blobs.length - 1] : null;
+              if (!cur) return { hasTone: false, paused: true, t: -1, duration: 0, ended: false };
+              return {
+                hasTone: true,
+                paused: cur.el.paused,
+                t: cur.el.currentTime,
+                duration: cur.el.duration,
+                ended: cur.el.ended === true,
+              };
+            });
+            const finiteDur = Number.isFinite(snap.duration) && snap.duration > 0;
+            const remaining = finiteDur ? snap.duration - snap.t : 99;
+            const nearEnd = snap.ended || (finiteDur && remaining < 2.5);
+            if (isToneSelected && snap.hasTone && !snap.paused && !nearEnd && snap.t > 0.1) {
+              await sleep(300);
+              const t2 = await page.evaluate(() => {
+                const list = globalThis.__qaAudios || [];
+                const blobs = list.filter((r) => ((r.el.currentSrc || r.el.src || "").startsWith("blob:")));
+                const cur = blobs.length > 0 ? blobs[blobs.length - 1] : null;
+                return cur ? cur.el.currentTime : -1;
+              });
+              if (t2 > snap.t) return;
+            }
+            if (!isToneSelected || nearEnd || !snap.hasTone) {
+              await tonePlayBtn.click();
+            } else if (snap.paused) {
+              let resumed = false;
+              try {
+                const playBtn = playerRegion().getByRole("button", { name: "Çal" });
+                if ((await playBtn.count()) > 0) {
+                  await playBtn.click();
+                  resumed = true;
+                }
+              } catch (e) {
+                resumed = false;
               }
-            } catch (e) { /* yok say */ }
-            try {
-              el.currentTime = t;
-            } catch (e) { /* yok say */ }
-            try {
-              const p = el.play();
-              if (p && p.catch) p.catch(() => {});
-            } catch (e) { /* yok say */ }
-            return t;
-          }, MEASURE_START_SEC);
-          await page.waitForFunction((t) => {
-            const list = globalThis.__qaAudios || [];
-            return list.some((r) => !r.el.paused && r.el.currentTime >= t + 0.05);
-          }, target, { timeout: MEDIA_TIMEOUT });
-          const t1 = await page.evaluate(() => {
-            const list = globalThis.__qaAudios || [];
-            const last = list[list.length - 1];
-            return last ? last.el.currentTime : 0;
-          });
-          await sleep(300);
-          const t2 = await page.evaluate(() => {
-            const list = globalThis.__qaAudios || [];
-            const last = list[list.length - 1];
-            return last ? last.el.currentTime : 0;
-          });
-          assert.ok(t2 > t1, `olcum oncesi currentTime ilerlemedi: ${t1} -> ${t2}`);
+              if (resumed) {
+                await sleep(300);
+              }
+              const stillPaused = await page.evaluate(() => {
+                const list = globalThis.__qaAudios || [];
+                const blobs = list.filter((r) => ((r.el.currentSrc || r.el.src || "").startsWith("blob:")));
+                const cur = blobs.length > 0 ? blobs[blobs.length - 1] : null;
+                return cur ? cur.el.paused : true;
+              });
+              if (stillPaused) {
+                await tonePlayBtn.click();
+              }
+            } else {
+              await tonePlayBtn.click();
+            }
+            await page.waitForFunction(() => {
+              const list = globalThis.__qaAudios || [];
+              return list.some(
+                (r) => (r.el.currentSrc || r.el.src || "").startsWith("blob:") && r.el.currentTime > 0.1 && !r.el.paused,
+              );
+            }, null, { timeout: MEDIA_TIMEOUT });
+          }
+          let finalText = "";
+          try {
+            finalText = (await playerRegion().textContent()) || "";
+          } catch (e) {
+            finalText = "";
+          }
+          assert.ok(finalText.includes("qa-level-noise"), `${label} calan parca ton degil`);
+          await assertCurrentTimeFlows(`${label}-ton`);
         };
 
         tracker.step("remix-goto");
@@ -1432,8 +1478,8 @@ async function main() {
         evidence.persist = JSON.parse(afterReload);
 
         tracker.step("remix-level-tone");
-        const levelTonePath = writeFixture("qa-level-noise.wav", makeLevelNoiseWavBuffer(10, 0.5, 0x1f3b5a5d));
-        evidence.levelTone = { file: "qa-level-noise.wav", seconds: 10, kind: "pink-noise", peakTarget: 0.5, seed: 523813789 };
+        const levelTonePath = writeFixture("qa-level-noise.wav", makeLevelNoiseWavBuffer(30, 0.5, 0x1f3b5a5d));
+        evidence.levelTone = { file: "qa-level-noise.wav", seconds: 30, kind: "pink-noise", peakTarget: 0.5, seed: 523813789 };
         await openView(page, "Ana gezinti", "Kitaplığım");
         await page.locator("#local-files").setInputFiles([levelTonePath]);
         await page.getByText(/ses dosyası eklendi/).waitFor({ timeout: STEP_TIMEOUT });
@@ -1446,33 +1492,29 @@ async function main() {
             (r) => (r.el.currentSrc || r.el.src || "").startsWith("blob:") && r.el.currentTime > 0.1 && !r.el.paused,
           );
         }, null, { timeout: MEDIA_TIMEOUT });
+        await ensureLevelTonePlaying("level-tone-ready");
 
         tracker.step("remix-level-default");
         await applySliders(1, 0, 0);
-        await ensurePlaying();
-        await seekToMeasureStart();
+        await ensureLevelTonePlaying("level-default");
         const refLevels = await measureLevels("level-default");
         assert.ok(refLevels.rms > 0.01, "varsayilan RMS sessiz");
         assert.ok(refLevels.peak <= 0.99, "varsayilan kirpma");
         tracker.step("remix-level-reverb");
         await applySliders(1, 1, 0);
-        await ensurePlaying();
-        await seekToMeasureStart();
+        await ensureLevelTonePlaying("level-reverb100");
         const reverbLevels = await measureLevels("level-reverb100");
         tracker.step("remix-level-bass");
         await applySliders(1, 0, 1);
-        await ensurePlaying();
-        await seekToMeasureStart();
+        await ensureLevelTonePlaying("level-bass100");
         const bassLevels = await measureLevels("level-bass100");
         tracker.step("remix-level-speed");
         await applySliders(0.5, 0, 0);
-        await ensurePlaying();
-        await seekToMeasureStart();
+        await ensureLevelTonePlaying("level-speed05");
         const speedLevels = await measureLevels("level-speed05");
         tracker.step("remix-level-max");
         await applySliders(0.5, 1, 1);
-        await ensurePlaying();
-        await seekToMeasureStart();
+        await ensureLevelTonePlaying("level-max");
         const maxLevels = await measureLevels("level-max");
         for (const [label, lv] of [
           ["reverb", reverbLevels],
