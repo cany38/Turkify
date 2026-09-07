@@ -1,0 +1,134 @@
+"use client";
+
+import type { MainView, Playlist } from "../lib/types";
+import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon } from "./icons";
+
+interface NavigationProps {
+  view: MainView;
+  playlists: Playlist[];
+  selectedPlaylistId: string | null;
+  likedCount: number;
+  onNavigate: (view: MainView, playlistId?: string | null) => void;
+}
+
+const MAIN_ITEMS: { id: MainView; label: string; Icon: typeof HomeIcon }[] = [
+  { id: "home", label: "Ana Sayfa", Icon: HomeIcon },
+  { id: "search", label: "Ara", Icon: SearchIcon },
+  { id: "library", label: "Kitaplığım", Icon: LibraryIcon },
+  { id: "liked", label: "Beğendiklerim", Icon: HeartIcon },
+];
+
+export function Navigation({
+  view,
+  playlists,
+  selectedPlaylistId,
+  likedCount,
+  onNavigate,
+}: NavigationProps) {
+  return (
+    <>
+      {/* Desktop sidebar */}
+      <nav
+        aria-label="Ana gezinti"
+        className="hidden w-[240px] shrink-0 flex-col gap-6 bg-[#181818] p-6 md:flex"
+      >
+        <p className="text-xl font-bold tracking-tight text-white">
+          Turkify
+          <span className="ml-2 rounded bg-[#282828] px-2 py-0.5 align-middle text-[11px] font-medium text-[#B3B3B3]">
+            demo
+          </span>
+        </p>
+        <ul className="flex flex-col gap-1">
+          {MAIN_ITEMS.map(({ id, label, Icon }) => {
+            const active = view === id;
+            return (
+              <li key={id}>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(id)}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 text-left text-[15px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
+                    active
+                      ? "bg-[#282828] text-white"
+                      : "text-[#B3B3B3] hover:bg-[#282828] hover:text-white"
+                  }`}
+                >
+                  <Icon className="h-5 w-5 shrink-0" />
+                  <span>{label}</span>
+                  {id === "liked" && likedCount > 0 && (
+                    <span className="ml-auto rounded-full bg-[#282828] px-2 py-0.5 text-xs font-medium text-[#B3B3B3]">
+                      {likedCount}
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        <div className="flex flex-col gap-2">
+          <h2 className="px-3 text-xs font-semibold tracking-wider text-[#B3B3B3] uppercase">
+            Listelerim
+          </h2>
+          {playlists.length === 0 ? (
+            <p className="px-3 text-sm text-[#B3B3B3]">
+              Henüz liste yok. Kitaplıktan oluştur.
+            </p>
+          ) : (
+            <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+              {playlists.map((p) => {
+                const active = view === "playlist" && selectedPlaylistId === p.id;
+                return (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate("playlist", p.id)}
+                      aria-current={active ? "page" : undefined}
+                      className={`flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
+                        active
+                          ? "bg-[#282828] font-semibold text-white"
+                          : "text-[#B3B3B3] hover:bg-[#282828] hover:text-white"
+                      }`}
+                    >
+                      <span className="truncate">{p.name}</span>
+                      <span className="ml-auto shrink-0 text-xs text-[#B3B3B3]">
+                        {p.trackIds.length}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      </nav>
+
+      {/* Mobile bottom navigation */}
+      <nav
+        aria-label="Mobil gezinti"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+      >
+        <ul className="grid grid-cols-4">
+          {MAIN_ITEMS.map(({ id, label, Icon }) => {
+            const active = view === id;
+            return (
+              <li key={id}>
+                <button
+                  type="button"
+                  onClick={() => onNavigate(id)}
+                  aria-current={active ? "page" : undefined}
+                  aria-pressed={active}
+                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-1 text-[11px] font-medium focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+                    active ? "text-white" : "text-[#B3B3B3]"
+                  }`}
+                >
+                  <Icon className="h-5 w-5" />
+                  <span>{label}</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
+    </>
+  );
+}

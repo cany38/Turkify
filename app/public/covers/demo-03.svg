@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300" role="img" aria-label="Geometrik kapak 3">
+  <rect width="300" height="300" fill="#282828"/>
+  <rect x="24" y="24" width="252" height="252" rx="140" fill="#181818"/>
+  <rect x="60" y="60" width="180" height="180" rx="90" fill="none" stroke="#1DB954" stroke-width="14"/>
+  <rect x="105" y="105" width="90" height="90" rx="8" fill="#FFFFFF" transform="rotate(45 150 150)"/>
+  <rect x="126" y="126" width="48" height="48" rx="6" fill="#1DB954" transform="rotate(45 150 150)"/>
+  <rect x="40" y="262" width="220" height="8" rx="4" fill="#121212"/>
+</svg>

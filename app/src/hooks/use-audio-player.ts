@@ -1,0 +1,377 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Track } from "../lib/types";
+
+export const PREVIEW_LIMIT_SECONDS = 30;
+
+export function getPlayableUrl(track: Track | null | undefined): string | undefined {
+  if (!track) return undefined;
+  if (track.source === "local") return track.objectUrl;
+  return track.previewUrl;
+}
+
+export function canPlayTrack(track: Track | null | undefined): boolean {
+  const url = getPlayableUrl(track);
+  return typeof url === "string" && url.length > 0;
+}
+
+interface Options {
+  onLocalDuration?: (trackId: string, seconds: number) => void;
+}
+
+export function useAudioPlayer(options: Options = {}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const queueRef = useRef<Track[]>([]);
+  const currentRef = useRef<Track | null>(null);
+  const requestRef = useRef(0);
+  const onDurationRef = useRef(options.onLocalDuration);
+
+  useEffect(() => {
+    onDurationRef.current = options.onLocalDuration;
+  }, [options.onLocalDuration]);
+  const startPlaybackRef = useRef<(track: Track, nextQueue: Track[]) => void>(() => {});
+
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolumeState] = useState(0.9);
+  const [muted, setMuted] = useState(false);
+  const [playerError, setPlayerError] = useState<string | null>(null);
+
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
+
+  useEffect(() => {
+    currentRef.current = currentTrack;
+  }, [currentTrack]);
+
+  const startPlayback = useCallback((track: Track, nextQueue: Track[]) => {
+    const el = audioRef.current;
+    const myRequest = ++requestRef.current;
+    const url = getPlayableUrl(track);
+    if (!el || !url) {
+      requestRef.current += 1;
+      if (el) {
+        try {
+          el.pause();
+        } catch {
+          // yok say
+        }
+        el.removeAttribute("src");
+        el.load();
+      }
+      setIsPlaying(false);
+      setPlayerError(
+        track.source === "demo"
+          ? "Bu demo kayıtta çalınabilir ses yok. Kendi ses dosyanı ekleyerek dinleyebilirsin."
+          : "Bu dosya için ses kaynağı bulunamadı. Dosyayı yeniden seç.",
+      );
+      return;
+    }
+    setPlayerError(null);
+    setQueue(nextQueue);
+    setCurrentTrack(track);
+    queueRef.current = nextQueue;
+    currentRef.current = track;
+    setCurrentTime(0);
+    setDuration(
+      track.source === "demo" && track.duration > 0
+        ? Math.min(track.duration, PREVIEW_LIMIT_SECONDS)
+        : track.duration,
+    );
+    try {
+      el.src = url;
+      el.currentTime = 0;
+      const promise = el.play();
+      if (promise && typeof promise.catch === "function") {
+        promise.catch(() => {
+          // Stale event: başka bir track'e geçildiyse hata yazma.
+          if (requestRef.current !== myRequest) return;
+          setIsPlaying(false);
+          setPlayerError("Tarayıcı çalmayı engelledi. Tekrar dene.");
+        });
+      }
+    } catch {
+      if (requestRef.current !== myRequest) return;
+      setPlayerError("Çalma başlatılamadı. Tekrar dene.");
+    }
+  }, []);
+
+  useEffect(() => {
+    startPlaybackRef.current = startPlayback;
+  }, [startPlayback]);
+
+  // Tek HTMLAudioElement + gerçek media eventleri.
+  useEffect(() => {
+    const el = new Audio();
+    el.preload = "metadata";
+    el.volume = 0.9;
+    audioRef.current = el;
+
+    const handleTimeUpdate = () => {
+      const track = currentRef.current;
+      if (!track) return;
+      // Demo önizleme en fazla 30 sn.
+      if (track.source === "demo" && el.currentTime >= PREVIEW_LIMIT_SECONDS) {
+        el.pause();
+        try {
+          el.currentTime = Math.min(el.currentTime, PREVIEW_LIMIT_SECONDS);
+        } catch {
+          // yok say
+        }
+        setCurrentTime(el.currentTime);
+        setIsPlaying(false);
+        return;
+      }
+      setCurrentTime(el.currentTime);
+    };
+
+    const handleLoadedMetadata = () => {
+      const track = currentRef.current;
+      if (!track) return;
+      const d = Number.isFinite(el.duration) ? el.duration : 0;
+      const capped =
+        track.source === "demo" ? Math.min(d, PREVIEW_LIMIT_SECONDS) : d;
+      setDuration(capped);
+      if (track.source === "local" && d > 0 && onDurationRef.current) {
+        onDurationRef.current(track.id, d);
+      }
+    };
+
+    const handlePlay = () => setIsPlaying(true);
+    const handlePause = () => setIsPlaying(false);
+
+    const handleEnded = () => {
+      const q = queueRef.current;
+      const cur = currentRef.current;
+      if (!cur || q.length === 0) {
+        setIsPlaying(false);
+        return;
+      }
+      const idx = q.findIndex((t) => t.id === cur.id);
+      const rest = idx >= 0 ? q.slice(idx + 1) : [];
+      const next = rest.find((t) => canPlayTrack(t));
+      if (next) {
+        startPlaybackRef.current(next, q);
+      } else {
+        setIsPlaying(false);
+      }
+    };
+
+    const handleError = () => {
+      const track = currentRef.current;
+      if (!track) return;
+      setIsPlaying(false);
+      setPlayerError(
+        track.source === "local"
+          ? "Bu ses dosyası çalınamadı. Dosya bozuk ya da desteklenmeyen biçimde olabilir."
+          : "Bu kayıt için çalınabilir ses bulunamadı.",
+      );
+    };
+
+    el.addEventListener("timeupdate", handleTimeUpdate);
+    el.addEventListener("loadedmetadata", handleLoadedMetadata);
+    el.addEventListener("play", handlePlay);
+    el.addEventListener("pause", handlePause);
+    el.addEventListener("ended", handleEnded);
+    el.addEventListener("error", handleError);
+
+    return () => {
+      el.pause();
+      el.removeEventListener("timeupdate", handleTimeUpdate);
+      el.removeEventListener("loadedmetadata", handleLoadedMetadata);
+      el.removeEventListener("play", handlePlay);
+      el.removeEventListener("pause", handlePause);
+      el.removeEventListener("ended", handleEnded);
+      el.removeEventListener("error", handleError);
+      el.removeAttribute("src");
+      el.load();
+      audioRef.current = null;
+    };
+  }, []);
+
+  const playTracks = useCallback(
+    (tracks: Track[], startId: string) => {
+      const start = tracks.find((t) => t.id === startId);
+      if (!start) return;
+      if (!canPlayTrack(start)) {
+        requestRef.current += 1;
+        const staleEl = audioRef.current;
+        if (staleEl) {
+          try {
+            staleEl.pause();
+          } catch {
+            // yok say
+          }
+          staleEl.removeAttribute("src");
+          staleEl.load();
+        }
+        setQueue(tracks);
+        queueRef.current = tracks;
+        setCurrentTrack(start);
+        currentRef.current = start;
+        setCurrentTime(0);
+        setDuration(
+          start.source === "demo"
+            ? Math.min(start.duration, PREVIEW_LIMIT_SECONDS)
+            : start.duration,
+        );
+        setIsPlaying(false);
+        setPlayerError(
+          start.source === "demo"
+            ? "Bu demo kayıtta çalınabilir ses yok. Kendi ses dosyanı ekleyerek dinleyebilirsin."
+            : "Bu dosya için ses kaynağı bulunamadı. Dosyayı yeniden seç.",
+        );
+        return;
+      }
+      startPlayback(start, tracks);
+    },
+    [startPlayback],
+  );
+
+  const toggle = useCallback(() => {
+    const el = audioRef.current;
+    const track = currentRef.current;
+    if (!el || !track) return;
+    if (!canPlayTrack(track)) return;
+    if (el.paused) {
+      setPlayerError(null);
+      const myRequest = requestRef.current;
+      const promise = el.play();
+      if (promise && typeof promise.catch === "function") {
+        promise.catch(() => {
+          if (requestRef.current !== myRequest) return;
+          setIsPlaying(false);
+          setPlayerError("Tarayıcı çalmayı engelledi. Tekrar dene.");
+        });
+      }
+    } else {
+      el.pause();
+    }
+  }, []);
+
+  const seekTo = useCallback((seconds: number) => {
+    const el = audioRef.current;
+    const track = currentRef.current;
+    if (!el || !track || !Number.isFinite(el.duration)) return;
+    const max =
+      track.source === "demo"
+        ? Math.min(el.duration, PREVIEW_LIMIT_SECONDS)
+        : el.duration;
+    const clamped = Math.max(0, Math.min(seconds, max || 0));
+    try {
+      el.currentTime = clamped;
+      setCurrentTime(clamped);
+    } catch {
+      // seek desteklenmiyorsa sessiz geç
+    }
+  }, []);
+
+  const setVolume = useCallback((value: number) => {
+    const el = audioRef.current;
+    const clamped = Math.max(0, Math.min(1, value));
+    setVolumeState(clamped);
+    if (el) {
+      el.volume = clamped;
+      if (clamped > 0 && el.muted) {
+        el.muted = false;
+        setMuted(false);
+      }
+    }
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    const el = audioRef.current;
+    setMuted((prev) => {
+      const next = !prev;
+      if (el) el.muted = next;
+      return next;
+    });
+  }, []);
+
+  const playableQueue = useMemo(() => queue.filter((t) => canPlayTrack(t)), [queue]);
+
+  const currentIndex = useMemo(() => {
+    if (!currentTrack) return -1;
+    return playableQueue.findIndex((t) => t.id === currentTrack.id);
+  }, [playableQueue, currentTrack]);
+
+  const canGoNext = currentIndex >= 0 && currentIndex < playableQueue.length - 1;
+  const canGoPrev = currentIndex > 0;
+
+  const playNext = useCallback(() => {
+    if (!canGoNext) return;
+    const next = playableQueue[currentIndex + 1];
+    if (next) startPlayback(next, queueRef.current);
+  }, [canGoNext, playableQueue, currentIndex, startPlayback]);
+
+  const playPrev = useCallback(() => {
+    const el = audioRef.current;
+    // Baştan çalınıyorsa önce başa sar.
+    if (el && el.currentTime > 3) {
+      seekTo(0);
+      return;
+    }
+    if (!canGoPrev) {
+      seekTo(0);
+      return;
+    }
+    const prev = playableQueue[currentIndex - 1];
+    if (prev) startPlayback(prev, queueRef.current);
+  }, [canGoPrev, playableQueue, currentIndex, startPlayback, seekTo]);
+
+  const dismissError = useCallback(() => setPlayerError(null), []);
+
+  /** Kaldirilan yerel dosya queue/current'te takilip tekrar calmasin. */
+  const removeTrack = useCallback((trackId: string) => {
+    requestRef.current += 1;
+    const nextQueue = queueRef.current.filter((t) => t.id !== trackId);
+    queueRef.current = nextQueue;
+    setQueue(nextQueue);
+    if (currentRef.current?.id === trackId) {
+      const el = audioRef.current;
+      if (el) {
+        try {
+          el.pause();
+        } catch {
+          // yok say
+        }
+        el.removeAttribute("src");
+        el.load();
+      }
+      currentRef.current = null;
+      setCurrentTrack(null);
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setDuration(0);
+      setPlayerError(null);
+    }
+  }, []);
+
+  return {
+    queue,
+    currentTrack,
+    currentTrackId: currentTrack?.id ?? null,
+    isPlaying,
+    currentTime,
+    duration,
+    volume,
+    muted,
+    playerError,
+    canGoNext,
+    canGoPrev,
+    playTracks,
+    toggle,
+    seekTo,
+    setVolume,
+    toggleMute,
+    playNext,
+    playPrev,
+    dismissError,
+    removeTrack,
+  };
+}

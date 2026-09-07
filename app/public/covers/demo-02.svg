@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300" role="img" aria-label="Geometrik kapak 2">
+  <rect width="300" height="300" fill="#1DB954"/>
+  <rect x="30" y="30" width="240" height="240" rx="24" fill="#121212"/>
+  <path d="M60 200 130 80l40 70 30-40 40 90z" fill="none" stroke="#1DB954" stroke-width="12" stroke-linejoin="round" stroke-linecap="round"/>
+  <circle cx="210" cy="105" r="14" fill="#FFFFFF"/>
+  <rect x="60" y="222" width="180" height="8" rx="4" fill="#282828"/>
+</svg>
