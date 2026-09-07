@@ -1,3 +1,5 @@
+import Image from "next/image";
+
 interface IconProps {
   className?: string;
 }
@@ -162,15 +164,13 @@ export function SettingsIcon({ className }: IconProps) {
 
 export function TurkifyLogo({ className }: IconProps) {
   return (
-    <svg viewBox="0 0 256 256" className={className ?? "h-8 w-8"} aria-hidden="true" focusable="false">
-      <circle cx="128" cy="128" r="118" fill="#A21016" />
-      <path fill="#FFFFFF" fillRule="evenodd" d="M36 128 a36 36 0 1 0 72 0 a36 36 0 1 0 -72 0 Z M54 128 a29 29 0 1 0 58 0 a29 29 0 1 0 -58 0 Z" />
-      <rect x="116" y="102" width="10" height="52" rx="5" fill="#FFFFFF" />
-      <rect x="132" y="88" width="10" height="80" rx="5" fill="#FFFFFF" />
-      <rect x="148" y="76" width="10" height="104" rx="5" fill="#FFFFFF" />
-      <rect x="164" y="88" width="10" height="80" rx="5" fill="#FFFFFF" />
-      <rect x="180" y="102" width="10" height="52" rx="5" fill="#FFFFFF" />
-      <polygon points="208,114 211.1,123.7 221.3,123.7 213,129.6 216.2,139.3 208,133.3 199.8,139.3 203,129.6 194.7,123.7 204.9,123.7" fill="#FFFFFF" />
-    </svg>
+    <Image
+      src="/turkify-logo.png"
+      alt=""
+      aria-hidden="true"
+      width={32}
+      height={32}
+      className={className ? `${className} aspect-square object-contain` : "h-8 w-8 aspect-square object-contain"}
+    />
   );
 }
