@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:codec": "playwright test tests/audio-format.spec.ts tests/library-identity.spec.ts tests/codec-migration.spec.ts --workers=1"
   },
   "dependencies": {
     "next": "16.3.4",
