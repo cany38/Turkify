@@ -7,6 +7,10 @@ export type ParsedAudioFormat =
   | { ok: true; value: AudioFormat }
   | { ok: false; value: null };
 
+export type AudioFormatTarget =
+  | { id: string; source: "youtube"; videoId: string }
+  | { id: string; source: "spotify"; title: string; artist: string };
+
 /** Eksik eski istekler AAC kalır; bilinmeyen değerler sessizce kabul edilmez. */
 export function parseAudioFormat(value: unknown): ParsedAudioFormat {
   if (value === null || value === undefined || value === "") {
@@ -28,6 +32,27 @@ export function getSpotDlFormat(format: AudioFormat): "m4a" | "opus" {
 
 export function audioFormatExtension(format: AudioFormat): ".m4a" | ".opus" {
   return format === "opus" ? ".opus" : ".m4a";
+}
+
+export function buildFormatSearchParams(
+  format: AudioFormat,
+  target: AudioFormatTarget,
+): string {
+  const params = new URLSearchParams();
+  if (target.source === "youtube") {
+    params.set("v", target.videoId);
+  } else {
+    params.set("q", `${target.title} ${target.artist}`.trim());
+  }
+  params.set("format", format);
+  return params.toString();
+}
+
+export function buildFormatCacheKey(
+  format: AudioFormat,
+  target: AudioFormatTarget,
+): string {
+  return `${format}:${target.id}`;
 }
 
 export function matchesAudioFormat(

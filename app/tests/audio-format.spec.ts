@@ -2,6 +2,8 @@ import { expect, test } from "@playwright/test";
 
 import {
   DEFAULT_AUDIO_FORMAT,
+  buildFormatCacheKey,
+  buildFormatSearchParams,
   getSpotDlFormat,
   getYtDlpSelector,
   matchesAudioFormat,
@@ -29,4 +31,27 @@ test("downloaded codec validation rejects a codec that only matches the label", 
   expect(matchesAudioFormat("opus", "opus", ".webm")).toBe(true);
   expect(matchesAudioFormat("opus", "aac", ".m4a")).toBe(false);
   expect(matchesAudioFormat("aac", "opus", ".webm")).toBe(false);
+});
+
+test("AAC and Opus probes use separate request and cache keys", () => {
+  const youtube = {
+    id: "youtube-abc123",
+    source: "youtube" as const,
+    videoId: "abc123",
+  };
+  expect(buildFormatSearchParams("aac", youtube)).toBe("v=abc123&format=aac");
+  expect(buildFormatSearchParams("opus", youtube)).toBe("v=abc123&format=opus");
+  expect(buildFormatCacheKey("aac", youtube)).not.toBe(
+    buildFormatCacheKey("opus", youtube),
+  );
+
+  const spotify = {
+    id: "spotify-track",
+    source: "spotify" as const,
+    title: "A Song",
+    artist: "An Artist",
+  };
+  expect(buildFormatSearchParams("opus", spotify)).toBe(
+    "q=A+Song+An+Artist&format=opus",
+  );
 });
