@@ -74,12 +74,12 @@ export function useI18n(): I18nContextValue {
   return ctx;
 }
 
-const LOCALES: Locale[] = ["tr", "en"];
+const LOCALES: Locale[] = ["tr", "az", "en"];
 
-const LOCALE_SHORT: Record<Locale, string> = { tr: "TR", en: "EN" };
+const LOCALE_SHORT: Record<Locale, string> = { tr: "TR", en: "EN", az: "AZ" };
 
 /**
- * Kucuk, olculu TR/EN segmentli kontrol. Mevcut paleti kullanir
+ * Kucuk, olculu dil kontrolu. Mevcut paleti kullanir
  * (`#282828` zemin, aktifde beyaz hap); yeni renk/gradient yok.
  * 44px dokunma hedefi ve gorunur `focus-visible` korunur.
  */
@@ -88,6 +88,7 @@ export function LocaleSwitcher() {
   const names: Record<Locale, string> = {
     tr: t.locale.turkish,
     en: t.locale.english,
+    az: t.locale.azerbaijani,
   };
   return (
     <div

@@ -30,6 +30,7 @@ test("likes and playlist memberships move to a stable download ID", () => {
         },
       ],
       removedTrackIds: ["disk-song.m4a"],
+      externalTracks: [],
     },
     { "disk-song.m4a": "download-copy-123" },
   );
@@ -55,6 +56,7 @@ test("remapping deduplicates only IDs that now represent the same entry", () => 
         },
       ],
       removedTrackIds: [],
+      externalTracks: [],
     },
     { "disk-song.m4a": "download-copy-123" },
   );

@@ -78,6 +78,83 @@ export function PrevIcon({ className }: IconProps) {
   );
 }
 
+export function RepeatIcon({
+  className,
+  one = false,
+}: IconProps & { one?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={base(className)}
+      aria-hidden="true"
+    >
+      <path d="M17 2.5 20.5 6 17 9.5" />
+      <path d="M3.5 11V9a3 3 0 0 1 3-3h14" />
+      <path d="M7 21.5 3.5 18 7 14.5" />
+      <path d="M20.5 13v2a3 3 0 0 1-3 3h-14" />
+      {one && (
+        <text
+          x="12"
+          y="14.5"
+          textAnchor="middle"
+          fill="currentColor"
+          stroke="none"
+          fontSize="8"
+          fontWeight="800"
+        >
+          1
+        </text>
+      )}
+    </svg>
+  );
+}
+
+export function ShuffleIcon({
+  className,
+  smart = false,
+}: IconProps & { smart?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={base(className)}
+      aria-hidden="true"
+    >
+      <path d="M16 3h5v5" />
+      <path d="M4 20 21 3" />
+      <path d="M21 16v5h-5" />
+      <path d="m15 15 6 6" />
+      <path d="m4 4 5 5" />
+      {smart && (
+        <path
+          d="M18.6 1.8l.7 1.6 1.6.7-1.6.7-.7 1.6-.7-1.6-1.6-.7 1.6-.7.7-1.6Z"
+          fill="currentColor"
+          stroke="none"
+        />
+      )}
+    </svg>
+  );
+}
+
+export function DotsIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={base(className)} aria-hidden="true">
+      <circle cx="12" cy="5" r="1.8" />
+      <circle cx="12" cy="12" r="1.8" />
+      <circle cx="12" cy="19" r="1.8" />
+    </svg>
+  );
+}
+
 export function PlusIcon({ className }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" className={base(className)} aria-hidden="true">
@@ -95,6 +172,40 @@ export function TrashIcon({ className }: IconProps) {
   );
 }
 
+export function PencilIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-3-3L5 17l-1 3Z" />
+      <path d="m13.5 6.5 3 3" />
+    </svg>
+  );
+}
+
+export function CheckIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="m5 13 4 4L19 7" />
+    </svg>
+  );
+}
+
+export function DownloadIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="M12 4v11" />
+      <path d="m7.5 11 4.5 4.5 4.5-4.5" />
+      <path d="M5 20h14" />
+    </svg>
+  );
+}
+
+export function BackIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="M19 12H5m0 0 6-6m-6 6 6 6" />
+    </svg>
+  );
+}
 export function VolumeIcon({ className }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
@@ -145,6 +256,18 @@ export function RemixIcon({ className }: IconProps) {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" className={base(className)} aria-hidden="true">
       <path d="M6 4v16M12 4v16M18 4v16" />
       <path d="M4 9h4M10 14h4M16 7h4" />
+    </svg>
+  );
+}
+
+export function EqIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" className={base(className)} aria-hidden="true">
+      <path d="M4 14v4M4 6v4M9 18v2M9 4v10M15 16v4M15 6v6M20 13v5M20 5v4" />
+      <circle cx="4" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="9" cy="16" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="14" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="20" cy="11" r="1.6" fill="currentColor" stroke="none" />
     </svg>
   );
 }

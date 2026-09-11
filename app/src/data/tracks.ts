@@ -17,7 +17,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 202,
     cover: "/covers/demo-01.svg",
     source: "library",
-    url: "/audio/ben-boyleyim.mp3",
+    url: "/api/media?f=ben-boyleyim.mp3",
   },
   {
     id: "bu-partide-yalnizsin",
@@ -27,7 +27,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 280,
     cover: "/covers/demo-02.svg",
     source: "library",
-    url: "/audio/bu-partide-yalnizsin.mp3",
+    url: "/api/media?f=bu-partide-yalnizsin.mp3",
   },
   {
     id: "rondo-alla-turca",
@@ -37,7 +37,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 243,
     cover: "/covers/demo-03.svg",
     source: "library",
-    url: "/audio/rondo-alla-turca.mp3",
+    url: "/api/media?f=rondo-alla-turca.mp3",
   },
   {
     id: "clair-de-lune",
@@ -47,7 +47,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 314,
     cover: "/covers/demo-04.svg",
     source: "library",
-    url: "/audio/clair-de-lune.mp3",
+    url: "/api/media?f=clair-de-lune.mp3",
   },
   {
     id: "vivaldi-winter",
@@ -57,7 +57,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 240,
     cover: "/covers/demo-05.svg",
     source: "library",
-    url: "/audio/vivaldi-winter.mp3",
+    url: "/api/media?f=vivaldi-winter.mp3",
   },
   {
     id: "aria-math",
@@ -67,7 +67,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 173,
     cover: "/covers/demo-06.svg",
     source: "library",
-    url: "/audio/aria-math.mp3",
+    url: "/api/media?f=aria-math.mp3",
   },
   {
     id: "megalovania-piano",
@@ -77,7 +77,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 247,
     cover: "/covers/demo-07.svg",
     source: "library",
-    url: "/audio/megalovania-piano.mp3",
+    url: "/api/media?f=megalovania-piano.mp3",
   },
   {
     id: "can-you-feel-my-heart",
@@ -87,7 +87,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 228,
     cover: "/covers/demo-08.svg",
     source: "library",
-    url: "/audio/can-you-feel-my-heart.mp3",
+    url: "/api/media?f=can-you-feel-my-heart.mp3",
   },
   {
     id: "winner-takes-it-all-piano",
@@ -97,7 +97,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 356,
     cover: "/covers/demo-09.svg",
     source: "library",
-    url: "/audio/winner-takes-it-all-piano.mp3",
+    url: "/api/media?f=winner-takes-it-all-piano.mp3",
   },
   {
     id: "exit-music-orchestra",
@@ -107,7 +107,7 @@ export const LIBRARY_TRACKS: Track[] = [
     duration: 295,
     cover: "/covers/demo-10.svg",
     source: "library",
-    url: "/audio/exit-music-orchestra.mp3",
+    url: "/api/media?f=exit-music-orchestra.mp3",
   },
 ];
 
@@ -127,4 +127,41 @@ export function formatDuration(totalSeconds: number): string {
   const m = Math.floor(s / 60);
   const rest = s % 60;
   return `${m}:${rest.toString().padStart(2, "0")}`;
+}
+
+/** Liste toplami dile gore saat/dakika olarak yazilir. 1 dakikadan azsa null. */
+export function formatTotalDuration(totalSeconds: number, locale: Locale): string | null {
+  if (!Number.isFinite(totalSeconds) || totalSeconds < 60) return null;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  if (locale === "tr" || locale === "az") {
+    const minuteLabel = locale === "az" ? "dəqiqə" : "dakika";
+    if (hours > 0) return minutes > 0 ? `${hours} saat ${minutes} ${minuteLabel}` : `${hours} saat`;
+    return `${minutes} ${minuteLabel}`;
+  }
+  const parts: string[] = [];
+  if (hours > 0) parts.push(`${hours} hour${hours === 1 ? "" : "s"}`);
+  if (minutes > 0) parts.push(`${minutes} minute${minutes === 1 ? "" : "s"}`);
+  return parts.length > 0 ? parts.join(" ") : null;
+}
+
+/**
+ * Arama katlamasi: aksan ve Turkce dotted/dotless I farkini yok sayar. "isabel"
+ * "Isabel" ile, "isik" "IŞIK" ile, "cay" "ÇAY" ile eslesir.
+ */
+function foldSearchText(value: string): string {
+  return value
+    .toLocaleLowerCase("en-US")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ı/g, "i")
+    .replace(/ş/g, "s")
+    .replace(/ğ/g, "g");
+}
+
+/** Baslik/sanatci aramasi icin aksan duyarsiz icerme testi. */
+export function textIncludes(haystack: string, needle: string): boolean {
+  const q = needle.trim();
+  if (!q) return true;
+  return foldSearchText(haystack).includes(foldSearchText(q));
 }

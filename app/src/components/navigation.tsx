@@ -1,7 +1,9 @@
 "use client";
 
 import type { MainView, Playlist } from "../lib/types";
-import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon, SettingsIcon, TurkifyLogo } from "./icons";
+import { formatTotalDuration } from "../data/tracks";
+import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon, PauseIcon, PlayIcon, SettingsIcon, TurkifyLogo } from "./icons";
+import { playlistArtwork } from "../lib/playlist-art";
 import { useI18n } from "./locale-provider";
 
 interface NavigationProps {
@@ -10,6 +12,11 @@ interface NavigationProps {
   selectedPlaylistId: string | null;
   likedCount: number;
   onNavigate: (view: MainView, playlistId?: string | null) => void;
+  activePlaylistId: string | null;
+  isPlaying: boolean;
+  playablePlaylistIds: Set<string>;
+  onTogglePlaylist: (playlistId: string) => void;
+  playlistTotalSeconds: Map<string, number>;
 }
 
 export function Navigation({
@@ -18,8 +25,13 @@ export function Navigation({
   selectedPlaylistId,
   likedCount,
   onNavigate,
+  activePlaylistId,
+  isPlaying,
+  playablePlaylistIds,
+  onTogglePlaylist,
+  playlistTotalSeconds,
 }: NavigationProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const mainItems: { id: MainView; label: string; mobileLabel: string; Icon: typeof HomeIcon }[] = [
     { id: "home", label: t.nav.home, mobileLabel: t.nav.mobileShort.home, Icon: HomeIcon },
     { id: "search", label: t.nav.search, mobileLabel: t.nav.mobileShort.search, Icon: SearchIcon },
@@ -32,7 +44,7 @@ export function Navigation({
       {/* Desktop sidebar */}
       <nav
         aria-label={t.nav.mainNavLabel}
-        className="hidden w-[240px] shrink-0 flex-col gap-6 bg-[#181818] p-6 md:sticky md:top-0 md:flex md:h-[calc(100dvh-5rem)] md:self-start md:overflow-x-hidden md:overflow-y-auto"
+        className="plk-scroll hidden w-[240px] shrink-0 flex-col gap-6 bg-[#181818] p-6 md:sticky md:top-0 md:flex md:h-[calc(100dvh-5rem)] md:self-start md:overflow-x-hidden md:overflow-y-auto"
       >
         <p className="flex items-center gap-2 text-xl font-bold tracking-tight text-white">
           <TurkifyLogo className="h-8 w-8 shrink-0" />
@@ -74,26 +86,60 @@ export function Navigation({
               {t.nav.noLists}
             </p>
           ) : (
-            <ul className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+            <ul className="plk-scroll grid max-h-80 grid-cols-2 gap-2 overflow-y-auto">
               {playlists.map((p) => {
                 const active = view === "playlist" && selectedPlaylistId === p.id;
+                const playing = activePlaylistId === p.id && isPlaying;
+                const totalDuration = formatTotalDuration(playlistTotalSeconds.get(p.id) ?? 0, locale);
                 return (
-                  <li key={p.id}>
+                  <li key={p.id} className="group relative min-w-0">
                     <button
                       type="button"
                       onClick={() => onNavigate("playlist", p.id)}
                       aria-current={active ? "page" : undefined}
-                      className={`flex min-h-[44px] w-full items-center gap-2 rounded-lg px-3 text-left text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
-                        active
-                          ? "bg-[#282828] font-semibold text-white"
-                          : "text-[#B3B3B3] hover:bg-[#282828] hover:text-white"
+                      title={p.name}
+                      className={`flex w-full flex-col gap-1.5 rounded-lg p-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+                        active ? "bg-[#282828]" : "hover:bg-[#282828]/60"
                       }`}
                     >
-                      <span className="truncate">{p.name}</span>
-                      <span className="ml-auto shrink-0 text-xs text-[#B3B3B3]">
-                        {p.trackIds.length}
+                      <img
+                        src={playlistArtwork(p)}
+                        alt=""
+                        loading="lazy"
+                        className="aspect-square w-full rounded object-cover"
+                      />
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-semibold text-white">
+                          {p.name}
+                        </span>
+                        <span className="block text-[11px] text-[#B3B3B3]">
+                          {t.playlistPanel.trackCount({ count: p.trackIds.length })}
+                          {totalDuration && (
+                            <>
+                              <span aria-hidden="true"> • </span>
+                              {totalDuration}
+                            </>
+                          )}
+                        </span>
                       </span>
                     </button>
+                    {playablePlaylistIds.has(p.id) && (
+                      <button
+                        type="button"
+                        onClick={() => onTogglePlaylist(p.id)}
+                        aria-label={playing ? t.playlistView.pausePlaylist({ name: p.name }) : t.playlistView.playPlaylist({ name: p.name })}
+                        title={playing ? t.playlistView.pausePlaylist({ name: p.name }) : t.playlistView.playPlaylist({ name: p.name })}
+                        className="absolute inset-x-1.5 top-1.5 flex aspect-square items-center justify-center rounded bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+                      >
+                        <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white transition-transform hover:scale-105">
+                          {playing ? (
+                            <PauseIcon className="h-4 w-4" />
+                          ) : (
+                            <PlayIcon className="h-4 w-4" />
+                          )}
+                        </span>
+                      </button>
+                    )}
                   </li>
                 );
               })}

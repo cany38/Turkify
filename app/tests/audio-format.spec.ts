@@ -6,6 +6,7 @@ import {
   buildFormatSearchParams,
   getSpotDlFormat,
   getYtDlpSelector,
+  isRequestedAudioFormatUnavailable,
   matchesAudioFormat,
   parseAudioFormat,
 } from "../src/lib/audio-format";
@@ -16,6 +17,13 @@ test("missing codec defaults to AAC while malformed codecs are rejected", () => 
   expect(parseAudioFormat("")).toEqual({ ok: true, value: "aac" });
   expect(parseAudioFormat("opus")).toEqual({ ok: true, value: "opus" });
   expect(parseAudioFormat("mp3")).toEqual({ ok: false, value: null });
+});
+
+test("only a strict Opus selector miss becomes an AAC confirmation", () => {
+  const output = "ERROR: [youtube] abc: Requested format is not available";
+  expect(isRequestedAudioFormatUnavailable("opus", output)).toBe(true);
+  expect(isRequestedAudioFormatUnavailable("aac", output)).toBe(false);
+  expect(isRequestedAudioFormatUnavailable("opus", "ERROR: Sign in to confirm your age")).toBe(false);
 });
 
 test("codec selectors request strict native AAC and Opus", () => {
@@ -50,8 +58,9 @@ test("AAC and Opus probes use separate request and cache keys", () => {
     source: "spotify" as const,
     title: "A Song",
     artist: "An Artist",
+    externalUrl: "https://open.spotify.com/track/abc123XYZ9",
   };
   expect(buildFormatSearchParams("opus", spotify)).toBe(
-    "q=A+Song+An+Artist&format=opus",
+    "q=A+Song+An+Artist&title=A+Song&artist=An+Artist&format=opus",
   );
 });

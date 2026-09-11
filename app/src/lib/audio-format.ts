@@ -9,7 +9,13 @@ export type ParsedAudioFormat =
 
 export type AudioFormatTarget =
   | { id: string; source: "youtube"; videoId: string }
-  | { id: string; source: "spotify"; title: string; artist: string };
+  | {
+      id: string;
+      source: "spotify";
+      title: string;
+      artist: string;
+      externalUrl?: string;
+    };
 
 /** Eksik eski istekler AAC kalır; bilinmeyen değerler sessizce kabul edilmez. */
 export function parseAudioFormat(value: unknown): ParsedAudioFormat {
@@ -24,6 +30,14 @@ export function parseAudioFormat(value: unknown): ParsedAudioFormat {
 
 export function getYtDlpSelector(format: AudioFormat): string {
   return format === "opus" ? "bestaudio[acodec=opus]" : "bestaudio[ext=m4a]";
+}
+
+/** yt-dlp'nin seçilen videoda native Opus akışı bulamadığı özel durum. */
+export function isRequestedAudioFormatUnavailable(
+  format: AudioFormat,
+  output: string,
+): boolean {
+  return format === "opus" && /requested format is not available/i.test(output);
 }
 
 export function getSpotDlFormat(format: AudioFormat): "m4a" | "opus" {
@@ -43,6 +57,9 @@ export function buildFormatSearchParams(
     params.set("v", target.videoId);
   } else {
     params.set("q", `${target.title} ${target.artist}`.trim());
+    // Tam sorgu sıfır sonuç verirse sunucu başlığa düşer.
+    params.set("title", target.title);
+    params.set("artist", target.artist);
   }
   params.set("format", format);
   return params.toString();
