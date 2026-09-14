@@ -3,17 +3,16 @@ import type { Track } from "./types";
 export type HomeTab = "liked" | "all";
 
 /**
- * Ana sayfada gosterilecek parcalari sekmeye gore secer.
+ * Picks the tracks to show on the home page by tab.
  *
- * Begenilenler sekmesinde siralama `likedIds` sirasi degil, kutuphane sirasidir:
- * boylece bir parcayi begenip birakinca liste zıplamaz, parcalar yerinde kalir.
+ * `likedTracks` is already resolved from both local and external records;
+ * choosing it here keeps downloaded and stream-only likes visible together.
  */
 export function selectHomeTracks(
   allTracks: Track[],
-  likedIds: string[],
+  likedTracks: Track[],
   tab: HomeTab,
 ): Track[] {
   if (tab === "all") return allTracks;
-  const liked = new Set(likedIds);
-  return allTracks.filter((track) => liked.has(track.id));
+  return likedTracks;
 }

@@ -4,7 +4,7 @@ export const SPOTIFY_KEYS_STORAGE_KEY = "turkify:spotify-keys:v1";
 
 const CLIENT_ID_RE = /^[0-9a-f]{32}$/i;
 
-/** Sekil + bicim dogrulamasi; yanlis kopyalamayi kayda gecirmeden yakalar. */
+/** Shape + format check; catches a bad paste before it gets stored. */
 export function isValidSpotifyKeys(input: unknown): input is SpotifyKeys {
   if (typeof input !== "object" || input === null) return false;
   const v = input as Record<string, unknown>;
@@ -23,7 +23,7 @@ export function loadSpotifyKeys(): SpotifyKeys | null {
     if (!isValidSpotifyKeys(parsed)) return null;
     return { clientId: parsed.clientId.trim(), clientSecret: parsed.clientSecret.trim() };
   } catch {
-    // Bozuk kayit uygulamayi cokertmesin; yok say.
+    // A broken record must not crash the app; ignore.
     return null;
   }
 }
@@ -38,7 +38,7 @@ export function saveSpotifyKeys(keys: SpotifyKeys): boolean {
     );
     return true;
   } catch {
-    // Kota dolmasi / erisim engeli sessizce yok sayilir.
+    // Quota full / access blocked: ignore silently.
     return false;
   }
 }
@@ -49,7 +49,7 @@ export function clearSpotifyKeys(): boolean {
     window.localStorage.removeItem(SPOTIFY_KEYS_STORAGE_KEY);
     return true;
   } catch {
-    // Erisim engeli sessizce yok sayilir.
+    // Access blocked: ignore silently.
     return false;
   }
 }

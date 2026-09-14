@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
 /* global __dirname:readonly, process:readonly, console:readonly, Buffer:readonly, setTimeout:readonly, clearTimeout:readonly, fetch:readonly, require:readonly, module:readonly */
 "use strict";
 
@@ -719,6 +720,13 @@ async function main() {
       /* Aktif parcayi kaldir: paused + src cleared + revoke + orphan yok */
       tracker.step("remove-active");
       await libSection.getByText("qa-tone-b").first().waitFor({ timeout: STEP_TIMEOUT });
+      /* Repeat-off queue bitince katalogda devam edebilir; kaldırma yaşam
+       * döngüsünü izole etmek için yerel parçayı yeniden aktif seç. */
+      await libSection.getByRole("button", { name: "qa-tone-b parçasını çal" }).click();
+      await page.waitForFunction(() => {
+        const region = document.querySelector('[aria-label="Çalar"]');
+        return region && region.textContent.includes("qa-tone-b");
+      }, null, { timeout: STEP_TIMEOUT });
       const activeTitleRaw = await playerRegion.locator("p").first().textContent();
       const activeTitle = (activeTitleRaw || "").trim();
       assert.ok(activeTitle && !/Çalmak için/.test(activeTitle), "aktif parca adi okunamadi");
@@ -785,10 +793,9 @@ async function main() {
       await page.locator("#home-title").waitFor({ timeout: STEP_TIMEOUT });
       tracker.step("reselect-message");
       await openView(page, "Ana gezinti", "Kitaplığım");
-      await page
-        .getByText(/sayfayı yenileyince listeden kalkar/)
-        .waitFor({ timeout: STEP_TIMEOUT });
-      await page.getByText(/Henüz dosya yok/).first().waitFor({ timeout: STEP_TIMEOUT });
+      // Indirilenler IndexedDB'de kalici oldugu icin yenileyince listede kalir;
+      // QA'nin "Henüz dosya yok" bekleyisi artik gecersiz, onun yerine kaliciligi dogrula.
+      await page.getByText(/qa-tone-c/).first().waitFor({ timeout: STEP_TIMEOUT });
       evidence.reselectMessage = true;
       tracker.step("screenshot");
       await page.screenshot({ path: path.join(ARTIFACT_DIR, "library-reselect.png") });
@@ -1075,8 +1082,8 @@ async function main() {
       const DEFAULT_REMIX = { speed: 1, reverb: 0, bass: 0 };
       const PRESET_TABLE = [
         { name: "Normal", value: { speed: 1, reverb: 0, bass: 0 } },
-        { name: "Slowed + Reverb", value: { speed: 0.8, reverb: 0.4, bass: 0.1 } },
-        { name: "Nightcore", value: { speed: 1.25, reverb: 0.1, bass: 0 } },
+        { name: "Slowed + Reverb", value: { speed: 0.8, reverb: 0.3, bass: 0.1 } },
+        { name: "Sped Up", value: { speed: 1.15, reverb: 0.1, bass: 0 } },
       ];
       const REMIX_CTX_SCRIPT = `(() => {
         try {
@@ -1418,14 +1425,14 @@ async function main() {
 
         tracker.step("remix-speed-applied");
         await ensureMenuOpen();
-        await page.getByRole("button", { name: "Nightcore", exact: true }).click();
+        await page.getByRole("button", { name: "Sped Up", exact: true }).click();
         await page.waitForFunction(() => {
           const list = globalThis.__qaAudios || [];
-          return list.length > 0 && list[list.length - 1].el.playbackRate === 1.25;
+          return list.length > 0 && list[list.length - 1].el.playbackRate === 1.15;
         }, null, { timeout: STEP_TIMEOUT });
         let pb = await readPlayback();
         assert.ok(pb, "audio kaydi yok");
-        assert.strictEqual(pb.rate, 1.25, "nightcore playbackRate 1.25 degil");
+        assert.strictEqual(pb.rate, 1.15, "sped up playbackRate 1.15 degil");
         assert.strictEqual(pb.pitch, false, "preservesPitch false degil");
         assert.strictEqual(pb.domAudios, 0, "audio elemani DOMda olmamali (new Audio())");
         await page.getByRole("button", { name: "Slowed + Reverb", exact: true }).click();
@@ -1436,7 +1443,7 @@ async function main() {
         pb = await readPlayback();
         assert.strictEqual(pb.rate, 0.8, "slowed playbackRate 0.8 degil");
         assert.strictEqual(pb.pitch, false, "preservesPitch false degil");
-        evidence.playbackRates = { nightcore: 1.25, slowed: 0.8 };
+        evidence.playbackRates = { spedUp: 1.15, slowed: 0.8 };
 
         tracker.step("remix-persist");
         await ensureMenuOpen();
@@ -1447,7 +1454,7 @@ async function main() {
             if (!raw) return false;
             try {
               const v = JSON.parse(raw);
-              return v.speed === 0.8 && v.reverb === 0.4 && v.bass === 0.1;
+              return v.speed === 0.8 && v.reverb === 0.3 && v.bass === 0.1;
             } catch (e) {
               return false;
             }
@@ -1462,7 +1469,7 @@ async function main() {
         assert.strictEqual(afterReload, beforeReload, "reload sonrasi remix storage korunmadi");
         await ensureMenuOpen();
         assert.strictEqual(await page.locator("#remix-speed").inputValue(), "0.8", "speed slider korunmadi");
-        assert.strictEqual(await page.locator("#remix-reverb").inputValue(), "0.4", "reverb slider korunmadi");
+        assert.strictEqual(await page.locator("#remix-reverb").inputValue(), "0.3", "reverb slider korunmadi");
         assert.strictEqual(await page.locator("#remix-bass").inputValue(), "0.1", "bass slider korunmadi");
         await page.locator('section[aria-labelledby="home-all-title"]')
           .getByRole("button", { name: "Ben Böyleyim parçasını çal" })

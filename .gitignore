@@ -1,0 +1,30 @@
+# kisisel muzik arsivi - asla repoya girmez
+/Musics/
+
+# yerel agent / dogrulama ciktilari
+.claude/
+app/test-results/
+app/artifacts/
+app/.playwright/
+
+# ses dosyalari (her yerde yakala, kapak svg/png'leri etkilemez)
+*.mp3
+*.opus
+*.webm
+*.m4a
+*.flac
+*.ogg
+*.oga
+*.aac
+*.wav
+
+# yerel env
+.env.local
+.env.*.local
+
+# remix indirme klasoru secimi (kisisel yol)
+ /.turkify-download-dir.json
+
+# LAN pairing token (secret)
+.runtime/
+.turkify-devices.json

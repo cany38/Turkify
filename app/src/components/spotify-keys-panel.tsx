@@ -20,7 +20,7 @@ interface SpotifyKeysPanelProps {
 
 const CLIENT_ID_RE = /^[0-9a-f]{32}$/i;
 
-/** Yesil onaylar bir an gorunsun diye kayit kisa bir gecikmeyle yapilir. */
+/** Saving runs on a short delay so the green ticks show for a moment. */
 const SAVE_DELAY_MS = 1200;
 
 type StatusMap = Record<VerifyStepId, VerifyStatus>;
@@ -84,7 +84,7 @@ export function SpotifyKeysPanel({ initialId, initialSecret, authFailed, onSave 
     setIsVerifying(true);
     setStatuses({ format: "running", token: "pending", search: "pending" });
 
-    // 1) Bicim: aga cikmadan once yanlis kopyalamayi yakala.
+    // 1) Format: catch a bad paste before hitting the network.
     if (!CLIENT_ID_RE.test(keys.clientId)) {
       setStatuses({ format: "fail", token: "pending", search: "pending" });
       setError(t.spotifyKeys.invalidId);
@@ -99,7 +99,7 @@ export function SpotifyKeysPanel({ initialId, initialSecret, authFailed, onSave 
     }
     setStatuses({ format: "ok", token: "pending", search: "pending" });
 
-    // 2) + 3) Sunucu adimlari NDJSON olarak akar; her satir geldiginde isaretle.
+    // 2) + 3) Server steps stream as NDJSON; tick each line as it lands.
     try {
       const res = await fetch("/api/spotify/verify", {
         method: "POST",

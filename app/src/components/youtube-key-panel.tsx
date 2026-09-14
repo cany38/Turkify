@@ -17,7 +17,7 @@ interface YoutubeKeyPanelProps {
   onSave: (key: YoutubeKey) => void;
 }
 
-/** Yesil onay bir an gorunsun diye kayit kisa bir gecikmeyle yapilir. */
+/** Saving runs on a short delay so the green tick shows for a moment. */
 const SAVE_DELAY_MS = 1200;
 
 type StatusMap = Record<YtVerifyStepId, YtVerifyStatus>;
@@ -79,7 +79,7 @@ export function YoutubeKeyPanel({ initialKey, keyFailed, onSave }: YoutubeKeyPan
     setIsVerifying(true);
     setStatuses({ format: "running", key: "pending" });
 
-    // 1) Bicim: aga cikmadan once yanlis kopyalamayi yakala.
+    // 1) Format: catch a bad paste before hitting the network.
     if (!isValidYoutubeApiKey(key.apiKey)) {
       setStatuses({ format: "fail", key: "pending" });
       setError(t.youtubeKey.invalidKey);
@@ -88,7 +88,7 @@ export function YoutubeKeyPanel({ initialKey, keyFailed, onSave }: YoutubeKeyPan
     }
     setStatuses({ format: "ok", key: "pending" });
 
-    // 2) Sunucu adimi NDJSON olarak akar; satir geldikce isaretle.
+    // 2) The server step streams as NDJSON; tick each line as it lands.
     try {
       const res = await fetch("/api/youtube/verify", {
         method: "POST",

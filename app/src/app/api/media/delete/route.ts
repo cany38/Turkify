@@ -1,0 +1,80 @@
+import { NextRequest, NextResponse } from "next/server";
+import fs from "fs";
+import path from "path";
+import { MUSICS_DIR } from "../../../../lib/musics-dir";
+import { readTrackMeta, removeTrackMetaEntry } from "../../../../lib/track-meta";
+
+export const dynamic = "force-dynamic";
+
+const ALLOWED_EXT = new Set([
+  ".mp3",
+  ".m4a",
+  ".opus",
+  ".ogg",
+  ".oga",
+  ".webm",
+  ".wav",
+  ".flac",
+  ".aac",
+]);
+
+/**
+ * Deletes one file from the `Musics` folder.
+ *
+ * Body `{ fileName }`; plain file names only, no path traversal.
+ */
+export async function POST(request: NextRequest) {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Geçersiz istek gövdesi." }, { status: 400 });
+  }
+
+  const record = body as Record<string, unknown>;
+  const rawName = typeof record.fileName === "string" ? record.fileName.trim() : "";
+  if (!rawName) {
+    return NextResponse.json({ error: "Dosya adı gerekli." }, { status: 400 });
+  }
+
+  // Plain file name only: no folder traversal, no absolute paths.
+  const fileName = path.basename(rawName);
+  if (fileName !== rawName || fileName.startsWith(".")) {
+    return NextResponse.json({ error: "Geçersiz dosya adı." }, { status: 400 });
+  }
+
+  const ext = path.extname(fileName).toLowerCase();
+  if (!ALLOWED_EXT.has(ext)) {
+    return NextResponse.json({ error: "Desteklenmeyen dosya türü." }, { status: 400 });
+  }
+
+  const target = path.join(MUSICS_DIR, fileName);
+  try {
+    const stat = await fs.promises.stat(target);
+    if (!stat.isFile()) throw new Error("not a file");
+  } catch {
+    return NextResponse.json({ error: "Dosya bulunamadı." }, { status: 404 });
+  }
+
+  try {
+    await fs.promises.unlink(target);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: `Silinemedi: ${msg.slice(0, 200)}` }, { status: 500 });
+  }
+
+  // The cover image and info record go with the audio file; no orphan files
+  // or dead records pile up in the folder. Both delete best-effort.
+  try {
+    const meta = await readTrackMeta();
+    const coverFile = meta[fileName]?.coverFile;
+    if (coverFile) {
+      await fs.promises.unlink(path.join(MUSICS_DIR, coverFile)).catch(() => undefined);
+    }
+  } catch {
+    // ignore
+  }
+  await removeTrackMetaEntry(fileName);
+
+  return NextResponse.json({ deleted: true });
+}

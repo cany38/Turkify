@@ -15,14 +15,14 @@ import { remapLibraryState } from "../lib/library-identity";
 
 const initialState: LibraryState = { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [] };
 
-/** Kapak data URL'i icin ust sinir: 50 MB (sunucu dosyasi tasir). */
+/** Upper bound for cover data URLs: 50 MB (the server file carries it). */
 const MAX_COVER_DATA_URL_LENGTH = 50 * 1024 * 1024;
 
 function normalizeName(name: string): string {
   return toTurkishLower(name.trim());
 }
 
-/** Sunucuya ilk goc etmeye degecek kayit var mi. */
+/** Whether any record worth migrating to the server exists yet. */
 function hasLibraryContent(state: LibraryState): boolean {
   return (
     state.likedIds.length > 0 ||
@@ -44,8 +44,9 @@ export function useLibrary() {
   );
   const [hydrated, setHydrated] = useState(false);
   const serverSaveChainRef = useRef(Promise.resolve());
-  // Sunucuda/goc yolunda dolu kayit gorulduyse true; bos snapshot'in doluyu ezmesini onler.
-  // Yalnizca async callback'lerde yazilir, effect govdesinde okunur.
+  // True once a full record shows on the server/migration path; stops an
+  // empty snapshot from overwriting the full one.
+  // Written only in async callbacks, read in the effect body.
   const serverHasContentRef = useRef(false);
   const likedIdsRef = useRef(likedIds);
   const playlistsRef = useRef(playlists);
@@ -59,18 +60,19 @@ export function useLibrary() {
     externalTracksRef.current = externalTracks;
   }, [likedIds, playlists, removedTrackIds, externalTracks]);
 
-  // Client'ta bir kez oku; okuma commitlenmeden yazma. Iptal edilebilir
-  // async init, StrictMode replay'de bos state'in kaydi ezmesini onler.
-  // Kaynak sunucudaki dosyadir: varsa uygulanir; yoksa yereldeki kayit ilk
-  // acilista yukari tasinir. Sunucuya ulasilamazsa yerel kayitla devam edilir.
+  // Read once on the client; never write before the read commits. Cancellable
+  // async init, so a StrictMode replay never lets empty state crush the record.
+  // The server file is the source: applied when present, otherwise the local
+  // record moves up on first launch. No server contact means local continues.
   useEffect(() => {
     let cancelled = false;
     void migrateLocalIdsToDisk()
       .then(() => loadLibrary())
       .then(async (stored) => {
         if (cancelled) return;
-        // Kaynak sunucudaki dosyadir; ama "dosya var" yetmez, ici de dolu olmali.
-        // Bos dosya + dolu yerel kayit = ilk goc: yerel yukari tasinir, yerel kullanilir.
+        // The server file is the source; but "file exists" is not enough, it
+        // must be full inside. Empty file + full local record = first
+        // migration: local moves up, local is used.
         let server: LibraryState | null = null;
         try {
           const res = await fetch("/api/library", { cache: "no-store" });
@@ -78,7 +80,7 @@ export function useLibrary() {
             server = ((await res.json()) as { state?: LibraryState | null }).state ?? null;
           }
         } catch {
-          // Sunucuya ulasilamazsa yerel kayitla devam; muzik calmaya engel degil.
+          // No server contact means local continues; music keeps playing.
         }
         if (cancelled) return;
         const serverHas = server !== null && hasLibraryContent(server);
@@ -92,7 +94,7 @@ export function useLibrary() {
           saveLibrary(server);
         } else {
           if (localHas) {
-            // Goc basliyor: dolu icerik yolda, bos korumasini kaldir.
+            // Migration starts: full content on the way, drop the empty guard.
             serverHasContentRef.current = true;
             await fetch("/api/library", {
               method: "PUT",
@@ -114,10 +116,10 @@ export function useLibrary() {
     };
   }, []);
 
-  // Okuma commitlenmeden bos state'i kaydetme (kullanici verisini ezmemek icin).
-  // Yerel yedek her zaman yazilir; sunucu dosyasi siraya girer, son durum kazanir.
-  // Bos snapshot, sunucuda dolu kayit gorulmedikce yukari yazilmaz (taze
-  // profilden gelen bos PUT dolu dosyayi ezmesin).
+  // Never save empty state before the read commits (so user data survives).
+  // The local backup always writes; the server file queues up, last state wins.
+  // An empty snapshot never moves up unless a full record showed on the server
+  // (an empty PUT from a fresh profile must not crush the full file).
   useEffect(() => {
     if (!hydrated) return;
     const snapshot: LibraryState = { likedIds, playlists, removedTrackIds, externalTracks };
@@ -147,9 +149,9 @@ export function useLibrary() {
   }, []);
 
   /**
-   * İndirilmemiş arama sonucu beğenisi: id beğenilere işlenir, kartın
-   * kendisi de Beğenilenler görünümünde çalınabilsin diye kopyası saklanır.
-   * Beğeni geri alınınca kopya da silinir.
+   * Liking an undownloaded search hit: the id goes to likes, and a copy of
+   * the card itself is kept so it can play in the Liked view. Unliking
+   * deletes the copy too.
    */
   const toggleExternalLike = useCallback((track: ExternalTrack) => {
     const liked = likedIdsRef.current.includes(track.id);
@@ -172,7 +174,7 @@ export function useLibrary() {
       if (duplicate) {
         return { ok: false, message: t.playlists.duplicateName };
       }
-      // Kapak cok buyukse kotayi patlatmamak icin kapaksiz olustur.
+      // An oversized cover would blow the quota, so create coverless.
       const trimmedCover = cover && cover.length > 0 ? cover : undefined;
       const coverTooLarge =
         trimmedCover !== undefined &&
@@ -225,7 +227,7 @@ export function useLibrary() {
         if (patch.cover.length === 0) {
           nextCover = undefined;
         } else if (patch.cover.length > MAX_COVER_DATA_URL_LENGTH) {
-          // Mevcut gorsel korunur; bilgi mesaji doner.
+          // The current image is kept; an info message returns.
           coverTooLarge = true;
         } else {
           nextCover = patch.cover;
@@ -261,7 +263,7 @@ export function useLibrary() {
 
   const importSpotifyPlaylist = useCallback((name: string, cover: string | undefined, importedTracks: Playlist["importedTracks"], spotifyId: string) => {
     const existing = playlists.find((playlist) => playlist.spotifyId === spotifyId);
-    // Kaynak listede aynı parça iki kez geçebilir; React key çakışmasın diye ilki korunur.
+    // The source list may hold one track twice; the first wins so React keys never collide.
     const seen = new Set<string>();
     const uniqueImports = (importedTracks ?? []).filter((track) => {
       if (seen.has(track.id)) return false;
@@ -280,7 +282,7 @@ export function useLibrary() {
 
   const importYoutubePlaylist = useCallback((name: string, cover: string | undefined, importedTracks: Playlist["importedTracks"], youtubeId: string) => {
     const existing = playlists.find((playlist) => playlist.youtubeId === youtubeId);
-    // Kaynak listede aynı parça iki kez geçebilir; React key çakışmasın diye ilki korunur.
+    // The source list may hold one track twice; the first wins so React keys never collide.
     const seen = new Set<string>();
     const uniqueImports = (importedTracks ?? []).filter((track) => {
       if (seen.has(track.id)) return false;
@@ -317,9 +319,9 @@ export function useLibrary() {
   );
 
   /**
-   * İndirilmemiş arama sonucunu listeye ekler: kayıt `importedTracks` içinde
-   * meta verisiyle durur, liste görünümünde stream ile çalınır. İndirme hâlâ
-   * ayrı adımdır; ekleme indirme başlatmaz.
+   * Adds an undownloaded search hit to a list: the record sits in
+   * `importedTracks` with its metadata and plays via stream in the list view.
+   * Download stays a separate step; adding never starts one.
    */
   const addExternalToPlaylist = useCallback(
     (playlistId: string, track: ExternalTrack): PlaylistMutationResult => {
@@ -367,7 +369,7 @@ export function useLibrary() {
     [playlists, t],
   );
 
-  /** Lokal dosya silinince playlistlerde bozuk kayıt kalmasın. */
+  /** Deleting a local file leaves no broken records in playlists. */
   const detachTrackEverywhere = useCallback((trackId: string) => {
     setPlaylists((prev) =>
       prev.map((p) => ({
@@ -378,7 +380,7 @@ export function useLibrary() {
     setLikedIds((prev) => prev.filter((id) => id !== trackId));
   }, []);
 
-  /** Dosya uzantisi degisse de begeni/liste baglarini ayni kayda tasir. */
+  /** Carries like/list ties to the same record when a file extension changes. */
   const remapTrackIds = useCallback((mapping: Record<string, string>): boolean => {
     if (Object.keys(mapping).length === 0) return true;
     const next = remapLibraryState(
@@ -402,7 +404,7 @@ export function useLibrary() {
     return true;
   }, []);
 
-  /** Katalog kaydını gizler; fiziksel ses dosyasına dokunmaz. */
+  /** Hides a catalog record; never touches the physical audio file. */
   const removeLibraryTrack = useCallback((trackId: string) => {
     setRemovedTrackIds((prev) =>
       prev.includes(trackId) ? prev : [...prev, trackId],

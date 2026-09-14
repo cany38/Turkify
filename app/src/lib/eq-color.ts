@@ -3,21 +3,21 @@
 import { EQ_MAX_DB } from "../lib/audio-effects";
 
 /**
- * Kazanc renk skalasi: en alt kirmizi, ortada turuncu/sari, en ustte koyu
- * yesil. Deger dogrudan bant kazanci (dB) olarak alinir.
+ * Gain color scale: red at the bottom, orange/yellow in the middle, dark
+ * green at the top. The value is taken directly as band gain (dB).
  *
- * Skala tek yerden yonetilir; hem bant konumu hem de renk ayni normalize
- * degeri (`t`, 0 = en alt, 1 = en ust) kullanir.
+ * The scale is managed from one place; both band position and color use the
+ * same normalized value (`t`, 0 = bottom, 1 = top).
  */
 const STOPS: { t: number; rgb: [number, number, number] }[] = [
-  { t: 0.0, rgb: [239, 68, 68] }, // kirmizi
-  { t: 0.25, rgb: [249, 115, 22] }, // turuncu
-  { t: 0.5, rgb: [234, 179, 8] }, // sari
-  { t: 0.75, rgb: [132, 204, 22] }, // yesil
-  { t: 1.0, rgb: [21, 128, 61] }, // koyu yesil
+  { t: 0.0, rgb: [239, 68, 68] }, // red
+  { t: 0.25, rgb: [249, 115, 22] }, // orange
+  { t: 0.5, rgb: [234, 179, 8] }, // yellow
+  { t: 0.75, rgb: [132, 204, 22] }, // green
+  { t: 1.0, rgb: [21, 128, 61] }, // dark green
 ];
 
-/** Normalize konum (0..1) icin ara deger renk hesaplar. */
+/** Interpolates a color for a normalized position (0..1). */
 export function rampColor(t: number, alpha = 1): string {
   const clamped = Math.min(1, Math.max(0, t));
   let lower = STOPS[0];
@@ -38,17 +38,17 @@ export function rampColor(t: number, alpha = 1): string {
   return alpha >= 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-/** Bant kazancini (dB) renk skalasina oturtur. */
+/** Fits band gain (dB) onto the color scale. */
 export function gainColor(db: number, alpha = 1): string {
   return rampColor((db + EQ_MAX_DB) / (EQ_MAX_DB * 2), alpha);
 }
 
-/** Bant kazancini 0..1 konuma oturtur (slider doldurma oranlari icin). */
+/** Fits band gain onto a 0..1 position (for slider fill ratios). */
 export function gainPosition(db: number): number {
   return Math.min(1, Math.max(0, (db + EQ_MAX_DB) / (EQ_MAX_DB * 2)));
 }
 
-/** 60 -> "60", 12000 -> "12K" gibi kisa frekans etiketi. */
+/** Short frequency label like 60 -> "60", 12000 -> "12K". */
 export function formatFrequency(hz: number): string {
   if (hz >= 1000) {
     const k = hz / 1000;

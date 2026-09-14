@@ -36,27 +36,27 @@ interface DiskListItem {
 
 interface UseDiskLibraryResult {
   tracks: LocalTrack[];
-  /** Bilgi dosyasındaki arama kimlikleri; satırdaki düğme buradan grileşir. */
+  /** Search ids from the info file; the row button greys out from here. */
   downloadedExternalIds: string[];
-  /** Klasördeki dosya adı kalıpları; kaydı olmayan eski indirmeler için. */
+  /** File-name stems in the folder; for old downloads without a record. */
   downloadedStems: string[];
-  /** Eski dosya-adi kimliklerini uzantidan bagimsiz kimliklere tasir. */
+  /** Moves legacy file-name ids to extension-independent ids. */
   legacyIdMapping: Record<string, string>;
   isLoading: boolean;
   error: string | null;
   reload: () => Promise<void>;
-  /** Dosya listede görünene kadar sınırlı sayıda yeniden okur. */
+  /** Rereads a bounded number of times until the file shows in the list. */
   reloadUntilVisible: (fileName: string) => Promise<boolean>;
 }
 
 /**
- * Yedek kapak dosya adından türetilir, listedeki sıradan değil. Yeni parça
- * inince sıralama değişse bile herkesin kapağı sabit kalır.
+ * The fallback cover derives from the file name, not the list order. Even
+ * when a fresh download reshuffles the order, everyone's cover stays put.
  */
 /**
- * Dosya adından indirme kalıbı: uzantı ve " (2)" türü kopya eki atılır,
- * küçük harfe çevrilir. Arama satırındaki adayla birebir aynı dönüşümden
- * geçer, böylece kaydı olmayan eski indirmeler de eşleşir.
+ * Download pattern from the file name: extension and " (2)"-style copy
+ * suffixes dropped, lowercased. Passes through exactly the same transform
+ * as the search-row candidate, so old recordless downloads match too.
  */
 function diskStem(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
@@ -74,16 +74,17 @@ function stableCoverFor(fileName: string): string {
 }
 
 /**
- * Tek kaynak `Musics` klasoru: `/api/media/list` okunup `LocalTrack` dizilir.
+ * Single source is the `Musics` folder: `/api/media/list` is read and lined
+ * up as `LocalTrack`.
  *
- * Id dosya adindan turetilir (`disk-...`), boylece begeni/liste kaydi sabit
- * kalir. Sure bilinmez (0); calarken `onLocalDuration` doldurur.
+ * The id derives from the file name (`disk-...`), keeping like/list records
+ * stable. Duration is unknown (0); `onLocalDuration` fills it while playing.
  */
 /**
- * Katalog parcalarinin dosya adlari. Bu dosyalar da `Musics` klasorunde
- * duruyor; diskten okunan listeye eklenirse katalogla birlikte iki kez
- * gorunurler. Kataloğun kendi kaydi daha iyi (duzgun baslik, sanatci, sure),
- * o yuzden disk taramasinda bunlar atlanir.
+ * File names of the catalog tracks. They sit in the `Musics` folder too;
+ * adding the disk-read list would show them twice next to the catalog. The
+ * catalog's own record is better (proper title, artist, duration), so disk
+ * scanning skips them.
  */
 const CATALOG_FILE_NAMES = new Set(
   LIBRARY_TRACKS.map((track) => {
@@ -114,8 +115,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
       const album = t.files.localAlbum;
       const fresh = data.filter((item) => !CATALOG_FILE_NAMES.has(item.fileName));
       const nextMapping: Record<string, string> = {};
-      // Bilgi kaydı varsa gerçek başlık/sanatçı/albüm/kaynak ve kapak ordan
-      // gelir; yoksa dosya adından türetilir (elle atılan dosyalar).
+      // With an info record the real title/artist/album/source and cover come
+      // from there; without one they derive from the file name (hand-dropped files).
       const mapped: LocalTrack[] = fresh.map((item) => {
         const id = item.libraryId
           ? stableDownloadTrackId(item.libraryId)
@@ -161,8 +162,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
     }
   }, [t]);
 
-  // İndirme/yükleme sonrası tek okuma yetmezse (sunucu yazısı gecikirse)
-  // kısa süre izler; kullanıcı yenilemek zorunda kalmaz. Sınırlı deneme.
+  // One read after download/upload is not always enough (the server write may
+  // lag); watch briefly so the user never has to refresh. Bounded attempts.
   const reloadUntilVisible = useCallback(async (fileName: string): Promise<boolean> => {
     for (let attempt = 0; attempt < 4; attempt++) {
       await reload();
@@ -172,8 +173,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
     return tracksRef.current.some((track) => track.fileName === fileName);
   }, [reload]);
 
-  // Baslangicta ve dil degisince bir kez oku. Cagri zamanlayici icinden gidiyor:
-  // effect govdesinde dogrudan setState React Compiler lint'ini kiriyor.
+  // Read once at startup and on language change. The call goes through a timer:
+  // direct setState in the effect body breaks the React Compiler lint.
   useEffect(() => {
     const timer = setTimeout(() => {
       void reload();

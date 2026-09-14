@@ -13,12 +13,11 @@ import { enqueueFormatProbes } from "../lib/format-queue";
 export type { FormatInfo } from "../lib/format-info-cache";
 
 /**
- * Sonuc listesindeki parcalarin gercek ses formatini arka planda toplar.
+ * Collects the real audio format of result-list tracks in the background.
  *
- * Arama API'leri kodek bilgisi vermiyor, her satir icin kaynagi yoklamak
- * gerekiyor ve bu ~2-3 saniye suruyor. Butun yoklamalar tek bir modul
- * kuyruguna gider; boylece ayni anda tek fetch ucarak calma onceligi
- * korunur ve iptal tek noktadan yapilir.
+ * Search APIs give no codec info, so each row's source needs probing at
+ * ~2-3 seconds a row. Every probe goes to one module queue; a single fetch
+ * flies at a time, playback priority holds, and cancel happens at one point.
  */
 export function useFormatInfo(
   tracks: ExternalTrack[],

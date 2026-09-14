@@ -20,10 +20,10 @@ interface EqSettingsPanelProps {
 }
 
 /**
- * Dikey bantlardan olusan esitleyici. Bant yuksekligi -20..+20 dB arasinda
- * 1 dB adimla degisir; ok tuslari 1 dB, Shift ile 3 dB oynatir. Renk kazanca
- * gore kirmizidan koyu yesile gider; hem kanali dolduran dolgu hem de slider
- * oku ayni rengi tasir.
+ * Equalizer of vertical bands. Band height moves in 1 dB steps across
+ * -20..+20 dB; arrow keys move 1 dB, 3 dB with Shift. Color follows gain
+ * from red to dark green; both the channel-filling fill and the slider
+ * thumb wear the same color.
  */
 export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
   const { t } = useI18n();
@@ -40,7 +40,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
     onEq(next);
   };
 
-  /** Dik konumdan (clientY) bant kazancini hesaplar; ust = boost. */
+  /** Computes band gain from vertical position (clientY); up = boost. */
   const valueFromClientY = (clientY: number): number => {
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect || rect.height <= 0) return 0;
@@ -66,13 +66,13 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {
-      // yok say
+      // ignore
     }
   };
 
-  // Mouse tekerlegi: imlecin uzerindeki banti 1 dB oynatir, sayfa kaymaz.
-  // React wheel'i pasif bagladigi icin preventDefault etmez; bu yuzden native
-  // dinleyici `passive: false` ile eklenir (player.tsx ile ayni desen).
+  // Mouse wheel: moves the band under the cursor 1 dB, the page never scrolls.
+  // React binds wheel passively so preventDefault never fires; hence a native
+  // listener with `passive: false` (same pattern as player.tsx).
   useEffect(() => {
     const root = trackRef.current;
     if (!root) return;
@@ -90,6 +90,22 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
     root.addEventListener("wheel", onWheel, { passive: false });
     return () => root.removeEventListener("wheel", onWheel);
   }, [eq]);
+
+  // Touch: a vertical finger drag on a band must adjust the band, not scroll
+  // the page. `touch-none` covers modern WebViews; this non-passive listener
+  // is the fallback for WebViews that still start a scroll (and cancel the
+  // pointer) despite it.
+  useEffect(() => {
+    const root = trackRef.current;
+    if (!root) return;
+    const onTouch = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest?.("[data-eq-band]")) return;
+      if (e.cancelable) e.preventDefault();
+    };
+    root.addEventListener("touchmove", onTouch, { passive: false });
+    return () => root.removeEventListener("touchmove", onTouch);
+  }, []);
 
   const presetLabels: Record<string, string> = {
     flat: t.eq.presetFlat,
@@ -144,7 +160,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
           })}
         </div>
         <div className="flex gap-3">
-          {/* dB ekseni; track alanina hizali */}
+          {/* dB axis; aligned to the track area */}
           <div className="relative w-7 shrink-0" aria-hidden="true">
             <span className="absolute top-0 right-0 -translate-y-1/2 text-[10px] font-medium text-[#6A6A6A]">
               +20
@@ -158,10 +174,10 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
           </div>
 
           <div className="min-w-0 flex-1">
-            {/* Track alani: ızgara + bantlar */}
+            {/* Track area: grid + bands */}
             <div
               ref={trackRef}
-              className={`relative flex h-[15rem] items-stretch ${bandGap}`}
+              className={`relative flex h-[15rem] touch-none items-stretch select-none ${bandGap}`}
             >
               <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-[#333333]" aria-hidden="true" />
               <div className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-[#2E2E2E]" aria-hidden="true" />
@@ -169,7 +185,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
 
               {EQ_FREQUENCIES.map((frequency, index) => {
                 const value = eq[index] ?? 0;
-                const pos = gainPosition(value); // 0 alt, 1 ust
+                const pos = gainPosition(value); // 0 bottom, 1 top
                 const fill = gainColor(value, 0.9);
                 const showTip = preview === index;
                 return (
@@ -208,9 +224,9 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
                         setBand(index, EQ_MAX_DB);
                       }
                     }}
-                    className="group relative min-w-0 flex-1 cursor-ns-resize rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+                    className="group relative min-w-0 flex-1 cursor-ns-resize touch-none rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
                   >
-                    {/* Dolgu: tabandan mevcut konuma; kirmizidan mevcut renge */}
+                    {/* Fill: base to current position; red to current color */}
                     <span
                       aria-hidden="true"
                       className="absolute bottom-0 left-1/2 w-2 -translate-x-1/2 rounded-full transition-[height] duration-75"
@@ -219,7 +235,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
                         background: `linear-gradient(to top, ${gainColor(-EQ_MAX_DB, 0.35)}, ${fill})`,
                       }}
                     />
-                    {/* Slider oku */}
+                    {/* Slider thumb */}
                     <span
                       aria-hidden="true"
                       className="absolute left-1/2 h-2.5 w-6 -translate-x-1/2 rounded-full transition-[bottom] duration-75"
@@ -247,7 +263,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
               })}
             </div>
 
-            {/* Frekans etiketleri; bantlarla ayni genislik/gap ile hizali */}
+            {/* Frequency labels; same width/gap alignment as the bands */}
             <div className={`mt-2 flex ${bandGap}`} aria-hidden="true">
               {EQ_FREQUENCIES.map((frequency) => (
                 <span

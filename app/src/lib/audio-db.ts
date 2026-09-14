@@ -1,4 +1,4 @@
-﻿// yalnizca eski kayitlardan tasima icin duruyor; yeni ses blob'u tutulmaz.
+﻿// Kept only for migrating old records; no new audio blobs are stored.
 
 const DB_NAME = "turkify_db";
 const DB_VERSION = 1;
@@ -13,11 +13,11 @@ export interface StoredAudioTrack {
   cover: string;
   fileName?: string;
   /**
-   * Dosya `Musics` klasorune yazildi mi. Eski kayitlarda yok; acilista bir kez
-   * senkronlanip isaretleniyorlar.
+   * Whether the file was written to the `Musics` folder. Missing on old
+   * records; synced and flagged once at startup.
    */
   savedToDisk?: boolean;
-  /** Indirildigi servis; eski kayitlarda yok, o zaman rozet cikmaz. */
+  /** Service it was downloaded from; missing on old records, so no badge shows. */
   origin?: "spotify" | "youtube";
   blob: Blob;
   createdAt: number;
@@ -49,7 +49,7 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
-/** Tasmada eski id -> dosya adi eslemesi buradan cikarilir. */
+/** During migration, the old id -> file name mapping comes from here. */
 export async function getAllTracksFromDB(): Promise<StoredAudioTrack[]> {
   try {
     const db = await openDB();

@@ -1,9 +1,9 @@
 /**
- * YouTube Data API basliklari HTML kacisli donuyor ("Howl&#39;s"). Hem ekranda
- * hem dosya adinda ham haliyle gorunmesin diye cozuluyor.
+ * YouTube Data API titles come back HTML-escaped ("Howl&#39;s"). Decoded so
+ * the raw form never shows on screen or in file names.
  *
- * Sunucu ve betik tarafinda ortak kullanim icin tasindi; Node'a ozel
- * hicbir sey (`fs`, `path`) icermez.
+ * Moved here for shared server- and script-side use; contains nothing
+ * Node-specific (`fs`, `path`).
  */
 export function decodeHtmlEntities(value: string): string {
   return value

@@ -1,18 +1,22 @@
 import fs from "fs";
 import path from "path";
+import { resolveDataDir } from "./data-dir";
 
 /**
- * Tum muzik dosyalarinin tek adresi: proje kokundeki `Musics` klasoru.
+ * Single home for every music file: the `Musics` folder at the data root.
  *
- * Next `app/` icinden calisiyor, klasor ise onun bir ustunde duruyor. Hem
- * kutuphanedeki hazir parcalar hem indirilen her parca buraya yazilir; baska
- * bir ses klasoru yok.
+ * Next runs from inside `app/`, the folder sits one level above. Both the
+ * ready library tracks and every download land here; there is no other
+ * audio folder.
  *
- * Yalnizca sunucu tarafi: `fs`/`path` kullandigi icin istemci paketine girmemeli.
+ * In the packaged desktop app the data root comes via `TURKIFY_DATA_DIR`
+ * (same archive shown); unset changes nothing.
+ *
+ * Server side only: uses `fs`/`path`, must not enter the client bundle.
  */
-export const MUSICS_DIR = path.resolve(process.cwd(), "..", "Musics");
+export const MUSICS_DIR = path.join(resolveDataDir(), "Musics");
 
-/** Var olan dosyanin ustune yazmamak icin " (2)", " (3)" diye ilerler. */
+/** Avoids overwriting an existing file by walking " (2)", " (3)", onward. */
 export async function uniqueTargetName(dir: string, desired: string): Promise<string> {
   const ext = path.extname(desired);
   const stem = desired.slice(0, desired.length - ext.length);
@@ -21,16 +25,23 @@ export async function uniqueTargetName(dir: string, desired: string): Promise<st
     try {
       await fs.promises.access(path.join(dir, candidate));
     } catch {
-      return candidate; // yok, kullanilabilir
+      return candidate; // missing, usable
     }
     candidate = `${stem} (${i})${ext}`;
   }
   return `${stem} (${Date.now()})${ext}`;
 }
 
-/** Dosya adindan Windows'ta gecersiz olan karakterleri temizler. */
-export function sanitizeMusicFileName(value: string): string {
+/**
+ * Strips characters that are invalid on Windows from file names.
+ *
+ * Long names cut at a word boundary, never mid-word: a hard slice turns
+ * "(Sped Up 1.2x)" into "(Sped U", an unbalanced leftover.
+ */
+export function sanitizeMusicFileName(value: string, maxLength = 80): string {
   const cleaned = value.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
-  const sliced = cleaned.slice(0, 80).trim();
+  if (cleaned.length <= maxLength) return cleaned.length > 0 ? cleaned : "parca";
+  const cut = cleaned.lastIndexOf(" ", maxLength);
+  const sliced = (cut > 20 ? cleaned.slice(0, cut) : cleaned.slice(0, maxLength)).trim();
   return sliced.length > 0 ? sliced : "parca";
 }

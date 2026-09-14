@@ -1,0 +1,305 @@
+import fs from "fs";
+import path from "path";
+import { randomUUID } from "crypto";
+import { MUSICS_DIR } from "./musics-dir";
+
+/**
+ * Info file inside the `Musics` folder: every downloaded track's title,
+ * artist, album, source and cover file name live here.
+ *
+ * The list used to drop everything but the file name; covers were reassigned
+ * by list order on every load. This file closes that loss. Files without a
+ * record (dropped in by hand) still derive from the file name, keeps working.
+ *
+ * Server side only: uses `fs`/`path`, must not enter the client bundle.
+ */
+
+export const TRACK_META_FILE = ".turkify-meta.json";
+
+export interface TrackMetaEntry {
+  title: string;
+  artist: string;
+  album: string;
+  origin?: "spotify" | "youtube";
+  coverFile?: string;
+  /**
+   * Id of the search record it was downloaded from (`youtube-<videoId>`,
+   * `spotify-<id>`). The Download button on the search row greys out from
+   * here, never downloads twice.
+   */
+  externalId?: string;
+  /** Id stable across likes and lists even when the file name/extension changes. */
+  libraryId?: string;
+  /** Pre-codec-migration file names; for old localStorage ids. */
+  previousFileNames?: string[];
+  updatedAt: number;
+}
+
+export type TrackMetaMap = Record<string, TrackMetaEntry>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Broken or foreign-field records are filtered so they never break the list. */
+export function isMetaEntry(value: unknown): value is TrackMetaEntry {
+  if (!isRecord(value)) return false;
+  if (typeof value.title !== "string") return false;
+  if (typeof value.artist !== "string") return false;
+  if (typeof value.album !== "string") return false;
+  if (value.origin !== undefined && value.origin !== "spotify" && value.origin !== "youtube") {
+    return false;
+  }
+  if (value.coverFile !== undefined) {
+    if (typeof value.coverFile !== "string") return false;
+    const base = path.basename(value.coverFile);
+    if (base !== value.coverFile || base.startsWith(".")) return false;
+  }
+  if (value.externalId !== undefined) {
+    if (typeof value.externalId !== "string") return false;
+    if (value.externalId.length === 0 || value.externalId.length > 120) return false;
+    if (value.externalId.includes("/") || value.externalId.includes("\\")) return false;
+  }
+  if (value.libraryId !== undefined) {
+    if (typeof value.libraryId !== "string") return false;
+    if (!/^[A-Za-z0-9_-]{1,120}$/.test(value.libraryId)) return false;
+  }
+  if (value.previousFileNames !== undefined) {
+    if (!Array.isArray(value.previousFileNames) || value.previousFileNames.length > 50) {
+      return false;
+    }
+    if (
+      value.previousFileNames.some(
+        (fileName) =>
+          typeof fileName !== "string" ||
+          !fileName ||
+          fileName.startsWith(".") ||
+          path.basename(fileName) !== fileName,
+      )
+    ) {
+      return false;
+    }
+  }
+  if (typeof value.updatedAt !== "number" || !Number.isFinite(value.updatedAt)) return false;
+  return true;
+}
+
+/** Missing or broken file returns empty; not an error, means an unrecorded track. */
+export async function readTrackMeta(dir: string = MUSICS_DIR): Promise<TrackMetaMap> {
+  try {
+    const raw = await fs.promises.readFile(path.join(dir, TRACK_META_FILE), "utf8");
+    // Hand-edited files may save with a BOM; stripped before JSON.parse.
+    const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    if (!isRecord(parsed)) return {};
+    const out: TrackMetaMap = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!key || key.startsWith(".") || path.basename(key) !== key) continue;
+      if (isMetaEntry(value)) out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function writeTrackMeta(
+  map: Record<string, unknown>,
+  dir: string = MUSICS_DIR,
+): Promise<void> {
+  await fs.promises.mkdir(dir, { recursive: true });
+  const target = path.join(dir, TRACK_META_FILE);
+  const temporary = path.join(
+    dir,
+    `${TRACK_META_FILE}.tmp-${process.pid}-${randomUUID()}`,
+  );
+  try {
+    await fs.promises.writeFile(temporary, JSON.stringify(map), "utf8");
+    await fs.promises.rename(temporary, target);
+  } finally {
+    await fs.promises.unlink(temporary).catch(() => undefined);
+  }
+}
+
+/**
+ * Raw read for write paths: even unverified input is preserved verbatim.
+ *
+ * `ok` is true only when the file is missing or truly empty and rewriting
+ * is safe. When the file exists but cannot be parsed, EVIDENCE IS KEPT:
+ * ok=false returns and the caller DOES NOT WRITE. Counting a read error as
+ * silent {} and overwriting would wipe the whole info file in one move.
+ */
+export async function readTrackMetaRaw(
+  dir: string = MUSICS_DIR,
+): Promise<{ ok: boolean; record: Record<string, unknown> }> {
+  let raw: string;
+  try {
+    const data = await fs.promises.readFile(path.join(dir, TRACK_META_FILE), "utf8");
+    raw = typeof data === "string" ? data : Buffer.from(data as Uint8Array).toString("utf8");
+  } catch {
+    return { ok: true, record: {} }; // no file: can start from zero
+  }
+  if (raw.replace(/^\uFEFF/, "").trim() === "") {
+    return { ok: true, record: {} }; // empty file: no data to lose
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ""));
+  } catch {
+    return { ok: false, record: {} };
+  }
+  if (!isRecord(parsed)) return { ok: false, record: {} };
+  const record: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!key || key.startsWith(".") || path.basename(key) !== key) continue;
+    record[key] = value;
+  }
+  return { ok: true, record };
+}
+
+export async function saveTrackMetaEntry(
+  fileName: string,
+  entry: TrackMetaEntry,
+  dir: string = MUSICS_DIR,
+): Promise<void> {
+  try {
+    const { ok, record } = await readTrackMetaRaw(dir);
+    if (!ok) {
+      console.error("Track info not written: info file unreadable, left untouched");
+      return;
+    }
+    record[fileName] = entry;
+    await writeTrackMeta(record, dir);
+  } catch (err) {
+    console.error("Track info not written", err);
+  }
+}
+
+export async function removeTrackMetaEntry(
+  fileName: string,
+  dir: string = MUSICS_DIR,
+): Promise<void> {
+  try {
+    const { ok, record } = await readTrackMetaRaw(dir);
+    if (!ok) {
+      console.error("Track info not deleted: info file unreadable, left untouched");
+      return;
+    }
+    if (!(fileName in record)) return;
+    delete record[fileName];
+    await writeTrackMeta(record, dir);
+  } catch (err) {
+    console.error("Track info not deleted", err);
+  }
+}
+
+/** Grants a permanent library id once, only to proven-source downloads. */
+export async function ensureTrackLibraryIds(
+  dir: string = MUSICS_DIR,
+): Promise<TrackMetaMap> {
+  const { ok, record } = await readTrackMetaRaw(dir);
+  if (!ok) return {};
+  let changed = false;
+  for (const value of Object.values(record)) {
+    if (!isMetaEntry(value)) continue;
+    if (value.libraryId || !value.origin || !value.externalId) continue;
+    value.libraryId = randomUUID();
+    changed = true;
+  }
+  if (changed) await writeTrackMeta(record, dir);
+  return readTrackMeta(dir);
+}
+
+const PRUNE_COVER_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
+/** Age limit so a cover currently being written never gets deleted: 5 minutes. */
+const PRUNE_COVER_MIN_AGE_MS = 5 * 60 * 1000;
+
+async function isFileIn(dir: string, name: string): Promise<boolean> {
+  try {
+    const stat = await fs.promises.stat(path.join(dir, name));
+    return stat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Cleans leftovers of hand-deleted tracks: info records without audio are
+ * deleted; cover images shown by no record and sibling to no audio are
+ * deleted.
+ *
+ * Rules (conservative):
+ * - When the info file is unreadable, do NOTHING AT ALL, keep the evidence.
+ * - Only records in the info file and root files with image extensions are
+ *   touched; audio files are never touched.
+ * - A cover being written (younger than 5 minutes) is skipped.
+ * - Records slated for deletion are re-verified right before writing, so a
+ *   concurrently downloading track's record never gets crushed.
+ */
+export async function pruneOrphanedTrackData(
+  dir: string = MUSICS_DIR,
+): Promise<{ removedMeta: number; removedCovers: number }> {
+  const empty = { removedMeta: 0, removedCovers: 0 };
+  let entries: string[];
+  try {
+    entries = await fs.promises.readdir(dir);
+  } catch {
+    return empty;
+  }
+  const present = new Set(entries);
+  const audioStems = new Set<string>();
+  for (const name of entries) {
+    if (name.startsWith(".")) continue;
+    const ext = path.extname(name).toLowerCase();
+    if (ext && !PRUNE_COVER_EXTS.has(ext)) {
+      audioStems.add(name.slice(0, name.length - ext.length).toLowerCase());
+    }
+  }
+
+  const first = await readTrackMetaRaw(dir);
+  if (!first.ok) return empty;
+  const deadKeys = Object.keys(first.record).filter((key) => !present.has(key));
+
+  // Fresh read before writing: no intervening download may be lost.
+  const fresh = await readTrackMetaRaw(dir);
+  if (!fresh.ok) return empty;
+  let removedMeta = 0;
+  for (const key of deadKeys) {
+    if (!(key in fresh.record)) continue;
+    if (await isFileIn(dir, key)) continue;
+    delete fresh.record[key];
+    removedMeta += 1;
+  }
+  // References are collected after the dead records drop.
+  const referencedCovers = new Set<string>();
+  for (const value of Object.values(fresh.record)) {
+    const cover = (value as { coverFile?: unknown }).coverFile;
+    if (typeof cover === "string" && cover) referencedCovers.add(cover);
+  }
+  // Hands off a cover tied to another record or sitting next to its audio.
+  const now = Date.now();
+  let removedCovers = 0;
+  for (const name of entries) {
+    if (name.startsWith(".")) continue;
+    if (!PRUNE_COVER_EXTS.has(path.extname(name).toLowerCase())) continue;
+    if (referencedCovers.has(name)) continue;
+    const stem = name.slice(0, name.length - path.extname(name).length).toLowerCase();
+    if (audioStems.has(stem)) continue;
+    try {
+      const stat = await fs.promises.stat(path.join(dir, name));
+      if (!stat.isFile() || now - stat.mtimeMs < PRUNE_COVER_MIN_AGE_MS) continue;
+      await fs.promises.unlink(path.join(dir, name));
+      removedCovers += 1;
+    } catch {
+      // ignore
+    }
+  }
+  if (removedMeta > 0) {
+    try {
+      await writeTrackMeta(fresh.record, dir);
+    } catch {
+      // A record that cannot be written does not count the file deleted
+      return { removedMeta: 0, removedCovers };
+    }
+  }
+  return { removedMeta, removedCovers };
+}

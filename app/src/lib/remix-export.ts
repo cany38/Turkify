@@ -8,24 +8,24 @@ import type { RemixSettings } from "./audio-effects";
 import { encodeWav } from "./wav";
 
 /**
- * Remix'i dosyaya dokme katmani.
+ * The layer that pours a remix into a file.
  *
- * Calarken efektler gercek zamanli uygulaniyor; burada ayni zincir bir
- * `OfflineAudioContext` icinde kuruluyor, yani indirilen dosya kullanicinin
- * duydugu seyin ta kendisi - ikinci bir efekt uygulamasi degil.
+ * While playing, effects apply in realtime; here the same chain is built
+ * inside an `OfflineAudioContext`, so the downloaded file is exactly what
+ * the user heard. Not a second effect pass.
  *
- * Hiz de calarken oldugu gibi yeniden orneklemeyle uygulanir: oynatici
- * `preservesPitch = false` kullaniyor, `playbackRate` da ayni sekilde perdeyi
- * kaydirir. Bu yuzden slowed/sped up sonucu birebir ortusur.
+ * Speed applies via resampling just like during playback: the player uses
+ * `preservesPitch = false`, and `playbackRate` shifts pitch the same way.
+ * So slowed/sped up results match one to one.
  */
 
-/** Reverb kuyrugu ortadan kesilmesin diye rendere eklenen ek sure (sn). */
+/** Extra render time (s) so the reverb tail is not cut mid-air. */
 export const REVERB_TAIL_SECONDS = 2;
 
-/** Dosya adinda kullanilan sabit etiketler; dil degisince ad degismesin diye
- *  ceviriden gelmez. Degerler `player.tsx` icindeki hazir ayarlarla birebir. */
+/** Fixed labels used in file names; not translated so names survive a language
+ * switch. Values match the presets in `player.tsx` one to one. */
 const PRESET_LABELS: { value: RemixSettings; label: string }[] = [
-  { value: { speed: 0.8, reverb: 0.3, bass: 0.1 }, label: "Slowed + Reverb" },
+  { value: { speed: 0.8, reverb: 0.2, bass: 0.1 }, label: "Slowed + Reverb" },
   { value: { speed: 1.15, reverb: 0.1, bass: 0 }, label: "Sped Up" },
 ];
 
@@ -34,10 +34,10 @@ function sameSettings(a: RemixSettings, b: RemixSettings): boolean {
 }
 
 /**
- * Ayarlarin insan okur etiketi.
+ * Human-readable label for the settings.
  *
- * Hazir bir ayarsa onun adi; degilse hangi parametrenin degistigi yazilir,
- * boylece iki farkli remix ayni dosya adina dusmez.
+ * A preset gets its name; otherwise the changed parameters are written out,
+ * so two different remixes never land on the same file name.
  */
 export function remixLabel(settings: RemixSettings): string {
   const config = sanitizeRemix(settings);
@@ -54,8 +54,8 @@ export function remixLabel(settings: RemixSettings): string {
 }
 
 /**
- * Onerilen dosya adi. Sunucu ayrica kendi temizligini yapar; buradaki
- * kirpma yalnizca yol ayraci gibi bariz karakterleri disarida tutmak icin.
+ * Suggested file name. The server does its own cleanup too; the trimming
+ * here only keeps obvious characters like path separators out.
  */
 export function buildRemixFileName(
   title: string,
@@ -70,10 +70,10 @@ export function buildRemixFileName(
 }
 
 /**
- * Render edilecek kare sayisi.
+ * Frame count to render.
  *
- * Hiz kaynagi kisaltir ya da uzatir; reverb acikken kuyrugun sigmasi icin
- * sona sabit bir pay eklenir, yoksa son akor aniden kesilir.
+ * Speed shortens or stretches the source; with reverb on, a fixed tail
+ * margin lets the tail fit, or the last chord cuts off abruptly.
  */
 export function remixFrameCount(
   sourceFrames: number,
@@ -88,8 +88,8 @@ export function remixFrameCount(
 }
 
 /**
- * Ses baytlarini remix ayarlariyla WAV'a cevirir. Yalnizca tarayicida
- * calisir; `OfflineAudioContext` gerektirir.
+ * Renders audio bytes into a WAV with the remix settings. Browser only;
+ * needs an `OfflineAudioContext`.
  */
 export async function renderRemix(
   audioData: ArrayBuffer,
@@ -102,9 +102,9 @@ export async function renderRemix(
     throw new Error("Bu tarayici ses islemeyi desteklemiyor.");
   }
 
-  // Cozumleme, calarkenki baglamla ayni ornekleme hizinda yapilir; boylece
-  // dosyaya yazilan sey oynaticinin urettiginden farkli bir yeniden
-  // orneklemeden gecmez.
+  // Decoding runs at the same sample rate as the playback context, so what
+  // lands in the file never passes through a different resampling than what
+  // the player produced.
   const decodeCtx = new AudioCtor();
   let decoded: AudioBuffer;
   try {

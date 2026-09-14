@@ -15,9 +15,9 @@ export type RemixExportStatus =
 
 export interface RemixDirInfo {
   dir: string;
-  /** false ise kullanici secmemis, isletim sisteminin indirilenler klasoru gosteriliyor. */
+  /** false means the user never picked; the OS downloads folder is showing. */
   custom: boolean;
-  /** Klasor su an yazilamiyorsa nedeni; yoksa null. */
+  /** Why the folder is currently unwritable; null when fine. */
   problem: string | null;
 }
 
@@ -29,16 +29,16 @@ async function readError(response: Response): Promise<string> {
       if (typeof message === "string" && message) return message;
     }
   } catch {
-    // Govde JSON degil; alttaki genel metne dus.
+    // Body is not JSON; fall through to the generic text below.
   }
   return `Sunucu ${response.status} döndü.`;
 }
 
 /**
- * Remix'i dosyaya dokup kullanicinin sectigi klasore yazar.
+ * Pours the remix into a file inside the user's chosen folder.
  *
- * Hedef klasor sunucuda saklaniyor; burada yalnizca okunup gosteriliyor,
- * boylece kullanici her indirmede yeniden yer secmek zorunda kalmaz.
+ * The target folder lives on the server; here it is only read and shown,
+ * so the user never re-picks a location per download.
  */
 export function useRemixExport() {
   const [dirInfo, setDirInfo] = useState<RemixDirInfo | null>(null);
@@ -65,7 +65,7 @@ export function useRemixExport() {
     };
   }, []);
 
-  /** Hata metnini dondurur, basarida null. */
+  /** Returns the error text, null on success. */
   const changeDir = useCallback(async (next: string): Promise<string | null> => {
     let response: Response;
     try {
@@ -118,7 +118,7 @@ export function useRemixExport() {
         setStatus({ phase: "done", name: savedName, dir: savedDir });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        setStatus({ phase: "error", message: message.slice(0, 200) });
+        setStatus({ phase: "error", message: message.slice(0, 280) });
       } finally {
         runningRef.current = false;
       }

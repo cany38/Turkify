@@ -12,10 +12,10 @@ interface ConfirmDialogProps {
 }
 
 /**
- * Geri alinamayan islemler icin onay penceresi.
+ * Confirm dialog for irreversible actions.
  *
- * Odak acilista Vazgec dugmesine gider ve Escape kapatir; yani yanlislikla
- * dokunan biri Enter'a bassa bile silme calismaz.
+ * Focus lands on the Cancel button at open and Escape closes; even an
+ * accidental touch hitting Enter cannot trigger deletion.
  */
 export function ConfirmDialog({
   title,

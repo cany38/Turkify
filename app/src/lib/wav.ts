@@ -1,26 +1,26 @@
 /**
- * 16-bit PCM WAV yazici.
+ * 16-bit PCM WAV writer.
  *
- * Remix cikisi tarayicida uretiliyor ve tarayicida mp3/m4a kodlayici yok;
- * WAV kayipsiz ve ek bagimlilik istemeyen tek secenek. Dosya buyuk oluyor,
- * ama cikan sey kullanicinin duydugunun birebir ayni.
+ * Remix output is produced in the browser and browsers have no mp3/m4a
+ * encoder; WAV is the only lossless, dependency-free option. Files get big,
+ * but what comes out is exactly what the user heard.
  *
- * Saf fonksiyonlar: tarayici API'si kullanmaz, Node'da test edilebilir.
+ * Pure functions: no browser APIs, testable in Node.
  */
 
 export const WAV_HEADER_BYTES = 44;
 
-/** Kare sayisindan dosya boyutu; on-kontrol ve test icin. */
+/** File size from frame count; for pre-checks and tests. */
 export function wavByteLength(frames: number, channelCount: number): number {
   return WAV_HEADER_BYTES + frames * channelCount * 2;
 }
 
 /**
- * Tepe deger 1.0'i asiyorsa tum orneklere uygulanacak kucultme carpani.
+ * Shrink factor applied to all samples when the peak passes 1.0.
  *
- * Bass boost ile reverb birlesince cikis 1.0'i gecebiliyor. Sertce kirpmak
- * duyulur bozulma birakir; tek carpanla kucultmek yalnizca sesi biraz kisar,
- * dalga sekli bozulmaz. 1.0 altinda kalan sinyale hic dokunulmaz (carpan 1).
+ * Bass boost plus reverb can push output past 1.0. Hard clipping leaves
+ * audible damage; shrinking with one factor only quiets the sound a little,
+ * the waveform stays intact. Signals under 1.0 are never touched (factor 1).
  */
 export function peakScale(channels: Float32Array[]): number {
   let peak = 0;
@@ -39,16 +39,16 @@ function writeAscii(view: DataView, offset: number, text: string): void {
   }
 }
 
-/** Kanallar ayri Float32Array'ler olarak gelir (Web Audio'nun verdigi bicim). */
+/** Channels arrive as separate Float32Arrays (the shape Web Audio gives). */
 export function encodeWav(channels: Float32Array[], sampleRate: number): ArrayBuffer {
   const channelCount = channels.length;
-  if (channelCount === 0) throw new Error("WAV icin en az bir kanal gerekir.");
+  if (channelCount === 0) throw new Error("WAV needs at least one channel.");
   const frames = channels[0].length;
   for (const channel of channels) {
-    if (channel.length !== frames) throw new Error("Kanal uzunluklari esit olmali.");
+    if (channel.length !== frames) throw new Error("Channel lengths must match.");
   }
   if (!Number.isInteger(sampleRate) || sampleRate <= 0) {
-    throw new Error("Gecersiz ornekleme hizi.");
+    throw new Error("Invalid sample rate.");
   }
 
   const scale = peakScale(channels);
@@ -60,13 +60,13 @@ export function encodeWav(channels: Float32Array[], sampleRate: number): ArrayBu
   view.setUint32(4, 36 + dataBytes, true);
   writeAscii(view, 8, "WAVE");
   writeAscii(view, 12, "fmt ");
-  view.setUint32(16, 16, true); // fmt bolumu uzunlugu
+  view.setUint32(16, 16, true); // fmt chunk length
   view.setUint16(20, 1, true); // 1 = PCM
   view.setUint16(22, channelCount, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * channelCount * 2, true); // bayt/sn
-  view.setUint16(32, channelCount * 2, true); // blok hizalama
-  view.setUint16(34, 16, true); // ornek basina bit
+  view.setUint32(28, sampleRate * channelCount * 2, true); // bytes/sec
+  view.setUint16(32, channelCount * 2, true); // block alignment
+  view.setUint16(34, 16, true); // bits per sample
   writeAscii(view, 36, "data");
   view.setUint32(40, dataBytes, true);
 
@@ -74,7 +74,7 @@ export function encodeWav(channels: Float32Array[], sampleRate: number): ArrayBu
   for (let i = 0; i < frames; i += 1) {
     for (let ch = 0; ch < channelCount; ch += 1) {
       const raw = channels[ch][i] * scale;
-      // NaN/Infinity sessizlige cevrilir; tek bozuk ornek dosyayi patlatmasin.
+      // NaN/Infinity becomes silence; one bad sample must not blow up the file.
       const sample = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
       view.setInt16(offset, Math.round(sample * 32767), true);
       offset += 2;

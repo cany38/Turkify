@@ -3,31 +3,31 @@ interface BaseTrack {
   title: string;
   artist: string;
   album: string;
-  /** Süre (saniye). Bilinmiyorsa 0. */
+  /** Duration (seconds). 0 when unknown. */
   duration: number;
-  /** /covers/... gibi lokal yol veya uzak kapak URL'i */
+  /** Local path like /covers/... or a remote cover URL */
   cover: string;
-  /** Birincil kapak yüklenemezse kullanılacak yerel yedek. */
+  /** Local fallback when the primary cover fails to load. */
   fallbackCover?: string;
 }
 
 export type TrackSource = "library" | "local" | "spotify" | "youtube";
 
-/** Spotify arama sonucu: harici katalog kaydı, doğrudan çalınamaz. */
+/** Spotify search hit: external catalog record, not directly playable. */
 export interface SpotifyTrack extends BaseTrack {
   source: "spotify";
-  /** Spotify web URL'i */
+  /** Spotify web URL */
   externalUrl: string;
-  /** 30sn önizleme URL'i (varsa) */
+  /** 30s preview URL (when present) */
   previewUrl: string | null;
 }
 
-/** YouTube arama sonucu: harici katalog kaydı, doğrudan çalınamaz. */
+/** YouTube search hit: external catalog record, not directly playable. */
 export interface YoutubeTrack extends BaseTrack {
   source: "youtube";
   /** YouTube video ID */
   videoId: string;
-  /** YouTube watch URL'i */
+  /** YouTube watch URL */
   externalUrl: string;
 }
 
@@ -39,27 +39,27 @@ export interface SearchApiResponse {
   source: SearchSource;
   query: string;
   results: ExternalTrack[];
-  /** Kismi basarisizlikta saglayici bazli hata mesajlari */
+  /** Provider-level error messages on partial failure */
   errors?: string[];
-  /** Spotify anahtari eksik ya da reddedildi; arayuz giris panelini gosterir */
+  /** Spotify key missing or rejected; the UI shows the key entry panel */
   needsSpotifyKeys?: boolean;
   needsYoutubeKey?: boolean;
-  /** YouTube günlük kotası doldu (429); ham hata metni yerine kısa uyarı gösterilir */
+  /** YouTube daily quota spent (429); a short warning replaces the raw error text */
   youtubeQuotaExceeded?: boolean;
-  /** Sonraki Spotify sayfasi icin offset; Spotify tukendiyse tanimsiz. */
+  /** Offset for the next Spotify page; undefined once Spotify is exhausted. */
   nextSpotifyOffset?: number;
-  /** YouTube'un verdigi sayfa tokeni; son sayfadaysa tanimsiz. */
+  /** Page token YouTube gave; undefined on the last page. */
   nextYoutubePageToken?: string;
 }
 
-/** Tarayicida saklanan Spotify API anahtarlari (harici arama icin). */
+/** Spotify API keys stored in the browser (for external search). */
 export interface SpotifyKeys {
   clientId: string;
   clientSecret: string;
 }
 
 export interface ImportedPlaylistTrack extends BaseTrack {
-  /** Kaynak servis; eski kayıtlarda yok, okunurken spotify varsayılır. */
+  /** Source service; missing on old records, read as spotify. */
   source: "spotify" | "youtube";
   spotifyId?: string;
   spotifyUrl?: string;
@@ -68,33 +68,33 @@ export interface ImportedPlaylistTrack extends BaseTrack {
   localTrackId?: string;
 }
 
-/** YouTube Data API v3 anahtari; yalniz tarayicida saklanir. */
+/** YouTube Data API v3 key; browser storage only. */
 export interface YoutubeKey {
   apiKey: string;
 }
 
-/** Yerel kütüphane kaydı: `public/audio` altındaki tam parça. */
+/** Local library record: a full track under `public/audio`. */
 export interface LibraryTrack extends BaseTrack {
   source: "library";
-  /** Kök-göreli tam parça URL'i (örn. `/audio/ben-boyleyim.mp3`). */
+  /** Root-relative full track URL (e.g. `/audio/ben-boyleyim.mp3`). */
   url: string;
 }
 
-/** Kullanıcının oturumluk yüklediği dosya. */
+/** A file the user uploaded for the session. */
 export interface LocalTrack extends BaseTrack {
   source: "local";
-  /** Session'luk object URL (yalnızca local track'ler). Persist edilmez. */
+  /** Session object URL (local tracks only). Never persisted. */
   objectUrl?: string;
-  /** Yüklenen dosyanın adı (yalnızca local). */
+  /** Name of the uploaded file (local only). */
   fileName?: string;
-  /** Local dosyanın bayt cinsinden boyutu; ortalama bitrate hesabı için. */
+  /** Local file size in bytes; for average bitrate math. */
   fileSize?: number;
   /**
-   * Parçanın hangi servisten indirildiği. Kullanıcının kendi yüklediği
-   * dosyalarda tanımsızdır; rozet yalnızca bu alan doluyken gösterilir.
+   * Which service the track was downloaded from. Undefined on files the
+   * user uploaded themselves; the badge only shows when this is set.
    */
   origin?: "spotify" | "youtube";
-  /** İndirmeyi başlatan harici katalog kaydı; yerel oynatma eşlemesi için. */
+  /** The external catalog record that started the download; for local playback mapping. */
   externalId?: string;
 }
 
@@ -108,18 +108,18 @@ export interface Playlist {
   spotifyId?: string;
   youtubeId?: string;
   createdAt: number;
-  /** Liste kapagi: kullanicinin sectigi gorselin data URL'i. Yoksa varsayilan gorunum. */
+  /** Playlist cover: data URL of the user's chosen image. Default look when missing. */
   cover?: string;
 }
 
 export interface LibraryState {
   likedIds: string[];
   playlists: Playlist[];
-  /** Kullanıcının uygulama kataloğundan kaldırdığı kalıcı parça id'leri. */
+  /** Permanent ids of tracks the user removed from the app catalog. */
   removedTrackIds: string[];
   /**
-   * İndirilmemiş arama sonuçlarının Beğenilenler/liste görünümünde
-   * çalınabilmesi için saklanan kopyası (id ile eşleşir).
+   * Stored copy of undownloaded search hits so they can play in the
+   * Liked/list views (matched by id).
    */
   externalTracks: ExternalTrack[];
 }

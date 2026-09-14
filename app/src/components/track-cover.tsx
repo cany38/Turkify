@@ -41,7 +41,7 @@ function preloadCover(url: string): Promise<boolean> {
 
 function pumpCoverQueue(): void {
   while (activeJobs < MAX_CONCURRENT_COVERS && pendingJobs.length > 0) {
-    // Yeni görünür olan satırlar, hızlı scroll sırasında eski kuyrukların önüne geçer.
+    // Freshly visible rows jump ahead of old queues during a fast scroll.
     const job = pendingJobs.pop();
     if (!job || job.cancelled) continue;
     activeJobs += 1;
@@ -87,7 +87,7 @@ interface TrackCoverProps {
   className: string;
 }
 
-/** Kapak isteklerini sınırlar; ses isteği browser connection kuyruğunda beklemez. */
+/** Throttles cover requests; audio requests never wait in the browser connection queue. */
 export function TrackCover({ src, fallbackSrc, className }: TrackCoverProps) {
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const [visible, setVisible] = useState(false);

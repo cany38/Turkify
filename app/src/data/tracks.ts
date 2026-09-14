@@ -3,10 +3,10 @@ import { localeTag } from "../lib/i18n";
 import type { Locale } from "../lib/i18n";
 
 /**
- * Kullanıcının kendi yerel müzik dosyaları (`public/audio` altında).
- * Ses dosyaları `.gitignore` ile repo dışında tutulur; bu dosya yalnızca
- * üstveriyi (başlık/sanatçı/albüm/süre/kapak) ve kök-göreli `url`'yi tutar.
- * Hepsi tam parça olarak çalınabilir. Kapaklar lokal geometrik SVG'lerdir.
+ * The user's own local music files (under `public/audio`). Audio files stay
+ * out of the repo via `.gitignore`; this file holds only metadata
+ * (title/artist/album/duration/cover) plus the root-relative `url`. All play
+ * as full tracks. Covers are local geometric SVGs.
  */
 export const LIBRARY_TRACKS: Track[] = [
   {
@@ -111,12 +111,12 @@ export const LIBRARY_TRACKS: Track[] = [
   },
 ];
 
-/** Türkçe uyumlu küçük harf (İ/I/ı/i, Ş/ş, Ğ/ğ, Ü/ü, Ö/ö, Ç/ç). */
+/** Turkish-aware lowercase (İ/I/ı/i, Ş/ş, Ğ/ğ, Ü/ü, Ö/ö, Ç/ç). */
 export function toTurkishLower(value: string): string {
   return value.toLocaleLowerCase("tr-TR");
 }
 
-/** Dile duyarlı küçük harf; arama normalizasyonu aktif dile göre çalışır. */
+/** Locale-sensitive lowercase; search normalization follows the active locale. */
 export function toLocaleLower(value: string, locale: Locale): string {
   return value.toLocaleLowerCase(localeTag(locale));
 }
@@ -129,7 +129,7 @@ export function formatDuration(totalSeconds: number): string {
   return `${m}:${rest.toString().padStart(2, "0")}`;
 }
 
-/** Liste toplami dile gore saat/dakika olarak yazilir. 1 dakikadan azsa null. */
+/** List totals render as hours/minutes per locale. Under a minute gives null. */
 export function formatTotalDuration(totalSeconds: number, locale: Locale): string | null {
   if (!Number.isFinite(totalSeconds) || totalSeconds < 60) return null;
   const hours = Math.floor(totalSeconds / 3600);
@@ -146,8 +146,8 @@ export function formatTotalDuration(totalSeconds: number, locale: Locale): strin
 }
 
 /**
- * Arama katlamasi: aksan ve Turkce dotted/dotless I farkini yok sayar. "isabel"
- * "Isabel" ile, "isik" "IŞIK" ile, "cay" "ÇAY" ile eslesir.
+ * Search folding: ignores accents and the Turkish dotted/dotless I split.
+ * "isabel" matches "Isabel", "isik" matches "IŞIK", "cay" matches "ÇAY".
  */
 function foldSearchText(value: string): string {
   return value
@@ -159,7 +159,7 @@ function foldSearchText(value: string): string {
     .replace(/ğ/g, "g");
 }
 
-/** Baslik/sanatci aramasi icin aksan duyarsiz icerme testi. */
+/** Accent-insensitive contains test for title/artist search. */
 export function textIncludes(haystack: string, needle: string): boolean {
   const q = needle.trim();
   if (!q) return true;

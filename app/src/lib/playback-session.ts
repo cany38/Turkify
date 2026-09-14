@@ -96,8 +96,8 @@ export function buildPlaybackSession(
       })
     : undefined;
 
-  // Kalici dosya kimligi veya yeniden cozulur stream yoksa blob oturumu
-  // yeniden acilamaz; gecici adresi kayda almayiz.
+  // Without a persistent file id or a re-resolvable stream, a blob session
+  // cannot reopen; the temporary address is never recorded.
   if (track.source === "local" && track.objectUrl?.startsWith("blob:") && !fileName) {
     return null;
   }
@@ -210,6 +210,6 @@ export function clearPlaybackSession(): void {
       window.localStorage.removeItem(PLAYBACK_SESSION_KEY);
     }
   } catch {
-    // Depolama kapaliysa calar yine oturum icinde calismaya devam eder.
+    // With storage off, playback still continues inside the session.
   }
 }

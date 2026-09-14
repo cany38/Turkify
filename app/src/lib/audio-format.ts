@@ -17,7 +17,7 @@ export type AudioFormatTarget =
       externalUrl?: string;
     };
 
-/** Eksik eski istekler AAC kalır; bilinmeyen değerler sessizce kabul edilmez. */
+/** Missing legacy requests stay AAC; unknown values are never accepted silently. */
 export function parseAudioFormat(value: unknown): ParsedAudioFormat {
   if (value === null || value === undefined || value === "") {
     return { ok: true, value: DEFAULT_AUDIO_FORMAT };
@@ -32,7 +32,7 @@ export function getYtDlpSelector(format: AudioFormat): string {
   return format === "opus" ? "bestaudio[acodec=opus]" : "bestaudio[ext=m4a]";
 }
 
-/** yt-dlp'nin seçilen videoda native Opus akışı bulamadığı özel durum. */
+/** Special case where yt-dlp finds no native Opus stream in the chosen video. */
 export function isRequestedAudioFormatUnavailable(
   format: AudioFormat,
   output: string,
@@ -57,7 +57,7 @@ export function buildFormatSearchParams(
     params.set("v", target.videoId);
   } else {
     params.set("q", `${target.title} ${target.artist}`.trim());
-    // Tam sorgu sıfır sonuç verirse sunucu başlığa düşer.
+    // If the full query returns nothing, the server falls back to the title.
     params.set("title", target.title);
     params.set("artist", target.artist);
   }

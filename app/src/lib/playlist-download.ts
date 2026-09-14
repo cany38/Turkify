@@ -1,6 +1,6 @@
 import type { ExternalTrack, ImportedPlaylistTrack } from "./types";
 
-/** Liste ithalat kaydını mevcut download hook'unun beklediği modele çevirir. */
+/** Converts a playlist import record into the model the download hook expects. */
 export function importedTrackToExternalTrack(
   track: ImportedPlaylistTrack,
 ): ExternalTrack {
@@ -30,7 +30,7 @@ export function importedTrackToExternalTrack(
   };
 }
 
-/** Toplu indirmede diskte bulunan harici kimlikleri yeniden sıraya alma. */
+/** Dequeues external ids already on disk during bulk download. */
 export function pendingPlaylistDownloads(
   tracks: ImportedPlaylistTrack[],
   downloadedExternalIds: Iterable<string>,

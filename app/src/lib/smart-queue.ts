@@ -1,23 +1,17 @@
-import type { Playlist, Track } from "./types";
+import type { Track } from "./types";
 import type { ListeningHistory } from "./listening-history";
 
-/** Karistirma dugmesi uc durum doner: kapali, liste ici, akilli. */
+/** The shuffle button cycles three states: off, in-list, smart. */
 export type ShuffleMode = "off" | "on" | "smart";
 
 export const SHUFFLE_KEY = "turkify:shuffle-mode:v1";
 
-/** Her kac liste sarkisinda bir oneri girer. */
-export const SMART_EVERY = 3;
-/** Tek baglamda en fazla oneri. */
+/** Two list songs play, then one suggestion. */
+export const SMART_EVERY = 2;
+/** Max suggestions in one context. */
 export const SMART_MAX = 6;
-/** Liste bitince tek seferde eklenecek devam onerisi. */
-export const SMART_REFILL = 3;
-/** Son 24 saatte dinlenen, oneri havuzuna girmez. */
+/** Played in the last 24h stays out of the suggestion pool. */
 export const SMART_RECENT_MS = 24 * 60 * 60 * 1000;
-
-const TITLE_STOPWORDS = new Set([
-  "ve", "bir", "ile", "the", "de", "da", "mi", "mu", "feat", "ft", "vs",
-]);
 
 export function loadShuffleMode(): ShuffleMode {
   try {
@@ -31,106 +25,97 @@ export function saveShuffleMode(mode: ShuffleMode): void {
   try { localStorage.setItem(SHUFFLE_KEY, mode); } catch { /* Keep session mode if storage is unavailable. */ }
 }
 
-/** Baslik benzerligi icin kucuk token kumesi; 3 harften kisalar ve edatlar atilir. */
-export function titleTokens(title: string): Set<string> {
-  const tokens = new Set<string>();
-  for (const raw of title.toLocaleLowerCase("tr-TR").split(/[^a-zçğıöşü0-9]+/)) {
-    if (raw.length < 3 || TITLE_STOPWORDS.has(raw)) continue;
-    tokens.add(raw);
-  }
-  return tokens;
-}
+/**
+ * Smart shuffle is a list-only feature. Real lists are playlists and the
+ * browsable library sets (all / liked / home:liked / local / featured).
+ * Anything else (search:, stream:, fallback, default, ...) plays standalone
+ * and must never receive suggestions.
+ */
+const LIST_CONTEXT_KEYS = new Set(["featured", "all", "home:liked", "liked", "local"]);
 
-export interface SimilarityContext {
-  likedIds: string[];
-  playlists: Playlist[];
-  history: ListeningHistory;
-  now?: number;
+export function isListContextKey(contextKey: string): boolean {
+  if (contextKey.startsWith("playlist:")) return true;
+  return LIST_CONTEXT_KEYS.has(contextKey);
 }
 
 /**
- * Aday parcanin tohum listedeki sarkilarla baglanti skoru. Buyuk skor daha
- * baglantili demek: ayni sanatci agir basar, ayni listede bulunma ve baslik
- * ortakligi onu izler, begeni ve dinlenme gecmisi hafif arti verir.
+ * Coerces the requested shuffle mode for the context: smart outside a list
+ * becomes plain green shuffle, so Search keeps shuffling through all songs
+ * without suggestions.
  */
-export function scoreCandidate(
-  candidate: Track,
-  seeds: Track[],
-  ctx: SimilarityContext,
-): number {
-  const candidateArtist = candidate.title ? candidate.artist.trim().toLocaleLowerCase("tr-TR") : "";
-  const candidateTokens = titleTokens(candidate.title);
-  let score = 0;
-  let playlistBonus = 0;
-  let tokenBonus = 0;
-  for (const seed of seeds) {
-    if (
-      candidateArtist &&
-      seed.artist.trim().toLocaleLowerCase("tr-TR") === candidateArtist
-    ) {
-      score += 4;
-    }
-    const seedTokens = titleTokens(seed.title);
-    for (const token of candidateTokens) {
-      if (seedTokens.has(token)) tokenBonus += 1;
-    }
-  }
-  for (const playlist of ctx.playlists) {
-    const ids = new Set([
-      ...playlist.trackIds,
-      ...(playlist.importedTracks ?? []).map((track) => track.id),
-    ]);
-    if (!ids.has(candidate.id)) continue;
-    if (seeds.some((seed) => ids.has(seed.id))) playlistBonus += 2;
-  }
-  score += Math.min(playlistBonus, 4) + Math.min(tokenBonus, 3);
-  if (ctx.likedIds.includes(candidate.id)) score += 1;
-  const record = ctx.history[candidate.id];
-  if (record) score += Math.min(record.count, 2);
-  return score;
+export function effectiveShuffleForContext(
+  mode: ShuffleMode,
+  contextKey: string,
+  standalone: boolean,
+): ShuffleMode {
+  if (mode === "smart" && (standalone || !isListContextKey(contextKey))) return "on";
+  return mode;
+}
+
+/** Normalized identity for title/artist comparison across id spaces. */
+export function songIdentity(title: string, artist: string): string {
+  const clean = (value: string): string => value.toLowerCase().replace(/\s+/g, " ").trim();
+  return `${clean(title)}\n${clean(artist)}`;
 }
 
 /**
- * Havuzdan tohumlara en baglantili adaylari secer. Tohumlar ve son 24 saatte
- * dinlenenler dislanir (havuz cok darsa son dinlenme filtresi gevsetilir).
- * Cesitlilik icin en yuksek skor grubunun icinden rastgele secilir.
+ * Drops similar tracks the user already has: a suggestion must be a song
+ * outside the library, even when its catalog id differs from the local one.
  */
-export function pickSuggestions(
-  pool: Track[],
-  seeds: Track[],
+export function excludeLibrarySongs(similar: Track[], library: Track[]): Track[] {
+  const owned = new Set(library.map((track) => songIdentity(track.title, track.artist)));
+  return similar.filter((track) => !owned.has(songIdentity(track.title, track.artist)));
+}
+
+/**
+ * First rhythm slot at or after `from`: an index whose two predecessors are
+ * normal tracks and which holds no suggestion yet. Returns -1 when even the
+ * tail cannot take a suggestion without breaking the 2+1 rhythm.
+ */
+export function findRhythmSlot(queue: Track[], smartIds: Set<string>, from: number): number {
+  for (let j = Math.max(from, 2); j <= queue.length; j += 1) {
+    const prev = queue[j - 1];
+    const prev2 = queue[j - 2];
+    if (!prev || !prev2 || smartIds.has(prev.id) || smartIds.has(prev2.id)) continue;
+    const at = queue[j];
+    if (at && smartIds.has(at.id)) continue;
+    return j;
+  }
+  return -1;
+}
+
+/** A refill may extend the tail only when it completes the same 2+1 rhythm. */
+export function canAppendSmartSuggestion(queue: Track[], smartIds: Set<string>): boolean {
+  return findRhythmSlot(queue, smartIds, queue.length) === queue.length;
+}
+
+/**
+ * First picks from server-side similar tracks (Spotify genre/artist based).
+ * Already queued ids and duplicates inside the similar list are skipped, so
+ * late arrivals can merge into a playing queue without repeats.
+ */
+export function takeFreshSimilar(
+  similar: Track[],
+  excludeIds: Set<string>,
   count: number,
-  ctx: SimilarityContext,
-  rand: () => number = Math.random,
 ): Track[] {
   if (count <= 0) return [];
-  const now = ctx.now ?? Date.now();
-  const seedIds = new Set(seeds.map((track) => track.id));
-  const fresh = pool.filter((track) => {
-    if (seedIds.has(track.id)) return false;
-    const record = ctx.history[track.id];
-    if (record && now - record.lastPlayed < SMART_RECENT_MS) return false;
-    return true;
-  });
-  const relaxed = fresh.length >= count
-    ? fresh
-    : pool.filter((track) => !seedIds.has(track.id));
-  const ranked = relaxed
-    .map((track) => ({ track, score: scoreCandidate(track, seeds, ctx) }))
-    .sort((a, b) => b.score - a.score);
-  const head = ranked.slice(0, Math.max(count * 2, 5));
   const picked: Track[] = [];
-  const candidates = [...head];
-  while (picked.length < count && candidates.length > 0) {
-    const index = Math.floor(rand() * candidates.length);
-    const next = candidates.splice(index, 1)[0];
-    if (next) picked.push(next.track);
+  const seen = new Set<string>();
+  for (const track of similar) {
+    if (picked.length >= count) break;
+    if (excludeIds.has(track.id) || seen.has(track.id)) continue;
+    seen.add(track.id);
+    picked.push(track);
   }
   return picked;
 }
 
 /**
- * Baglami onerilerle harmanlar: her SMART_EVERY sarkida bir oneri araya
- * girer. Donen smartIds hangi parcalarin oneri oldugunu isaretler.
+ * Blends suggestions into the context: two list songs, then one suggestion.
+ * The returned smartIds mark which tracks are suggestions. Overflow
+ * suggestions are dropped, never appended: trailing suggestions would play
+ * back-to-back and break the 2+1 rhythm.
  */
 export function interleaveSuggestions(
   context: Track[],
@@ -152,12 +137,32 @@ export function interleaveSuggestions(
       smartIds.push(suggestion.id);
     }
   });
-  for (; used < suggestions.length; used += 1) {
-    const suggestion = suggestions[used]!;
-    queue.push(suggestion);
-    smartIds.push(suggestion.id);
-  }
   return { queue, smartIds };
+}
+
+/**
+ * A song started outside a list stays first, then continues through the
+ * library without replaying duplicate ids from the fallback pool.
+ */
+export function buildStandaloneContext(current: Track, pool: Track[]): Track[] {
+  const seen = new Set([current.id]);
+  const context = [current];
+  for (const track of pool) {
+    if (seen.has(track.id)) continue;
+    seen.add(track.id);
+    context.push(track);
+  }
+  return context;
+}
+
+/** A one-song standalone context loops that song; list contexts wrap normally. */
+export function contextRepeatTarget(
+  queue: Track[],
+  currentId: string,
+  standalone: boolean,
+): Track | undefined {
+  if (standalone) return queue.find((track) => track.id === currentId);
+  return queue.find((track) => track.id !== currentId);
 }
 
 function shuffleInPlace(ids: string[], rand: () => number): void {
@@ -168,9 +173,10 @@ function shuffleInPlace(ids: string[], rand: () => number): void {
 }
 
 /**
- * Yesil karistirma sirasi: baslayan parca sabittir, gerisi Fisher-Yates ile
- * karisir. Spotify'in "fewer repeats" yaklasiminin yereli: birkac rastgele
- * dizi uretilip son dinlenenler one dusenler elenir, en taze dizi kazanir.
+ * Green shuffle order: the starting track is fixed, the rest shuffles via
+ * Fisher-Yates. Local take on Spotify's "fewer repeats" idea: a few random
+ * orders are generated, ones fronting recently played tracks are dropped,
+ * the freshest order wins.
  */
 export function buildShuffleOrder(
   ids: string[],

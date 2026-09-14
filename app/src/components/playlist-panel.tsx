@@ -34,14 +34,14 @@ export interface PlaylistPatch {
 
 interface PlaylistEditFormProps {
   playlist: Playlist;
-  /** Ayni sayfada iki form acik kalabilecegi icin input kimlikleri one eklenir. */
+  /** Two forms may stay open on one page, so input ids carry a prefix. */
   idPrefix: string;
   onSubmit: (playlistId: string, patch: PlaylistPatch) => string;
   onSaved: (message: string) => void;
   onCancel: () => void;
 }
 
-/** Liste duzenleme formu; kutuphane detayi ve liste gorunumu ortak kullanir. */
+/** Playlist edit form; shared by the library detail and the list view. */
 export function PlaylistEditForm({
   playlist,
   idPrefix,
@@ -184,7 +184,7 @@ interface PlaylistAddSongsProps {
   onClose: () => void;
 }
 
-/** Toplu sarki ekleme paneli; kutuphane satiri ve liste gorunumu ortak kullanir. */
+/** Bulk song-add panel; shared by the library row and the list view. */
 export function PlaylistAddSongs({
   playlist,
   allTracks,
@@ -318,7 +318,7 @@ export function PlaylistPanel({
     setAddSongsFor((prev) => (prev === playlistId ? null : playlistId));
   };
 
-  // Menu acilinca odagi ad girisine tasi (ref'e atama yok, sadece oku).
+  // Opening the menu moves focus to the name input (read the ref, never assign).
   useEffect(() => {
     if (menuOpen) {
       nameInputRef.current?.focus();
@@ -369,8 +369,8 @@ export function PlaylistPanel({
       setFeedback(message);
       return;
     }
-    // Basarili olusturmada menuyu kapat, girilenleri sifirla;
-    // bilgi mesaji liste basliginin altinda gorunur.
+    // On successful creation close the menu, reset the inputs; the info
+    // message shows under the list header.
     setFeedback(message);
     setMenuOpen(false);
     setName("");

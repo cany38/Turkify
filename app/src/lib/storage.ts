@@ -4,7 +4,7 @@ import { getAllTracksFromDB } from "./audio-db";
 
 export const LIBRARY_STORAGE_KEY = "turkify:library:v1";
 export const LIBRARY_STORAGE_VERSION = 1;
-/** Eski `local-...` id'lerin `disk-...` karsiligina tasindigini isaretler. */
+/** Marks that old `local-...` ids were moved to their `disk-...` counterparts. */
 export const DISK_ID_MIGRATION_KEY = "turkify:disk-id-migration:v1";
 
 interface StoredLibrary {
@@ -31,7 +31,7 @@ function isPlaylist(value: unknown): value is Playlist {
   );
 }
 
-/** blob: gibi gecici URL id'leri kalici kayda yazilmaz; yerel parcalar IndexedDB'de saklandigi icin id'leri kalicidir. */
+/** Temporary `blob:` URL ids are never persisted; local tracks live in IndexedDB so their ids are permanent. */
 export function isPersistableTrackId(id: string): boolean {
   return !id.startsWith("blob:");
 }
@@ -52,7 +52,7 @@ function sanitize(input: LibraryState): StoredLibrary {
   const removedTrackIds = input.removedTrackIds.filter(
     (id) => typeof id === "string" && isPersistableTrackId(id),
   );
-  // Harici kopyalar id tabanlı değil, bütün kayıt temizlenip taşınır.
+  // External copies are not id-based; the whole record is cleaned and moved.
   const externalTracks = cleanExternalTracks(input.externalTracks);
   return { version: LIBRARY_STORAGE_VERSION, likedIds, playlists, removedTrackIds, externalTracks };
 }
@@ -81,7 +81,7 @@ export function loadLibrary(): LibraryState | null {
       externalTracks: cleaned.externalTracks,
     };
   } catch {
-    // Bozuk kayıt uygulamayı çökertmesin; yok say.
+    // A broken record must not crash the app; ignore.
     return null;
   }
 }
@@ -93,20 +93,20 @@ export function saveLibrary(state: LibraryState): boolean {
     window.localStorage.setItem(LIBRARY_STORAGE_KEY, JSON.stringify(payload));
     return true;
   } catch {
-    // Kota dolması / erişim engeli sessizce yok sayılır.
+    // Quota full / access blocked: ignore silently.
     return false;
   }
 }
 
 /**
- * Tek seferlik tasima: eski IndexedDB id'lerini disk adlarina cevirir.
+ * One-time move: converts old IndexedDB ids into disk names.
  *
- * Parca kimligi `local-<zaman>-<rastgele>` yerine `disk-<dosyaadi>` oldu.
- * Begeniler ve listeler eski id'leri tasidigi icin, bir esleme yapilmazsa
- * kullanicinin tum begenileri ve listeleri bosalirdi. Esleme IndexedDB'de
- * duran eski kayitlarin `fileName` alanindan cikariliyor.
+ * Track identity changed from `local-<time>-<random>` to `disk-<filename>`.
+ * Likes and lists still carried the old ids, so without a mapping the
+ * user's likes and lists would have emptied. The mapping comes from the
+ * `fileName` field of the old records sitting in IndexedDB.
  *
- * `useLibrary` bunu `loadLibrary()` cagrisindan ONCE bekler; sirasi onemli.
+ * `useLibrary` awaits this BEFORE the `loadLibrary()` call; order matters.
  */
 export async function migrateLocalIdsToDisk(): Promise<void> {
   try {
@@ -139,7 +139,7 @@ export async function migrateLocalIdsToDisk(): Promise<void> {
 
     window.localStorage.setItem(DISK_ID_MIGRATION_KEY, "1");
   } catch (err) {
-    // Tasima basarisiz olursa mevcut veriyi bozma; bayrak da konmaz, tekrar denenir.
+    // On a failed move keep existing data intact; no flag is set, retry later.
     console.error("Disk id tasimasi basarisiz", err);
   }
 }

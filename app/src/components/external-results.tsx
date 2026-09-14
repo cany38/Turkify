@@ -26,25 +26,31 @@ interface ExternalResultsProps {
   onLoadMore?: () => void;
   isLoadingMore?: boolean;
   hasMore?: boolean;
-  /** Bilgi dosyasındaki indirilmiş arama kimlikleri; düğme buradan grileşir. */
+  /** Downloaded search ids from the info file; the button greys out from here. */
   downloadedIds?: string[];
-  /** Klasördeki dosya adı kalıpları; kaydı olmayan eski indirmeler için. */
+  /** File-name stems in the folder; for old downloads without a record. */
   downloadedStems?: string[];
-  /** İndirilmiş satırların Musics dosyasından anında türetilen gerçek formatı. */
+  /** Real format of downloaded rows, derived instantly from the Musics file. */
   downloadedFormats?: Record<string, FormatInfo>;
   audioFormat: AudioFormat;
-  /** YouTube 429: ham hata yerine kısa kırmızı kota uyarısı gösterilir. */
+  /** YouTube 429: a short red quota warning replaces the raw error. */
   youtubeQuotaExceeded?: boolean;
-  /** Beğeni durumu satırdaki kalpten okunur; indirme gerekmez. */
+  /** Like state reads from the row heart; no download needed. */
   likedIds: string[];
-  /** + düğmesinin liste seçicisi için. */
+  /** For the + button's list picker. */
   playlists: Playlist[];
   onToggleLike: (track: ExternalTrack) => void;
-  /** İndirmeden listeye ekler; sonuç mesajı seçicide gösterilir. */
+  /** Adds to a list without downloading; the result message shows in the picker. */
   onAddToPlaylist: (playlistId: string, track: ExternalTrack) => string;
   /**
-   * İndirme durumu app seviyesinde yaşar; sayfa değişse de indirme sürer,
-   * satırlar geri dönünce kaldığı durumu gösterir.
+   * False on a LAN companion (the phone): the row keeps play, like and
+   * add-to-list, and drops every download control. The server refuses those
+   * calls anyway; this keeps the UI from offering what cannot happen.
+   */
+  downloadsEnabled?: boolean;
+  /**
+   * Download state lives at app level; leaving the page never stops a
+   * download, and rows show the stayed status on return.
    */
   downloadStates: Record<string, DownloadState>;
   onDownloadTrack: (
@@ -74,9 +80,9 @@ function YoutubeBadge({ label }: { label: string }) {
 const PAGE_SIZE = 10;
 
 /**
- * Arama satırından indirince oluşacak dosya adı kalıbı. Sunucudaki
- * `displayBase` ile aynı dönüşüm: "başlık - sanatçı", 80 karakter, dosya
- * adı temizliği, küçük harf. Klasördeki eski indirmelerle eşleşir.
+ * File-name pattern a search-row download produces. Same transform as the
+ * server's `displayBase`: "title - artist", 80 chars, file-name cleanup,
+ * lowercase. Matches old downloads already in the folder.
  */
 function candidateStem(track: ExternalTrack): string {
   const title = decodeHtmlEntities(track.title);
@@ -87,8 +93,8 @@ function candidateStem(track: ExternalTrack): string {
 }
 
 /**
- * YouTube günlük kotası Pasifik saatiyle gece yarısı sıfırlanır; kalan
- * süreyi yukarı yuvarlayıp saat olarak verir (en az 1, en çok 24).
+ * The YouTube daily quota resets at Pacific midnight; rounds the remaining
+ * time up into hours (at least 1, at most 24).
  */
 function hoursUntilQuotaReset(now = new Date()): number {
   try {
@@ -107,17 +113,17 @@ function hoursUntilQuotaReset(now = new Date()): number {
   }
 }
 
-export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, audioFormat, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError }: ExternalResultsProps) {
+export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, audioFormat, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError }: ExternalResultsProps) {
   const { t } = useI18n();
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
-  // Diziler her render değişebilir; Set kimliklere göre ezberlenir.
+  // Arrays may change every render; the Set memorizes by id.
   const downloadedIdSet = useMemo(() => new Set(downloadedIds ?? []), [downloadedIds]);
   const downloadedStemSet = useMemo(() => new Set(downloadedStems ?? []), [downloadedStems]);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [prevQuery, setPrevQuery] = useState(query);
-  // Yeni sorguda sayac basa doner; effect yerine render sirasinda duzeltme
-  // (effect govdesinde setState yok, mevcut lint desenine uygun).
+  // A new query resets the counter; fix during render instead of an effect
+  // (no setState in the effect body, fits the current lint pattern).
   if (prevQuery !== query) {
     setPrevQuery(query);
     setVisibleCount(PAGE_SIZE);
@@ -125,7 +131,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
   const visibleTracks = useMemo(() => tracks.slice(0, visibleCount), [tracks, visibleCount]);
   const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
-  // Hiz kazanci: gorunmeyen satirlar icin yt-dlp yoklamasi baslatma.
+  // Speed win: never start a yt-dlp probe for invisible rows.
   useEffect(() => {
     const root = listRef.current;
     if (!root) return;
@@ -173,7 +179,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
     if (typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver((entries) => {
       if (!entries[0]?.isIntersecting) return;
-      // Havuzda gosterilmemis parca varsa isteksiz ac; havuz bittiyse sayfa cek.
+        // Unshown pool tracks open reluctantly; a spent pool pulls a page.
       if (visibleCount < tracks.length) {
         setVisibleCount((c) => c + PAGE_SIZE);
       } else if (hasMore && !isLoadingMore) {
@@ -240,7 +246,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
         {visibleTracks.map((track, index) => {
           const isSpotify = track.source === "spotify";
           const badgeLabel = isSpotify ? t.externalSearch.badgeSpotify : t.externalSearch.badgeYoutube;
-          // Indir dugmesi rozetle ayni rengi tasisin: Spotify yesil, YouTube kirmizi.
+          // The Download button wears the badge color: green Spotify, red YouTube.
           const accent = isSpotify
             ? { fill: "bg-[#1DB954] text-black", ring: "focus-visible:outline-[#1DB954]" }
             : { fill: "bg-[#FF0000] text-white", ring: "focus-visible:outline-[#FF0000]" };
@@ -250,11 +256,11 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           const isError = st?.stage === "error";
           const needsAacConfirmation = st?.stage === "needs-aac-confirmation";
           const canRetryAsAac = needsAacConfirmation || Boolean(isError && st?.aacRetryAvailable);
-          // Klasörde kaydı varsa yeniden indirme yok; düğme grileşir.
-          // Kimlik yoksa (eski indirme) dosya adı kalıbına bakılır.
+          // A folder record means no re-download; the button greys out.
+          // No id (old download) means check the file-name pattern.
           const alreadyDownloaded = downloadedIdSet.has(track.id)
             || downloadedStemSet.has(candidateStem(track));
-          // Dosya diskteyse eski hata mesaji gosterilmez; gercek durum inmisliktir.
+          // A file on disk hides the old error message; downloadedness is the real state.
           const showError = isError && !alreadyDownloaded && !isDone;
           const liked = likedIds.includes(track.id);
           const pickerOpen = pickerFor === track.id;
@@ -265,7 +271,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
               data-format-track-id={track.id}
             >
               <div className="relative flex min-h-[72px] min-w-0 basis-full items-center gap-3 rounded-lg px-2 py-2 sm:gap-4 sm:px-4">
-              {/* Ortu dugme: satirin her yeri caliyor, indirme beklenmiyor. */}
+              {/* Cover button: the whole row plays, no download waited for. */}
               <button
                 type="button"
                 onClick={() => onPlay?.(track)}
@@ -356,7 +362,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
               </button>
               <span className="relative z-10 flex shrink-0 flex-col items-end gap-2">
                 {isSpotify ? <SpotifyBadge label={badgeLabel} /> : <YoutubeBadge label={badgeLabel} />}
-                <span className="flex items-center gap-1">
+                {downloadsEnabled && <span className="flex items-center gap-1">
                 {canRetryAsAac ? (
                   <div className="flex max-w-[25rem] items-center gap-2">
                     <div
@@ -429,7 +435,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                     Kapat
                   </button>
                 )}
-                </span>
+                </span>}
               </span>
               </div>
               {pickerOpen && (

@@ -42,8 +42,8 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
   const abortRef = useRef<AbortController | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Havuzun geri kalanini ceken sayfalama imlecleri; state degil cunku
-  // yalnizca runSearch/loadMore icinde okunup yaziliyor.
+  // Paging cursors pulling the rest of the pool; refs not state, since only
+  // runSearch/loadMore read and write them.
   const nextSpotifyOffsetRef = useRef<number | undefined>(undefined);
   const nextYoutubePageTokenRef = useRef<string | undefined>(undefined);
   const activeQueryRef = useRef("");
@@ -71,7 +71,7 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
       return;
     }
 
-    // Yeni sorgu: havuz ve imlecler basa doner, ilk sayfa ustune yazar.
+    // New query: pool and cursors reset, the first page overwrites.
     activeQueryRef.current = trimmed;
     nextSpotifyOffsetRef.current = undefined;
     nextYoutubePageTokenRef.current = undefined;
@@ -99,7 +99,15 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
         signal: controller.signal,
         headers,
       });
-      const data = (await res.json()) as SearchApiResponse & { error?: string };
+      // An empty/cut body (server restart, dropped connection) is not JSON;
+      // report it plainly instead of the raw "Unexpected end of JSON input".
+      const raw = await res.text();
+      let data: SearchApiResponse & { error?: string };
+      try {
+        data = (raw ? JSON.parse(raw) : {}) as SearchApiResponse & { error?: string };
+      } catch {
+        throw new Error("Arama sunucusundan geçersiz yanıt alındı. Tekrar dene.");
+      }
       if (!res.ok) {
         setNeedsSpotifyKeys(data.needsSpotifyKeys === true);
         setNeedsYoutubeKey(data.needsYoutubeKey === true);
@@ -159,12 +167,18 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
         signal: controller.signal,
         headers,
       });
-      const data = (await res.json()) as SearchApiResponse & { error?: string };
+      const raw = await res.text();
+      let data: SearchApiResponse & { error?: string };
+      try {
+        data = (raw ? JSON.parse(raw) : {}) as SearchApiResponse & { error?: string };
+      } catch {
+        return;
+      }
       if (!res.ok) return;
       if (controller.signal.aborted) return;
       const incoming = data.results ?? [];
       if (incoming.length > 0) {
-        // Ayni id iki kez girmesin; havuz buyur, ustune yazma.
+        // No id enters twice; the pool grows, never overwrites.
         setResults((prev) => {
           const seen = new Set(prev.map((t) => t.id));
           const fresh = incoming.filter((t) => !seen.has(t.id));
@@ -176,7 +190,7 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
       setHasMore(data.nextSpotifyOffset !== undefined || !!data.nextYoutubePageToken);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      // Sayfalama hatasi havuzu bozmaz; imlec aynen kalir, tekrar denenebilir.
+      // A paging error never corrupts the pool; the cursor stays put, retry works.
     } finally {
       loadingMoreRef.current = false;
       setIsLoadingMore(false);

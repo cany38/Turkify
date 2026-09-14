@@ -1,8 +1,9 @@
 import type { Playlist } from "./types";
 
 /**
- * Liste kapagi: kullanici gorsel yuklediyse o, yoksa listeye ozel sablon.
- * Kapaksiz liste gosterilmez; secim id'den turetilir, her acilista aynidir.
+ * Playlist cover: the user's uploaded image when present, otherwise a
+ * template unique to the list. No list renders coverless; the pick derives
+ * from the id, identical on every load.
  */
 const TEMPLATE_ARTWORK = [
   "/covers/demo-01.svg",

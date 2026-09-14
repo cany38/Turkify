@@ -1,10 +1,10 @@
 /**
- * `Content-Disposition` basligi icin dosya adi tasiyicisi.
+ * File name carrier for the `Content-Disposition` header.
  *
- * Baslik degerleri Latin-1 (ByteString) olmak zorunda; Fransizca kesme
- * isareti (’), s, g gibi karakterler `Headers.set` icinde patlar ve
- * indirme BASARILI olsa bile istemciye 500 doner. Bu yuzden RFC 5987:
- * duz `filename` yalniz ASCII tasir, gercek ad `filename*` UTF-8 ile gelir.
+ * Header values must be Latin-1 (ByteString); French apostrophes (’), s, g
+ * and similar characters blow up inside `Headers.set` and return 500 to the
+ * client even when the download SUCCEEDED. Hence RFC 5987: plain `filename`
+ * carries ASCII only, the real name comes via `filename*` in UTF-8.
  */
 
 function encodeRfc5987(value: string): string {
@@ -19,7 +19,7 @@ export function buildContentDisposition(fileName: string): string {
   return `inline; filename="${ascii}"; filename*=UTF-8''${encodeRfc5987(cleaned)}`;
 }
 
-/** Yanittaki dosya adini okur; once `filename*`, yoksa duz `filename`. */
+/** Reads the file name from the response; `filename*` first, plain `filename` when missing. */
 export function parseDispositionFileName(header: string): string | undefined {
   const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
   if (encoded !== undefined) {

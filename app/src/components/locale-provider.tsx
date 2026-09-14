@@ -20,20 +20,20 @@ import type { Locale, Messages } from "../lib/i18n";
 interface I18nContextValue {
   locale: Locale;
   setLocale: (locale: Locale) => void;
-  /** O anki dilin sozlugu. */
+  /** The current language's dictionary. */
   t: Messages;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
-  // Ilk render her zaman varsayilan dille olur (hydration guvenligi);
-  // depolanmis tercih mount sonrasi okunup uygulanir.
+  // First render is always the default language (hydration safety); the
+  // stored preference is read after mount and applied.
   const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
 
-  // Tek seferlik okuma; hicbir otomatik yazma effect'i yok, bu yuzden
-  // okuma bitmeden depolanmis tercih ezilemez. Iptal edilebilir async
-  // init, StrictMode replay'de gecikmis yazmanin state'i bozmasini onler.
+  // One-time read; no automatic write effect exists, so the stored
+  // preference cannot be overwritten before the read lands. Cancellable async
+  // init stops a late write from corrupting state on StrictMode replay.
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve()
@@ -47,12 +47,12 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Dil degisince belgenin dilini guncelle.
+  // Update the document language when the language changes.
   useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
 
-  // Yazma yalnizca kullanici secimiyle olur (okuma-yazma yarisi yok).
+  // Writes happen only on user pick (no read-write race).
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
     writeStoredLocale(next);
@@ -69,7 +69,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
 export function useI18n(): I18nContextValue {
   const ctx = useContext(I18nContext);
   if (!ctx) {
-    throw new Error("useI18n yalnizca LocaleProvider icinde cagrilabilir.");
+    throw new Error("useI18n must be called inside LocaleProvider.");
   }
   return ctx;
 }
@@ -79,9 +79,9 @@ const LOCALES: Locale[] = ["tr", "az", "en"];
 const LOCALE_SHORT: Record<Locale, string> = { tr: "TR", en: "EN", az: "AZ" };
 
 /**
- * Kucuk, olculu dil kontrolu. Mevcut paleti kullanir
- * (`#282828` zemin, aktifde beyaz hap); yeni renk/gradient yok.
- * 44px dokunma hedefi ve gorunur `focus-visible` korunur.
+ * Small, measured language control. Reuses the current palette (`#282828`
+ * ground, white pill when active); no new colors/gradients. Keeps the 44px
+ * touch target and visible `focus-visible`.
  */
 export function LocaleSwitcher() {
   const { locale, setLocale, t } = useI18n();

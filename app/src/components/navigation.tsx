@@ -44,13 +44,13 @@ export function Navigation({
       {/* Desktop sidebar */}
       <nav
         aria-label={t.nav.mainNavLabel}
-        className="plk-scroll hidden w-[240px] shrink-0 flex-col gap-6 bg-[#181818] p-6 md:sticky md:top-0 md:flex md:h-[calc(100dvh-5rem)] md:self-start md:overflow-x-hidden md:overflow-y-auto"
+        className="hidden w-[240px] shrink-0 flex-col gap-6 bg-[#181818] p-6 md:sticky md:top-0 md:flex md:h-[calc(100dvh-5rem)] md:self-start md:overflow-hidden"
       >
-        <p className="flex items-center gap-2 text-xl font-bold tracking-tight text-white">
+        <p className="flex shrink-0 items-center gap-2 text-xl font-bold tracking-tight text-white">
           <TurkifyLogo className="h-8 w-8 shrink-0" />
           <span className="whitespace-nowrap">Turkify</span>
         </p>
-        <ul className="flex flex-col gap-1">
+        <ul className="flex shrink-0 flex-col gap-1">
           {mainItems.map(({ id, label, Icon }) => {
             const active = view === id;
             return (
@@ -67,9 +67,16 @@ export function Navigation({
                 >
                   <Icon className="h-5 w-5 shrink-0" />
                   <span>{label}</span>
-                  {id === "liked" && likedCount > 0 && (
-                    <span aria-hidden="true" className="ml-auto rounded-full bg-[#282828] px-2 py-0.5 text-xs font-medium text-[#B3B3B3]">
-                      {likedCount}
+                  {id === "liked" && (
+                    <span
+                      aria-hidden="true"
+                      className={`ml-auto min-w-[2rem] rounded-full px-2 py-0.5 text-center text-xs font-medium tabular-nums transition-colors ${
+                        likedCount > 0
+                          ? "bg-[#282828] text-[#B3B3B3]"
+                          : "bg-transparent text-transparent"
+                      }`}
+                    >
+                      {likedCount > 0 ? likedCount : "0"}
                     </span>
                   )}
                 </button>
@@ -77,7 +84,7 @@ export function Navigation({
             );
           })}
         </ul>
-        <div className="flex flex-col gap-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-2">
           <h2 className="px-3 text-xs font-semibold tracking-wider text-[#B3B3B3] uppercase">
             {t.nav.listsHeading}
           </h2>
@@ -86,7 +93,7 @@ export function Navigation({
               {t.nav.noLists}
             </p>
           ) : (
-            <ul className="plk-scroll grid max-h-80 grid-cols-2 gap-2 overflow-y-auto">
+            <ul className="plk-scroll grid min-h-0 max-h-80 flex-1 grid-cols-2 gap-2 overflow-y-auto">
               {playlists.map((p) => {
                 const active = view === "playlist" && selectedPlaylistId === p.id;
                 const playing = activePlaylistId === p.id && isPlaying;
@@ -98,7 +105,7 @@ export function Navigation({
                       onClick={() => onNavigate("playlist", p.id)}
                       aria-current={active ? "page" : undefined}
                       title={p.name}
-                      className={`flex w-full flex-col gap-1.5 rounded-lg p-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+                      className={`flex h-full w-full flex-col gap-1.5 overflow-hidden rounded-lg p-1.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
                         active ? "bg-[#282828]" : "hover:bg-[#282828]/60"
                       }`}
                     >

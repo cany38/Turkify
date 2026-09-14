@@ -3,6 +3,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { ExternalTrack, LocalTrack } from "../lib/types";
 import { stableDownloadTrackId } from "../lib/library-identity";
+import { createProgressId } from "../lib/access-mode";
 import { audioFormatExtension } from "../lib/audio-format";
 import { parseDispositionFileName } from "../lib/download-headers";
 import type { AudioFormat } from "../lib/audio-format";
@@ -13,12 +14,12 @@ export interface DownloadState {
   message?: string;
   percent?: number;
   phase?: "matching" | "downloading";
-  /** Opus isteği başka bir nedenle de başarısızsa kullanıcı AAC deneyebilir. */
+  /** When the Opus request fails for another reason too, the user may try AAC. */
   aacRetryAvailable?: boolean;
 }
 
-// Suregiden isteklerin sunucu karsiligi: parca -> ilerleme kimligi.
-// Sekme kapaninca beacon ile toplu iptal edilir.
+// Server counterpart of ongoing requests: track -> progress id.
+// A closing tab cancels them in bulk via beacon.
 const activeProgressIds = new Map<string, string>();
 
 function sendCancel(progressIds: string[]): void {
@@ -36,7 +37,7 @@ function sendCancel(progressIds: string[]): void {
       keepalive: true,
     }).catch(() => undefined);
   } catch {
-    // yok say
+    // ignore
   }
 }
 
@@ -50,7 +51,7 @@ if (typeof window !== "undefined" && !pagehideWired) {
 
 export function useDownload(audioFormat: AudioFormat) {
   const [states, setStates] = useState<Record<string, DownloadState>>({});
-  // Sayfa degisse de indirme surer; tamamlanan/Iptal bilgisi burada yasar.
+  // Downloads continue across page changes; finished/cancelled info lives here.
   const controllersRef = useRef(new Map<string, AbortController>());
   const cancelledRef = useRef(new Set<string>());
 
@@ -71,7 +72,7 @@ export function useDownload(audioFormat: AudioFormat) {
     ): Promise<boolean> => {
       const id = track.id;
       const requestedFormat = formatOverride ?? audioFormat;
-      const progressId = crypto.randomUUID();
+      const progressId = createProgressId();
       const controller = new AbortController();
       controllersRef.current.set(id, controller);
       activeProgressIds.set(id, progressId);
@@ -98,7 +99,7 @@ export function useDownload(audioFormat: AudioFormat) {
         cover: track.cover,
         format: requestedFormat,
       };
-      // Beklenen sure eslesmede yanlis surumu elemek icin kullanilir.
+      // Expected duration weeds out the wrong version at match time.
       if (track.duration > 0) {
         payload.duration = String(Math.round(track.duration));
       }
@@ -167,8 +168,8 @@ export function useDownload(audioFormat: AudioFormat) {
           }));
           return false;
         }
-        // Dosya sunucuda Musics'e kaydedildi; ayni sesi tarayiciya tekrar
-        // tasimak tiki gereksiz yere geciktirir.
+        // The file already sits in Musics on the server; hauling the same
+        // bytes to the browser again would stall the tick for nothing.
         void res.body?.cancel().catch(() => undefined);
 
         const disposition = res.headers.get("Content-Disposition") ?? "";
@@ -205,7 +206,7 @@ export function useDownload(audioFormat: AudioFormat) {
         }
 
         const safeBase = sanitizeFileStem(decodedTitle ?? track.title);
-        // Dosya adi once sunucudan alinir, yoksa yerelde uretilir.
+        // The file name comes from the server first, generated locally when missing.
         let fileName: string | undefined;
         if (savedFile) {
           try {
@@ -220,7 +221,7 @@ export function useDownload(audioFormat: AudioFormat) {
           if (parsed) fileName = parsed;
         }
         if (!fileName) fileName = `${safeBase}${audioFormatExtension(requestedFormat)}`;
-        // Sunucu dosyayi zaten Musics klasorune yazdi; id ve adres diskten turetilir, blob tutulmaz.
+        // The server already wrote the file into the Musics folder; id and address derive from disk, no blob kept.
         const localId = libraryId
           ? stableDownloadTrackId(libraryId)
           : `disk-${fileName}`;
@@ -255,7 +256,7 @@ export function useDownload(audioFormat: AudioFormat) {
         }, 4000);
         return true;
       } catch (err) {
-        // İptal hata degildir: satir bosa doner, kuyruk sayacina girmez.
+        // Cancelling is not an error: the row goes idle, stays out of the queue count.
         if (controller.signal.aborted || cancelledRef.current.has(id)) {
           cancelledRef.current.delete(id);
           clearStateEntry(id);
@@ -294,9 +295,9 @@ export function useDownload(audioFormat: AudioFormat) {
   }, []);
 
   /**
-   * O an inen istegi durdurur: sunucu yt-dlp'yi oldurur, yarim dosya
-   * Musics'e yazilmaz, inenler durur. Sekme kapaninca tarayici istegi
-   * kendisi keser, ayni yol calisir.
+   * Stops the currently downloading request: the server kills yt-dlp, no
+   * half file lands in Musics, downloads halt. A closing tab cuts the
+   * request itself from the browser, same path runs.
    */
   const cancelDownload = useCallback((trackId: string) => {
     cancelledRef.current.add(trackId);
@@ -309,7 +310,7 @@ export function useDownload(audioFormat: AudioFormat) {
     clearStateEntry(trackId);
   }, [clearStateEntry]);
 
-  /** Toplu kuyruk iptal edilen parcayi hatali saymasin diye tek seferlik okunur. */
+  /** Read once so a bulk queue never mistakes a cancelled track for failed. */
   const isCancelled = useCallback((trackId: string) => {
     if (!cancelledRef.current.has(trackId)) return false;
     cancelledRef.current.delete(trackId);

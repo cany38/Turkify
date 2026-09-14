@@ -6,11 +6,14 @@ import { formatDuration } from "../data/tracks";
 import { playlistArtwork } from "../lib/playlist-art";
 import { CheckIcon, DownloadIcon, HeartIcon, PlusIcon, TrashIcon } from "./icons";
 import { useI18n } from "./locale-provider";
+import { ConfirmDialog } from "./confirm-dialog";
 import { useFormatInfo } from "../hooks/use-format-info";
 import type { DownloadState } from "../hooks/use-download";
 import { DEFAULT_AUDIO_FORMAT, type AudioFormat } from "../lib/audio-format";
+import { inferDownloadedFormatInfo } from "../lib/format-info-cache";
 import { TrackCover } from "./track-cover";
 import type { FormatInfo } from "../lib/format-info-cache";
+import { resolveTrackLikeState } from "../lib/library-identity";
 
 interface TrackListDownloadTools {
   tracks: ExternalTrack[];
@@ -34,7 +37,10 @@ interface TrackListProps {
   isPlaying: boolean;
   playlists: Playlist[];
   emptyMessage: string;
+  /** Playlist mode: trash removes from that playlist only, no confirmation. */
   showRemove?: { playlistId: string };
+  /** Hides the trash entirely (the liked list removes via the heart). */
+  hideRemove?: boolean;
   onPlay: (track: Track) => void;
   onToggleLike: (trackId: string) => void;
   onAddToPlaylist: (playlistId: string, trackId: string) => string;
@@ -50,6 +56,7 @@ export function TrackList({
   playlists,
   emptyMessage,
   showRemove,
+  hideRemove,
   onPlay,
   onToggleLike,
   onAddToPlaylist,
@@ -59,6 +66,9 @@ export function TrackList({
 }: TrackListProps) {
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
+  // Library deletion is irreversible (the downloaded file goes too), so it
+  // always passes through the confirm dialog before reaching onRemoveTrack.
+  const [pendingRemove, setPendingRemove] = useState<Track | null>(null);
   const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
   const { t } = useI18n();
@@ -79,8 +89,8 @@ export function TrackList({
     [downloadTools?.downloadedIds],
   );
 
-  // Yuzlerce playlist parcasi olabilir. Tek observer yalniz gorunen satirlari
-  // format kuyruguna ekler; bir kez gorulen satir cache icin listede kalir.
+  // A playlist may hold hundreds of tracks. One observer feeds only visible
+  // rows to the format queue; a once-seen row stays listed for the cache.
   useEffect(() => {
     const root = listRef.current;
     if (!root || downloadTrackIds.length === 0) return;
@@ -130,10 +140,12 @@ export function TrackList({
   }
 
   return (
+    <>
     <ul ref={listRef} className="flex flex-col" aria-label={t.trackList.listLabel}>
       {tracks.map((track, index) => {
         const isCurrent = currentTrackId === track.id;
-        const liked = likedIds.includes(track.id);
+        const likeState = resolveTrackLikeState(likedIds, track);
+        const liked = likeState.liked;
         const pickerOpen = pickerFor === track.id;
         const downloadTrack = downloadById.get(track.id);
         const downloadState = downloadTrack ? downloadTools?.states[downloadTrack.id] : undefined;
@@ -145,9 +157,15 @@ export function TrackList({
           downloadTrack &&
             (downloadedIds.has(downloadTrack.id) || downloadState?.stage === "done"),
         );
-        const format = downloadTrack
-          ? downloadTools?.downloadedFormats[downloadTrack.id] ?? formats[downloadTrack.id]
+        // Disk parçaları (Beğendiklerim dahil) uzantıdan senkron çözülür;
+        // indirme kuyruğundakiler kuyruğun bilgiyle zenginleşir.
+        const diskFile = "fileName" in track ? track : undefined;
+        const inferred = diskFile?.fileName
+          ? inferDownloadedFormatInfo(diskFile.fileName, diskFile.fileSize, diskFile.duration)
           : undefined;
+        const format = downloadTrack
+          ? downloadTools?.downloadedFormats[downloadTrack.id] ?? formats[downloadTrack.id] ?? inferred
+          : inferred;
         const codecLabel = format
           ? `${format.codec.split(".")[0]?.toUpperCase() ?? ""}${format.bitrate ? ` ${format.bitrate}k` : ""}`
           : null;
@@ -186,11 +204,11 @@ export function TrackList({
                 className="h-12 w-12 shrink-0 rounded"
               />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[15px] font-medium text-white">
-                  {track.title}
+                <span className="flex min-w-0 items-center gap-2 text-[15px] font-medium text-white">
+                  <span className="min-w-0 truncate">{track.title}</span>
                   {track.source === "local" && track.origin && (
                     <span
-                      className={`ml-2 rounded px-1.5 py-0.5 align-middle text-[11px] font-medium ${
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${
                         track.origin === "spotify"
                           ? "bg-[#1DB954]/20 text-[#1DB954]"
                           : "bg-[#FF0000]/20 text-[#FF6B6B]"
@@ -205,7 +223,7 @@ export function TrackList({
                 <span className="truncate text-sm text-[#B3B3B3]">
                   {track.artist} • {track.album}
                 </span>
-                {downloadTrack && (
+                {(downloadTrack || inferred) && (
                   <span className="mt-1 min-h-4 text-[10px] text-[#8A8A8A] sm:hidden">
                     {format === undefined ? (
                       "…"
@@ -223,7 +241,7 @@ export function TrackList({
                 )}
               </span>
               </span>
-              {downloadTrack && (
+              {(downloadTrack || inferred) && (
                 <span
                   className="pointer-events-none relative z-10 hidden min-w-[72px] shrink-0 text-right text-xs text-[#8A8A8A] sm:block"
                   title={codecTitle}
@@ -283,7 +301,7 @@ export function TrackList({
                         ? t.download.downloading
                         : t.download.action
                   }
-                  className={`flex h-9 w-9 min-h-[36px] min-w-[36px] items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
+                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
                     isDownloaded
                       ? "text-[#1DB954]"
                       : isDownloading
@@ -303,7 +321,7 @@ export function TrackList({
               )}
               <button
                 type="button"
-                onClick={() => onToggleLike(track.id)}
+                onClick={() => onToggleLike(likeState.id)}
                 aria-pressed={liked}
                 aria-label={
                   liked
@@ -311,7 +329,7 @@ export function TrackList({
                     : t.trackList.likeTrack({ title: track.title })
                 }
                 title={liked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
-                className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] ${
+                className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] ${
                   liked ? "text-[#FF6B81]" : "text-[#B3B3B3] hover:text-[#FF6B81]"
                 }`}
               >
@@ -326,33 +344,35 @@ export function TrackList({
                   aria-expanded={pickerOpen}
                   aria-label={t.trackList.addToList({ title: track.title })}
                   title={t.trackList.addToListTitle}
-                  className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
                 >
                   <PlusIcon className="h-5 w-5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (showRemove && onRemoveFromPlaylist) {
-                      onRemoveFromPlaylist(showRemove.playlistId, track.id);
-                    } else {
-                      onRemoveTrack(track);
+                {!hideRemove && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (showRemove && onRemoveFromPlaylist) {
+                        onRemoveFromPlaylist(showRemove.playlistId, track.id);
+                      } else {
+                        setPendingRemove(track);
+                      }
+                    }}
+                    aria-label={
+                      showRemove
+                        ? t.trackList.removeFromList({ title: track.title })
+                        : t.trackList.removeFromLibrary({ title: track.title })
                     }
-                  }}
-                  aria-label={
-                    showRemove
-                      ? t.trackList.removeFromList({ title: track.title })
-                      : t.trackList.removeFromLibrary({ title: track.title })
-                  }
-                  title={
-                    showRemove
-                      ? t.trackList.removeFromListTitle
-                      : t.trackList.removeFromLibraryTitle
-                  }
-                  className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
-                >
-                  <TrashIcon className="h-5 w-5" />
-                </button>
+                    title={
+                      showRemove
+                        ? t.trackList.removeFromListTitle
+                        : t.trackList.removeFromLibraryTitle
+                    }
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
+                  >
+                    <TrashIcon className="h-5 w-5" />
+                  </button>
+                )}
               </div>
             </div>
             {pickerOpen && (
@@ -416,6 +436,20 @@ export function TrackList({
           </li>
         );
       })}
-    </ul>
+      </ul>
+      {pendingRemove && (
+        <ConfirmDialog
+          title={t.trackList.removeConfirmTitle({ title: pendingRemove.title })}
+          message={t.trackList.removeConfirmMessage}
+          confirmLabel={t.trackList.removeConfirmAction}
+          cancelLabel={t.trackList.removeConfirmCancel}
+          onConfirm={() => {
+            onRemoveTrack(pendingRemove);
+            setPendingRemove(null);
+          }}
+          onCancel={() => setPendingRemove(null)}
+        />
+      )}
+    </>
   );
 }

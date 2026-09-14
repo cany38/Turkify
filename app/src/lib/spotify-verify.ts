@@ -1,11 +1,11 @@
 /**
- * Spotify anahtar dogrulamasinin ortak sozlesmesi.
+ * Shared contract for Spotify key verification.
  *
- * Dogrulama tek bir POST istegi ile calisir ve sonuclar NDJSON olarak
- * adim adim akar; boylece panel her adimi bittigi anda isaretleyebilir.
+ * Verification runs as a single POST request and streams results as NDJSON
+ * step by step, so the panel can tick each step the moment it lands.
  */
 
-/** `format` istemcide, digerleri sunucuda kosar. */
+/** `format` runs client side, the rest server side. */
 export type VerifyStepId = "format" | "token" | "search";
 
 export type VerifyStatus = "pending" | "running" | "ok" | "fail";
@@ -13,13 +13,13 @@ export type VerifyStatus = "pending" | "running" | "ok" | "fail";
 export interface VerifyEvent {
   step: VerifyStepId;
   status: VerifyStatus;
-  /** Yalnizca `fail` durumunda dolu. */
+  /** Set only on `fail`. */
   message?: string;
 }
 
 export const VERIFY_STEP_ORDER: VerifyStepId[] = ["format", "token", "search"];
 
-/** Bir NDJSON satirinin gecerli olay olup olmadigini dogrular. */
+/** Validates whether an NDJSON line is a legit event. */
 export function isVerifyEvent(value: unknown): value is VerifyEvent {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;

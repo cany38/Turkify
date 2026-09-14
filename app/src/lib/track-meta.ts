@@ -4,15 +4,14 @@ import { randomUUID } from "crypto";
 import { MUSICS_DIR } from "./musics-dir";
 
 /**
- * `Musics` klasöründeki bilgi dosyası: indirilen her parçanın başlık, sanatçı,
- * albüm, kaynak ve kapak dosya adı burada durur.
+ * Info file inside the `Musics` folder: every downloaded track's title,
+ * artist, album, source and cover file name live here.
  *
- * Liste eskiden dosya adı dışındaki tüm bilgiyi düşürüyordu; kapak her açılışta
- * liste sırasına göre yeniden atanıyordu. Bu dosya o kaybı kapatır. Kaydı
- * olmayan dosyalar (kullanıcının elle attıkları) eskisi gibi dosya adından
- * türetilir, çalışmaya devam eder.
+ * The list used to drop everything but the file name; covers were reassigned
+ * by list order on every load. This file closes that loss. Files without a
+ * record (dropped in by hand) still derive from the file name, keeps working.
  *
- * Yalnızca sunucu tarafı: `fs`/`path` kullandığı için istemci paketine girmemeli.
+ * Server side only: uses `fs`/`path`, must not enter the client bundle.
  */
 
 export const TRACK_META_FILE = ".turkify-meta.json";
@@ -24,13 +23,14 @@ export interface TrackMetaEntry {
   origin?: "spotify" | "youtube";
   coverFile?: string;
   /**
-   * İndirildiği arama kaydının id'si (`youtube-<videoId>`, `spotify-<id>`).
-   * Arama satırındaki Download düğmesi buradan grileşir, iki kez indirilmez.
+   * Id of the search record it was downloaded from (`youtube-<videoId>`,
+   * `spotify-<id>`). The Download button on the search row greys out from
+   * here, never downloads twice.
    */
   externalId?: string;
-  /** Dosya adi/uzantisi degisse de begeni ve listelerde sabit kalan kimlik. */
+  /** Id stable across likes and lists even when the file name/extension changes. */
   libraryId?: string;
-  /** Codec migration öncesindeki dosya adları; eski localStorage ID'leri için. */
+  /** Pre-codec-migration file names; for old localStorage ids. */
   previousFileNames?: string[];
   updatedAt: number;
 }
@@ -41,7 +41,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Bozuk veya yabancı alanlı kayıtlar listeyi bozmasın diye süzülür. */
+/** Broken or foreign-field records are filtered so they never break the list. */
 export function isMetaEntry(value: unknown): value is TrackMetaEntry {
   if (!isRecord(value)) return false;
   if (typeof value.title !== "string") return false;
@@ -84,11 +84,11 @@ export function isMetaEntry(value: unknown): value is TrackMetaEntry {
   return true;
 }
 
-/** Dosya yoksa veya bozuksa boş döner; bu hata değil, kayıtsız parça demek. */
+/** Missing or broken file returns empty; not an error, means an unrecorded track. */
 export async function readTrackMeta(dir: string = MUSICS_DIR): Promise<TrackMetaMap> {
   try {
     const raw = await fs.promises.readFile(path.join(dir, TRACK_META_FILE), "utf8");
-    // Elle düzenlenen dosyalar BOM ile kaydolabilir; JSON.parse öncesi atılır.
+    // Hand-edited files may save with a BOM; stripped before JSON.parse.
     const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""));
     if (!isRecord(parsed)) return {};
     const out: TrackMetaMap = {};
@@ -121,12 +121,12 @@ export async function writeTrackMeta(
 }
 
 /**
- * Yazma yolları için ham okuma: doğrulanmamış girdiler bile aynen korunur.
+ * Raw read for write paths: even unverified input is preserved verbatim.
  *
- * `ok` yalnızca dosya yoksa ya da içeriği gerçekten boşsa ve yeniden
- * yazmak güvenliyse true'dur. Dosya varken çözümlenemiyorsa KANIT KORUNUR:
- * ok=false döner ve çağıran YAZMAZ. Okuma hatasını sessizce {} sayıp
- * üzerine yazmak, tüm bilgi dosyasını tek hamlede siler.
+ * `ok` is true only when the file is missing or truly empty and rewriting
+ * is safe. When the file exists but cannot be parsed, EVIDENCE IS KEPT:
+ * ok=false returns and the caller DOES NOT WRITE. Counting a read error as
+ * silent {} and overwriting would wipe the whole info file in one move.
  */
 export async function readTrackMetaRaw(
   dir: string = MUSICS_DIR,
@@ -136,10 +136,10 @@ export async function readTrackMetaRaw(
     const data = await fs.promises.readFile(path.join(dir, TRACK_META_FILE), "utf8");
     raw = typeof data === "string" ? data : Buffer.from(data as Uint8Array).toString("utf8");
   } catch {
-    return { ok: true, record: {} }; // dosya yok: sıfırdan başlanabilir
+    return { ok: true, record: {} }; // no file: can start from zero
   }
   if (raw.replace(/^\uFEFF/, "").trim() === "") {
-    return { ok: true, record: {} }; // boş dosya: kaybedilecek veri yok
+    return { ok: true, record: {} }; // empty file: no data to lose
   }
   let parsed: unknown;
   try {
@@ -164,13 +164,13 @@ export async function saveTrackMetaEntry(
   try {
     const { ok, record } = await readTrackMetaRaw(dir);
     if (!ok) {
-      console.error("Parça bilgisi yazılamadı: bilgi dosyası okunamadı, üzerine yazılmadı");
+      console.error("Track info not written: info file unreadable, left untouched");
       return;
     }
     record[fileName] = entry;
     await writeTrackMeta(record, dir);
   } catch (err) {
-    console.error("Parça bilgisi yazılamadı", err);
+    console.error("Track info not written", err);
   }
 }
 
@@ -181,18 +181,18 @@ export async function removeTrackMetaEntry(
   try {
     const { ok, record } = await readTrackMetaRaw(dir);
     if (!ok) {
-      console.error("Parça bilgisi silinemedi: bilgi dosyası okunamadı, dokunulmadı");
+      console.error("Track info not deleted: info file unreadable, left untouched");
       return;
     }
     if (!(fileName in record)) return;
     delete record[fileName];
     await writeTrackMeta(record, dir);
   } catch (err) {
-    console.error("Parça bilgisi silinemedi", err);
+    console.error("Track info not deleted", err);
   }
 }
 
-/** Yalniz kaynagi kanitli indirmelere bir kez kalici kutuphane kimligi verir. */
+/** Grants a permanent library id once, only to proven-source downloads. */
 export async function ensureTrackLibraryIds(
   dir: string = MUSICS_DIR,
 ): Promise<TrackMetaMap> {
@@ -210,7 +210,7 @@ export async function ensureTrackLibraryIds(
 }
 
 const PRUNE_COVER_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
-/** O an yazilmakta olan kapak silinmesin diye yas siniri: 5 dakika. */
+/** Age limit so a cover currently being written never gets deleted: 5 minutes. */
 const PRUNE_COVER_MIN_AGE_MS = 5 * 60 * 1000;
 
 async function isFileIn(dir: string, name: string): Promise<boolean> {
@@ -223,17 +223,17 @@ async function isFileIn(dir: string, name: string): Promise<boolean> {
 }
 
 /**
- * Elle silinen parcalarin kalintilarini temizler: sesi olmayan bilgi
- * kayitlari silinir; hicbir kaydin gostermedigi ve ses kardesi olmayan
- * kapak resimleri silinir.
+ * Cleans leftovers of hand-deleted tracks: info records without audio are
+ * deleted; cover images shown by no record and sibling to no audio are
+ * deleted.
  *
- * Kurallar (muhafazakar):
- * - Bilgi dosyasi okunamazsa HICBIR SEY yapilmaz, kanit korunur.
- * - Yalniz bilgi dosyasindaki kayitlar ve resim uzantili kok dosyalara
- *   dokunulur; ses dosyalarina asla dokunulmaz.
- * - Yeni yazilmakta olan kapak (5 dakikadan genc) atlanir.
- * - Ayni anda inen parcanin kaydi ezilmesin diye silinecek kayitlar yazmadan
- *   hemen once tekrar dogrulanir.
+ * Rules (conservative):
+ * - When the info file is unreadable, do NOTHING AT ALL, keep the evidence.
+ * - Only records in the info file and root files with image extensions are
+ *   touched; audio files are never touched.
+ * - A cover being written (younger than 5 minutes) is skipped.
+ * - Records slated for deletion are re-verified right before writing, so a
+ *   concurrently downloading track's record never gets crushed.
  */
 export async function pruneOrphanedTrackData(
   dir: string = MUSICS_DIR,
@@ -259,7 +259,7 @@ export async function pruneOrphanedTrackData(
   if (!first.ok) return empty;
   const deadKeys = Object.keys(first.record).filter((key) => !present.has(key));
 
-  // Yazma oncesi taze oku: araya giren indirme kaybi yasanmasin.
+  // Fresh read before writing: no intervening download may be lost.
   const fresh = await readTrackMetaRaw(dir);
   if (!fresh.ok) return empty;
   let removedMeta = 0;
@@ -269,13 +269,13 @@ export async function pruneOrphanedTrackData(
     delete fresh.record[key];
     removedMeta += 1;
   }
-  // Referanslar ölü kayitlar dustukten sonra toplanir.
+  // References are collected after the dead records drop.
   const referencedCovers = new Set<string>();
   for (const value of Object.values(fresh.record)) {
     const cover = (value as { coverFile?: unknown }).coverFile;
     if (typeof cover === "string" && cover) referencedCovers.add(cover);
   }
-  // Kapak baska kayda bagliysa ya da sesi duruyorsa el degmez.
+  // Hands off a cover tied to another record or sitting next to its audio.
   const now = Date.now();
   let removedCovers = 0;
   for (const name of entries) {
@@ -290,14 +290,14 @@ export async function pruneOrphanedTrackData(
       await fs.promises.unlink(path.join(dir, name));
       removedCovers += 1;
     } catch {
-      // yok say
+      // ignore
     }
   }
   if (removedMeta > 0) {
     try {
       await writeTrackMeta(fresh.record, dir);
     } catch {
-      // kayit yazilamazsa dosya silinmis sayilmaz
+      // A record that cannot be written does not count the file deleted
       return { removedMeta: 0, removedCovers };
     }
   }

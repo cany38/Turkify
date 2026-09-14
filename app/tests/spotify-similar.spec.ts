@@ -1,0 +1,223 @@
+import { expect, test } from "@playwright/test";
+
+import {
+  buildStandaloneContext,
+  canAppendSmartSuggestion,
+  contextRepeatTarget,
+  effectiveShuffleForContext,
+  excludeLibrarySongs,
+  findRhythmSlot,
+  interleaveSuggestions,
+  isListContextKey,
+  songIdentity,
+  takeFreshSimilar,
+} from "../src/lib/smart-queue";
+import {
+  normalizeSimilarKey,
+  spotifyStreamUrl,
+  isStreamedSessionTrack,
+  streamedTrackToExternal,
+  toStreamedTrack,
+} from "../src/lib/spotify-similar";
+import type { LocalTrack, SpotifyTrack } from "../src/lib/types";
+
+function makeTrack(id: string, title = `Title ${id}`, artist = `Artist ${id}`): LocalTrack {
+  return {
+    id,
+    title,
+    artist,
+    album: `Album ${id}`,
+    duration: 200,
+    cover: "/covers/demo-01.svg",
+    source: "local",
+    objectUrl: `/api/media?f=${id}.mp3`,
+  };
+}
+
+function makeSpotify(id: string): SpotifyTrack {
+  return {
+    id: `spotify-${id}`,
+    title: `Song ${id}`,
+    artist: "Radiohead",
+    album: `Album ${id}`,
+    duration: 240,
+    cover: "https://example.com/cover.jpg",
+    source: "spotify",
+    externalUrl: `https://open.spotify.com/track/${id}`,
+    previewUrl: null,
+  };
+}
+
+test("similar keys ignore case and extra whitespace", () => {
+  expect(normalizeSimilarKey("  Radiohead ")).toBe("radiohead");
+  expect(normalizeSimilarKey("Massive  Attack")).toBe("massive attack");
+});
+
+test("fresh similar skips queued ids and inner duplicates", () => {
+  const similar = [makeTrack("a"), makeTrack("b"), makeTrack("b"), makeTrack("c")];
+  const picked = takeFreshSimilar(similar, new Set(["a"]), 5);
+  expect(picked.map((t) => t.id)).toEqual(["b", "c"]);
+});
+
+test("fresh similar respects the count cap", () => {
+  const similar = [makeTrack("a"), makeTrack("b"), makeTrack("c")];
+  expect(takeFreshSimilar(similar, new Set(), 2).map((t) => t.id)).toEqual(["a", "b"]);
+  expect(takeFreshSimilar(similar, new Set(), 0)).toEqual([]);
+});
+
+test("streamed track keeps the catalog id and resolves through the stream endpoint", () => {
+  const track = toStreamedTrack(makeSpotify("abc"), "aac");
+  expect(track.id).toBe("spotify-abc");
+  expect(track.source).toBe("local");
+  expect(track.origin).toBe("spotify");
+  expect(track.objectUrl ?? "").toContain("/api/stream?");
+  expect(track.objectUrl ?? "").toContain("format=aac");
+});
+
+test("stream url carries title, artist and duration for matching", () => {
+  const url = spotifyStreamUrl(makeSpotify("abc"), "opus");
+  expect(url).toContain("title=");
+  expect(url).toContain("artist=");
+  expect(url).toContain("duration=240");
+  expect(url).toContain("format=opus");
+});
+
+test("smart mode keeps a two normal plus one suggestion rhythm", () => {
+  const context = [makeTrack("t1"), makeTrack("t2"), makeTrack("t3"), makeTrack("t4")];
+  const { queue, smartIds } = interleaveSuggestions(context, [makeTrack("s1"), makeTrack("s2")]);
+  expect(queue.map((t) => t.id)).toEqual(["t1", "t2", "s1", "t3", "t4", "s2"]);
+  expect(smartIds).toEqual(["s1", "s2"]);
+});
+
+test("overflow suggestions drop instead of playing back-to-back", () => {
+  const context = [makeTrack("t1"), makeTrack("t2")];
+  const { queue, smartIds } = interleaveSuggestions(
+    context,
+    [makeTrack("s1"), makeTrack("s2"), makeTrack("s3")],
+  );
+  expect(queue.map((t) => t.id)).toEqual(["t1", "t2", "s1"]);
+  expect(smartIds).toEqual(["s1"]);
+});
+
+test("song identity ignores case and extra whitespace", () => {
+  expect(songIdentity(" Creep ", "RADIOHEAD")).toBe(songIdentity("creep", "Radiohead"));
+});
+
+test("owned songs never become suggestions, even under a catalog id", () => {
+  const library = [makeTrack("disk-1", "Creep", "Radiohead")];
+  const similar = [
+    makeTrack("spotify-aaa", "Creep", "Radiohead"),
+    makeTrack("spotify-bbb", "No Surprises", "Radiohead"),
+  ];
+  const kept = excludeLibrarySongs(similar, library);
+  expect(kept.map((t) => t.id)).toEqual(["spotify-bbb"]);
+});
+
+test("only non-downloaded streams hide the downloaded tick", () => {
+  expect(isStreamedSessionTrack(toStreamedTrack(makeSpotify("abc"), "aac"))).toBe(true);
+  expect(isStreamedSessionTrack(makeTrack("disk-1"))).toBe(false);
+  expect(isStreamedSessionTrack({
+    id: "lib-1",
+    title: "Bundled",
+    artist: "House",
+    album: "House",
+    duration: 180,
+    cover: "/covers/demo-01.svg",
+    source: "library",
+    url: "/audio/bundled.mp3",
+  })).toBe(false);
+  expect(isStreamedSessionTrack(null)).toBe(false);
+  expect(isStreamedSessionTrack(undefined)).toBe(false);
+});
+
+test("rhythm slots need two normal predecessors and a free seat", () => {
+  const t = (id: string) => makeTrack(id);
+  expect(findRhythmSlot([t("a"), t("b"), t("c")], new Set(), 1)).toBe(2);
+  // Occupied seats are skipped, the tail still works.
+  expect(findRhythmSlot(
+    [t("a"), t("b"), t("c"), t("d"), t("e")],
+    new Set(["c"]),
+    1,
+  )).toBe(5);
+  // No two normals in a row anywhere: no slot.
+  expect(findRhythmSlot([t("a"), t("b")], new Set(["a", "b"]), 0)).toBe(-1);
+  expect(findRhythmSlot([t("a")], new Set(), 0)).toBe(-1);
+});
+
+test("standalone playback keeps the selected song first and appends each library song once", () => {
+  const selected = makeTrack("selected");
+  const queue = buildStandaloneContext(selected, [
+    makeTrack("a"),
+    makeTrack("selected"),
+    makeTrack("b"),
+    makeTrack("a"),
+  ]);
+
+  expect(queue.map((track) => track.id)).toEqual(["selected", "a", "b"]);
+});
+
+test("standalone context repeat replays the current song instead of changing it", () => {
+  const current = makeTrack("selected");
+  const other = makeTrack("other");
+
+  expect(contextRepeatTarget([current], current.id, true)?.id).toBe("selected");
+  expect(contextRepeatTarget([current, other], current.id, false)?.id).toBe("other");
+});
+
+test("a streamed smart suggestion retains enough Spotify data to be downloaded", () => {
+  const streamed = toStreamedTrack(makeSpotify("abc"), "aac");
+  const external = streamedTrackToExternal(streamed);
+
+  expect(external).toEqual({
+    id: "spotify-abc",
+    title: "Song abc",
+    artist: "Radiohead",
+    album: "Album abc",
+    duration: 240,
+    cover: "https://example.com/cover.jpg",
+    source: "spotify",
+    externalUrl: "https://open.spotify.com/track/abc",
+    previewUrl: null,
+  });
+});
+
+test("smart shuffle is list-only: search/stream contexts fall back to plain shuffle", () => {
+  expect(isListContextKey("playlist:abc")).toBe(true);
+  expect(isListContextKey("liked")).toBe(true);
+  expect(isListContextKey("all")).toBe(true);
+  expect(isListContextKey("home:liked")).toBe(true);
+  expect(isListContextKey("local")).toBe(true);
+  expect(isListContextKey("featured")).toBe(true);
+  expect(isListContextKey("search:queen")).toBe(false);
+  expect(isListContextKey("search:external:spotify-abc")).toBe(false);
+  expect(isListContextKey("stream:spotify-abc")).toBe(false);
+  expect(isListContextKey("fallback")).toBe(false);
+  expect(isListContextKey("default")).toBe(false);
+
+  expect(effectiveShuffleForContext("smart", "playlist:abc", false)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "liked", false)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "search:queen", true)).toBe("on");
+  expect(effectiveShuffleForContext("smart", "search:queen", false)).toBe("on");
+  expect(effectiveShuffleForContext("smart", "fallback", false)).toBe("on");
+  expect(effectiveShuffleForContext("on", "search:queen", true)).toBe("on");
+  expect(effectiveShuffleForContext("off", "playlist:abc", false)).toBe("off");
+});
+
+test("smart refill appends only after two consecutive normal songs", () => {
+  const normal = (id: string) => makeTrack(id);
+  const suggestion = makeTrack("suggestion");
+
+  expect(canAppendSmartSuggestion([normal("a"), normal("b")], new Set())).toBe(true);
+  expect(
+    canAppendSmartSuggestion(
+      [normal("a"), normal("b"), suggestion, normal("c")],
+      new Set([suggestion.id]),
+    ),
+  ).toBe(false);
+  expect(
+    canAppendSmartSuggestion(
+      [normal("a"), normal("b"), suggestion, normal("c"), normal("d")],
+      new Set([suggestion.id]),
+    ),
+  ).toBe(true);
+});

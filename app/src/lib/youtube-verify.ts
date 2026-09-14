@@ -1,14 +1,14 @@
 /**
- * YouTube anahtar dogrulamasinin ortak sozlesmesi.
+ * Shared contract for YouTube key verification.
  *
- * Spotify tarafiyla ayni desen: tek POST, NDJSON akisi, adim adim sonuc.
- * Fark, adim listesinin daha kisa olmasi: YouTube'da gercek bir arama
- * denemesi 100 kota birimi yakardi (gunluk toplam 10.000), bu yuzden
- * dogrulama 1 birimlik `videos.list` cagrisiyla yapilir. O cagri gecerse
- * anahtar gecerli, API acik ve kota musait demektir.
+ * Same pattern as the Spotify side: one POST, an NDJSON stream, results step
+ * by step. The step list is shorter on purpose: a real search attempt on
+ * YouTube would burn 100 quota units (10,000 a day total), so verification
+ * runs a 1-unit `videos.list` call instead. Passing it means the key is
+ * valid, the API is on and quota is available.
  */
 
-/** `format` istemcide, `key` sunucuda kosar. */
+/** `format` runs client side, `key` server side. */
 export type YtVerifyStepId = "format" | "key";
 
 export type YtVerifyStatus = "pending" | "running" | "ok" | "fail";
@@ -16,7 +16,7 @@ export type YtVerifyStatus = "pending" | "running" | "ok" | "fail";
 export interface YtVerifyEvent {
   step: YtVerifyStepId;
   status: YtVerifyStatus;
-  /** Yalnizca `fail` durumunda dolu. */
+  /** Set only on `fail`. */
   message?: string;
 }
 

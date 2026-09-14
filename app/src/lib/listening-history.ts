@@ -2,7 +2,7 @@ export interface ListeningEntry { count: number; lastPlayed: number }
 export type ListeningHistory = Record<string, ListeningEntry>;
 export const HISTORY_KEY = "turkify:listening-history:v1";
 
-/** Liste dinlemeleri parca id'leriyle cakismasin diye one eklenir. */
+/** Prefixed so playlist listens never collide with track ids. */
 export const PLAYLIST_HISTORY_PREFIX = "playlist:";
 
 export function playlistHistoryKey(playlistId: string): string {
@@ -26,9 +26,8 @@ export type FeaturedItem<T, P> =
   | { kind: "playlist"; playlist: P };
 
 /**
- * En cok dinlenenler karisik siralanir: parca ve liste ayni olcekte
- * yarisir (once sayi, sonra son dinleme). Boylece cok dinlenen liste
- * one gecer, listeden daha cok dinlenen sarki varsa sarki one gecer.
+ * Most-listened mixes tracks and playlists on one scale (count first, then
+ * last played). A heavy playlist jumps ahead, unless a song outlistens it.
  */
 export function rankFeaturedItems<T extends { id: string }, P extends { id: string }>(
   tracks: T[],

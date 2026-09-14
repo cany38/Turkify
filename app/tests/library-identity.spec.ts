@@ -5,6 +5,7 @@ import path from "node:path";
 
 import {
   remapLibraryState,
+  resolveTrackLikeState,
   stableDownloadTrackId,
 } from "../src/lib/library-identity";
 import {
@@ -66,6 +67,27 @@ test("remapping deduplicates only IDs that now represent the same entry", () => 
     "download-copy-123",
     "download-copy-456",
   ]);
+});
+
+test("downloaded local rows use the external like identity when available", () => {
+  expect(
+    resolveTrackLikeState(["youtube-kick-back"], {
+      id: "download-copy-123",
+      externalId: "youtube-kick-back",
+    }),
+  ).toEqual({ id: "youtube-kick-back", liked: true });
+  expect(
+    resolveTrackLikeState(["download-copy-123"], {
+      id: "download-copy-123",
+      externalId: "youtube-kick-back",
+    }),
+  ).toEqual({ id: "download-copy-123", liked: true });
+  expect(
+    resolveTrackLikeState([], {
+      id: "download-copy-123",
+      externalId: "youtube-kick-back",
+    }),
+  ).toEqual({ id: "youtube-kick-back", liked: false });
 });
 
 test("assigns distinct stable IDs only to provenance-tracked downloads", async () => {

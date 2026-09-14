@@ -1,17 +1,17 @@
 /**
- * Turkify i18n çekirdeği: harici kutuphane yok, elle cozum.
+ * Turkify i18n core: no external library, hand-rolled.
  *
- * Sozlesme (2. dilim dahil herkes uyar):
- * - `Messages` tek dogruluk kaynagidir; duz metinler `string`,
- *   parametreli metinler fonksiyondur.
- * - `MESSAGES` `Record<Locale, Messages>` tipindedir: bir dile anahtar
- *   eklenip digerine eklenmemesi derleme hatasi verir. `Partial`, `any`,
- *   index signature veya opsiyonel alan kullanma.
- * - Turkce metinler bit bazinda sabittir (QA regression bu metinlere gore
- *   secici kullanir); Turkce tarafta tek karakter bile degistirme.
- * - 2. dilim kendi anahtarlarini (player, track-list, playlist-panel,
- *   hook mesajlari) ayni `Messages` arayuzune yeni alan gruplari olarak
- *   ekler; mevcut gruplara dokunmaz.
+ * Contract (everyone follows, slice 2 included):
+ * - `Messages` is the single source of truth; plain texts are `string`,
+ *   parameterized texts are functions.
+ * - `MESSAGES` is typed `Record<Locale, Messages>`: adding a key to one
+ *   language and not the other is a compile error. No `Partial`, `any`,
+ *   index signatures or optional fields.
+ * - Turkish texts are pinned bit for bit (QA regression selects on these
+ *   texts); do not change a single character on the Turkish side.
+ * - Slice 2 adds its own keys (player, track-list, playlist-panel, hook
+ *   messages) as new field groups on the same `Messages` interface; existing
+ *   groups stay untouched.
  */
 
 export type Locale = "tr" | "en" | "az";
@@ -20,14 +20,14 @@ export const DEFAULT_LOCALE: Locale = "en";
 
 export const LOCALE_STORAGE_KEY = "turkify:locale:v1";
 
-/** `toLocaleLowerCase` gibi yerel duyarli islemler icin BCP 47 etiketi. */
+/** BCP 47 tag for locale-sensitive ops like `toLocaleLowerCase`. */
 export function localeTag(locale: Locale): string {
   if (locale === "tr") return "tr-TR";
   if (locale === "az") return "az-AZ";
   return "en-US";
 }
 
-/** Gecersiz/bilinmeyen degerde `null` doner, sessizce bozuk deger dondurmez. */
+/** Returns `null` on invalid/unknown values, never a broken value silently. */
 export function readStoredLocale(): Locale | null {
   try {
     if (typeof window === "undefined" || !("localStorage" in window)) return null;
@@ -35,7 +35,7 @@ export function readStoredLocale(): Locale | null {
     if (raw === "tr" || raw === "en" || raw === "az") return raw;
     return null;
   } catch {
-    // Bozuk kayit / erisim engeli uygulamayi cokertmesin; yok say.
+    // A broken record / blocked access must not crash the app; ignore.
     return null;
   }
 }
@@ -46,16 +46,16 @@ export function writeStoredLocale(locale: Locale): boolean {
     window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
     return true;
   } catch {
-    // Kota dolmasi / erisim engeli sessizce yok sayilir.
+    // Quota full / access blocked: ignore silently.
     return false;
   }
 }
 
 export interface Messages {
   locale: {
-    /** Secici grup etiketi. */
+    /** Picker group label. */
     label: string;
-    /** Dil adlari (secici `title`/`aria-label` icin). */
+    /** Language names (for picker `title`/`aria-label`). */
     turkish: string;
     english: string;
     azerbaijani: string;
@@ -89,6 +89,8 @@ export interface Messages {
     featured: string;
     allTracks: string;
     allEmpty: string;
+    filterPlaceholder: string;
+    filterEmpty: string;
     playTrack: (p: { title: string }) => string;
     coverAlt: (p: { album: string }) => string;
     openPlaylist: (p: { name: string }) => string;
@@ -97,6 +99,7 @@ export interface Messages {
   };
   search: {
     title: string;
+    recentsTitle: string;
     inputLabel: string;
     placeholder: string;
     clearSearch: string;
@@ -177,6 +180,66 @@ export interface Messages {
     removeConfirmMessage: string;
     removeConfirm: string;
     removeCancel: string;
+    shareTitle: string;
+    shareDescription: string;
+    shareIncludesHistory: string;
+    shareButton: string;
+    sharing: string;
+    shared: string;
+    shareFailed: string;
+    shareNeedsKeys: string;
+    devicesTitle: string;
+    devicesDescription: string;
+    devicesEmpty: string;
+    devicesThisDevice: string;
+    devicesMainBadge: string;
+    devicesOnline: string;
+    devicesOffline: string;
+    devicesChecking: string;
+    devicesSwitch: string;
+    devicesSetMain: string;
+    devicesRemove: string;
+    devicesAdd: string;
+    devicesNamePlaceholder: string;
+    devicesUrlPlaceholder: string;
+    devicesInvalidUrl: string;
+    devicesOfflineHint: string;
+    devicesTransfer: string;
+    devicesTransferring: string;
+    devicesTransferNoKey: string;
+    devicesTransferProgress: (p: { copied: number; total: number }) => string;
+    devicesTransferDone: (p: { copied: number }) => string;
+    devicesTransferFailed: (p: { count: number }) => string;
+    devicesTransferCancel: string;
+    devicesUrlHint: string;
+    transferExportTitle: string;
+    transferExportDescription: string;
+    transferExportSummary: (p: { tracks: number; covers: number; size: string }) => string;
+    transferExportSkipped: (p: { count: number }) => string;
+    transferExportEmpty: string;
+    transferExportButton: string;
+    transferExportStarted: string;
+    transferExportSteps: string;
+    transferExportKeysWarning: string;
+    transferExportUnavailable: string;
+    serverTitle: string;
+    serverDescription: string;
+    serverRunning: string;
+    serverStopped: string;
+    serverAddress: string;
+    serverUptime: string;
+    serverVersion: (p: { version: string }) => string;
+    serverStop: string;
+    serverStopTitle: string;
+    serverStopMessage: string;
+    serverStopConfirm: string;
+    serverCancel: string;
+    serverStopping: string;
+    serverUnreachable: string;
+    serverJustNow: string;
+    serverUptimeMinutes: (p: { count: number }) => string;
+    serverUptimeHours: (p: { count: number }) => string;
+    serverUptimeDays: (p: { count: number }) => string;
   };
   playlistView: {
     fallbackTitle: string;
@@ -234,6 +297,10 @@ export interface Messages {
     createFirst: string;
     whichList: string;
     chooseList: string;
+    removeConfirmTitle: (p: { title: string }) => string;
+    removeConfirmMessage: string;
+    removeConfirmAction: string;
+    removeConfirmCancel: string;
   };
   playlistPanel: {
     newPlaylist: string;
@@ -455,6 +522,8 @@ const TR: Messages = {
     featured: "En çok dinlediklerin",
     allTracks: "Tüm parçalar",
     allEmpty: "Parça yok.",
+    filterPlaceholder: "Bu listede ara…",
+    filterEmpty: "Aramayla eşleşen parça yok.",
     playTrack: (p) => `${p.title} parçasını çal`,
     coverAlt: (p) => `${p.album} kapağı`,
     openPlaylist: (p) => `${p.name} listesini aç`,
@@ -463,6 +532,7 @@ const TR: Messages = {
   },
   search: {
     title: "Ara",
+    recentsTitle: "Son aradıkların",
     inputLabel: "Parça ya da sanatçı ara",
     placeholder: "Parça ya da sanatçı yaz…",
     clearSearch: "Aramayı temizle",
@@ -556,6 +626,71 @@ const TR: Messages = {
       "Anahtar bu tarayıcıdan silinecek ve arama çalışmayı bırakacak. Geri almak için anahtarı yeniden girmen gerekir.",
     removeConfirm: "Evet, kaldır",
     removeCancel: "Vazgeç",
+    shareTitle: "Aktarım için paylaş",
+    shareDescription:
+      "Anahtarlar ve ses ayarları 30 dakikalığına bu bilgisayarda paylaşıma açılır; telefon bir sonraki aktarımda boş olanları doldurur. Telefonda dolu olan hiçbir şeyin üstüne yazılmaz.",
+    shareIncludesHistory: "Dinleme geçmişin de gelir; En çok dinlediklerin telefonda hazır olur.",
+    shareButton: "Aktarım için paylaş",
+    sharing: "Paylaşılıyor…",
+    shared: "Paylaşıldı. Telefonda Şarkıları aktar'a basman yeterli.",
+    shareFailed: "Paylaşılamadı. Tekrar dene.",
+    shareNeedsKeys: "Önce en az bir API anahtarı gir.",
+    devicesTitle: "Cihazlar",
+    devicesDescription: "Ana cihaz müzik arşivini tutar ve indirmeleri yapar. Telefonlar ona bağlanır. Bir cihaza dokunarak ona geçebilirsin.",
+    devicesEmpty: "Henüz başka cihaz eklenmedi.",
+    devicesThisDevice: "Şu an buradasın",
+    devicesMainBadge: "Ana cihaz",
+    devicesOnline: "Açık",
+    devicesOffline: "Kapalı",
+    devicesChecking: "Bakılıyor",
+    devicesSwitch: "Bu cihaza geç",
+    devicesSetMain: "Ana cihaz yap",
+    devicesRemove: "Kaldır",
+    devicesAdd: "Cihaz ekle",
+    devicesNamePlaceholder: "Salon PC",
+    devicesUrlPlaceholder: "192.168.1.29:3400",
+    devicesInvalidUrl: "Geçerli bir adres yaz, örneğin 192.168.1.29:3400",
+    devicesOfflineHint: "Kapalı bir cihaza geçilemez.",
+    devicesTransfer: "Şarkıları aktar",
+    devicesTransferring: "Aktarılıyor",
+    devicesTransferNoKey: "Aktarmak için cihazı eşleşme adresiyle ekle.",
+    devicesTransferProgress: ({ copied, total }) => `${copied}/${total} şarkı alındı`,
+    devicesTransferDone: ({ copied }) => `${copied} şarkı bu cihaza alındı.`,
+    devicesTransferFailed: ({ count }) => `${count} şarkı alınamadı.`,
+    devicesTransferCancel: "Durdur",
+    devicesUrlHint: "Diğer bilgisayarın yazdığı eşleşme adresini yapıştır.",
+    transferExportTitle: "iPhone'a aktar",
+    transferExportDescription:
+      "Şarkıları, kapakları, beğenileri, listeleri, API anahtarlarını, EQ ayarını ve dinleme geçmişini tek dosyada toplar. iPhone'daki Turkify bu dosyayı içe aktarır.",
+    transferExportSummary: ({ tracks, covers, size }) => `${tracks} şarkı, ${covers} kapak · yaklaşık ${size}`,
+    transferExportSkipped: ({ count }) => `${count} şarkı 200 MB'tan büyük olduğu için eklenmeyecek.`,
+    transferExportEmpty: "Müzik klasöründe şarkı yok; dosyada yalnız listeler ve ayarlar olur.",
+    transferExportButton: "Aktarım dosyasını indir",
+    transferExportStarted: "İndirme başladı. Bitince dosyayı iPhone'a gönder.",
+    transferExportSteps:
+      "Dosyayı AirDrop, iCloud Drive ya da başka bir yolla iPhone'a gönderip Dosyalar'a kaydet. Sonra iPhone'daki Turkify'da Ayarlar → Cihazlar → Bilgisayardan içe aktar'ı seç.",
+    transferExportKeysWarning: "Dosyada API anahtarların açık olarak durur. Kimseyle paylaşma, içe aktardıktan sonra sil.",
+    transferExportUnavailable: "Aktarım bilgisi alınamadı.",
+    serverTitle: "Sunucu",
+    serverDescription:
+      "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
+    serverRunning: "Çalışıyor",
+    serverStopped: "Durdu",
+    serverAddress: "Adres",
+    serverUptime: "Çalışma süresi",
+    serverVersion: (p) => `Sürüm ${p.version}`,
+    serverStop: "Sunucuyu durdur",
+    serverStopTitle: "Sunucu durdurulsun mu?",
+    serverStopMessage:
+      "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
+    serverStopConfirm: "Evet, durdur",
+    serverCancel: "Vazgeç",
+    serverStopping: "Durduruluyor…",
+    serverUnreachable: "Sunucuya ulaşılamıyor",
+    serverJustNow: "az önce başladı",
+    serverUptimeMinutes: (p) => `${p.count} dk`,
+    serverUptimeHours: (p) => `${p.count} sa`,
+    serverUptimeDays: (p) => `${p.count} gün`,
   },
   playlistView: {
     fallbackTitle: "Liste",
@@ -608,6 +743,10 @@ const TR: Messages = {
     removeFromListTitle: "Listeden çıkar",
     removeFromLibrary: (p) => `${p.title} parçasını kitaplıktan kaldır`,
     removeFromLibraryTitle: "Kitaplıktan kaldır",
+    removeConfirmTitle: (p) => `\"${p.title}\" silinsin mi?`,
+    removeConfirmMessage: "Parça kütüphaneden kaldırılır; indirilen ses dosyası da diskten silinir. Bu işlem geri alınamaz.",
+    removeConfirmAction: "Sil",
+    removeConfirmCancel: "Vazgeç",
     addToList: (p) => `${p.title} parçasını listeye ekle`,
     addToListTitle: "Listeye ekle",
     createFirst: "Önce Kitaplıktan bir liste oluştur.",
@@ -855,6 +994,8 @@ const EN: Messages = {
     featured: "Most played",
     allTracks: "All songs",
     allEmpty: "No songs.",
+    filterPlaceholder: "Search in this list…",
+    filterEmpty: "No songs match your search.",
     playTrack: (p) => `Play ${p.title}`,
     coverAlt: (p) => `${p.album} cover`,
     openPlaylist: (p) => `Open ${p.name} playlist`,
@@ -863,6 +1004,7 @@ const EN: Messages = {
   },
   search: {
     title: "Search",
+    recentsTitle: "Your recent searches",
     inputLabel: "Search songs or artists",
     placeholder: "Search songs or artists…",
     clearSearch: "Clear search",
@@ -963,6 +1105,71 @@ const EN: Messages = {
       "The key will be deleted from this browser and search will stop working. To undo this you will have to enter the key again.",
     removeConfirm: "Yes, remove",
     removeCancel: "Cancel",
+    shareTitle: "Share for transfer",
+    shareDescription:
+      "Keys and audio settings open for sharing on this computer for 30 minutes; the phone fills its blanks on the next transfer. Nothing already set on the phone is overwritten.",
+    shareIncludesHistory: "Listening history comes along too, so Most played is ready on the phone.",
+    shareButton: "Share for transfer",
+    sharing: "Sharing…",
+    shared: "Shared. Just press Copy the music here on the phone.",
+    shareFailed: "Could not share. Try again.",
+    shareNeedsKeys: "Enter at least one API key first.",
+    devicesTitle: "Devices",
+    devicesDescription: "The main device keeps the music library and does the downloading. Phones connect to it. Tap a device to switch to it.",
+    devicesEmpty: "No other device added yet.",
+    devicesThisDevice: "You are here",
+    devicesMainBadge: "Main device",
+    devicesOnline: "Online",
+    devicesOffline: "Offline",
+    devicesChecking: "Checking",
+    devicesSwitch: "Switch to this device",
+    devicesSetMain: "Make main device",
+    devicesRemove: "Remove",
+    devicesAdd: "Add device",
+    devicesNamePlaceholder: "Living room PC",
+    devicesUrlPlaceholder: "192.168.1.29:3400",
+    devicesInvalidUrl: "Enter a valid address, for example 192.168.1.29:3400",
+    devicesOfflineHint: "An offline device cannot be opened.",
+    devicesTransfer: "Copy the music here",
+    devicesTransferring: "Copying",
+    devicesTransferNoKey: "Add the device with its pairing URL to copy music.",
+    devicesTransferProgress: ({ copied, total }) => `${copied}/${total} tracks copied`,
+    devicesTransferDone: ({ copied }) => `${copied} tracks are now on this device.`,
+    devicesTransferFailed: ({ count }) => `${count} tracks could not be copied.`,
+    devicesTransferCancel: "Stop",
+    devicesUrlHint: "Paste the pairing URL the other computer printed.",
+    transferExportTitle: "Send to iPhone",
+    transferExportDescription:
+      "Packs songs, covers, likes, playlists, API keys, EQ and listening history into one file. Turkify on the iPhone imports it.",
+    transferExportSummary: ({ tracks, covers, size }) => `${tracks} songs, ${covers} covers · about ${size}`,
+    transferExportSkipped: ({ count }) => `${count} songs are larger than 200 MB and will be left out.`,
+    transferExportEmpty: "There are no songs in the music folder; the file will hold only playlists and settings.",
+    transferExportButton: "Download transfer file",
+    transferExportStarted: "Download started. When it finishes, send the file to the iPhone.",
+    transferExportSteps:
+      "Send the file to the iPhone with AirDrop, iCloud Drive or any other route and save it in Files. Then in Turkify on the iPhone choose Settings → Devices → Import from computer.",
+    transferExportKeysWarning: "The file holds your API keys in plain text. Do not share it, and delete it after importing.",
+    transferExportUnavailable: "Could not read transfer details.",
+    serverTitle: "Server",
+    serverDescription:
+      "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
+    serverRunning: "Running",
+    serverStopped: "Stopped",
+    serverAddress: "Address",
+    serverUptime: "Uptime",
+    serverVersion: (p) => `Version ${p.version}`,
+    serverStop: "Stop the server",
+    serverStopTitle: "Stop the server?",
+    serverStopMessage:
+      "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
+    serverStopConfirm: "Yes, stop",
+    serverCancel: "Cancel",
+    serverStopping: "Stopping…",
+    serverUnreachable: "Cannot reach the server",
+    serverJustNow: "just started",
+    serverUptimeMinutes: (p) => `${p.count} min`,
+    serverUptimeHours: (p) => `${p.count} h`,
+    serverUptimeDays: (p) => `${p.count} d`,
   },
   playlistView: {
     fallbackTitle: "Playlist",
@@ -1015,6 +1222,10 @@ const EN: Messages = {
     removeFromListTitle: "Remove from playlist",
     removeFromLibrary: (p) => `Remove ${p.title} from library`,
     removeFromLibraryTitle: "Remove from library",
+    removeConfirmTitle: (p) => `Delete "${p.title}"?`,
+    removeConfirmMessage: "The song is removed from your library and the downloaded audio file is deleted from disk. This cannot be undone.",
+    removeConfirmAction: "Delete",
+    removeConfirmCancel: "Cancel",
     addToList: (p) => `Add ${p.title} to a playlist`,
     addToListTitle: "Add to playlist",
     createFirst: "Create a playlist from Your Library first.",
@@ -1262,6 +1473,8 @@ const AZ: Messages = {
     featured: "Ən çox dinlədikləriniz",
     allTracks: "Bütün mahnılar",
     allEmpty: "Mahnı yoxdur.",
+    filterPlaceholder: "Bu siyahıda axtar…",
+    filterEmpty: "Axtarışa uyğun mahnı yoxdur.",
     playTrack: (p) => `${p.title} mahnısını oxut`,
     coverAlt: (p) => `${p.album} albomunun üz qabığı`,
     openPlaylist: (p) => `${p.name} pleylistini aç`,
@@ -1270,6 +1483,7 @@ const AZ: Messages = {
   },
   search: {
     title: "Axtar",
+    recentsTitle: "Son axtardıqların",
     inputLabel: "Mahnı və ya ifaçı axtarın",
     placeholder: "Mahnı və ya ifaçı yazın…",
     clearSearch: "Axtarışı təmizlə",
@@ -1357,6 +1571,71 @@ const AZ: Messages = {
       "Açar bu brauzerdən silinəcək və axtarış dayanacaq. Geri qaytarmaq üçün açarı yenidən daxil etməlisiniz.",
     removeConfirm: "Bəli, sil",
     removeCancel: "Ləğv et",
+    shareTitle: "Köçürmə üçün paylaş",
+    shareDescription:
+      "Açarlar və səs ayarları 30 dəqiqə bu kompüterdə paylaşıma açılır; telefon növbəti köçürmədə boş yerləri doldurur. Telefonda dolu olan heç nə silinmir.",
+    shareIncludesHistory: "Dinləmə tarixçəsi də gəlir; Ən çox dinlədiklərin telefonda hazır olur.",
+    shareButton: "Köçürmə üçün paylaş",
+    sharing: "Paylaşılır…",
+    shared: "Paylaşıldı. Telefonda Musiqini bura köçür düyməsinə basın.",
+    shareFailed: "Paylaşmaq mümkün olmadı. Yenidən cəhd edin.",
+    shareNeedsKeys: "Əvvəlcə ən azı bir API açarı daxil edin.",
+    devicesTitle: "Cihazlar",
+    devicesDescription: "Ana cihaz musiqi kitabxanasını saxlayır və yükləmələri edir. Telefonlar ona qoşulur. Keçmək üçün cihaza toxun.",
+    devicesEmpty: "Hələ başqa cihaz əlavə edilməyib.",
+    devicesThisDevice: "Buradasınız",
+    devicesMainBadge: "Ana cihaz",
+    devicesOnline: "Açıq",
+    devicesOffline: "Bağlı",
+    devicesChecking: "Yoxlanılır",
+    devicesSwitch: "Bu cihaza keç",
+    devicesSetMain: "Ana cihaz et",
+    devicesRemove: "Sil",
+    devicesAdd: "Cihaz əlavə et",
+    devicesNamePlaceholder: "Salon PC",
+    devicesUrlPlaceholder: "192.168.1.29:3400",
+    devicesInvalidUrl: "Düzgün ünvan yazın, məsələn 192.168.1.29:3400",
+    devicesOfflineHint: "Bağlı cihaza keçmək olmaz.",
+    devicesTransfer: "Musiqini bura köçür",
+    devicesTransferring: "Köçürülür",
+    devicesTransferNoKey: "Köçürmək üçün cihazı qoşulma ünvanı ilə əlavə edin.",
+    devicesTransferProgress: ({ copied, total }) => `${copied}/${total} mahnı köçürüldü`,
+    devicesTransferDone: ({ copied }) => `${copied} mahnı bu cihazdadır.`,
+    devicesTransferFailed: ({ count }) => `${count} mahnı köçürülə bilmədi.`,
+    devicesTransferCancel: "Dayandır",
+    devicesUrlHint: "Digər kompyuterin yazdığı qoşulma ünvanını yapışdırın.",
+    transferExportTitle: "iPhone-a köçür",
+    transferExportDescription:
+      "Mahnıları, qapaqları, bəyənmələri, siyahıları, API açarlarını, EQ ayarını və dinləmə tarixçəsini bir faylda toplayır. iPhone-dakı Turkify bu faylı idxal edir.",
+    transferExportSummary: ({ tracks, covers, size }) => `${tracks} mahnı, ${covers} qapaq · təxminən ${size}`,
+    transferExportSkipped: ({ count }) => `${count} mahnı 200 MB-dan böyük olduğu üçün əlavə edilməyəcək.`,
+    transferExportEmpty: "Musiqi qovluğunda mahnı yoxdur; faylda yalnız siyahılar və ayarlar olacaq.",
+    transferExportButton: "Köçürmə faylını endir",
+    transferExportStarted: "Endirmə başladı. Bitəndə faylı iPhone-a göndərin.",
+    transferExportSteps:
+      "Faylı AirDrop, iCloud Drive və ya başqa yolla iPhone-a göndərib Fayllar-da saxlayın. Sonra iPhone-dakı Turkify-da Ayarlar → Cihazlar → Kompyuterdən idxal et seçin.",
+    transferExportKeysWarning: "Faylda API açarlarınız açıq şəkildə saxlanılır. Heç kimlə paylaşmayın, idxaldan sonra silin.",
+    transferExportUnavailable: "Köçürmə məlumatı alına bilmədi.",
+    serverTitle: "Server",
+    serverDescription:
+      "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
+    serverRunning: "İşləyir",
+    serverStopped: "Dayanıb",
+    serverAddress: "Ünvan",
+    serverUptime: "İşləmə müddəti",
+    serverVersion: (p) => `Versiya ${p.version}`,
+    serverStop: "Serveri dayandır",
+    serverStopTitle: "Server dayandırılsın?",
+    serverStopMessage:
+      "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
+    serverStopConfirm: "Bəli, dayandır",
+    serverCancel: "Ləğv et",
+    serverStopping: "Dayandırılır…",
+    serverUnreachable: "Serverə çatmaq olmur",
+    serverJustNow: "indi başlayıb",
+    serverUptimeMinutes: (p) => `${p.count} dəq`,
+    serverUptimeHours: (p) => `${p.count} saat`,
+    serverUptimeDays: (p) => `${p.count} gün`,
   },
   playlistView: {
     fallbackTitle: "Pleylist",
@@ -1409,6 +1688,10 @@ const AZ: Messages = {
     removeFromListTitle: "Pleylistdən çıxar",
     removeFromLibrary: (p) => `${p.title} mahnısını kitabxanadan sil`,
     removeFromLibraryTitle: "Kitabxanadan sil",
+    removeConfirmTitle: (p) => `\"${p.title}\" silinsin?`,
+    removeConfirmMessage: "Mahnı kitabxanadan çıxarılır; endirilmiş səs faylı da diskdən silinir. Bu əməliyyat geri qaytarılmır.",
+    removeConfirmAction: "Sil",
+    removeConfirmCancel: "Ləğv et",
     addToList: (p) => `${p.title} mahnısını pleylistə əlavə et`,
     addToListTitle: "Pleylistə əlavə et",
     createFirst: "Əvvəlcə Kitabxanada pleylist yaradın.",
@@ -1621,14 +1904,14 @@ export const MESSAGES: Record<Locale, Messages> = { tr: TR, en: EN, az: AZ };
 
 export type GreetingPeriod = "morning" | "afternoon" | "evening";
 
-/** Cihazin yerel saatine gore selamlama donemini secer (tek dogruluk kaynagi). */
+/** Picks the greeting period from the device local time (single source of truth). */
 export function getGreetingPeriod(hour: number): GreetingPeriod {
   if (hour >= 5 && hour < 12) return "morning";
   if (hour >= 12 && hour < 18) return "afternoon";
   return "evening";
 }
 
-/** Verilen saate gore o dilin karsiligini dondurur. */
+/** Returns that language's greeting for the given hour. */
 export function getTimeBasedGreeting(messages: Messages, hour: number): string {
   return messages.home.greeting[getGreetingPeriod(hour)];
 }

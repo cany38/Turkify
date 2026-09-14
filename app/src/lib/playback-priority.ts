@@ -1,14 +1,13 @@
 /**
- * Çalma isteği, kozmetik yoklamaların önüne geçer.
+ * A playback request jumps ahead of cosmetic probes.
  *
- * Kodek rozetini doldurmak için yapılan `/api/format` yoklaması da yt-dlp
- * çalıştırıyor ve saniyeler sürüyor. Kullanıcı bir parçaya bastığında asıl
- * beklediği şey ses; rozet beklese de olur. Bu kapı, çalma kaynağı çözülürken
- * yeni rozet yoklaması başlamasını engeller — süregiden yoklama kesilmez,
- * yalnızca sıradaki başlatılmaz.
+ * The `/api/format` probe that fills the codec badge also runs yt-dlp and
+ * takes seconds. When the user taps a track, sound is what they are waiting
+ * for; the badge can wait. This gate stops new badge probes while a playback
+ * source resolves. An ongoing probe is not cut, only the next one is held.
  *
- * Modül düzeyinde sayaç tutar: aynı anda birden fazla çözümleme olabilir
- * (kullanıcı hızlı hızlı tıklarsa), hepsi bitmeden kapı açılmaz.
+ * Counts at module level: several resolves can overlap (fast tapping), and
+ * the gate opens only after all of them finish.
  */
 
 let active = 0;
@@ -17,7 +16,7 @@ const waiters = new Set<() => void>();
 function release(): void {
   active = Math.max(0, active - 1);
   if (active === 0) {
-    // Kopya uzerinde don: uyanan bir bekleyen yeniden kayit olabilir.
+    // Loop over a copy: a woken waiter may re-register.
     for (const wake of [...waiters]) {
       waiters.delete(wake);
       wake();
@@ -26,8 +25,8 @@ function release(): void {
 }
 
 /**
- * Çalma çözümlemesinin başladığını bildirir. Dönen fonksiyon bir kez
- * çağrıldığında bırakır; iki kez çağrılması sayacı bozmaz.
+ * Reports that a playback resolve started. Calling the returned function
+ * once releases; calling it twice does not corrupt the counter.
  */
 export function beginPlaybackResolve(): () => void {
   active += 1;
@@ -44,10 +43,10 @@ export function isPlaybackResolving(): boolean {
 }
 
 /**
- * Çalma çözümlemesi bitene kadar bekler. Beklenmiyorsa anında döner.
+ * Waits until playback resolving finishes. Returns instantly when idle.
  *
- * `timeoutMs`: kapı sonsuza kadar kapalı kalmasın. Bir çözümleme sızdırırsa
- * (beklenmedik bir hata yolu) rozetler tamamen durmasın diye üst sınır var.
+ * `timeoutMs`: the gate must not stay shut forever. A leaked resolve (an
+ * unexpected error path) gets an upper bound so badges never stall for good.
  */
 export function waitForIdlePlayback(timeoutMs = 30_000): Promise<void> {
   if (active === 0) return Promise.resolve();
@@ -65,7 +64,7 @@ export function waitForIdlePlayback(timeoutMs = 30_000): Promise<void> {
   });
 }
 
-/** Yalnızca test için: sayacı ve bekleyenleri sıfırlar. */
+/** Testing only: resets the counter and the waiters. */
 export function resetPlaybackPriority(): void {
   active = 0;
   for (const wake of [...waiters]) {

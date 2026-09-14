@@ -4,6 +4,17 @@ export function stableDownloadTrackId(libraryId: string): string {
   return `download-${libraryId}`;
 }
 
+export function resolveTrackLikeState(
+  likedIds: string[],
+  track: { id: string; externalId?: string },
+): { id: string; liked: boolean } {
+  if (track.externalId && likedIds.includes(track.externalId)) {
+    return { id: track.externalId, liked: true };
+  }
+  if (likedIds.includes(track.id)) return { id: track.id, liked: true };
+  return { id: track.externalId ?? track.id, liked: false };
+}
+
 export function remapLibraryState(
   state: LibraryState,
   mapping: Record<string, string>,
@@ -32,8 +43,9 @@ function isExternalRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * İndirilmemiş arama sonucu kopyası; bozuk kayıt atılır, dizi değilse boş
- * sayılır (eski kayıtlar). İstemci yedeği ve sunucu dosyası ortak kullanır.
+ * A stored copy of an undownloaded search hit; broken records are dropped,
+ * non-arrays count as empty (old records). The client backup and the server
+ * file share it.
  */
 export function cleanExternalTracks(value: unknown): ExternalTrack[] {
   if (!Array.isArray(value)) return [];

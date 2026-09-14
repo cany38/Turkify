@@ -2,6 +2,13 @@
 
 Kişisel, Spotify benzeri müzik uygulaması. Arayüz Türkçe.
 
+## Yasal uyarı
+
+Eğitim amaçlı kişisel proje; repoda telifli müzik, lisanslı ses dosyası
+veya API anahtarı bulunmaz. Arama ve indirme özellikleri Spotify ve
+YouTube servislerini kullanır; bu servislerin kullanım şartlarına uymak
+ve yalnızca hakkı olan içeriği indirmek kullanıcının sorumluluğundadır.
+
 ## Başlatma
 
 ```bash

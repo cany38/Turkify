@@ -2,10 +2,10 @@ import type { YoutubeKey } from "./types";
 
 export const YOUTUBE_KEY_STORAGE_KEY = "turkify:youtube-key:v1";
 
-/** Google API anahtarlari "AIza" + 35 karakter bicimindedir. */
+/** Google API keys look like "AIza" + 35 characters. */
 const API_KEY_RE = /^AIza[0-9A-Za-z_-]{35}$/;
 
-/** Sekil + bicim dogrulamasi; yanlis kopyalamayi kayda gecirmeden yakalar. */
+/** Shape + format check; catches a bad paste before it gets stored. */
 export function isValidYoutubeKey(input: unknown): input is YoutubeKey {
   if (typeof input !== "object" || input === null) return false;
   const v = input as Record<string, unknown>;
@@ -26,7 +26,7 @@ export function loadYoutubeKey(): YoutubeKey | null {
     if (!isValidYoutubeKey(parsed)) return null;
     return { apiKey: parsed.apiKey.trim() };
   } catch {
-    // Bozuk kayit uygulamayi cokertmesin; yok say.
+    // A broken record must not crash the app; ignore.
     return null;
   }
 }
@@ -41,7 +41,7 @@ export function saveYoutubeKey(key: YoutubeKey): boolean {
     );
     return true;
   } catch {
-    // Kota dolmasi / erisim engeli sessizce yok sayilir.
+    // Quota full / access blocked: ignore silently.
     return false;
   }
 }
@@ -52,7 +52,7 @@ export function clearYoutubeKey(): boolean {
     window.localStorage.removeItem(YOUTUBE_KEY_STORAGE_KEY);
     return true;
   } catch {
-    // Erisim engeli sessizce yok sayilir.
+    // Access blocked: ignore silently.
     return false;
   }
 }

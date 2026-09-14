@@ -8,13 +8,13 @@ import { storeFormatInfo, type FormatInfo } from "./format-info-cache";
 import { waitForIdlePlayback } from "./playback-priority";
 
 /**
- * Tek, modul duzeyinde kuyruk. Ayni anda yalnizca bir format yoklamasi
- * ucarak, calma onceligini bozmaz ve kullanici baska bir parcaya bastiginda
- * hepsi iptal edilebilir.
+ * Single, module-level queue. Only one format probe flies at a time, so
+ * playback priority never breaks and everything cancels when the user taps
+ * another track.
  *
- * `MAX_PARALLEL` her calistirmaya ozel olursa ayni anda birden fazla
- * "tek kuyruk" dogar; olcumde makineyi mesgul eden de buydu. Burada gercekten
- * tek bir calisan vardir.
+ * If `MAX_PARALLEL` were per-run, several "single queues" would be born at
+ * once; measurement showed that was what kept the machine busy. Here there
+ * is truly one worker.
  */
 
 interface QueueItem {
@@ -27,11 +27,11 @@ interface QueueState {
   items: QueueItem[];
   controller: AbortController | null;
   running: boolean;
-  /** Su an islenen anahtar; ayni anda ayni key iki key yoklanmaz. */
+  /** Key being processed; the same key is never probed twice at once. */
   currentKey: string | null;
-  /** Ayni anahtar iki kez yoklanmasin: tamamlananlar buraya yazilir. */
+  /** No double probing of one key: finished ones are logged here. */
   completed: Set<string>;
-  /** Sonuclari tuketmeye hazir bekleyenler. */
+  /** Waiters ready to consume the results. */
   subscribers: Map<
     string,
     { onResult: (key: string, info: FormatInfo | null) => void }[]
@@ -54,7 +54,7 @@ function notifySubscribers(key: string, info: FormatInfo | null): void {
     try {
       subscriber.onResult(key, info);
     } catch {
-      // yok say
+      // ignore
     }
   }
 }
@@ -77,7 +77,7 @@ async function runQueue(): Promise<void> {
     state.controller = controller;
     state.currentKey = item.key;
 
-    // Calma kaynagi cozuluyorsa yeni rozet yoklamasi baslatma.
+    // No new badge probe while the playback source is resolving.
     await waitForIdlePlayback();
     if (controller.signal.aborted) {
       finishItem(item.key, null);
@@ -118,8 +118,8 @@ function ensureRunning(): void {
 }
 
 /**
- * Hedefleri kuyruga ekler. Ayni anda yalnizca bir fetch calisir.
- * Daha once tamamlanmis anahtarlar tekrar yoklanmaz.
+ * Enqueues targets. Only one fetch runs at a time. Keys finished earlier
+ * are never probed again.
  */
 export function enqueueFormatProbes(
   targets: AudioFormatTarget[],
@@ -142,8 +142,7 @@ export function enqueueFormatProbes(
       continue;
     }
     if (existingQueueKeys.has(key)) {
-      // Görünürlük degisti: zaten kuyrukta olani basa tasiyarak
-      // yeniden oncelik ver.
+      // Visibility changed: reprioritize the queued one by moving it front.
       const index = state.items.findIndex((i) => i.key === key);
       if (index > 0) {
         const [item] = state.items.splice(index, 1);
@@ -155,26 +154,26 @@ export function enqueueFormatProbes(
   }
 
   if (added.length > 0) {
-    // Yeniler basa ekle: gorunurdeki siraya gore yoklama baslar.
+    // New ones to the front: probing starts in visible order.
     state.items.unshift(...added);
   }
 
   ensureRunning();
 }
 
-/** Suregiden yoklamayi iptal eder ve kuyrugu bosaltir. */
+/** Cancels the ongoing probe and drains the queue. */
 export function cancelAllFormatWork(): void {
   state.controller?.abort();
   state.controller = null;
   state.items = [];
 }
 
-/** Kuyruktaki bekleyen istek sayisi (test/gozlem). */
+/** Pending request count in the queue (test/observe). */
 export function formatQueueSize(): number {
   return state.items.length;
 }
 
-/** Tum kuyruk durumunu sifirlar (test). */
+/** Resets all queue state (test). */
 export function resetFormatQueue(): void {
   state.controller?.abort();
   state.controller = null;
@@ -185,7 +184,7 @@ export function resetFormatQueue(): void {
   state.subscribers.clear();
 }
 
-/** Sadece test/gozlem: kuyrukta bekleyen anahtarlar. */
+/** Test/observe only: keys waiting in the queue. */
 export function formatQueueKeys(): string[] {
   return state.items.map((i) => i.key);
 }

@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import Image from "next/image";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
 import type { ShuffleMode } from "../lib/smart-queue";
 import { playlistArtwork } from "../lib/playlist-art";
 import type { RemixSettings } from "../lib/audio-effects";
-import { DEFAULT_REMIX, isDefaultRemix, readTrackRemix } from "../lib/audio-effects";
+import { DEFAULT_REMIX, isDefaultRemix, readTrackRemixForTrack } from "../lib/audio-effects";
 import { formatDuration, formatTotalDuration } from "../data/tracks";
 import {
   CheckIcon,
@@ -29,6 +30,52 @@ import {
 import { useI18n } from "./locale-provider";
 import { useRemixExport } from "../hooks/use-remix-export";
 
+/**
+ * Player-bar title with a gentle marquee when it does not fit: eases to the
+ * end, pauses and eases back. A fitting title stays still. The cycle scales
+ * with the distance (~35 px/s per direction) so long titles never scroll
+ * faster than short ones.
+ */
+function MarqueeText({ text }: { text: string }) {
+  const containerRef = useRef<HTMLSpanElement | null>(null);
+  const textRef = useRef<HTMLSpanElement | null>(null);
+  const [shift, setShift] = useState<number | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    const inner = textRef.current;
+    if (!container || !inner) return;
+    const measure = () => {
+      const overflow = inner.scrollWidth - container.clientWidth;
+      setShift(overflow > 2 ? overflow : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [text]);
+
+  // Forward run is 38% of the keyframe cycle; 9.5 ≈ 25 px/s × 0.38⁻¹.
+  const durationSec = shift === null ? 0 : Math.max(16, Math.round(shift / 9.5));
+
+  return (
+    <span ref={containerRef} className="min-w-0 flex-1 overflow-hidden">
+      <span
+        ref={textRef}
+        className={shift !== null ? "plk-marquee" : "block truncate"}
+        style={
+          shift !== null
+            ? ({ "--marquee-shift": `-${shift}px`, animationDuration: `${durationSec}s` } as CSSProperties)
+            : undefined
+        }
+      >
+        {text}
+      </span>
+    </span>
+  );
+}
+
 interface PlayerProps {
   currentTrack: Track | null;
   isPlaying: boolean;
@@ -37,7 +84,7 @@ interface PlayerProps {
   volume: number;
   muted: boolean;
   playerError: string | null;
-  /** Uzak kaynagin adresi cozuluyor; ses henuz baslamadi. */
+  /** Remote source address resolving; audio has not started yet. */
   isResolving: boolean;
   canGoNext: boolean;
   canGoPrev: boolean;
@@ -52,7 +99,7 @@ interface PlayerProps {
   onCycleShuffle: () => void;
   shuffleMode: ShuffleMode;
   isSmartSuggestion: boolean;
-  /** Sayfa degisiminde acik menuyu kapatmak icin gezinme anahtari. */
+  /** Navigation key that closes the open menu on page change. */
   navKey: string;
   isLiked: boolean;
   onToggleLike: () => void;
@@ -124,8 +171,8 @@ export function Player({
   const [menuKeyAtOpen, setMenuKeyAtOpen] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
-  // Menu, acildigi sayfa+parca ile eslesirse gorunur; gezinme ya da parca
-  // degisimi efektsiz kapatir (anahtar uyusmazligi gizler).
+  // The menu shows only while matching the page+track it opened on; a
+  // navigation or track change closes it effect-free (key mismatch hides).
   const menuKey = `${navKey}:${currentTrack?.id ?? "none"}`;
   const menuVisible = menuOpen && menuKeyAtOpen === menuKey;
   const toggleMenu = () => {
@@ -148,11 +195,11 @@ export function Player({
   const exportStatus = remixExport.status;
   const exportBusy = exportStatus.phase === "rendering" || exportStatus.phase === "saving";
   const exportDir = remixExport.dirInfo;
-  // Kaydet dugmesi yalnizca is degisince gorunur: o anki ayar, parcanin
-  // kayitli varsayilanindan farkliysa (kayit yoksa fabrika ayari) gosterilir,
-  // kaydedince esitlenir ve gizlenir.
+  // The save button shows only on change: when the current setting differs
+  // from the track's stored default (factory default when unrecorded), shown;
+  // saving syncs and hides it.
   const trackDefault = currentTrack
-    ? (readTrackRemix(currentTrack.id) ?? DEFAULT_REMIX)
+    ? (readTrackRemixForTrack(currentTrack) ?? DEFAULT_REMIX)
     : null;
   const showSaveDefault = currentTrack !== null &&
     trackDefault !== null &&
@@ -218,7 +265,7 @@ export function Player({
     const el = volumeWrapRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      // Ses cubugu uzerinde tekerlek: sayfa kaymadan ses degisir.
+      // Wheel over the volume bar: volume changes, the page never scrolls.
       e.preventDefault();
       const step = e.deltaY < 0 ? 0.05 : -0.05;
       const base = muted ? 0 : volume;
@@ -238,7 +285,7 @@ export function Player({
       const target = e.target as HTMLElement | null;
       const input = target?.closest?.('input[type="range"]') as HTMLInputElement | null;
       if (!input || input.disabled) return;
-      // Ses cubuguyla ayni his: tekerlek kaydirir, sayfa kaymaz.
+      // Same feel as the volume bar: the wheel scrolls, the page never does.
       e.preventDefault();
       const step = Number(input.step) > 0 ? Number(input.step) : 0.05;
       const min = Number(input.min);
@@ -259,7 +306,7 @@ export function Player({
     { label: t.remix.presetNormal, value: { speed: 1, reverb: 0, bass: 0 } },
     {
       label: t.remix.presetSlowed,
-      value: { speed: 0.8, reverb: 0.3, bass: 0.1 },
+      value: { speed: 0.8, reverb: 0.2, bass: 0.1 },
     },
     {
       label: t.remix.presetSpedUp,
@@ -447,8 +494,8 @@ export function Player({
               {remixSaveResult.ok ? t.remix.trackDefaultSaved : t.remix.trackDefaultFailed}
             </p>
           )}
-          {/* Indirme yalnizca gercekten bir remix varken anlamli; varsayilan
-              ayarda dosya orijinalin kopyasi olurdu. */}
+          {/* Download only makes sense with a real remix; at default settings
+              the file would copy the original. */}
           {remixActive && currentTrack && (
             <div className="mt-3 space-y-2 border-t border-[#181818] pt-3">
               <button
@@ -562,8 +609,8 @@ export function Player({
                 className="h-12 w-12 shrink-0 rounded object-cover"
               />
               <div className="min-w-0">
-                <p className="flex min-w-0 items-center gap-2 truncate text-sm font-medium text-white">
-                  <span className="truncate">{currentTrack.title}</span>
+                <p className="flex min-w-0 items-center gap-2 text-sm font-medium text-white">
+                  <MarqueeText text={currentTrack.title} />
                   {isSmartSuggestion && (
                     <span className="shrink-0 rounded-full bg-[#A855F7]/20 px-2 py-0.5 text-[11px] font-bold text-[#A855F7]">
                       {t.player.smartBadge}
@@ -571,8 +618,8 @@ export function Player({
                   )}
                 </p>
                 <p className="truncate text-xs text-[#B3B3B3]">
-                  {/* Cozumleme 2-3 saniye surebiliyor; sessiz bekleme
-                      "calmiyor" gibi gorunmesin diye durum yaziliyor. */}
+                  {/* Resolution can take 2-3 seconds; the state prints so the
+                      quiet wait never reads as "not playing". */}
                   {isResolving ? t.player.resolving : currentTrack.artist}
                 </p>
               </div>
@@ -743,7 +790,7 @@ export function Player({
                       >
                         <DownloadIcon className={`h-5 w-5 ${menuDownloading ? "animate-pulse" : ""}`} />
                       </button>
-                    ) : (
+                    ) : menuDownloaded ? (
                       <button
                         type="button"
                         disabled
@@ -753,7 +800,7 @@ export function Player({
                       >
                         <CheckIcon className="h-5 w-5" />
                       </button>
-                    )}
+                    ) : null}
                     <button
                       type="button"
                       onClick={onToggleLike}
@@ -909,7 +956,7 @@ export function Player({
           />
         </div>
       </div>
-      {/* Mobilde seek satırı */}
+      {/* Mobile seek row */}
       <div className="mx-auto flex max-w-6xl items-center gap-2 pb-1 sm:hidden">
         <span className="w-10 shrink-0 text-right text-xs text-[#B3B3B3] tabular-nums">
           {formatDuration(currentTime)}
