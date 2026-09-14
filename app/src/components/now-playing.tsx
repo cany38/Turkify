@@ -231,6 +231,22 @@ export function NowPlayingSheet({
     return () => window.clearTimeout(timer);
   }, [open, mounted]);
 
+  // While the sheet is up the page behind must not scroll: a swipe on the
+  // sheet's lower half chained into the document and left a fling running,
+  // and the first tap after closing only stopped that fling.
+  useEffect(() => {
+    if (!open) return;
+    const root = document.documentElement;
+    const previousOverflow = root.style.overflow;
+    const previousOverscroll = root.style.overscrollBehavior;
+    root.style.overflow = "hidden";
+    root.style.overscrollBehavior = "none";
+    return () => {
+      root.style.overflow = previousOverflow;
+      root.style.overscrollBehavior = previousOverscroll;
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
@@ -339,7 +355,7 @@ export function NowPlayingSheet({
     <div
       role="dialog"
       aria-label={t.player.regionLabel}
-      className={`fixed inset-0 z-50 flex flex-col bg-black/85 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-5 pr-5 pt-[calc(0.75rem+env(safe-area-inset-top))] ${
+      className={`fixed inset-0 z-50 flex flex-col bg-black/95 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-5 pr-5 pt-[calc(0.75rem+env(safe-area-inset-top))] ${
         // While sliding out the sheet must not eat taps aimed at the mini bar
         // underneath — that dead window is what forced a second tap.
         open ? "" : "pointer-events-none"
