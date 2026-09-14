@@ -208,13 +208,20 @@ export function TrackList({
                 <span className="pointer-events-none relative z-10 block min-w-0 truncate text-left text-[15px] font-medium text-white">
                   {track.title}
                 </span>
-                <div className="flex min-w-0 items-center gap-1 sm:gap-4">
-                <span className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col text-left">
-                  <span className="truncate text-sm text-[#B3B3B3]">
-                    {track.artist} • {track.album}
+                <span className="pointer-events-none relative z-10 truncate text-left text-sm text-[#B3B3B3]">
+                  {track.artist} • {track.album}
+                </span>
+                {isDownloadError && !isDownloaded && downloadState?.message && (
+                  <span role="alert" className="pointer-events-none relative z-10 mt-1 max-w-[24rem] truncate text-[11px] text-[#FFB4BC]">
+                    {t.download.failedPrefix} {downloadState.message}
                   </span>
+                )}
+                {/* Title and artist keep the full width; the buttons sit one line
+                    lower, next to the portrait codec and source badges. */}
+                <div className="flex min-w-0 items-center gap-1 sm:gap-4">
+                <span className="pointer-events-none relative z-10 flex min-h-4 min-w-0 flex-1 items-center">
                   {(downloadTrack || inferred || (track.source === "local" && track.origin)) && (
-                    <span className="mt-1 flex min-h-4 items-center gap-1.5 sm:hidden">
+                    <span className="flex items-center gap-1.5 sm:hidden">
                       {format === undefined ? (
                         <span className="text-[10px] text-[#8A8A8A]">…</span>
                       ) : codecLabel ? (
@@ -235,11 +242,6 @@ export function TrackList({
                             : t.trackList.badgeYoutube}
                         </span>
                       )}
-                    </span>
-                  )}
-                  {isDownloadError && !isDownloaded && downloadState?.message && (
-                    <span role="alert" className="mt-1 max-w-[24rem] truncate text-[11px] text-[#FFB4BC]">
-                      {t.download.failedPrefix} {downloadState.message}
                     </span>
                   )}
                 </span>

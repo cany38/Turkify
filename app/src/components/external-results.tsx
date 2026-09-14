@@ -308,13 +308,24 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                 <span className="pointer-events-none relative z-10 truncate text-left text-[15px] font-medium text-white">
                   {track.title}
                 </span>
+                <span className="pointer-events-none relative z-10 truncate text-left text-sm text-[#B3B3B3]">
+                  {track.artist} • {track.album}
+                </span>
+                {showError && st?.message && (
+                  <span role="alert" className="pointer-events-none relative z-10 mt-1 max-w-[28rem] truncate text-xs text-white">
+                    {t.download.failedPrefix} {st.message.slice(0, 200)}
+                  </span>
+                )}
+                {isDone && (
+                  <span role="status" className="pointer-events-none relative z-10 mt-1 text-xs font-medium text-[#1DB954]">
+                    {t.download.done}
+                  </span>
+                )}
+                {/* Title and artist keep the full width; like/add sit one line
+                    lower, next to the portrait codec badge. */}
                 <div className="flex min-w-0 items-center gap-3 sm:gap-4">
-                  <span className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col text-left">
-                    <span className="truncate text-sm text-[#B3B3B3]">
-                      {track.artist} • {track.album}
-                    </span>
-                    {/* Portrait has no room for the codec column: its own line. */}
-                    <span className="mt-1 flex min-h-4 items-center sm:hidden">
+                  <span className="pointer-events-none relative z-10 flex min-h-4 min-w-0 flex-1 items-center">
+                    <span className="sm:hidden">
                       {fmt === undefined ? (
                         <span className="text-[10px] text-[#8A8A8A] opacity-50">…</span>
                       ) : codecLabel ? (
@@ -323,16 +334,6 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                         </span>
                       ) : null}
                     </span>
-                    {showError && st?.message && (
-                      <span role="alert" className="mt-1 max-w-[28rem] truncate text-xs text-white">
-                        {t.download.failedPrefix} {st.message.slice(0, 200)}
-                      </span>
-                    )}
-                    {isDone && (
-                      <span role="status" className="mt-1 text-xs font-medium text-[#1DB954]">
-                        {t.download.done}
-                      </span>
-                    )}
                   </span>
                   <span className="pointer-events-none relative z-10 hidden shrink-0 text-xs text-[#8A8A8A] sm:block">
                     {fmt === undefined ? (
