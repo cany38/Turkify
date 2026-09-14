@@ -1,0 +1,167 @@
+import { NextResponse } from "next/server";
+import fs from "fs";
+import path from "path";
+import { MUSICS_DIR } from "../../../../lib/musics-dir";
+import { ensureTrackLibraryIds, pruneOrphanedTrackData } from "../../../../lib/track-meta";
+import { readCodecMigrationLegacyNames } from "../../../../lib/codec-migration";
+import { inspectAudioFile } from "../../../../lib/external-audio";
+import { randomUUID } from "node:crypto";
+
+export const dynamic = "force-dynamic";
+
+const ALLOWED_EXT = new Set([
+  ".mp3",
+  ".m4a",
+  ".opus",
+  ".ogg",
+  ".oga",
+  ".webm",
+  ".wav",
+  ".flac",
+  ".aac",
+]);
+
+/**
+ * Lists the audio files at the root of the `Musics` folder.
+ *
+ * One source folder; hand-dropped files show here too. No descending into
+ * subfolders, results sort by `modifiedAt` descending (newest on top).
+ *
+ * A track with an info-file record arrives with title/artist/album/source
+ * and cover file name; a recordless file derives from its file name.
+ */
+export async function GET() {
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(MUSICS_DIR, { withFileTypes: true });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    // A missing folder returns an empty array, not an error.
+    if (code === "ENOENT") return NextResponse.json([]);
+    return NextResponse.json({ error: "Liste okunamadı." }, { status: 500 });
+  }
+
+  const [meta, migrationLegacyNames] = await Promise.all([
+    ensureTrackLibraryIds(),
+    readCodecMigrationLegacyNames(MUSICS_DIR),
+  ]);
+  // Dead records and orphan covers of hand-deleted tracks must not pile up;
+  // every list read prunes them silently. Audio files are never touched.
+  void pruneOrphanedTrackData().catch(() => undefined);
+
+  const items: {
+    duration: number;
+    fileName: string;
+    title: string;
+    artist: string;
+    album: string;
+    origin?: "spotify" | "youtube";
+    coverFile?: string;
+    externalId?: string;
+    libraryId?: string;
+    previousFileNames?: string[];
+    size: number;
+    modifiedAt: number;
+  }[] = [];
+  const cachePath = path.join(MUSICS_DIR, ".turkify-durations.json");
+  let cached: Record<string, { size: number; modifiedAt: number; duration: number }> = {};
+  try {
+    const parsed = JSON.parse(await fs.promises.readFile(cachePath, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) cached = parsed;
+  } catch {
+    // Missing or damaged cache is rebuilt from audio, never from guessed metadata.
+  }
+  const durations: typeof cached = {};
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const fileName = entry.name;
+    if (fileName.startsWith(".")) continue;
+    const ext = path.extname(fileName).toLowerCase();
+    if (!ALLOWED_EXT.has(ext)) continue;
+    try {
+      const stat = await fs.promises.stat(path.join(MUSICS_DIR, fileName));
+      if (!stat.isFile()) continue;
+      const known = cached[fileName];
+      let duration = known?.size === stat.size && known.modifiedAt === stat.mtimeMs && Number.isFinite(known.duration) && known.duration > 0
+        ? known.duration : 0;
+      if (!duration) {
+        try {
+          duration = (await inspectAudioFile(path.join(MUSICS_DIR, fileName))).duration ?? 0;
+        } catch {
+          // A failed probe must not remove an otherwise playable song from the list.
+        }
+      }
+      if (duration > 0) durations[fileName] = { size: stat.size, modifiedAt: stat.mtimeMs, duration };
+      const rawExt = path.extname(fileName);
+      const stem = fileName.slice(0, fileName.length - rawExt.length);
+      const entryMeta = meta[fileName];
+      // Before trusting the cover file name, check it really stands there;
+      // a hand-deleted one shows the backup cover, never a broken image.
+      let coverFile: string | undefined;
+      const candidate = entryMeta?.coverFile;
+      if (candidate) {
+        try {
+          const coverStat = await fs.promises.stat(path.join(MUSICS_DIR, candidate));
+          if (coverStat.isFile()) coverFile = candidate;
+        } catch {
+          // missing, the backup cover steps in
+        }
+      }
+      // No record, but a same-named image sits next to the audio (like a cover
+      // the downloader left): use it, so earlier downloads get their cover too.
+      if (!coverFile) {
+        for (const imageExt of [".jpg", ".jpeg", ".png", ".webp"]) {
+          try {
+            const siblingStat = await fs.promises.stat(path.join(MUSICS_DIR, `${stem}${imageExt}`));
+            if (siblingStat.isFile()) {
+              coverFile = `${stem}${imageExt}`;
+              break;
+            }
+          } catch {
+            // no such extension, try the next
+          }
+        }
+      }
+      items.push({
+        duration,
+        fileName,
+        title: entryMeta?.title || stem,
+        artist: entryMeta?.artist ?? "",
+        album: entryMeta?.album ?? "",
+        ...(entryMeta?.origin ? { origin: entryMeta.origin } : {}),
+        ...(coverFile ? { coverFile } : {}),
+        ...(entryMeta?.externalId ? { externalId: entryMeta.externalId } : {}),
+        ...(entryMeta?.libraryId ? { libraryId: entryMeta.libraryId } : {}),
+        ...(entryMeta?.libraryId
+          ? {
+              previousFileNames: Array.from(
+                new Set([
+                  ...(entryMeta.previousFileNames ?? []),
+                  ...(migrationLegacyNames[entryMeta.libraryId] ?? []),
+                ]),
+              ),
+            }
+          : {}),
+        size: stat.size,
+        modifiedAt: stat.mtimeMs,
+      });
+    } catch {
+      // Skip an unreadable file, never break the list.
+      continue;
+    }
+  }
+
+  items.sort((a, b) => b.modifiedAt - a.modifiedAt);
+  if (JSON.stringify(durations) !== JSON.stringify(cached)) {
+    const temporary = `${cachePath}.${randomUUID()}.tmp`;
+    try {
+      await fs.promises.writeFile(temporary, JSON.stringify(durations));
+      await fs.promises.rename(temporary, cachePath);
+    } catch {
+      // Cache persistence is optional; durations are still returned to the client.
+    } finally {
+      await fs.promises.unlink(temporary).catch(() => undefined);
+    }
+  }
+  return NextResponse.json(items);
+}

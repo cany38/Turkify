@@ -1,0 +1,78 @@
+name: ios-build
+
+# Builds the Turkify iOS app on a macOS runner and uploads an unsigned .ipa.
+#
+# Signing happens on your Windows machine afterwards: drop the .ipa into
+# Sideloadly or AltStore with your own Apple ID, then install. The runner has
+# no certificates on purpose - nothing in this repository should be able to
+# sign anything.
+#
+# This file expects to sit at the repository root (`.github/workflows/`),
+# next to the `app/` folder. If you push the whole "turkify ios" folder as a
+# repository, you are already set.
+
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", ".github/workflows/ios-build.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Build the web app and sync it into the iOS project
+        working-directory: app
+        run: npm run mobile:sync
+
+      - name: Compile the iOS app (unsigned)
+        working-directory: app/ios/App
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project App.xcodeproj \
+            -target App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build 2>&1 | tee build.log | grep -E "(error|warning:|BUILD)" || true
+          test -f build/Build/Products/Release-iphoneos/App.app/App
+
+      - name: Package the unsigned .ipa
+        working-directory: app/ios/App/build/Build/Products/Release-iphoneos
+        run: |
+          mkdir Payload
+          cp -R App.app Payload/App.app
+          zip -qry Turkify-iOS-unsigned.ipa Payload
+          shasum -a 256 Turkify-iOS-unsigned.ipa
+
+      - name: Upload the artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Turkify-iOS-unsigned
+          path: app/ios/App/build/Build/Products/Release-iphoneos/Turkify-iOS-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Upload the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: turkify-ios-build-log
+          path: app/ios/App/build.log
+          if-no-files-found: ignore

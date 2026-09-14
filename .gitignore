@@ -1,0 +1,14 @@
+app/node_modules/
+app/.next/
+app/next-env.d.ts
+app/*.tsbuildinfo
+app/dist-mobile/
+app/test-results/
+app/playwright-report/
+app/.env*
+.runtime/
+Musics/
+__pycache__/
+*.pyc
+*.log
+*.zip

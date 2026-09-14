@@ -1,0 +1,79 @@
+import { expect, test } from "@playwright/test";
+
+import {
+  buildStandaloneContext,
+  canAppendSmartSuggestion,
+  contextRepeatTarget,
+  effectiveShuffleForContext,
+  interleaveSuggestions,
+  isListContextKey,
+} from "../src/lib/smart-queue";
+import type { LocalTrack } from "../src/lib/types";
+
+function makeTrack(id: string): LocalTrack {
+  return {
+    id,
+    title: `Title ${id}`,
+    artist: `Artist ${id}`,
+    album: `Album ${id}`,
+    duration: 200,
+    cover: "/covers/demo-01.svg",
+    source: "local",
+    objectUrl: `/api/media?f=${id}.m4a`,
+  };
+}
+
+test("smart mode keeps the two normal plus one suggestion rhythm", () => {
+  const context = [makeTrack("a"), makeTrack("b"), makeTrack("c"), makeTrack("d")];
+  const built = interleaveSuggestions(context, [makeTrack("s1"), makeTrack("s2")]);
+  expect(built.queue.map((track) => track.id)).toEqual(["a", "b", "s1", "c", "d", "s2"]);
+  expect(built.smartIds).toEqual(["s1", "s2"]);
+});
+
+test("overflow suggestions do not break the rhythm", () => {
+  const built = interleaveSuggestions(
+    [makeTrack("a"), makeTrack("b")],
+    [makeTrack("s1"), makeTrack("s2")],
+  );
+  expect(built.queue.map((track) => track.id)).toEqual(["a", "b", "s1"]);
+});
+
+test("standalone playback stays selected-first and repeat keeps the current song", () => {
+  const selected = makeTrack("selected");
+  const other = makeTrack("other");
+  expect(buildStandaloneContext(selected, [other, selected, other]).map((track) => track.id))
+    .toEqual(["selected", "other"]);
+  expect(contextRepeatTarget([selected], selected.id, true)?.id).toBe("selected");
+  expect(contextRepeatTarget([selected, other], selected.id, false)?.id).toBe("other");
+});
+
+test("smart shuffle is list-only: search/stream contexts fall back to plain shuffle", () => {
+  expect(isListContextKey("playlist:abc")).toBe(true);
+  expect(isListContextKey("liked")).toBe(true);
+  expect(isListContextKey("all")).toBe(true);
+  expect(isListContextKey("home:liked")).toBe(true);
+  expect(isListContextKey("local")).toBe(true);
+  expect(isListContextKey("featured")).toBe(true);
+  expect(isListContextKey("search:queen")).toBe(false);
+  expect(isListContextKey("search:external:spotify-abc")).toBe(false);
+  expect(isListContextKey("stream:spotify-abc")).toBe(false);
+  expect(isListContextKey("fallback")).toBe(false);
+  expect(isListContextKey("default")).toBe(false);
+
+  expect(effectiveShuffleForContext("smart", "playlist:abc", false)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "liked", false)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "search:queen", true)).toBe("on");
+  expect(effectiveShuffleForContext("smart", "search:queen", false)).toBe("on");
+  expect(effectiveShuffleForContext("smart", "fallback", false)).toBe("on");
+  expect(effectiveShuffleForContext("on", "search:queen", true)).toBe("on");
+  expect(effectiveShuffleForContext("off", "playlist:abc", false)).toBe("off");
+});
+
+test("smart refill waits for two consecutive normal songs", () => {
+  const suggestion = makeTrack("suggestion");
+  expect(canAppendSmartSuggestion([makeTrack("a"), makeTrack("b")], new Set())).toBe(true);
+  expect(canAppendSmartSuggestion(
+    [makeTrack("a"), makeTrack("b"), suggestion, makeTrack("c")],
+    new Set([suggestion.id]),
+  )).toBe(false);
+});

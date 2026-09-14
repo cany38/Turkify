@@ -1,0 +1,298 @@
+import Foundation
+
+/// Swift twin of Android's `TurkifyStorage`: one `Musics` folder owning the
+/// audio files, the per-file metadata map, the library state and the settings
+/// bundle a transfer pulled from the main device. Every mutating call is
+/// serialized through one lock; every write is atomic.
+final class TurkifyStorage {
+
+    static let shared = TurkifyStorage()
+
+    static let libraryFileName = ".turkify-library.json"
+    static let metaFileName = ".turkify-meta.json"
+    static let sharedSettingsFileName = ".turkify-shared-settings.json"
+    static let maxLibraryBytes = 60 * 1024 * 1024
+
+    let musicDirectory: URL
+
+    private let lock = NSLock()
+
+    init() {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        musicDirectory = documents.appendingPathComponent("Musics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: musicDirectory, withIntermediateDirectories: true)
+    }
+
+    // MARK: - Library state
+
+    /// GET /api/library body: `{"state": <json or null>}`.
+    func readLibraryResponse() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        var response: [String: Any] = ["state": NSNull()]
+        if let url = libraryURL(),
+           let data = try? Data(contentsOf: url),
+           let parsed = try? JSONSerialization.jsonObject(with: data) {
+            response["state"] = parsed
+        }
+        return response
+    }
+
+    /// PUT /api/library: body is `{"state": {...}}`; the bare state is stored.
+    func writeLibrary(_ requestBody: String?) throws -> [String: Any] {
+        guard let requestBody = requestBody,
+              requestBody.utf8.count <= TurkifyStorage.maxLibraryBytes else {
+            throw TurkifyError.invalidBody
+        }
+        let state = TurkifySupport.parseObject(requestBody)["state"]
+        guard let state = state as? [String: Any] else {
+            throw TurkifyError.invalidBody
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        try writeAtomically(libraryURL(), data: TurkifySupport.jsonString(state).data(using: .utf8) ?? Data())
+        return ["state": state]
+    }
+
+    /// The stored library state (likes, playlists), or nil when there is none.
+    func libraryStateOrNull() -> [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return libraryStateLocked()
+    }
+
+    private func libraryStateLocked() -> [String: Any]? {
+        guard let url = libraryURL(),
+              let data = try? Data(contentsOf: url),
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        // writeLibrary() stores the bare state object, while callers send it
+        // wrapped as {"state": ...}. Accept both shapes.
+        if let nested = parsed["state"] as? [String: Any] { return nested }
+        if parsed["likedIds"] != nil || parsed["playlists"] != nil || parsed["removedTrackIds"] != nil {
+            return parsed
+        }
+        return nil
+    }
+
+    private func libraryURL() -> URL? {
+        return safeChild(TurkifyStorage.libraryFileName)
+    }
+
+    // MARK: - Track listing
+
+    /// GET /api/media/list body: one record per audio file, the exact shape
+    /// `use-disk-library.ts` maps into playable tracks.
+    func listTracks() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        let metadata = readJSONLocked(metaURL())
+
+        var result: [[String: Any]] = []
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: musicDirectory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])) ?? []
+        for entry in entries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: entry.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue,
+                  !entry.lastPathComponent.hasPrefix("."),
+                  let dot = entry.lastPathComponent.lastIndex(of: "."),
+                  TurkifySupport.isAudioExtension(String(entry.lastPathComponent[dot...])) else {
+                continue
+            }
+            let fileName = entry.lastPathComponent
+            let stem = String(fileName[..<dot])
+            let meta = metadata[fileName] as? [String: Any]
+            let size = (try? entry.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            let modified = ((try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000
+
+            var item: [String: Any] = [
+                "duration": (meta?["duration"] as? NSNumber)?.doubleValue ?? 0,
+                "fileName": fileName,
+                "title": (meta?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? stem,
+                "artist": meta?["artist"] as? String ?? "",
+                "album": meta?["album"] as? String ?? "",
+                "size": size,
+                "modifiedAt": Int(modified),
+                "nativePath": entry.path,
+            ]
+            if let meta = meta {
+                for key in ["origin", "externalId", "libraryId"] {
+                    if let value = meta[key] as? String, !value.isEmpty {
+                        item[key] = value
+                    }
+                }
+                if let previous = meta["previousFileNames"] as? [Any], !previous.isEmpty {
+                    item["previousFileNames"] = previous
+                }
+                if let coverFile = meta["coverFile"] as? String, !coverFile.isEmpty,
+                   let cover = safeChildLocked(coverFile),
+                   FileManager.default.fileExists(atPath: cover.path) {
+                    item["coverFile"] = coverFile
+                    item["coverNativePath"] = cover.path
+                }
+            }
+            result.append(item)
+        }
+        return result
+    }
+
+    /// The whole per-file metadata map, for read-modify passes like transfer.
+    func metaSnapshot() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        return readJSONLocked(metaURL())
+    }
+
+    /// Writes one metadata entry for a pulled track; the record arrives fully formed.
+    func writeMetaEntry(_ fileName: String, _ meta: [String: Any]) throws {
+        guard TurkifySupport.safePulledAudioFileName(fileName) != nil else {
+            throw TurkifyError.invalidName
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        var metadata = readJSONLocked(metaURL())
+        var entry = meta
+        entry["updatedAt"] = Int64(Date().timeIntervalSince1970 * 1000)
+        metadata[fileName] = entry
+        try writeAtomically(metaURL(), data: TurkifySupport.jsonString(metadata).data(using: .utf8) ?? Data())
+    }
+
+    func saveTrackMetadata(_ fileName: String, _ payload: [String: Any], _ coverFile: String?, _ libraryId: String) throws {
+        guard TurkifySupport.safeAudioFileName(fileName) != nil else {
+            throw TurkifyError.invalidName
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        var metadata = readJSONLocked(metaURL())
+        var entry: [String: Any] = [
+            "title": payload["title"] as? String ?? fileName,
+            "artist": payload["artist"] as? String ?? "Downloaded",
+            "album": payload["album"] as? String ?? "Downloads",
+            "duration": payload["duration"] as? NSNumber ?? 0,
+            "libraryId": libraryId,
+            "updatedAt": Int64(Date().timeIntervalSince1970 * 1000),
+        ]
+        let source = payload["source"] as? String ?? ""
+        if source == "spotify" || source == "youtube" {
+            entry["origin"] = source
+        }
+        let externalId = source == "youtube"
+            ? "youtube-\(payload["videoId"] as? String ?? "")"
+            : "spotify-\(payload["spotifyId"] as? String ?? "")"
+        if !externalId.hasSuffix("-") {
+            entry["externalId"] = externalId
+        }
+        if let coverFile = coverFile {
+            entry["coverFile"] = coverFile
+        }
+        metadata[fileName] = entry
+        try writeAtomically(metaURL(), data: TurkifySupport.jsonString(metadata).data(using: .utf8) ?? Data())
+    }
+
+    /// Drops a track: audio file, its cover and the metadata entry, together.
+    func deleteTrack(_ fileName: String) throws -> Bool {
+        guard let safeName = TurkifySupport.safePulledAudioFileName(fileName),
+              let audio = safeChild(safeName),
+              FileManager.default.fileExists(atPath: audio.path) else {
+            return false
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        var metadata = readJSONLocked(metaURL())
+        let entry = metadata[safeName] as? [String: Any]
+        try FileManager.default.removeItem(at: audio)
+        if let entry = entry, let coverFile = entry["coverFile"] as? String,
+           let cover = safeChildLocked(coverFile),
+           FileManager.default.fileExists(atPath: cover.path) {
+            try? FileManager.default.removeItem(at: cover)
+        }
+        metadata.removeValue(forKey: safeName)
+        try writeAtomically(metaURL(), data: TurkifySupport.jsonString(metadata).data(using: .utf8) ?? Data())
+        return true
+    }
+
+    // MARK: - Shared settings
+
+    /// Settings bundle pulled from the main device (keys, format, eq); nil when never pulled.
+    func readSharedSettings() -> [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return readJSONLocked(sharedSettingsURL())
+    }
+
+    func writeSharedSettings(_ bundle: [String: Any]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try writeAtomically(
+            sharedSettingsURL(),
+            data: TurkifySupport.jsonString(bundle).data(using: .utf8) ?? Data())
+    }
+
+    private func sharedSettingsURL() -> URL? {
+        return safeChild(TurkifyStorage.sharedSettingsFileName)
+    }
+
+    private func metaURL() -> URL? {
+        return safeChild(TurkifyStorage.metaFileName)
+    }
+
+    // MARK: - Path safety
+
+    /// Jails a plain file name inside the music directory; ".." inside a
+    /// display name is harmless, the containment check is what matters.
+    func safeChild(_ fileName: String?) -> URL? {
+        guard let fileName = fileName, !fileName.isEmpty,
+              !fileName.contains("/"), !fileName.contains("\\") else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return safeChildLocked(fileName)
+    }
+
+    private func safeChildLocked(_ fileName: String) -> URL? {
+        let candidate = musicDirectory.appendingPathComponent(fileName)
+        let standardized = candidate.standardizedFileURL.path
+        let jail = musicDirectory.standardizedFileURL.path
+        return standardized.hasPrefix(jail + "/") ? candidate : nil
+    }
+
+    // MARK: - Atomic writes
+
+    func writeAtomically(_ target: URL?, data: Data) throws {
+        guard let target = target else { throw TurkifyError.invalidName }
+        let temporary = target.deletingLastPathComponent()
+            .appendingPathComponent(target.lastPathComponent + "." + UUID().uuidString + ".tmp")
+        try data.write(to: temporary, options: .atomic)
+        do {
+            if FileManager.default.fileExists(atPath: target.path) {
+                _ = try FileManager.default.replaceItemAt(target, withItemAt: temporary)
+            } else {
+                try FileManager.default.moveItem(at: temporary, to: target)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+    }
+
+    private func readJSONLocked(_ url: URL?) -> [String: Any] {
+        guard let url = url,
+              FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        return parsed
+    }
+}
+
+enum TurkifyError: Error {
+    case invalidBody
+    case invalidName
+    case notFound
+    case conflict
+}
