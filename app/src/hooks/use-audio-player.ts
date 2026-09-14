@@ -376,7 +376,10 @@ export function useAudioPlayer(options: Options = {}) {
       let ctx = audioCtxRef.current;
       if (!ctx) {
         try {
-          ctx = new Ctor();
+          // "playback" asks for a large output buffer: the default interactive
+          // one underruns (crackles) once the tab is backgrounded or the device
+          // is busy.
+          ctx = new Ctor({ latencyHint: "playback" });
         } catch {
           // ignore: plain playback without effects continues
           return;
