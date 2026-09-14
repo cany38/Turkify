@@ -1,0 +1,87 @@
+import { NextRequest, NextResponse } from "next/server";
+import { killByPurpose } from "../../../lib/child-processes";
+import {
+  forgetStreamUrl,
+  readStreamTarget,
+  resolveStream,
+} from "../../../lib/stream-resolve";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+/**
+ * Instant listening endpoint.
+ *
+ * `/api/download` pulls the track end to end and re-encodes, so the whole
+ * job must finish before the first sound. No download here: the address
+ * resolves and bytes pipe to the client. The Range header passes upward,
+ * so seeking works too.
+ *
+ * Resolution shares a cache with `/api/stream/resolve`. The player calls
+ * there first, so the address is ready on arrival and this request starts
+ * streaming bytes instantly. The element never hangs on a half-open download.
+ */
+export async function GET(request: NextRequest) {
+  const spec = readStreamTarget(request.nextUrl.searchParams);
+  if (!spec.ok) {
+    return NextResponse.json({ error: spec.error }, { status: spec.status });
+  }
+
+  // The user's rule: whatever runs gets dropped on tap. Badge probes share
+  // playback's yt-dlp, so they go first.
+  killByPurpose("badge");
+
+  const outcome = await resolveStream(spec.value, request.signal);
+  if (outcome.aborted || request.signal.aborted) {
+    return new NextResponse(null, { status: 499 });
+  }
+  if (!outcome.url) {
+    return NextResponse.json(
+      { error: `Ses akışı bulunamadı. ${outcome.error}`.trim() },
+      { status: 502 },
+    );
+  }
+
+  // Pass Range upward verbatim; seeking works because of it.
+  const range = request.headers.get("range");
+  let upstream: Response;
+  try {
+    upstream = await fetch(outcome.url, {
+      headers: range ? { Range: range } : {},
+      cache: "no-store",
+      signal: request.signal,
+    });
+  } catch (err) {
+    // The address may be stale; drop the cache so the next attempt re-resolves.
+    forgetStreamUrl(spec.value.cacheKey);
+    if (request.signal.aborted) return new NextResponse(null, { status: 499 });
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json(
+      { error: `Ses kaynağına bağlanılamadı: ${msg.slice(0, 200)}` },
+      { status: 502 },
+    );
+  }
+
+  if (!upstream.ok && upstream.status !== 206) {
+    forgetStreamUrl(spec.value.cacheKey);
+    return NextResponse.json(
+      { error: `Ses kaynağı yanıt vermedi (${upstream.status}).` },
+      { status: 502 },
+    );
+  }
+
+  const headers = new Headers();
+  headers.set(
+    "Content-Type",
+    upstream.headers.get("content-type") ??
+      (spec.value.format === "opus" ? "audio/webm" : "audio/mp4"),
+  );
+  headers.set("Accept-Ranges", "bytes");
+  headers.set("Cache-Control", "no-store");
+  const len = upstream.headers.get("content-length");
+  if (len) headers.set("Content-Length", len);
+  const contentRange = upstream.headers.get("content-range");
+  if (contentRange) headers.set("Content-Range", contentRange);
+
+  return new NextResponse(upstream.body, { status: upstream.status, headers });
+}

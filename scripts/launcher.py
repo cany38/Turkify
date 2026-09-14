@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Local launchd controller. Never kills a process by PID or by port."""
+import hashlib
+import json
+import os
+import platform
+from pathlib import Path
+import plistlib
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+import uuid
+
+PORT = 3401
+URL = f'http://127.0.0.1:{PORT}'
+
+
+def check_port(port):
+    with socket.socket() as probe:
+        try:
+            probe.bind(('127.0.0.1', port))
+        except OSError as exc:
+            raise RuntimeError(f'Port {port} is busy. Close the other application or stop the previous Turkify instance.') from exc
+
+
+def lan_ip():
+    for iface in ('en0', 'en1'):
+        try:
+            out = subprocess.run(['/sbin/ipconfig', 'getifaddr', iface], capture_output=True, text=True)
+            if out.returncode == 0 and out.stdout.strip():
+                return out.stdout.strip()
+        except OSError:
+            pass
+    return None
+
+
+def host_token():
+    """A per-start secret marking this machine's own browser.
+
+    LAN mode answers the whole network, and a `Host` header is written by the
+    client - so a phone can claim to be localhost. Host rights (downloading,
+    stopping the server) therefore hang on this secret, which only ever
+    reaches the browser the launcher opens here. It is not written to disk and
+    is regenerated on every start.
+    """
+    return secrets.token_hex(32)
+
+
+def tailscale_ip():
+    """The Tailscale address, when the machine is on a tailnet."""
+    for command in (['tailscale', 'ip', '-4'], ['/usr/bin/tailscale', 'ip', '-4']):
+        try:
+            out = subprocess.run(command, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if out.returncode == 0:
+            first = out.stdout.strip().splitlines()
+            if first:
+                return first[0].strip()
+    return None
+
+
+def lan_token(state):
+    token_file = state / 'lan-token'
+    if token_file.is_file():
+        token = token_file.read_text().strip()
+        if token:
+            return token
+    token = secrets.token_hex(32)
+    token_file.write_text(token)
+    os.chmod(token_file, 0o600)
+    return token
+
+
+def job_plist(root, node, search_path, instance, label, lan, token):
+    env = {
+        'PATH': search_path,
+        'HOME': str(Path.home()),
+        'NODE_ENV': 'production',
+        'NEXT_TELEMETRY_DISABLED': '1',
+        'TURKIFY_PYTHON': str(root / '.venv/bin/python3'),
+        'TURKIFY_TOOLS_DIR': str(root / 'vendor' / ('darwin-arm64' if platform.machine() == 'arm64' else 'darwin-x64') / 'bin'),
+        'TURKIFY_DATA_DIR': str(Path.home() / 'Library/Application Support/Turkify'),
+        'TURKIFY_SCRIPTS_DIR': str(root / 'app/scripts'),
+        'TURKIFY_INSTANCE': instance,
+    }
+    if lan:
+        env['TURKIFY_LAN_TOKEN'] = token
+    return plistlib.dumps({
+        'Label': label,
+        'ProgramArguments': [node, str(root / 'app/node_modules/next/dist/bin/next'), 'start', '--hostname', '0.0.0.0' if lan else '127.0.0.1', '--port', str(PORT)],
+        'WorkingDirectory': str(root / 'app'),
+        'EnvironmentVariables': env,
+        'RunAtLoad': True,
+        'KeepAlive': False,
+        'StandardOutPath': '/dev/null',
+        'StandardErrorPath': '/dev/null',
+    })
+
+
+def print_pairing(port, token):
+    ip = lan_ip()
+    if ip:
+        print(f'LAN pairing URL (open once on the phone): http://{ip}:{port}/api/server/pair?token={token}')
+    else:
+        print('LAN mode is on but the local IP is unknown. Find it with: ipconfig getifaddr en0')
+        print(f'Then open: http://<that-ip>:{port}/api/server/pair?token={token}')
+    ts = tailscale_ip()
+    if ts:
+        # Away from home, use this one: the tailnet carries it encrypted, so
+        # the cafe network sees nothing but ciphertext.
+        print(f'Tailscale URL (use this outside your own network): http://{ts}:{port}/api/server/pair?token={token}')
+    print('Keep this URL private: it is the password to your library.')
+
+
+def control(action, lan=False):
+    if sys.platform != 'darwin':
+        raise RuntimeError('This launcher requires macOS.')
+    root = Path(__file__).resolve().parents[1]
+    label = 'local.turkify.' + hashlib.sha256(str(root).encode()).hexdigest()[:16]
+    domain = f'gui/{os.getuid()}'
+    target = f'{domain}/{label}'
+    state = root / '.runtime'
+    state.mkdir(mode=0o700, exist_ok=True)
+    ticket = state / 'instance'
+    mode_file = state / 'mode'
+    loaded = subprocess.run(['/bin/launchctl', 'print', target], capture_output=True).returncode == 0
+    if action == 'stop':
+        if loaded:
+            subprocess.run(['/bin/launchctl', 'bootout', target], check=True, capture_output=True)
+        ticket.unlink(missing_ok=True)
+        mode_file.unlink(missing_ok=True)
+        return
+    if not (root / 'app/.next/BUILD_ID').is_file():
+        raise RuntimeError('Run Setup.command first.')
+    tools = root / 'vendor' / ('darwin-arm64' if platform.machine() == 'arm64' else 'darwin-x64') / 'bin'
+    search_path = f'{tools}:{root}/.venv/bin:/opt/homebrew/bin:/opt/homebrew/opt/node@22/bin:/usr/local/bin:/usr/local/opt/node@22/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+    node = shutil.which('node', path=search_path)
+    if not node or not (root / '.venv/bin/python3').is_file():
+        raise RuntimeError('Node or the Python environment is missing. Run Setup.command.')
+    if loaded:
+        running_mode = mode_file.read_text().strip() if mode_file.is_file() else 'local'
+        if (running_mode == 'lan') != lan:
+            raise RuntimeError('Server runs in the other mode. Use Stop.command, then start again.')
+        if not ticket.is_file():
+            raise RuntimeError('Launcher state missing. Use Stop.command, then start again.')
+        instance = ticket.read_text().strip()
+    else:
+        check_port(PORT)
+        instance = uuid.uuid4().hex
+        ticket.write_text(instance)
+        mode_file.write_text('lan' if lan else 'local')
+        token = lan_token(state) if lan else ''
+        plist = state / 'server.plist'
+        plist.write_bytes(job_plist(root, node, search_path, instance, label, lan, token))
+        (Path.home() / 'Library/Application Support/Turkify').mkdir(parents=True, exist_ok=True)
+        subprocess.run(['/bin/launchctl', 'bootstrap', domain, str(plist)], check=True, capture_output=True)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for _ in range(60):
+        try:
+            with opener.open(URL + '/api/server', timeout=1) as response:
+                if json.load(response).get('instance') == instance:
+                    subprocess.run(['/usr/bin/open', URL], check=True)
+                    if lan:
+                        print_pairing(PORT, lan_token(state))
+                    return
+        except (OSError, ValueError):
+            pass
+        time.sleep(1)
+    if not loaded:
+        subprocess.run(['/bin/launchctl', 'bootout', target], capture_output=True)
+    raise RuntimeError('Server did not become ready. Run Setup.command again; see README for foreground diagnostics.')
+
+
+if __name__ == '__main__':
+    try:
+        args = sys.argv[1:]
+        lan = '--lan' in args
+        args = [a for a in args if a != '--lan']
+        action = args[0] if len(args) == 1 else 'start'
+        if action not in ('start', 'stop'):
+            raise RuntimeError('Expected start or stop.')
+        control(action, lan)
+    except Exception as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,128 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { resolveDataDir } from "./data-dir";
+import {
+  normalizeDeviceUrl,
+  sanitizeDeviceList,
+  type DeviceRecord,
+  type DeviceReachability,
+} from "./devices";
+
+/**
+ * The device list lives on the server, next to the other settings, so every
+ * browser that opens this device sees the same list - a phone does not have
+ * to be told about the other computers by hand.
+ *
+ * Server side only: uses `fs`/`path`, must not enter the client bundle.
+ */
+
+export const DEVICE_STORE_FILE = ".turkify-devices.json";
+
+interface DeviceFile {
+  devices: DeviceRecord[];
+  /** Origin the user wants to come back to; empty means "this one". */
+  mainUrl: string;
+}
+
+function configPath(): string {
+  return path.join(resolveDataDir(), DEVICE_STORE_FILE);
+}
+
+export async function readDevices(): Promise<DeviceFile> {
+  try {
+    const raw = await fs.readFile(configPath(), "utf8");
+    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as Record<string, unknown>;
+    return {
+      devices: sanitizeDeviceList(parsed.devices),
+      mainUrl: normalizeDeviceUrl(parsed.mainUrl) ?? "",
+    };
+  } catch {
+    // Missing or broken file is simply an empty list, never an error.
+    return { devices: [], mainUrl: "" };
+  }
+}
+
+export async function writeDevices(input: unknown): Promise<DeviceFile> {
+  const source = (input ?? {}) as Record<string, unknown>;
+  const devices = sanitizeDeviceList(source.devices);
+  const mainUrl = normalizeDeviceUrl(source.mainUrl) ?? "";
+  const payload: DeviceFile = {
+    devices,
+    // Pointing "main" at a device that is not in the list would strand the user.
+    mainUrl: devices.some((d) => d.url === mainUrl) ? mainUrl : "",
+  };
+  const dir = resolveDataDir();
+  await fs.mkdir(dir, { recursive: true });
+  const target = configPath();
+  const temporary = `${target}.tmp-${process.pid}`;
+  try {
+    await fs.writeFile(temporary, JSON.stringify(payload), "utf8");
+    await fs.rename(temporary, target);
+  } finally {
+    await fs.unlink(temporary).catch(() => undefined);
+  }
+  return payload;
+}
+
+/**
+ * Asks each device whether something is listening.
+ *
+ * The probe runs here rather than in the browser on purpose: a page served by
+ * one device cannot fetch another device's API (different origin, and the
+ * pairing gate refuses it). The server has no such limit.
+ *
+ * An unpaired device answers 403, which still proves it is up - so any reply
+ * counts as online and only a transport failure counts as offline.
+ */
+export async function probeDevice(url: string, timeoutMs = 2500): Promise<DeviceReachability> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${url}/api/server`, {
+      signal: controller.signal,
+      cache: "no-store",
+      redirect: "manual",
+    });
+    return response.status >= 0 ? "online" : "offline";
+  } catch {
+    return "offline";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Whether a device entry points at this very machine.
+ *
+ * The request's own origin is not enough: someone sitting at the computer
+ * usually opens `localhost`, while the entry in the list is the LAN address
+ * the phones use. Both are the same machine, and showing it as a separate
+ * "online" device rather than "you are here" would invite switching to
+ * yourself.
+ */
+export function isThisMachine(deviceUrl: string, port: number): boolean {
+  let host: string;
+  let devicePort: number;
+  try {
+    const parsed = new URL(deviceUrl);
+    host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    devicePort = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+  } catch {
+    return false;
+  }
+  if (devicePort !== port) return false;
+  if (host === "localhost" || host === "::1" || host.endsWith(".localhost")) return true;
+  if (/^127\.(\d{1,3}\.){2}\d{1,3}$/.test(host)) return true;
+  try {
+    for (const entries of Object.values(os.networkInterfaces())) {
+      for (const entry of entries ?? []) {
+        if (entry.address.toLowerCase() === host) return true;
+      }
+    }
+  } catch {
+    // Interface enumeration is best effort; the origin check still applies.
+  }
+  return false;
+}
