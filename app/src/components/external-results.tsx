@@ -213,7 +213,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
     return (
       <div className="flex flex-col gap-2">
         {youtubeQuotaExceeded && (
-          <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-3 text-sm text-[#FFB4BC]">
+          <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-2 text-xs text-[#FFB4BC]">
             {t.externalSearch.youtubeQuota({ hours: hoursUntilQuotaReset() })}
           </p>
         )}
@@ -232,7 +232,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
   return (
     <div className="flex flex-col gap-2">
       {youtubeQuotaExceeded && (
-        <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-3 text-sm text-[#FFB4BC]">
+        <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-2 text-xs text-[#FFB4BC]">
           {t.externalSearch.youtubeQuota({ hours: hoursUntilQuotaReset() })}
         </p>
       )}
@@ -261,6 +261,17 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           const showError = isError && !alreadyDownloaded && !isDone;
           const liked = likedIds.includes(track.id);
           const pickerOpen = pickerFor === track.id;
+          const fmt = downloadedFormats?.[track.id] ?? formats[track.id];
+          const codecLabel = fmt
+            ? `${fmt.codec.split(".")[0]?.toUpperCase() ?? ""}${fmt.bitrate ? ` ${fmt.bitrate}k` : ""}`
+            : null;
+          const codecTitle = fmt
+            ? t.externalSearch.codecTitle({
+                codec: fmt.codec,
+                ext: fmt.ext || "-",
+                rate: fmt.sampleRate ? `${Math.round(fmt.sampleRate / 1000)} kHz` : "-",
+              })
+            : undefined;
           return (
             <li
               key={track.id}
@@ -288,75 +299,80 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                 unoptimized
                 className="pointer-events-none relative z-10 h-12 w-12 shrink-0 rounded object-cover"
               />
-              <span className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col text-left">
-                <span className="truncate text-[15px] font-medium text-white">{track.title}</span>
-                <span className="truncate text-sm text-[#B3B3B3]">
+              {/* Title owns the whole middle width; like/add sit one line lower,
+                  next to the portrait codec badge (reference phone layout). */}
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="pointer-events-none relative z-10 truncate text-left text-[15px] font-medium text-white">
+                  {track.title}
+                </span>
+                <span className="pointer-events-none relative z-10 truncate text-left text-sm text-[#B3B3B3]">
                   {track.artist} • {track.album}
                 </span>
                 {showError && st?.message && (
-                  <span role="alert" className="mt-1 max-w-[28rem] truncate text-xs text-white">
+                  <span role="alert" className="pointer-events-none relative z-10 mt-1 max-w-[28rem] truncate text-xs text-white">
                     {t.download.failedPrefix} {st.message.slice(0, 200)}
                   </span>
                 )}
                 {isDone && (
-                  <span role="status" className="mt-1 text-xs font-medium text-[#1DB954]">
+                  <span role="status" className="pointer-events-none relative z-10 mt-1 text-xs font-medium text-[#1DB954]">
                     {t.download.done}
                   </span>
                 )}
-              </span>
-              <span className="pointer-events-none relative z-10 hidden shrink-0 text-xs text-[#8A8A8A] sm:block">
-                {(() => {
-                  const fmt = downloadedFormats?.[track.id] ?? formats[track.id];
-                  if (fmt === undefined) return <span className="opacity-50">…</span>;
-                  if (fmt === null) return null;
-                  const codec = fmt.codec.split(".")[0]?.toUpperCase() ?? "";
-                  return (
-                    <span
-                      className="rounded border border-[#3E3E3E] px-1.5 py-0.5"
-                      title={t.externalSearch.codecTitle({
-                        codec: fmt.codec,
-                        ext: fmt.ext || "-",
-                        rate: fmt.sampleRate ? `${Math.round(fmt.sampleRate / 1000)} kHz` : "-",
-                      })}
-                    >
-                      {codec}
-                      {fmt.bitrate ? ` ${fmt.bitrate}k` : ""}
+                <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+                  <span className="pointer-events-none relative z-10 flex min-h-4 min-w-0 flex-1 items-center">
+                    <span className="sm:hidden">
+                      {fmt === undefined ? (
+                        <span className="text-[10px] text-[#8A8A8A] opacity-50">…</span>
+                      ) : codecLabel ? (
+                        <span className="rounded border border-[#3E3E3E] px-1.5 py-0.5 text-[10px] text-[#8A8A8A]">
+                          {codecLabel}
+                        </span>
+                      ) : null}
                     </span>
-                  );
-                })()}
-              </span>
-              <span className="pointer-events-none relative z-10 hidden shrink-0 text-sm tabular-nums text-[#B3B3B3] sm:block">
-                {formatDuration(track.duration)}
-              </span>
-              <button
-                type="button"
-                onClick={() => onToggleLike(track)}
-                aria-pressed={liked}
-                aria-label={
-                  liked
-                    ? t.trackList.unlikeTrack({ title: track.title })
-                    : t.trackList.likeTrack({ title: track.title })
-                }
-                title={liked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
-                className={`relative z-10 flex h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] ${
-                  liked ? "text-[#FF6B81]" : "text-[#B3B3B3] hover:text-[#FF6B81]"
-                }`}
-              >
-                <HeartIcon className="h-5 w-5" filled={liked} />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPickerFor(pickerOpen ? null : track.id);
-                  setPickerMessage(null);
-                }}
-                aria-expanded={pickerOpen}
-                aria-label={t.trackList.addToList({ title: track.title })}
-                title={t.trackList.addToListTitle}
-                className="relative z-10 flex h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
-              >
-                <PlusIcon className="h-5 w-5" />
-              </button>
+                  </span>
+                  <span className="pointer-events-none relative z-10 hidden shrink-0 text-xs text-[#8A8A8A] sm:block">
+                    {fmt === undefined ? (
+                      <span className="opacity-50">…</span>
+                    ) : codecLabel ? (
+                      <span className="rounded border border-[#3E3E3E] px-1.5 py-0.5" title={codecTitle}>
+                        {codecLabel}
+                      </span>
+                    ) : null}
+                  </span>
+                  <span className="pointer-events-none relative z-10 hidden shrink-0 text-sm tabular-nums text-[#B3B3B3] sm:block">
+                    {formatDuration(track.duration)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onToggleLike(track)}
+                    aria-pressed={liked}
+                    aria-label={
+                      liked
+                        ? t.trackList.unlikeTrack({ title: track.title })
+                        : t.trackList.likeTrack({ title: track.title })
+                    }
+                    title={liked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
+                    className={`relative z-10 flex h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] ${
+                      liked ? "text-[#FF6B81]" : "text-[#B3B3B3] hover:text-[#FF6B81]"
+                    }`}
+                  >
+                    <HeartIcon className="h-5 w-5" filled={liked} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerFor(pickerOpen ? null : track.id);
+                      setPickerMessage(null);
+                    }}
+                    aria-expanded={pickerOpen}
+                    aria-label={t.trackList.addToList({ title: track.title })}
+                    title={t.trackList.addToListTitle}
+                    className="relative z-10 flex h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
+                  >
+                    <PlusIcon className="h-5 w-5" />
+                  </button>
+                </div>
+              </div>
               <span className="relative z-10 flex shrink-0 flex-col items-end gap-2">
                 {isSpotify ? <SpotifyBadge label={badgeLabel} /> : <YoutubeBadge label={badgeLabel} />}
                 <span className="flex items-center gap-1">

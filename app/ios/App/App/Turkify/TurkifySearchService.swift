@@ -59,6 +59,7 @@ final class TurkifySearchService {
         var errors: [Any] = []
         var spotifyAuthFailed = false
         var youtubeAuthFailed = false
+        var youtubeQuotaExceeded = false
         var nextYoutubeToken = ""
         let spotifyOffset = Int(params["spotifyOffset"] ?? "") ?? 0
         let limit = wantsSpotify && wantsYoutube ? 5 : 10
@@ -81,7 +82,13 @@ final class TurkifySearchService {
                 nextYoutubeToken = page.nextPageToken
             } catch let failure as HttpFailure {
                 youtubeAuthFailed = failure.status == 400 || failure.status == 403
-                errors.append(failure.status == 429 ? "YouTube günlük kotası doldu." : "YouTube hatası (\(failure.status)).")
+                // A spent quota (429) travels on its own flag, like desktop: the
+                // page shows the short red warning with the hours until reset.
+                if failure.status == 429 {
+                    youtubeQuotaExceeded = true
+                } else {
+                    errors.append("YouTube hatası (\(failure.status)).")
+                }
             } catch {
                 errors.append("YouTube hatası.")
             }
@@ -96,6 +103,7 @@ final class TurkifySearchService {
 
         var body = baseResponse(query, interleaved)
         if !errors.isEmpty { body["errors"] = errors }
+        if youtubeQuotaExceeded { body["youtubeQuotaExceeded"] = true }
         if wantsSpotify && (spotifyId.isEmpty || spotifySecret.isEmpty || spotifyAuthFailed) {
             body["needsSpotifyKeys"] = true
         }
