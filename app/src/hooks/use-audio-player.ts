@@ -1415,21 +1415,28 @@ export function useAudioPlayer(options: Options = {}) {
     return outside.some((t) => !exclude.has(t.id));
   }, [shuffleMode, contextKey, options.pool, queue, smartIds, similarTracks]);
   const orderedActive = orderIds !== null;
-  const canGoNext = orderedActive
+  // Repeat-one restarts the same song on next/previous, so both stay enabled.
+  const repeatOneActive = repeatMode === "one" && currentTrack !== null;
+  const canGoNext = repeatOneActive || (orderedActive
     ? repeatMode !== "off" || orderPos < orderIds.length - 1 || smartMayRefill
     : repeatMode === "off"
       ? (currentIndex >= 0 && currentIndex < playableQueue.length - 1) ||
         (shuffleMode === "smart"
           ? smartMayRefill
           : playableFallbackQueue.some((t) => t.id !== currentTrack?.id))
-      : canWrapContext;
-  const canGoPrev = orderedActive
+      : canWrapContext);
+  const canGoPrev = repeatOneActive || (orderedActive
     ? repeatMode !== "off" || orderPos > 0
     : repeatMode === "off"
       ? currentIndex > 0 || (shuffleMode !== "smart" && fallbackIndex > 0)
-      : canWrapContext;
+      : canWrapContext);
 
   const playNext = useCallback(() => {
+    // Repeat-one (purple) keeps the same song: next restarts it from the top.
+    if (repeatModeRef.current === "one" && currentRef.current) {
+      startPlayback(currentRef.current, queueRef.current);
+      return;
+    }
     if (!canGoNext) return;
     if (orderIdsRef.current) {
       stepOrdered(1);
@@ -1481,6 +1488,11 @@ export function useAudioPlayer(options: Options = {}) {
   ]);
 
   const playPrev = useCallback(() => {
+    // Repeat-one (purple) keeps the same song: previous restarts it too.
+    if (repeatModeRef.current === "one" && currentRef.current) {
+      startPlayback(currentRef.current, queueRef.current);
+      return;
+    }
     const el = audioRef.current;
     // More than a few seconds in: rewind to the start first.
     if (el && el.currentTime > 3) {
