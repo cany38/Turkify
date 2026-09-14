@@ -219,6 +219,9 @@ export function NowPlayingSheet({
 
   useEffect(() => {
     if (open || !mounted) return;
+    // Focus left on the chevron of a sheet that is sliding away makes the
+    // WebView spend the next tap on blurring it; drop it right away.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset the close animation before the delayed unmount.
     setEntered(false);
     const timer = window.setTimeout(() => {
@@ -256,6 +259,10 @@ export function NowPlayingSheet({
 
   const onDragStart = (event: React.PointerEvent) => {
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    // A tap on the chevron or the menu is a button press, not a drag: capturing
+    // it left the WebView's gesture state busy and the first tap on the bottom
+    // menu after closing was swallowed.
+    if ((event.target as HTMLElement | null)?.closest("button")) return;
     dragStartRef.current = event.clientY;
     dragYRef.current = 0;
     lastMoveRef.current = { y: event.clientY, t: event.timeStamp };
@@ -263,6 +270,16 @@ export function NowPlayingSheet({
     setDragging(true);
     setDragY(0);
     event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const releaseCapture = (event: React.PointerEvent) => {
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Capture already gone (WebView interruption); nothing to release.
+    }
   };
 
   const onDragMove = (event: React.PointerEvent) => {
@@ -308,15 +325,21 @@ export function NowPlayingSheet({
   const dragProps = {
     onPointerDown: onDragStart,
     onPointerMove: onDragMove,
-    onPointerUp: endDrag,
-    onPointerCancel: endDrag,
+    onPointerUp: (event: React.PointerEvent) => {
+      releaseCapture(event);
+      endDrag();
+    },
+    onPointerCancel: (event: React.PointerEvent) => {
+      releaseCapture(event);
+      endDrag();
+    },
   };
 
   return (
     <div
       role="dialog"
       aria-label={t.player.regionLabel}
-      className={`fixed inset-0 z-50 flex flex-col bg-[#121212] pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-5 pr-5 pt-[calc(0.75rem+env(safe-area-inset-top))] ${
+      className={`fixed inset-0 z-50 flex flex-col bg-black/85 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pl-5 pr-5 pt-[calc(0.75rem+env(safe-area-inset-top))] ${
         // While sliding out the sheet must not eat taps aimed at the mini bar
         // underneath — that dead window is what forced a second tap.
         open ? "" : "pointer-events-none"
