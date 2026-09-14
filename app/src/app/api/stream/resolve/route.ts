@@ -1,0 +1,45 @@
+import { NextRequest, NextResponse } from "next/server";
+import { killByPurpose } from "../../../../lib/child-processes";
+import { readStreamTarget, resolveStream } from "../../../../lib/stream-resolve";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+/**
+ * Prepares the audio stream but returns no bytes.
+ *
+ * The player calls here first; the `<audio>` element is never touched until
+ * the address resolves. So switching tracks mid-wait cancels an ordinary
+ * `fetch`. The browser never has to tear down a half-open media download,
+ * which was the real wait all along.
+ *
+ * On request cancel, `request.signal` reaches down to yt-dlp and the process dies.
+ */
+export async function GET(request: NextRequest) {
+  const spec = readStreamTarget(request.nextUrl.searchParams);
+  if (!spec.ok) {
+    return NextResponse.json({ error: spec.error }, { status: spec.status });
+  }
+
+  // The user's rule: whatever runs gets dropped on tap. Badge probes share
+  // playback's yt-dlp, so they go first.
+  killByPurpose("badge");
+
+  const outcome = await resolveStream(spec.value, request.signal);
+
+  if (outcome.aborted || request.signal.aborted) {
+    // Nobody listens anymore; body is moot, just close the connection.
+    return new NextResponse(null, { status: 499 });
+  }
+
+  if (!outcome.url) {
+    return NextResponse.json(
+      { error: `Ses akışı bulunamadı. ${outcome.error}`.trim() },
+      { status: 502 },
+    );
+  }
+
+  // The address itself never reaches the client: bytes still flow through our
+  // own endpoint (Range, content type, referer all set there).
+  return NextResponse.json({ ready: true, cached: outcome.cached });
+}

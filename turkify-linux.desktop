@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Turkify
+Comment=Personal music app, runs locally in your browser
+Exec=sh -c 'cd -- "$(dirname -- "%k")" && exec ./.venv/bin/python3 scripts/launcher.py start'
+Terminal=false
+Categories=Audio;Music;AudioVideo;
+StartupNotify=false
