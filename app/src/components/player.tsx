@@ -358,9 +358,10 @@ export function Player({
           aria-labelledby="remix-title"
           className={`${
             sheetOpen
-              ? "fixed inset-x-0 bottom-[calc(1rem+var(--turkify-safe-bottom))] left-1/2 z-[60] mx-auto -translate-x-1/2"
-              : "absolute bottom-[calc(100%+0.5rem)] left-1/2 z-40"
-          } max-h-[calc(100vh-8rem)] w-[min(19rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-[#282828] bg-[#282828] p-4 shadow-xl`}
+              ? // Just above the song title of the full-screen sheet.
+                "fixed inset-x-0 bottom-[calc(16rem+var(--turkify-safe-bottom))] left-1/2 z-[60] mx-auto max-h-[calc(100dvh-21rem-var(--turkify-safe-bottom))] -translate-x-1/2"
+              : "absolute bottom-[calc(100%+0.5rem)] left-1/2 z-40 max-h-[calc(100vh-8rem)] -translate-x-1/2"
+          } w-[min(19rem,calc(100vw-2rem))] overflow-y-auto rounded-lg border border-[#282828] bg-[#282828] p-4 shadow-xl`}
         >
           <h2 id="remix-title" className="text-sm font-bold text-white">
             {t.remix.title}
