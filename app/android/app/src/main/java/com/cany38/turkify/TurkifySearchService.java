@@ -59,6 +59,7 @@ final class TurkifySearchService {
         JSONArray errors = new JSONArray();
         boolean spotifyAuthFailed = false;
         boolean youtubeAuthFailed = false;
+        boolean youtubeQuotaExceeded = false;
         String nextYoutubeToken = "";
         int spotifyOffset = parsePositiveInt(params.get("spotifyOffset"));
         int limit = wantsSpotify && wantsYoutube ? 5 : 10;
@@ -79,7 +80,13 @@ final class TurkifySearchService {
                 nextYoutubeToken = page.nextPageToken;
             } catch (HttpFailure error) {
                 youtubeAuthFailed = error.status == 400 || error.status == 403;
-                errors.put(error.status == 429 ? "YouTube günlük kotası doldu." : "YouTube hatası (" + error.status + ").");
+                // A spent quota (429) travels on its own flag, like desktop: the
+                // page shows the short red warning with the hours until reset.
+                if (error.status == 429) {
+                    youtubeQuotaExceeded = true;
+                } else {
+                    errors.put("YouTube hatası (" + error.status + ").");
+                }
             }
         }
 
@@ -92,6 +99,7 @@ final class TurkifySearchService {
 
         JSONObject body = baseResponse(query, interleaved);
         if (errors.length() > 0) body.put("errors", errors);
+        if (youtubeQuotaExceeded) body.put("youtubeQuotaExceeded", true);
         if (wantsSpotify && (spotifyId.isBlank() || spotifySecret.isBlank() || spotifyAuthFailed)) body.put("needsSpotifyKeys", true);
         if (wantsYoutube && (youtubeKey.isBlank() || youtubeAuthFailed)) body.put("needsYoutubeKey", true);
         if (!spotify.isEmpty()) body.put("nextSpotifyOffset", spotifyOffset + spotify.size());

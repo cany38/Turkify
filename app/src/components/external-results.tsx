@@ -216,7 +216,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
     return (
       <div className="flex flex-col gap-2">
         {youtubeQuotaExceeded && (
-          <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-3 text-sm text-[#FFB4BC]">
+          <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-2 text-xs text-[#FFB4BC]">
             {t.externalSearch.youtubeQuota({ hours: hoursUntilQuotaReset() })}
           </p>
         )}
@@ -235,7 +235,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
   return (
     <div className="flex flex-col gap-2">
       {youtubeQuotaExceeded && (
-        <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-3 text-sm text-[#FFB4BC]">
+        <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-2 text-xs text-[#FFB4BC]">
           {t.externalSearch.youtubeQuota({ hours: hoursUntilQuotaReset() })}
         </p>
       )}
