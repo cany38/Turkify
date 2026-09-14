@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 300 300" role="img" aria-label="Geometrik kapak 9">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#292820"/>
+      <stop offset="1" stop-color="#1c1c17"/>
+    </linearGradient>
+  </defs>
+  <rect width="300" height="300" fill="url(#g)"/>
+  <circle cx="150" cy="120" r="52" fill="#b39a5a" opacity="0.55"/>
+  <rect x="60" y="200" width="180" height="8" rx="4" fill="#6b5f38" opacity="0.8"/>
+  <rect x="90" y="218" width="120" height="8" rx="4" fill="#b39a5a" opacity="0.45"/>
+  <rect x="126" y="52" width="48" height="10" rx="5" fill="#6b5f38" opacity="0.7"/>
+</svg>

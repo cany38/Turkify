@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext is permitted at the platform level so the phone can reach a Turkify
+  server on the home LAN (or a Tailscale peer) over plain http - Android blocks
+  all cleartext by default on modern targetSdk versions.
+
+  This is NOT the actual policy. TurkifyTransfer.openConnection is: it refuses
+  every cleartext request to a public address, so the pairing token can only
+  ever travel inside loopback, RFC1918 ranges or Tailscale's WireGuard tunnel.
+  Public destinations must use https, whose certificate validation is left on.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

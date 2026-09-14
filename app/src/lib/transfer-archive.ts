@@ -1,0 +1,417 @@
+import fs from "fs";
+import type { FileHandle } from "fs/promises";
+import path from "path";
+
+import { LIBRARY_TRACKS } from "../data/tracks";
+import { parseAudioFormat } from "./audio-format";
+import { sanitizeEq, sanitizeRemix } from "./audio-effects";
+import { stableDownloadTrackId } from "./library-identity";
+import { readLibraryFile } from "./library-store";
+import { isValidSpotifyKeys } from "./spotify-keys";
+import { ensureTrackLibraryIds } from "./track-meta";
+import type { LibraryState, SpotifyKeys, Track, YoutubeKey } from "./types";
+import { isValidYoutubeKey } from "./youtube-key";
+
+/**
+ * The "Send to iPhone" file: one plain tar holding the whole `Musics` library
+ * plus the settings that live only in this browser.
+ *
+ * Why a file and not the paired-device pull: the iPhone app is a Safari PWA
+ * served over HTTPS, and Safari will not let an HTTPS page talk to this
+ * computer's plain-http LAN address. A file carried over AirDrop or Files has
+ * no such wall.
+ *
+ * Why tar: every size is known before the first byte goes out, so the archive
+ * streams straight from disk with an exact Content-Length, and the phone can
+ * index it by reading 512-byte headers without unpacking anything. No new
+ * dependency either, which matters for the offline packages.
+ *
+ * Layout: `turkify-transfer.json` (manifest) first, then `media/NNNNN.ext` and
+ * `covers/NNNNN.ext`. Entry names are ASCII on purpose; the real (often
+ * Turkish) file names ride inside the manifest, so the 100-byte tar name
+ * field never truncates anything.
+ *
+ * Server side only: uses `fs`/`path`, must not enter the client bundle.
+ */
+
+export const TRANSFER_ARCHIVE_FORMAT = "turkify-transfer";
+export const TRANSFER_ARCHIVE_VERSION = 1;
+export const TRANSFER_MANIFEST_ENTRY = "turkify-transfer.json";
+/** Same cap as the phone's IndexedDB store; a larger file would be refused there anyway. */
+export const TRANSFER_MAX_AUDIO_BYTES = 200 * 1024 * 1024;
+
+const MAX_COVER_BYTES = 5 * 1024 * 1024;
+const MAX_SETTINGS_ENTRIES = 500;
+const MAX_ID_LENGTH = 200;
+const BLOCK = 512;
+const READ_CHUNK = 1024 * 1024;
+const DURATIONS_FILE = ".turkify-durations.json";
+
+const AUDIO_EXTENSIONS = new Set([".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac"]);
+const COVER_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
+
+export interface TransferSettings {
+  spotify?: SpotifyKeys;
+  youtube?: YoutubeKey;
+  audioFormat?: "aac" | "opus";
+  eq?: number[];
+  remix?: { speed: number; reverb: number; bass: number };
+  trackRemix?: Record<string, { speed: number; reverb: number; bass: number }>;
+  history?: Record<string, { count: number; lastPlayed: number }>;
+}
+
+export interface TransferManifestTrack {
+  /** The id likes and playlists use on this computer. */
+  trackId: string;
+  entry: string;
+  fileName: string;
+  size: number;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  origin?: "spotify" | "youtube";
+  externalId?: string;
+  libraryId?: string;
+  previousFileNames?: string[];
+  cover?: { entry: string; fileName: string; size: number };
+}
+
+interface ArchiveFile {
+  name: string;
+  path: string;
+  size: number;
+}
+
+export interface TransferArchivePlan {
+  tracks: TransferManifestTrack[];
+  files: ArchiveFile[];
+  library: LibraryState | null;
+  skippedLarge: number;
+}
+
+export interface TransferArchiveSummary {
+  tracks: number;
+  covers: number;
+  bytes: number;
+  skippedLarge: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function statFile(filePath: string): Promise<fs.Stats | null> {
+  try {
+    const stat = await fs.promises.stat(filePath);
+    return stat.isFile() ? stat : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readDurations(dir: string): Promise<Record<string, { size: number; modifiedAt: number; duration: number }>> {
+  try {
+    const parsed: unknown = JSON.parse(await fs.promises.readFile(path.join(dir, DURATIONS_FILE), "utf8"));
+    return isRecord(parsed) ? (parsed as Record<string, { size: number; modifiedAt: number; duration: number }>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Catalog files sit in `Musics` too, but likes know them by their catalog id. */
+function catalogByFileName(catalog: readonly Track[]): Map<string, { id: string; title: string; artist: string; album: string; duration: number }> {
+  const out = new Map<string, { id: string; title: string; artist: string; album: string; duration: number }>();
+  for (const track of catalog) {
+    if (track.source !== "library") continue;
+    const match = /[?&]f=([^&]+)/.exec(track.url);
+    if (!match?.[1]) continue;
+    try {
+      out.set(decodeURIComponent(match[1]), {
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        duration: track.duration,
+      });
+    } catch {
+      // A malformed catalog URL only loses the id mapping, never the file.
+    }
+  }
+  return out;
+}
+
+/**
+ * Decides what goes into the archive. Mirrors `/api/media/list`: root-level
+ * audio only, cover from the info record or a same-named image. Tracks the
+ * user removed stay behind, like the paired-device pull does.
+ */
+export async function planTransferArchive(
+  dir: string,
+  catalog: readonly Track[] = LIBRARY_TRACKS,
+): Promise<TransferArchivePlan> {
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch {
+    entries = [];
+  }
+  const [meta, library, durations] = await Promise.all([
+    ensureTrackLibraryIds(dir),
+    readLibraryFile(dir),
+    readDurations(dir),
+  ]);
+  const hidden = new Set(library?.removedTrackIds ?? []);
+  const catalogFiles = catalogByFileName(catalog);
+  const names = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name));
+  const audioNames = entries
+    .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
+    .map((entry) => entry.name)
+    .filter((name) => AUDIO_EXTENSIONS.has(path.extname(name).toLowerCase()))
+    .sort((a, b) => a.localeCompare(b));
+
+  const tracks: TransferManifestTrack[] = [];
+  const files: ArchiveFile[] = [];
+  let skippedLarge = 0;
+
+  for (const fileName of audioNames) {
+    const audioPath = path.join(dir, fileName);
+    const stat = await statFile(audioPath);
+    if (!stat || stat.size === 0) continue;
+    if (stat.size > TRANSFER_MAX_AUDIO_BYTES) {
+      skippedLarge += 1;
+      continue;
+    }
+    const record = meta[fileName];
+    const catalogTrack = catalogFiles.get(fileName);
+    const trackId = catalogTrack?.id
+      ?? (record?.libraryId ? stableDownloadTrackId(record.libraryId) : `disk-${fileName}`);
+    if (hidden.has(trackId)) continue;
+
+    const number = String(tracks.length + 1).padStart(5, "0");
+    const ext = path.extname(fileName).toLowerCase();
+    const entry = `media/${number}${ext}`;
+    const stem = fileName.slice(0, fileName.length - path.extname(fileName).length);
+    const coverCandidates = [
+      ...(record?.coverFile ? [record.coverFile] : []),
+      ...COVER_EXTENSIONS.map((imageExt) => `${stem}${imageExt}`),
+    ];
+    let cover: TransferManifestTrack["cover"];
+    for (const candidate of coverCandidates) {
+      const coverExt = path.extname(candidate).toLowerCase();
+      if (!names.has(candidate) || !COVER_EXTENSIONS.includes(coverExt)) continue;
+      const coverStat = await statFile(path.join(dir, candidate));
+      if (!coverStat || coverStat.size === 0 || coverStat.size > MAX_COVER_BYTES) continue;
+      cover = { entry: `covers/${number}${coverExt}`, fileName: candidate, size: coverStat.size };
+      files.push({ name: cover.entry, path: path.join(dir, candidate), size: coverStat.size });
+      break;
+    }
+    const known = durations[fileName];
+    const duration = known && known.size === stat.size && known.modifiedAt === stat.mtimeMs
+      && Number.isFinite(known.duration) && known.duration > 0
+      ? known.duration
+      : catalogTrack?.duration ?? 0;
+
+    files.push({ name: entry, path: audioPath, size: stat.size });
+    tracks.push({
+      trackId,
+      entry,
+      fileName,
+      size: stat.size,
+      title: record?.title || catalogTrack?.title || stem,
+      artist: record?.artist || catalogTrack?.artist || "",
+      album: record?.album || catalogTrack?.album || "",
+      duration,
+      ...(record?.origin ? { origin: record.origin } : {}),
+      ...(record?.externalId ? { externalId: record.externalId } : {}),
+      ...(record?.libraryId ? { libraryId: record.libraryId } : {}),
+      ...(record?.previousFileNames?.length ? { previousFileNames: record.previousFileNames } : {}),
+      ...(cover ? { cover } : {}),
+    });
+  }
+
+  return { tracks, files, library, skippedLarge };
+}
+
+export function summarizeTransferPlan(plan: TransferArchivePlan): TransferArchiveSummary {
+  return {
+    tracks: plan.tracks.length,
+    covers: plan.tracks.filter((track) => track.cover).length,
+    bytes: plan.files.reduce((total, file) => total + file.size, 0),
+    skippedLarge: plan.skippedLarge,
+  };
+}
+
+function cleanRemixValues(value: unknown): { speed: number; reverb: number; bass: number } | null {
+  if (!isRecord(value)) return null;
+  const { speed, reverb, bass } = value;
+  if (
+    typeof speed !== "number" || !Number.isFinite(speed) ||
+    typeof reverb !== "number" || !Number.isFinite(reverb) ||
+    typeof bass !== "number" || !Number.isFinite(bass)
+  ) {
+    return null;
+  }
+  return sanitizeRemix({ speed, reverb, bass });
+}
+
+/**
+ * Settings come from this computer's browser inside the export request. Every
+ * field is validated again here; anything malformed is dropped rather than
+ * failing the whole export.
+ */
+export function cleanTransferSettings(input: unknown): TransferSettings {
+  if (!isRecord(input)) return {};
+  const out: TransferSettings = {};
+  const spotify = input.spotify;
+  if (isValidSpotifyKeys(spotify)) {
+    out.spotify = { clientId: spotify.clientId.trim(), clientSecret: spotify.clientSecret.trim() };
+  }
+  const youtube = input.youtube;
+  if (isValidYoutubeKey(youtube)) out.youtube = { apiKey: youtube.apiKey.trim() };
+  // parseAudioFormat answers a missing value with the default; only a format
+  // this browser actually stored should travel.
+  if (typeof input.audioFormat === "string") {
+    const format = parseAudioFormat(input.audioFormat);
+    if (format.ok) out.audioFormat = format.value;
+  }
+  if (Array.isArray(input.eq)) out.eq = sanitizeEq(input.eq);
+  const remix = cleanRemixValues(input.remix);
+  if (remix) out.remix = remix;
+
+  if (isRecord(input.trackRemix)) {
+    const trackRemix: NonNullable<TransferSettings["trackRemix"]> = {};
+    for (const [id, value] of Object.entries(input.trackRemix)) {
+      if (!id || id.length > MAX_ID_LENGTH || id.startsWith("blob:")) continue;
+      const cleaned = cleanRemixValues(value);
+      if (!cleaned || (cleaned.speed === 1 && cleaned.reverb === 0 && cleaned.bass === 0)) continue;
+      trackRemix[id] = cleaned;
+      if (Object.keys(trackRemix).length >= MAX_SETTINGS_ENTRIES) break;
+    }
+    if (Object.keys(trackRemix).length > 0) out.trackRemix = trackRemix;
+  }
+
+  if (isRecord(input.history)) {
+    const entries: Array<{ id: string; count: number; lastPlayed: number }> = [];
+    for (const [id, value] of Object.entries(input.history)) {
+      if (!id || id.length > MAX_ID_LENGTH || id.startsWith("blob:") || !isRecord(value)) continue;
+      const { count, lastPlayed } = value;
+      if (typeof count !== "number" || !Number.isInteger(count) || count < 0) continue;
+      if (typeof lastPlayed !== "number" || !Number.isFinite(lastPlayed)) continue;
+      entries.push({ id, count, lastPlayed });
+    }
+    entries.sort((a, b) => b.count - a.count || b.lastPlayed - a.lastPlayed);
+    if (entries.length > 0) {
+      out.history = Object.fromEntries(
+        entries.slice(0, MAX_SETTINGS_ENTRIES).map((entry) => [entry.id, { count: entry.count, lastPlayed: entry.lastPlayed }]),
+      );
+    }
+  }
+  return out;
+}
+
+function writeOctal(target: Uint8Array, offset: number, length: number, value: number): void {
+  target.set(Buffer.from(`${value.toString(8).padStart(length - 1, "0")}\0`, "ascii"), offset);
+}
+
+/** A ustar header for a regular file. Names are generated ASCII, never user input. */
+export function tarHeader(name: string, size: number, mtimeSeconds: number): Uint8Array {
+  const header = new Uint8Array(BLOCK);
+  const nameBytes = Buffer.from(name, "ascii");
+  if (nameBytes.length > 100) throw new Error(`Tar entry name too long: ${name}`);
+  header.set(nameBytes, 0);
+  writeOctal(header, 100, 8, 0o644);
+  writeOctal(header, 108, 8, 0);
+  writeOctal(header, 116, 8, 0);
+  writeOctal(header, 124, 12, size);
+  writeOctal(header, 136, 12, mtimeSeconds);
+  header.fill(0x20, 148, 156);
+  header[156] = 0x30;
+  header.set(Buffer.from("ustar 00", "ascii"), 257);
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  header.set(Buffer.from(`${checksum.toString(8).padStart(6, "0")}\0 `, "ascii"), 148);
+  return header;
+}
+
+function paddedSize(size: number): number {
+  return Math.ceil(size / BLOCK) * BLOCK;
+}
+
+/**
+ * Exactly `size` bytes of the file. One that shrank or vanished since the
+ * plan was made is zero-filled, so every later header still sits where the
+ * archive length promised.
+ */
+async function* fileBytes(file: ArchiveFile): AsyncGenerator<Uint8Array> {
+  let remaining = file.size;
+  let handle: FileHandle | null = null;
+  try {
+    handle = await fs.promises.open(file.path, "r");
+  } catch {
+    handle = null;
+  }
+  try {
+    while (handle && remaining > 0) {
+      const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK, remaining));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      remaining -= bytesRead;
+      yield buffer.subarray(0, bytesRead);
+    }
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+  while (remaining > 0) {
+    const size = Math.min(READ_CHUNK, remaining);
+    remaining -= size;
+    yield new Uint8Array(size);
+  }
+}
+
+async function* archiveChunks(plan: TransferArchivePlan, manifest: Uint8Array, mtimeSeconds: number): AsyncGenerator<Uint8Array> {
+  yield tarHeader(TRANSFER_MANIFEST_ENTRY, manifest.length, mtimeSeconds);
+  yield manifest;
+  if (paddedSize(manifest.length) > manifest.length) yield new Uint8Array(paddedSize(manifest.length) - manifest.length);
+  for (const file of plan.files) {
+    yield tarHeader(file.name, file.size, mtimeSeconds);
+    yield* fileBytes(file);
+    if (paddedSize(file.size) > file.size) yield new Uint8Array(paddedSize(file.size) - file.size);
+  }
+  yield new Uint8Array(BLOCK * 2);
+}
+
+/** Streams the archive from disk; `size` is exact, so the browser shows real progress. */
+export function createTransferArchiveStream(
+  plan: TransferArchivePlan,
+  settings: TransferSettings,
+  createdAt: number = Date.now(),
+): { stream: ReadableStream<Uint8Array>; size: number } {
+  const manifest = Buffer.from(JSON.stringify({
+    format: TRANSFER_ARCHIVE_FORMAT,
+    version: TRANSFER_ARCHIVE_VERSION,
+    createdAt,
+    tracks: plan.tracks,
+    library: plan.library,
+    settings,
+  }), "utf8");
+  const size = BLOCK + paddedSize(manifest.length)
+    + plan.files.reduce((total, file) => total + BLOCK + paddedSize(file.size), 0)
+    + BLOCK * 2;
+  const chunks = archiveChunks(plan, manifest, Math.floor(createdAt / 1000));
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await chunks.next();
+        if (next.done) controller.close();
+        else controller.enqueue(next.value);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      await chunks.return(undefined);
+    },
+  });
+  return { stream, size };
+}

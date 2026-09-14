@@ -1,0 +1,171 @@
+@import "tailwindcss";
+
+:root {
+  --background: #121212;
+  --foreground: #ffffff;
+  /* Height of the phone's own bottom bar: ~48px for the three-button bar,
+     a few px for the gesture line. New WebViews report it through env();
+     Capacitor's SystemBars also writes --safe-area-inset-bottom. Both carry
+     the same value (0 where Capacitor already pads the view), so max()
+     never counts it twice. */
+  --turkify-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans), system-ui, -apple-system, "Segoe UI",
+    Roboto, Arial, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, Consolas, monospace;
+}
+
+html {
+  background: #121212;
+  /* Ekrandan tasan tek bir satir WebView'in layout viewport'unu genisletip
+     sabit alt barlari (oynatici + menu) gorunur alanin disina itiyordu. */
+  overflow-x: hidden;
+  /* Çift dokunma zoom'u kapali: yoksa ard arda gelen tap'lerin ilki,
+     double-tap sezgisi icin tutulup click'i yutuluyor (mini bar tap bug'i). */
+  touch-action: manipulation;
+}
+
+body {
+  background: #121212;
+  color: #ffffff;
+  font-family: var(--font-sans);
+  overflow-x: clip;
+  touch-action: manipulation;
+}
+
+/* Klavye odağı her zaman görünür olsun — arama kutusu hariç */
+:focus-visible {
+  outline: 3px solid #444444;
+  outline-offset: 2px;
+}
+
+/* Arama kutusundaki yeşil odak kutusunu bastır */
+#search-input:focus,
+#search-input:focus-visible {
+  outline: none;
+}
+
+/* Range girdileri dokunmatikte rahat olsun */
+input[type="range"] {
+  min-height: 22px;
+  touch-action: pan-x;
+}
+
+/* Hareket hassasiyeti */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Tam ekran oynaticida sarki adi sigmazsa yavas soldan saga kayar;
+   bas sonunda bekler, geri doner. Kaydirma mesafesi --marquee-shift ile gelir. */
+@keyframes plk-marquee {
+  0%, 12% {
+    transform: translateX(0);
+  }
+  50%, 62% {
+    transform: translateX(var(--marquee-shift, -3rem));
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+.plk-marquee {
+  display: inline-block;
+  white-space: nowrap;
+  animation: plk-marquee 12s linear infinite;
+  will-change: transform;
+}
+
+/* Liste toplu ekleme: ozel onay kutusu (yerel input gizli, kutu cizilir) */
+.plk-check-box {
+  display: flex;
+  height: 1.5rem;
+  width: 1.5rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.5rem;
+  border: 2px solid #535353;
+  background: transparent;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.plk-check-box svg {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.plk-check input:checked + .plk-check-box {
+  border-color: transparent;
+  background: #1db954;
+}
+.plk-check input:checked + .plk-check-box svg {
+  opacity: 1;
+}
+.plk-check input:focus-visible + .plk-check-box {
+  outline: 2px solid #1db954;
+  outline-offset: 2px;
+}
+.plk-check input:disabled + .plk-check-box {
+  cursor: default;
+}
+
+/* Tum kaydirma cubuklari koyu temaya uyar: ince, seffaf zeminli, gri basparmak.
+   Kucuk acilir menulerdeki `.plk-scroll` yesil hover vurgusunu korur. */
+html {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a3a transparent;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a3a transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #3a3a3a;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #535353;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Liste toplu ekleme: ince ozel kaydirma cubugu */
+.plk-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #3a3a3a transparent;
+}
+.plk-scroll::-webkit-scrollbar {
+  width: 10px;
+}
+.plk-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.plk-scroll::-webkit-scrollbar-thumb {
+  background: #3a3a3a;
+  border-radius: 8px;
+  border: 2px solid #181818;
+}
+.plk-scroll::-webkit-scrollbar-thumb:hover {
+  background: #1db954;
+}

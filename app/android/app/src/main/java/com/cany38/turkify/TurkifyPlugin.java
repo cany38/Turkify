@@ -1,0 +1,640 @@
+package com.cany38.turkify;
+
+import android.content.Context;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+@CapacitorPlugin(name = "Turkify")
+public class TurkifyPlugin extends Plugin {
+    private static final ExecutorService WORKERS = Executors.newFixedThreadPool(3);
+    private static final Map<String, Integer> PROGRESS = new ConcurrentHashMap<>();
+
+    private TurkifyStorage storage;
+    private TurkifySearchService searchService;
+    private TurkifyDeviceStore deviceStore;
+
+    @Override
+    public void load() {
+        storage = new TurkifyStorage(getContext());
+        searchService = new TurkifySearchService();
+        deviceStore = new TurkifyDeviceStore(getContext());
+    }
+
+    @PluginMethod
+    public void request(PluginCall call) {
+        WORKERS.execute(() -> dispatch(call));
+    }
+
+    private void dispatch(PluginCall call) {
+        String requestUrl = call.getString("url", "");
+        String route = BridgeRequestValidator.routeFor(requestUrl);
+        if (route == null) {
+            resolveJson(call, 400, jsonError("Geçersiz native istek."));
+            return;
+        }
+
+        String method = call.getString("method", "GET").toUpperCase();
+        String body = call.getString("body");
+        JSObject headers = call.getObject("headers");
+        if (headers == null) headers = new JSObject();
+
+        try {
+            if (route.equals("/api/server") && method.equals("GET")) {
+                resolveJson(call, 200, new JSONObject()
+                        .put("running", true)
+                        .put("version", "0.2.0-android")
+                        .put("accessMode", "local")
+                        .put("platform", "android"));
+            } else if (route.equals("/api/search") && method.equals("GET")) {
+                TurkifySearchService.Result result = searchService.search(requestUrl, headers);
+                String sources = queryValue(requestUrl, "sources");
+                if (result.status == 503 && (sources.isBlank() || sources.contains("youtube"))) {
+                    String query = queryValue(requestUrl, "q");
+                    PyObject fallback = Python.getInstance()
+                            .getModule("turkify_downloader")
+                            .callAttr("search_youtube_json", query, 10);
+                    resolve(call, 200, fallback.toString(), null);
+                } else {
+                    resolve(call, result.status, result.body, null);
+                }
+            } else if (route.equals("/api/spotify/playlist") && method.equals("POST")) {
+                PyObject result = Python.getInstance()
+                        .getModule("turkify_playlists")
+                        .callAttr("spotify_playlist_json",
+                                playlistUrl(body),
+                                TurkifySearchService.header(headers, "x-spotify-client-id"),
+                                TurkifySearchService.header(headers, "x-spotify-client-secret"));
+                resolvePythonRoute(call, result.toString());
+            } else if (route.equals("/api/youtube/playlist") && method.equals("POST")) {
+                PyObject result = Python.getInstance()
+                        .getModule("turkify_playlists")
+                        .callAttr("youtube_playlist_json", playlistUrl(body));
+                resolvePythonRoute(call, result.toString());
+            } else if (route.equals("/api/suggest") && method.equals("GET")) {
+                resolveJson(call, 200, new JSONObject().put("suggestions", new JSONArray()));
+            } else if (route.equals("/api/format") && method.equals("GET")) {
+                formatProbe(call, requestUrl);
+            } else if (route.equals("/api/library") && method.equals("GET")) {
+                resolveJson(call, 200, storage.readLibraryResponse());
+            } else if (route.equals("/api/library") && method.equals("PUT")) {
+                resolveJson(call, 200, storage.writeLibrary(body));
+            } else if (route.equals("/api/media/list") && method.equals("GET")) {
+                resolve(call, 200, storage.listTracks().toString(), null);
+            } else if (route.equals("/api/media/delete") && method.equals("POST")) {
+                deleteTrack(call, body);
+            } else if (route.equals("/api/download") && method.equals("GET")) {
+                downloadProgress(call, requestUrl);
+            } else if (route.equals("/api/download") && method.equals("POST")) {
+                download(call, body);
+            } else if (route.equals("/api/download/cancel") && method.equals("POST")) {
+                resolveJson(call, 200, new JSONObject().put("cancelled", true));
+            } else if (route.equals("/api/devices") && method.equals("GET")) {
+                devicesGet(call);
+            } else if (route.equals("/api/devices") && method.equals("PUT")) {
+                deviceStore.write(body);
+                devicesGet(call);
+            } else if (route.equals("/api/transfer") && method.equals("GET")) {
+                resolveJson(call, 200, new JSONObject().put("job", jobJson(TurkifyTransfer.currentJob())));
+            } else if (route.equals("/api/transfer") && method.equals("POST")) {
+                transferPost(call, body);
+            } else if (route.equals("/api/spotify/verify") && method.equals("POST")) {
+                JSObject ndjson = new JSObject();
+                ndjson.put("Content-Type", "application/x-ndjson; charset=utf-8");
+                resolve(call, 200, TurkifyVerify.verifySpotify(body), ndjson);
+            } else if (route.equals("/api/youtube/verify") && method.equals("POST")) {
+                JSObject ndjson = new JSObject();
+                ndjson.put("Content-Type", "application/x-ndjson; charset=utf-8");
+                resolve(call, 200, TurkifyVerify.verifyYoutube(body), ndjson);
+            } else if (route.equals("/api/codec-migration") && method.equals("GET")) {
+                migrationGet(call);
+            } else if (route.equals("/api/codec-migration") && method.equals("POST")) {
+                migrationPost(call, body);
+            } else if (route.equals("/api/device-keys") && method.equals("GET")) {
+                // The bundle a transfer pulled from the main device. Served to
+                // this phone's own web UI only (the bridge is WebView-bound),
+                // which adopts its blanks from it.
+                JSONObject bundle = storage.readSharedSettings();
+                resolveJson(call, 200, new JSONObject()
+                        .put("bundle", bundle == null ? JSONObject.NULL : bundle));
+            } else if (route.equals("/api/audio-output") && method.equals("GET")) {
+                audioOutput(call);
+            } else if (route.equals("/api/playback/state") && method.equals("POST")) {
+                playbackState(call, body);
+            } else if (route.equals("/api/stream/resolve") && method.equals("GET")) {
+                // Warms the address; the element's `/api/stream` request then
+                // streams at once through TurkifyWebViewClient.
+                TurkifyStreamProxy.Target target = TurkifyStreamProxy.targetFor(android.net.Uri.parse(requestUrl));
+                if (target == null) {
+                    resolveJson(call, 400, jsonError("Geçersiz akış isteği."));
+                } else {
+                    try {
+                        TurkifyStreamProxy.warm(target);
+                        resolveJson(call, 200, new JSONObject().put("ok", true));
+                    } catch (Exception streamError) {
+                        resolveJson(call, 502, jsonError("Parça çalınamadı: " + truncate(TurkifyStreamProxy.message(streamError), 240)));
+                    }
+                }
+            } else {
+                resolveJson(call, 501, jsonError("Bu özellik Android paketine henüz bağlanmadı."));
+            }
+        } catch (Exception error) {
+            String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+            resolveJson(call, 500, jsonError("Android işlemi başarısız: " + truncate(message, 320)));
+        }
+    }
+
+    private void deleteTrack(PluginCall call, String body) throws Exception {
+        JSONObject request = new JSONObject(body == null ? "{}" : body);
+        String fileName = request.optString("fileName", "");
+        if (!storage.deleteTrack(fileName)) {
+            resolveJson(call, 404, jsonError("Dosya bulunamadı."));
+            return;
+        }
+        resolveJson(call, 200, new JSONObject().put("deleted", true));
+    }
+
+    /**
+     * Known devices with fresh reachability. The phone is never one of the
+     * entries (it does not serve anyone), so nothing is marked "current".
+     */
+    private void devicesGet(PluginCall call) throws Exception {
+        List<TurkifyDeviceStore.Device> devices = deviceStore.read();
+        String mainUrl = deviceStore.readMainUrl();
+        ExecutorService prober = Executors.newFixedThreadPool(Math.max(1, Math.min(devices.size(), 8)));
+        try {
+            List<Future<Boolean>> probes = new ArrayList<>();
+            for (TurkifyDeviceStore.Device device : devices) {
+                probes.add(prober.submit(() -> TurkifyTransfer.probe(device.url)));
+            }
+            JSONArray array = new JSONArray();
+            for (int index = 0; index < devices.size(); index++) {
+                TurkifyDeviceStore.Device device = devices.get(index);
+                boolean online;
+                try {
+                    online = probes.get(index).get(4, TimeUnit.SECONDS);
+                } catch (Exception probeError) {
+                    online = false;
+                }
+                array.put(new JSONObject()
+                        .put("id", device.id)
+                        .put("name", device.name)
+                        .put("url", device.url)
+                        .put("hasToken", device.hasToken())
+                        .put("status", online ? "online" : "offline")
+                        .put("current", false)
+                        .put("main", device.url.equals(mainUrl)));
+            }
+            resolveJson(call, 200, new JSONObject().put("devices", array).put("origin", ""));
+        } finally {
+            prober.shutdownNow();
+        }
+    }
+
+    /**
+     * Starts pulling from a paired device, mirrors the running job back, or
+     * cancels - the same contract as the desktop's /api/transfer.
+     */
+    private void transferPost(PluginCall call, String body) throws Exception {
+        JSONObject payload;
+        try {
+            payload = new JSONObject(body == null ? "{}" : body);
+        } catch (JSONException error) {
+            payload = new JSONObject();
+        }
+
+        if (payload.optBoolean("cancel", false)) {
+            TurkifyTransfer.cancelCurrent();
+            resolveJson(call, 200, new JSONObject().put("job", jobJson(TurkifyTransfer.currentJob())));
+            return;
+        }
+
+        TurkifyTransfer.Job existing = TurkifyTransfer.currentJob();
+        if (existing != null && "running".equals(existing.state)) {
+            resolveJson(call, 200, new JSONObject().put("job", existing.toJson()));
+            return;
+        }
+
+        String url = payload.optString("url", "");
+        TurkifyDeviceStore.Device device = null;
+        for (TurkifyDeviceStore.Device candidate : deviceStore.read()) {
+            if (candidate.url.equals(url)) {
+                device = candidate;
+                break;
+            }
+        }
+        if (device == null) {
+            resolveJson(call, 400, jsonError("Cihaz listede yok."));
+            return;
+        }
+        if (!device.hasToken()) {
+            resolveJson(call, 400, jsonError("Bu cihazin eslesme anahtari yok. Cihazi eslesme adresiyle yeniden ekle."));
+            return;
+        }
+        TurkifyTransfer.Job job = TurkifyTransfer.start(UUID.randomUUID().toString(), device.url, device.token, storage);
+        resolveJson(call, 200, new JSONObject().put("job", job.toJson()));
+    }
+
+    private static Object jobJson(TurkifyTransfer.Job job) {
+        return job == null ? JSONObject.NULL : job.toJson();
+    }
+
+    /**
+     * Format migration status and actions. Same contract as the desktop route
+     * (GET {@code {job}}, POST {@code {action}}), so the settings hook works
+     * unchanged; only opus is refused, with the message downloads use.
+     */
+    private void migrationGet(PluginCall call) throws Exception {
+        JSONObject job = TurkifyMigration.status(storage);
+        resolveJson(call, 200, new JSONObject()
+                .put("job", job == null ? JSONObject.NULL : TurkifyMigration.statusView(job)));
+    }
+
+    private void migrationPost(PluginCall call, String body) throws Exception {
+        JSONObject payload;
+        try {
+            payload = new JSONObject(body == null ? "{}" : body);
+        } catch (JSONException error) {
+            payload = new JSONObject();
+        }
+        String action = payload.optString("action", "");
+        try {
+            if ("start".equals(action)) {
+                String format = payload.optString("format", "");
+                if (!"aac".equals(format) && !"opus".equals(format)) {
+                    resolveJson(call, 400, jsonError("Geçersiz ses formatı."));
+                    return;
+                }
+                JSONObject job = TurkifyMigration.start(format, storage);
+                resolveJson(call, 202, new JSONObject().put("job", TurkifyMigration.statusView(job)));
+            } else if ("retry".equals(action)) {
+                JSONObject job = TurkifyMigration.retry(payload.optString("id", ""), storage);
+                resolveJson(call, 202, new JSONObject().put("job", TurkifyMigration.statusView(job)));
+            } else if ("dismiss".equals(action)) {
+                TurkifyMigration.dismiss(payload.optString("id", ""), storage);
+                resolveJson(call, 200, new JSONObject().put("job", JSONObject.NULL));
+            } else {
+                resolveJson(call, 400, jsonError("Geçersiz dönüştürme işlemi."));
+            }
+        } catch (TurkifyMigration.Conflict error) {
+            resolveJson(call, 409, jsonError(error.getMessage()));
+        } catch (TurkifyMigration.BadState error) {
+            resolveJson(call, 409, jsonError(error.getMessage()));
+        } catch (IllegalArgumentException error) {
+            resolveJson(call, 400, jsonError(error.getMessage()));
+        }
+    }
+
+    /**
+     * Play-state signal from the web player. While playing, a foreground
+     * service raises the process above the background throttle and holds the
+     * CPU through screen-off; a pause keeps a native MediaSession available
+     * for headset resume while releasing the wake lock and audio focus.
+     */
+    private void playbackState(PluginCall call, String body) {
+        boolean playing = false;
+        String title = null;
+        String artist = null;
+        String cover = null;
+        try {
+            JSONObject payload = new JSONObject(body == null ? "{}" : body);
+            playing = payload.optBoolean("playing", false);
+            title = payload.isNull("title") ? null : payload.optString("title", null);
+            artist = payload.isNull("artist") ? null : payload.optString("artist", null);
+            cover = payload.isNull("cover") ? null : payload.optString("cover", null);
+        } catch (JSONException ignored) {
+            // Defaults above apply.
+        }
+        try {
+            String coverPath = resolveCoverPath(cover);
+            if (playing) {
+                if (getActivity() instanceof MainActivity) {
+                    ((MainActivity) getActivity()).ensurePlaybackNotificationPermission();
+                }
+                TurkifyPlaybackService.show(getContext(), title, artist, coverPath);
+            } else if (title != null) {
+                TurkifyPlaybackService.pause(getContext(), title, artist, coverPath);
+            } else {
+                TurkifyPlaybackService.stop(getContext());
+            }
+            resolveJson(call, 200, new JSONObject().put("ok", true));
+        } catch (Exception error) {
+            resolveJson(call, 200, new JSONObject());
+        }
+    }
+
+    /**
+     * Resolves a web-provided cover file name to an absolute image path the
+     * service can decode. Anything but a plain image file inside the music
+     * folder resolves to null (note icon stays).
+     */
+    private String resolveCoverPath(String coverFile) {
+        String safe = TurkifyTransfer.safeImageName(coverFile);
+        if (safe == null || storage == null) return null;
+        File cover = storage.safeChild(safe);
+        if (cover == null || !cover.isFile()) return null;
+        try {
+            long length = cover.length();
+            if (length <= 0 || length > 5L * 1024 * 1024) return null;
+        } catch (SecurityException ignored) {
+            return null;
+        }
+        return cover.getAbsolutePath();
+    }
+
+
+    /**
+     * Codec badge, same contract as the desktop route: probes what the chosen
+     * format really arrives as through yt-dlp's playback match. Spotify rows
+     * fall back to the bare title when the full query finds nothing.
+     */
+    private void formatProbe(PluginCall call, String requestUrl) throws Exception {
+        String format = queryValue(requestUrl, "format");
+        if (!"aac".equals(format) && !"opus".equals(format)) {
+            resolveJson(call, 400, jsonError("Geçersiz ses formatı."));
+            return;
+        }
+        String videoId = queryValue(requestUrl, "v").trim();
+        String query = queryValue(requestUrl, "q").trim();
+        PyObject module = Python.getInstance().getModule("turkify_downloader");
+        String info;
+        if (!videoId.isEmpty()) {
+            if (!videoId.matches("[A-Za-z0-9_-]{6,20}")) {
+                resolveJson(call, 400, jsonError("Geçersiz video kimliği."));
+                return;
+            }
+            info = probeFormat(module, "youtube", videoId, format);
+        } else if (query.length() >= 2 && query.length() <= 200) {
+            info = probeFormat(module, "spotify", query, format);
+            String title = queryValue(requestUrl, "title").trim();
+            if (info == null && title.length() >= 2 && !title.equals(query)) {
+                info = probeFormat(module, "spotify", title, format);
+            }
+        } else {
+            resolveJson(call, 400, jsonError("Kaynak belirtilmedi."));
+            return;
+        }
+        if (info == null) {
+            resolveJson(call, 502, jsonError("Format bilgisi alınamadı."));
+        } else {
+            resolve(call, 200, info, null);
+        }
+    }
+
+    /** JSON of the probe, or null when nothing in that format was found. */
+    private static String probeFormat(PyObject module, String source, String value, String format) {
+        try {
+            PyObject result = module.callAttr("probe_format_json", source, value, format);
+            String text = result == null ? "null" : result.toString();
+            return "null".equals(text) ? null : text;
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    private void downloadProgress(PluginCall call, String requestUrl) throws Exception {
+        String progressId = queryValue(requestUrl, "id");
+        resolveJson(call, 200, new JSONObject()
+                .put("percent", PROGRESS.getOrDefault(progressId, 0))
+                .put("phase", "downloading"));
+    }
+
+    /**
+     * The current audio output device, so the now-playing view can name it.
+     * The built-in speaker resolves to name null; anything else (Bluetooth,
+     * wired, USB) reports its product name — "JBL Xtreme 2" and friends.
+     */
+    private void audioOutput(PluginCall call) throws JSONException {
+        AudioManager manager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        String name = null;
+        String type = "speaker";
+        if (manager != null) {
+            for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                String candidate = device.getProductName() == null ? "" : device.getProductName().toString().trim();
+                switch (device.getType()) {
+                    case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                        name = candidate.isEmpty() ? "Bluetooth" : candidate;
+                        type = "bluetooth";
+                        break;
+                    case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+                    case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+                    case AudioDeviceInfo.TYPE_USB_HEADSET:
+                        name = candidate.isEmpty() ? "Kulaklik" : candidate;
+                        type = "wired";
+                        break;
+                    case AudioDeviceInfo.TYPE_USB_DEVICE:
+                    case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+                        name = candidate.isEmpty() ? "USB" : candidate;
+                        type = "usb";
+                        break;
+                    default:
+                        continue;
+                }
+                break;
+            }
+        }
+        resolveJson(call, 200, new JSONObject()
+                .put("name", name == null ? JSONObject.NULL : name)
+                .put("type", type));
+    }
+
+    private void download(PluginCall call, String body) throws Exception {
+        JSONObject payload = new JSONObject(body == null ? "{}" : body);
+        String progressId = payload.optString("progressId", UUID.randomUUID().toString());
+        String source = payload.optString("source", "");
+        String title = payload.optString("title", "Downloaded track");
+        String format = payload.optString("format", "aac");
+        if (!format.equals("aac") && !format.equals("opus")) {
+            resolveJson(call, 422, new JSONObject()
+                    .put("code", "FORMAT_UNAVAILABLE")
+                    .put("error", "Android paketi yalnizca AAC/M4A veya Opus indirebilir."));
+            return;
+        }
+
+        PROGRESS.put(progressId, 1);
+        PyObject module = Python.getInstance().getModule("turkify_downloader");
+        PyObject result;
+        ProgressReporter reporter = new ProgressReporter(progressId);
+        if (source.equals("youtube")) {
+            String videoId = payload.optString("videoId", "");
+            if (!videoId.matches("[A-Za-z0-9_-]{6,20}")) throw new IllegalArgumentException("Geçersiz YouTube video kimliği.");
+            result = module.callAttr(
+                    "download_audio_json",
+                    "https://www.youtube.com/watch?v=" + videoId,
+                    title,
+                    storage.musicDirectory().getAbsolutePath(),
+                    reporter,
+                    null,
+                    format
+            );
+        } else if (source.equals("spotify")) {
+            String query = (title + " " + payload.optString("artist", "")).trim();
+            // Spotify's length picks the right-length YouTube upload, same as playback.
+            int expectedDuration = TurkifyStreamProxy.durationSeconds(payload.optString("duration", ""));
+            result = module.callAttr("download_search_json", query, title, storage.musicDirectory().getAbsolutePath(), reporter, null, format, expectedDuration);
+        } else {
+            throw new IllegalArgumentException("Desteklenmeyen müzik kaynağı.");
+        }
+
+        JSONObject downloadResult = new JSONObject(result == null ? "{}" : result.toString());
+        String safeName = BridgeRequestValidator.safeAudioFileName(downloadResult.optString("fileName", ""));
+        if (safeName == null) throw new IOException("Downloader returned an unsafe file name");
+        File audio = storage.safeChild(safeName);
+        if (audio == null || !audio.isFile()) throw new IOException("Downloaded file is missing");
+
+        String coverFile = null;
+        String libraryId = UUID.randomUUID().toString();
+        try {
+            coverFile = saveCover(payload.optString("cover", ""), safeName.substring(0, safeName.lastIndexOf('.')));
+            storage.saveTrackMetadata(safeName, payload, coverFile, libraryId);
+        } catch (Exception error) {
+            // Audio without its record would list as a nameless track; drop
+            // the file (and cover) and report the failure instead.
+            audio.delete();
+            File cover = coverFile == null ? null : storage.safeChild(coverFile);
+            if (cover != null) cover.delete();
+            throw error;
+        }
+        PROGRESS.put(progressId, 100);
+
+        JSObject responseHeaders = new JSObject();
+        responseHeaders.put("Content-Type", "audio/mp4");
+        responseHeaders.put("Content-Length", String.valueOf(audio.length()));
+        responseHeaders.put("X-Saved-File", urlEncode(safeName));
+        responseHeaders.put("X-Library-Id", libraryId);
+        responseHeaders.put("X-Native-Path", urlEncode(audio.getAbsolutePath()));
+        responseHeaders.put("X-Track-Title", urlEncode(title));
+        responseHeaders.put("X-Track-Artist", urlEncode(payload.optString("artist", "")));
+        responseHeaders.put("X-Track-Album", urlEncode(payload.optString("album", "")));
+        if (!payload.optString("cover", "").isBlank()) responseHeaders.put("X-Track-Cover", urlEncode(payload.optString("cover", "")));
+        if (coverFile != null) {
+            File cover = storage.safeChild(coverFile);
+            if (cover != null) responseHeaders.put("X-Cover-Native-Path", urlEncode(cover.getAbsolutePath()));
+        }
+        resolve(call, 200, "", responseHeaders);
+        PROGRESS.remove(progressId);
+    }
+
+    private String saveCover(String coverUrl, String stem) {
+        if (!coverUrl.startsWith("https://")) return null;
+        File target = storage.safeChild(stem + ".jpg");
+        if (target == null) return null;
+        try {
+            HttpURLConnection connection = (HttpURLConnection) new URL(coverUrl).openConnection();
+            connection.setConnectTimeout(8_000);
+            connection.setReadTimeout(12_000);
+            connection.setInstanceFollowRedirects(true);
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) return null;
+            int total = 0;
+            byte[] buffer = new byte[16 * 1024];
+            try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(target)) {
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    total += count;
+                    if (total > 5 * 1024 * 1024) throw new IOException("Cover is too large");
+                    output.write(buffer, 0, count);
+                }
+            }
+            connection.disconnect();
+            return target.getName();
+        } catch (Exception error) {
+            target.delete();
+            return null;
+        }
+    }
+
+    private static String queryValue(String requestUrl, String key) throws Exception {
+        String query = new URI(requestUrl).getRawQuery();
+        if (query == null) return "";
+        for (String pair : query.split("&")) {
+            String[] parts = pair.split("=", 2);
+            if (URLDecoder.decode(parts[0], StandardCharsets.UTF_8).equals(key)) {
+                return parts.length > 1 ? URLDecoder.decode(parts[1], StandardCharsets.UTF_8) : "";
+            }
+        }
+        return "";
+    }
+
+    private static String urlEncode(String value) {
+        return java.net.URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    private static String playlistUrl(String body) throws JSONException {
+        return new JSONObject(body == null || body.isBlank() ? "{}" : body).optString("url", "");
+    }
+
+    /** turkify_playlists answers {"status", "body"} with the desktop route's contract. */
+    private static void resolvePythonRoute(PluginCall call, String envelope) throws JSONException {
+        JSONObject parsed = new JSONObject(envelope);
+        JSONObject body = parsed.optJSONObject("body");
+        resolveJson(call, parsed.optInt("status", 502), body == null ? jsonError("Liste okunamadı.") : body);
+    }
+
+    private static JSONObject jsonError(String message) {
+        try {
+            return new JSONObject().put("error", message);
+        } catch (JSONException impossible) {
+            return new JSONObject();
+        }
+    }
+
+    private static String truncate(String value, int limit) {
+        return value.length() <= limit ? value : value.substring(0, limit);
+    }
+
+    private static void resolveJson(PluginCall call, int status, JSONObject body) {
+        resolve(call, status, body.toString(), null);
+    }
+
+    private static void resolve(PluginCall call, int status, String body, JSObject headers) {
+        JSObject response = new JSObject();
+        response.put("status", status);
+        response.put("body", body);
+        JSObject outputHeaders = headers == null ? new JSObject() : headers;
+        if (!outputHeaders.has("Content-Type")) outputHeaders.put("Content-Type", "application/json; charset=utf-8");
+        response.put("headers", outputHeaders);
+        call.resolve(response);
+    }
+
+    public static final class ProgressReporter {
+        private final String progressId;
+
+        ProgressReporter(String progressId) {
+            this.progressId = progressId;
+        }
+
+        public void onProgress(int percent) {
+            PROGRESS.put(progressId, Math.max(0, Math.min(100, percent)));
+        }
+    }
+}

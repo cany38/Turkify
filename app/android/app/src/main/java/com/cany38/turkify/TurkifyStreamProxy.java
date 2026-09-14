@@ -1,0 +1,258 @@
+package com.cany38.turkify;
+
+import android.net.Uri;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Plays an undownloaded search hit without saving it. yt-dlp resolves the
+ * direct audio address once; the WebView's `/api/stream` request is then piped
+ * through here so the audio stays same-origin (the Web Audio remix chain
+ * outputs silence for cross-origin media). Nothing touches the Musics folder.
+ */
+final class TurkifyStreamProxy {
+    // Signed googlevideo addresses live for hours; stay well inside that.
+    private static final long TTL_MS = TimeUnit.MINUTES.toMillis(45);
+    private static final long RESOLVE_TIMEOUT_S = 90;
+    private static final ExecutorService RESOLVERS = Executors.newFixedThreadPool(2);
+    private static final Map<String, CompletableFuture<Resolved>> RESOLVED = new ConcurrentHashMap<>();
+
+    private TurkifyStreamProxy() {}
+
+    static final class Target {
+        final String source;
+        final String value;
+        final String format;
+        /** Spotify length in seconds (0 unknown); picks the right-length YouTube upload. */
+        final int expectedDuration;
+
+        Target(String source, String value, String format, int expectedDuration) {
+            this.source = source;
+            this.value = value;
+            this.format = format;
+            this.expectedDuration = expectedDuration;
+        }
+
+        String key() {
+            return format + "|" + source + "|" + value + "|" + expectedDuration;
+        }
+    }
+
+    private static final class Resolved {
+        final String url;
+        final String mimeType;
+        final Map<String, String> headers;
+        final long createdAt;
+
+        Resolved(String url, String mimeType, Map<String, String> headers, long createdAt) {
+            this.url = url;
+            this.mimeType = mimeType;
+            this.headers = headers;
+            this.createdAt = createdAt;
+        }
+    }
+
+    /** Parameters shared by `/api/stream?...` and `/api/stream/resolve?...`; null when invalid. */
+    static Target targetFor(Uri uri) {
+        String format = "opus".equals(uri.getQueryParameter("format")) ? "opus" : "aac";
+        String videoId = trim(uri.getQueryParameter("v"));
+        if (!videoId.isEmpty()) {
+            return videoId.matches("[A-Za-z0-9_-]{6,20}") ? new Target("youtube", videoId, format, 0) : null;
+        }
+        String query = trim(uri.getQueryParameter("q"));
+        if (query.length() < 2) return null;
+        return new Target("search", query.length() > 200 ? query.substring(0, 200) : query, format,
+                durationSeconds(uri.getQueryParameter("duration")));
+    }
+
+    /** Whole seconds from the `duration` parameter; 0 when missing or absurd. */
+    static int durationSeconds(String value) {
+        try {
+            double seconds = Double.parseDouble(value == null ? "" : value.trim());
+            return seconds > 0 && seconds < 24 * 3600 ? (int) Math.round(seconds) : 0;
+        } catch (NumberFormatException error) {
+            return 0;
+        }
+    }
+
+    /** Resolves (or reuses) the address; concurrent callers share one yt-dlp run. */
+    static void warm(Target target) throws Exception {
+        resolve(target);
+    }
+
+    private static Resolved resolve(Target target) throws Exception {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            CompletableFuture<Resolved> future = RESOLVED.computeIfAbsent(target.key(),
+                    key -> CompletableFuture.supplyAsync(() -> resolveNow(target), RESOLVERS));
+            Resolved resolved;
+            try {
+                resolved = future.get(RESOLVE_TIMEOUT_S, TimeUnit.SECONDS);
+            } catch (ExecutionException error) {
+                RESOLVED.remove(target.key(), future);
+                Throwable cause = error.getCause();
+                if (cause instanceof Exception) throw (Exception) cause;
+                throw error;
+            }
+            if (System.currentTimeMillis() - resolved.createdAt < TTL_MS) return resolved;
+            RESOLVED.remove(target.key(), future);
+        }
+        throw new IOException("Ses adresi yenilenemedi.");
+    }
+
+    private static Resolved resolveNow(Target target) {
+        try {
+            PyObject result = Python.getInstance()
+                    .getModule("turkify_downloader")
+                    .callAttr("resolve_stream_json", target.source, target.value, target.format, target.expectedDuration);
+            JSONObject json = new JSONObject(result == null ? "{}" : result.toString());
+            String url = json.optString("url", "");
+            if (!url.startsWith("https://")) throw new IOException("Çalınabilir ses bulunamadı.");
+            Map<String, String> headers = new HashMap<>();
+            JSONObject rawHeaders = json.optJSONObject("headers");
+            if (rawHeaders != null) {
+                Iterator<String> keys = rawHeaders.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    headers.put(key, rawHeaders.optString(key, ""));
+                }
+            }
+            return new Resolved(url, json.optString("mimeType", "audio/mp4"), headers, System.currentTimeMillis());
+        } catch (Exception error) {
+            throw new CompletionException(error);
+        }
+    }
+
+    /** Called from the WebView's request thread; blocking here is expected. */
+    static WebResourceResponse serve(WebResourceRequest request) {
+        Target target = targetFor(request.getUrl());
+        if (target == null) return error(400, "Geçersiz akış isteği.");
+        String range = header(request.getRequestHeaders(), "Range");
+        try {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                Resolved resolved = resolve(target);
+                HttpURLConnection connection = open(resolved, range);
+                int status = connection.getResponseCode();
+                if ((status == 403 || status == 410) && attempt == 0) {
+                    // The signed address expired early; resolve once more.
+                    connection.disconnect();
+                    RESOLVED.remove(target.key());
+                    continue;
+                }
+                if (status != 200 && status != 206) {
+                    connection.disconnect();
+                    return error(502, "Ses kaynağı yanıt vermedi (" + status + ").");
+                }
+                Map<String, String> headers = new HashMap<>();
+                headers.put("Accept-Ranges", "bytes");
+                headers.put("Cache-Control", "no-store");
+                copyHeader(connection, headers, "Content-Length");
+                copyHeader(connection, headers, "Content-Range");
+                String upstreamType = connection.getContentType();
+                String mimeType = upstreamType != null && upstreamType.startsWith("audio/")
+                        ? upstreamType.split(";")[0].trim()
+                        : resolved.mimeType;
+                return new WebResourceResponse(
+                        mimeType,
+                        null,
+                        status,
+                        status == 206 ? "Partial Content" : "OK",
+                        headers,
+                        new DisconnectingStream(connection));
+            }
+            return error(502, "Ses kaynağı erişimi reddetti.");
+        } catch (Exception error) {
+            return error(502, "Akış başlatılamadı: " + message(error));
+        }
+    }
+
+    static String message(Throwable error) {
+        if (error == null) return "bilinmeyen hata";
+        String text = error.getMessage();
+        return text == null || text.isBlank() ? error.getClass().getSimpleName() : text;
+    }
+
+    private static HttpURLConnection open(Resolved resolved, String range) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) new URL(resolved.url).openConnection();
+        connection.setConnectTimeout(15_000);
+        connection.setReadTimeout(30_000);
+        connection.setInstanceFollowRedirects(true);
+        for (Map.Entry<String, String> entry : resolved.headers.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase("Accept-Encoding")) continue;
+            connection.setRequestProperty(entry.getKey(), entry.getValue());
+        }
+        // Compressed bodies would break Content-Length/Range for the media element.
+        connection.setRequestProperty("Accept-Encoding", "identity");
+        if (range != null && !range.isBlank()) connection.setRequestProperty("Range", range);
+        return connection;
+    }
+
+    private static void copyHeader(HttpURLConnection connection, Map<String, String> headers, String name) {
+        String value = connection.getHeaderField(name);
+        if (value != null && !value.isBlank()) headers.put(name, value);
+    }
+
+    private static String header(Map<String, String> headers, String name) {
+        if (headers == null) return null;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)) return entry.getValue();
+        }
+        return null;
+    }
+
+    private static WebResourceResponse error(int status, String message) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        return new WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                status,
+                "Error",
+                headers,
+                new ByteArrayInputStream(message.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static String trim(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private static final class DisconnectingStream extends FilterInputStream {
+        private final HttpURLConnection connection;
+
+        DisconnectingStream(HttpURLConnection connection) throws IOException {
+            super(connection.getInputStream());
+            this.connection = connection;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } finally {
+                connection.disconnect();
+            }
+        }
+    }
+}
