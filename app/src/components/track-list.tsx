@@ -183,7 +183,7 @@ export function TrackList({
             {...(downloadTrack ? { "data-download-track-id": downloadTrack.id } : {})}
           >
             <div
-              className={`relative flex min-h-[64px] min-w-0 basis-full items-center gap-1 rounded-lg px-2 py-2 sm:gap-4 sm:px-4 ${
+              className={`relative flex min-h-[64px] min-w-0 basis-full items-center gap-2.5 rounded-lg px-2 py-2 sm:px-4 ${
                 isCurrent ? "bg-[#282828]" : ""
               }`}
             >
@@ -194,53 +194,55 @@ export function TrackList({
                 aria-label={t.trackList.playTrack({ title: track.title })}
                 className="absolute inset-0 rounded-lg transition-colors hover:bg-[#282828]/60 focus-visible:z-20 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
               />
-              <span className="pointer-events-none relative z-10 hidden w-6 shrink-0 text-right text-sm text-[#B3B3B3] tabular-nums sm:block">
+              <span className="pointer-events-none relative z-10 hidden w-6 shrink-0 text-right text-sm text-[#B3B3B3] tabular-nums sm:mr-1.5 sm:block">
                 {index + 1}
               </span>
-              <span className="pointer-events-none relative z-10 flex min-w-0 flex-1 items-center gap-3 text-left">
               <TrackCover
                 src={track.cover}
                 fallbackSrc={track.fallbackCover}
-                className="h-12 w-12 shrink-0 rounded"
+                className="pointer-events-none relative z-10 h-11 w-11 shrink-0 rounded"
               />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="flex min-w-0 items-center gap-2 text-[15px] font-medium text-white">
-                  <span className="min-w-0 truncate">{track.title}</span>
-                  {track.source === "local" && track.origin && (
-                    <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                        track.origin === "spotify"
-                          ? "bg-[#1DB954]/20 text-[#1DB954]"
-                          : "bg-[#FF0000]/20 text-[#FF6B6B]"
-                      }`}
-                    >
-                      {track.origin === "spotify"
-                        ? t.trackList.badgeSpotify
-                        : t.trackList.badgeYoutube}
+              {/* Reference phone layout: the title owns its own line, the artist
+                  line carries the buttons, codec and source badges sit below. */}
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="pointer-events-none relative z-10 block min-w-0 truncate text-left text-[15px] font-medium text-white">
+                  {track.title}
+                </span>
+                <div className="flex min-w-0 items-center gap-1 sm:gap-4">
+                <span className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col text-left">
+                  <span className="truncate text-sm text-[#B3B3B3]">
+                    {track.artist} • {track.album}
+                  </span>
+                  {(downloadTrack || inferred || (track.source === "local" && track.origin)) && (
+                    <span className="mt-1 flex min-h-4 items-center gap-1.5 sm:hidden">
+                      {format === undefined ? (
+                        <span className="text-[10px] text-[#8A8A8A]">…</span>
+                      ) : codecLabel ? (
+                        <span className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[#8A8A8A]">
+                          {codecLabel}
+                        </span>
+                      ) : null}
+                      {track.source === "local" && track.origin && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                            track.origin === "spotify"
+                              ? "bg-[#1DB954]/20 text-[#1DB954]"
+                              : "bg-[#FF0000]/20 text-[#FF6B6B]"
+                          }`}
+                        >
+                          {track.origin === "spotify"
+                            ? t.trackList.badgeSpotify
+                            : t.trackList.badgeYoutube}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                  {isDownloadError && !isDownloaded && downloadState?.message && (
+                    <span role="alert" className="mt-1 max-w-[24rem] truncate text-[11px] text-[#FFB4BC]">
+                      {t.download.failedPrefix} {downloadState.message}
                     </span>
                   )}
                 </span>
-                <span className="truncate text-sm text-[#B3B3B3]">
-                  {track.artist} • {track.album}
-                </span>
-                {(downloadTrack || inferred) && (
-                  <span className="mt-1 min-h-4 text-[10px] text-[#8A8A8A] sm:hidden">
-                    {format === undefined ? (
-                      "…"
-                    ) : codecLabel ? (
-                      <span className="rounded border border-[#3E3E3E] px-1.5 py-0.5">
-                        {codecLabel}
-                      </span>
-                    ) : null}
-                  </span>
-                )}
-                {isDownloadError && !isDownloaded && downloadState?.message && (
-                  <span role="alert" className="mt-1 max-w-[24rem] truncate text-[11px] text-[#FFB4BC]">
-                    {t.download.failedPrefix} {downloadState.message}
-                  </span>
-                )}
-              </span>
-              </span>
               {(downloadTrack || inferred) && (
                 <span
                   className="pointer-events-none relative z-10 hidden min-w-[72px] shrink-0 text-right text-xs text-[#8A8A8A] sm:block"
@@ -301,7 +303,7 @@ export function TrackList({
                         ? t.download.downloading
                         : t.download.action
                   }
-                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
+                  className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
                     isDownloaded
                       ? "text-[#1DB954]"
                       : isDownloading
@@ -329,7 +331,7 @@ export function TrackList({
                     : t.trackList.likeTrack({ title: track.title })
                 }
                 title={liked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
-                className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] ${
+                className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] ${
                   liked ? "text-[#FF6B81]" : "text-[#B3B3B3] hover:text-[#FF6B81]"
                 }`}
               >
@@ -344,7 +346,7 @@ export function TrackList({
                   aria-expanded={pickerOpen}
                   aria-label={t.trackList.addToList({ title: track.title })}
                   title={t.trackList.addToListTitle}
-                  className="flex h-10 w-10 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
                 >
                   <PlusIcon className="h-5 w-5" />
                 </button>
@@ -368,11 +370,13 @@ export function TrackList({
                         ? t.trackList.removeFromListTitle
                         : t.trackList.removeFromLibraryTitle
                     }
-                    className="flex h-10 w-10 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
+                    className="flex h-9 w-9 items-center justify-center rounded-full text-[#B3B3B3] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] hover:bg-[#282828] hover:text-white"
                   >
                     <TrashIcon className="h-5 w-5" />
                   </button>
                 )}
+              </div>
+                </div>
               </div>
             </div>
             {pickerOpen && (

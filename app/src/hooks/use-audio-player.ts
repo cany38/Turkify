@@ -49,7 +49,7 @@ import { fetchSimilarTracks, toStreamedTrack } from "../lib/spotify-similar";
 import type { AudioFormat } from "../lib/audio-format";
 import type { SpotifyKeys } from "../lib/types";
 import { markPlaybackAudioSession } from "../lib/audio-session";
-import { readNativeMediaAction } from "../lib/android-runtime";
+import { createPlaybackAudioContext, readNativeMediaAction } from "../lib/android-runtime";
 
 /** How long a paused Web Audio graph idles before its output stream is closed. */
 const GRAPH_SUSPEND_DELAY_MS = 1500;
@@ -386,7 +386,10 @@ export function useAudioPlayer(options: Options = {}) {
       let ctx = audioCtxRef.current;
       if (!ctx) {
         try {
-          ctx = new Ctor();
+          // "playback" asks for a large output buffer: the default interactive
+          // one underruns (crackles) once the app is backgrounded or the phone
+          // is busy.
+          ctx = createPlaybackAudioContext(Ctor);
         } catch {
           // ignore: plain playback without effects continues
           return;
