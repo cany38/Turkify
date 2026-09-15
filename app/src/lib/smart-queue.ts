@@ -8,8 +8,14 @@ export const SHUFFLE_KEY = "turkify:shuffle-mode:v1";
 
 /** Two list songs play, then one suggestion. */
 export const SMART_EVERY = 2;
-/** Max suggestions in one context. */
-export const SMART_MAX = 6;
+/**
+ * Similar tracks fetched per playing song (the server caps at 12). Suggestions
+ * keep coming 2+1 until the playlist ends; each song change feeds the next slot.
+ */
+export const SMART_MAX = 30;
+
+/** Candidates kept for one playlist: the playing song's first, earlier ones as a reserve. */
+export const SMART_POOL_CAP = 90;
 /** Played in the last 24h stays out of the suggestion pool. */
 export const SMART_RECENT_MS = 24 * 60 * 60 * 1000;
 
@@ -24,23 +30,41 @@ export function loadShuffleMode(): ShuffleMode {
 export function saveShuffleMode(mode: ShuffleMode): void {
   try { localStorage.setItem(SHUFFLE_KEY, mode); } catch { /* Keep session mode if storage is unavailable. */ }
 }
-/**
- * Smart shuffle is a list-only feature. Real lists are playlists and the
- * browsable library sets (all / liked / home:liked / local / featured).
- * Anything else (search:, stream:, fallback, default, ...) plays standalone
- * and must never receive suggestions.
- */
-const LIST_CONTEXT_KEYS = new Set(["featured", "all", "home:liked", "liked", "local"]);
 
+/**
+ * Smart shuffle works only inside a playlist. All songs, Liked songs, local
+ * files, featured, Search and streams (search:, stream:, fallback, default,
+ * ...) never receive suggestions.
+ */
 export function isListContextKey(contextKey: string): boolean {
-  if (contextKey.startsWith("playlist:")) return true;
-  return LIST_CONTEXT_KEYS.has(contextKey);
+  return contextKey.startsWith("playlist:");
+}
+
+/** Short notices the player bar shows above the shuffle/repeat buttons. */
+export type SmartNotice = "list-only" | "repeat-one";
+
+/**
+ * Why a selected purple shuffle brings no suggestions right now. Purple may
+ * stay selected anywhere; outside a playlist it plays as plain shuffle, and
+ * repeat-one keeps replaying the same song. Both notices can apply at once.
+ */
+export function smartShuffleNotices(
+  mode: ShuffleMode,
+  contextKey: string,
+  standalone: boolean,
+  repeat: string,
+): SmartNotice[] {
+  if (mode !== "smart") return [];
+  const notices: SmartNotice[] = [];
+  if (standalone || !isListContextKey(contextKey)) notices.push("list-only");
+  if (repeat === "one") notices.push("repeat-one");
+  return notices;
 }
 
 /**
- * Coerces the requested shuffle mode for the context: smart outside a list
- * becomes plain green shuffle, so Search keeps shuffling through all songs
- * without suggestions.
+ * Effective shuffle mode for the context: a purple selection outside a
+ * playlist plays as plain green shuffle, without suggestions. The selection
+ * itself is kept, so starting a playlist turns suggestions back on.
  */
 export function effectiveShuffleForContext(
   mode: ShuffleMode,
@@ -57,13 +81,99 @@ export function songIdentity(title: string, artist: string): string {
   return `${clean(title)}\n${clean(artist)}`;
 }
 
+/** Version decorations that do not make a different song. */
+const VERSION_WORDS = /\b(slowed|reverb|sped|speed|up|nightcore|daycore|remix(?:ed)?|remaster(?:ed)?|live|acoustic|edit|version|instrumental|karaoke|cover|8d|bass|boost(?:ed)?|lo ?fi|lofi|extended|radio|mix|demo|feat|ft|official|audio|video|lyrics?|visualizer|tiktok|super|ultra|chill|phonk)\b/g;
+
+function cleanTitlePart(value: string): string {
+  return value
+    .replace(VERSION_WORDS, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
- * Drops similar tracks the user already has: a suggestion must be a song
- * outside the library, even when its catalog id differs from the local one.
+ * Comparison keys for a song title: the title without bracketed parts and
+ * version words ("X (Slowed + Reverb)" -> "x"), plus every " - " / "|" / ":"
+ * segment, so a YouTube "Artist - Song" upload still matches "Song".
  */
-export function excludeLibrarySongs(similar: Track[], library: Track[]): Track[] {
-  const owned = new Set(library.map((track) => songIdentity(track.title, track.artist)));
-  return similar.filter((track) => !owned.has(songIdentity(track.title, track.artist)));
+export function songTitleKeys(title: string): string[] {
+  const lower = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    // Turkish dotless i has no decomposition: "YALNIZSIN" must match "Yalnızsın".
+    .replace(/ı/g, "i")
+    .replace(/[([{][^)\]}]*[)\]}]/g, " ");
+  const keys = new Set<string>();
+  const whole = cleanTitlePart(lower);
+  if (whole.length >= 2) keys.add(whole);
+  for (const part of lower.split(/\s+[-–—|:~]\s+/)) {
+    const cleaned = cleanTitlePart(part);
+    if (cleaned.length >= 2) keys.add(cleaned);
+  }
+  return [...keys];
+}
+
+/**
+ * Drops similar tracks that are the same song as one already known (library,
+ * the playing list, earlier suggestions) - including other versions such as
+ * slowed, sped up, remix or live uploads by another channel - and keeps only
+ * one version when the similar list itself repeats a song.
+ */
+export function excludeLibrarySongs(similar: Track[], known: Track[]): Track[] {
+  const seen = new Set<string>();
+  for (const track of known) for (const key of songTitleKeys(track.title)) seen.add(key);
+  const kept: Track[] = [];
+  for (const track of similar) {
+    const keys = songTitleKeys(track.title);
+    if (keys.length === 0 || keys.some((key) => seen.has(key))) continue;
+    for (const key of keys) seen.add(key);
+    kept.push(track);
+  }
+  return kept;
+}
+
+/**
+ * Candidate pool for one playlist: the playing song's fresh answer goes first,
+ * earlier answers stay behind it as a reserve (no duplicate ids), capped.
+ */
+export function mergeSimilarPools(fresh: Track[], previous: Track[], cap = SMART_POOL_CAP): Track[] {
+  const seen = new Set<string>();
+  const merged: Track[] = [];
+  for (const track of [...fresh, ...previous]) {
+    if (seen.has(track.id)) continue;
+    seen.add(track.id);
+    merged.push(track);
+    if (merged.length >= cap) break;
+  }
+  return merged;
+}
+
+/**
+ * Other artists to borrow suggestions from when the playing song's artist has
+ * nothing new left: distinct artists of the upcoming list songs, in play order
+ * from the current position (wrapping), skipping the current artist.
+ */
+export function upcomingOtherArtists(
+  context: Track[],
+  currentId: string,
+  currentArtist: string,
+  count: number,
+): string[] {
+  if (count <= 0 || context.length === 0) return [];
+  const start = Math.max(0, context.findIndex((track) => track.id === currentId));
+  const skip = currentArtist.toLowerCase().trim();
+  const seen = new Set<string>();
+  const artists: string[] = [];
+  for (let step = 1; step <= context.length && artists.length < count; step += 1) {
+    const artist = context[(start + step) % context.length]!.artist.trim();
+    const key = artist.toLowerCase();
+    if (!artist || key === skip || seen.has(key)) continue;
+    seen.add(key);
+    artists.push(artist);
+  }
+  return artists;
 }
 
 /**
@@ -155,7 +265,11 @@ export function buildStandaloneContext(current: Track, pool: Track[]): Track[] {
 }
 
 /** A one-song standalone context loops that song; list contexts wrap normally. */
-export function contextRepeatTarget(queue: Track[], currentId: string, standalone: boolean): Track | undefined {
+export function contextRepeatTarget(
+  queue: Track[],
+  currentId: string,
+  standalone: boolean,
+): Track | undefined {
   if (standalone) return queue.find((track) => track.id === currentId);
   return queue.find((track) => track.id !== currentId);
 }

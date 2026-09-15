@@ -100,15 +100,27 @@ export function streamedTrackToExternal(track: Track | null | undefined): Extern
   if (track.origin === "spotify") {
     const spotifyId = track.id.replace(/^spotify-/, "");
     return {
-      id: track.id, title: track.title, artist: track.artist, album: track.album,
-      duration: track.duration, cover: track.cover, source: "spotify",
-      externalUrl: `https://open.spotify.com/track/${spotifyId}`, previewUrl: null,
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      duration: track.duration,
+      cover: track.cover,
+      source: "spotify",
+      externalUrl: `https://open.spotify.com/track/${spotifyId}`,
+      previewUrl: null,
     };
   }
   const videoId = track.id.replace(/^youtube-/, "");
   return {
-    id: track.id, title: track.title, artist: track.artist, album: track.album,
-    duration: track.duration, cover: track.cover, source: "youtube", videoId,
+    id: track.id,
+    title: track.title,
+    artist: track.artist,
+    album: track.album,
+    duration: track.duration,
+    cover: track.cover,
+    source: "youtube",
+    videoId,
     externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
   };
 }
