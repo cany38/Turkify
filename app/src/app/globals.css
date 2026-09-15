@@ -7,8 +7,10 @@
      a few px for the gesture line. New WebViews report it through env();
      Capacitor's SystemBars also writes --safe-area-inset-bottom. Both carry
      the same value (0 where Capacitor already pads the view), so max()
-     never counts it twice. */
-  --turkify-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+     never counts it twice. Some WebViews report neither for a three-button
+     bar; the native side then measures what the bar covers and writes
+     --turkify-nav-bottom (see mobile/system-insets.ts). */
+  --turkify-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px), var(--turkify-nav-bottom, 0px));
 }
 
 @theme inline {

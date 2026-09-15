@@ -79,6 +79,8 @@ public class TurkifyPlugin extends Plugin {
                         .put("version", "0.2.0-android")
                         .put("accessMode", "local")
                         .put("platform", "android"));
+            } else if (route.equals("/api/system-insets") && method.equals("GET")) {
+                systemInsets(call);
             } else if (route.equals("/api/search") && method.equals("GET")) {
                 TurkifySearchService.Result result = searchService.search(requestUrl, headers);
                 String sources = queryValue(requestUrl, "sources");
@@ -412,6 +414,50 @@ public class TurkifyPlugin extends Plugin {
         } else {
             resolve(call, 200, info, null);
         }
+    }
+
+    /**
+     * How much of the WebView the phone's own navigation bar covers, in CSS
+     * pixels. A three-button bar (~48dp) hid the bottom menu on phones whose
+     * WebView reports no safe-area inset; the page pads by this value. Zero
+     * when the view is already laid out above the bar, so nothing is counted
+     * twice.
+     */
+    private void systemInsets(PluginCall call) throws Exception {
+        final double[] measured = new double[] {0, 0};
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        android.app.Activity activity = getActivity();
+        if (activity == null) {
+            resolveJson(call, 200, new JSONObject().put("navigationBottom", 0).put("navigationBarHeight", 0));
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            try {
+                android.view.View decor = activity.getWindow().getDecorView();
+                androidx.core.view.WindowInsetsCompat insets = androidx.core.view.ViewCompat.getRootWindowInsets(decor);
+                android.webkit.WebView webView = getBridge() == null ? null : getBridge().getWebView();
+                if (insets != null && webView != null) {
+                    int navPx = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars()).bottom;
+                    int[] webLocation = new int[2];
+                    webView.getLocationOnScreen(webLocation);
+                    int webBottom = webLocation[1] + webView.getHeight();
+                    int[] decorLocation = new int[2];
+                    decor.getLocationOnScreen(decorLocation);
+                    int navTop = decorLocation[1] + decor.getHeight() - navPx;
+                    float density = activity.getResources().getDisplayMetrics().density;
+                    measured[0] = Math.max(0, webBottom - navTop) / density;
+                    measured[1] = navPx / density;
+                }
+            } catch (Exception ignored) {
+                // No reading means no extra padding; env() still applies.
+            } finally {
+                done.countDown();
+            }
+        });
+        done.await(1, TimeUnit.SECONDS);
+        resolveJson(call, 200, new JSONObject()
+                .put("navigationBottom", Math.round(measured[0] * 10) / 10.0)
+                .put("navigationBarHeight", Math.round(measured[1] * 10) / 10.0));
     }
 
     /** JSON of the probe, or null when nothing in that format was found. */

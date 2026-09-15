@@ -11,6 +11,7 @@ import {
   type NativeRuntimeRequest,
   type NativeRuntimeResponse,
 } from "./bootstrap";
+import { syncSystemInsets } from "./system-insets";
 
 interface TurkifyNativePlugin {
   request(request: NativeRuntimeRequest): Promise<NativeRuntimeResponse>;
@@ -26,6 +27,9 @@ globalThis.fetch = createRuntimeFetch(
   globalThis.fetch.bind(globalThis),
   nativeBridge,
 );
+
+// Keeps the bottom menu and player clear of a three-button navigation bar.
+syncSystemInsets();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Turkify root element is missing.");
