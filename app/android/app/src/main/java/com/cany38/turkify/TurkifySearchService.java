@@ -107,7 +107,7 @@ final class TurkifySearchService {
         return new Result(200, body);
     }
 
-    private List<JSONObject> spotify(String query, String clientId, String clientSecret, int offset, int limit) throws Exception {
+    private String spotifyToken(String clientId, String clientSecret) throws Exception {
         String credentials = clientId + ":" + clientSecret;
         String basic = Base64.encodeToString(credentials.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
         HttpResult tokenResponse = request(
@@ -119,7 +119,15 @@ final class TurkifySearchService {
         if (tokenResponse.status < 200 || tokenResponse.status >= 300) throw new HttpFailure(tokenResponse.status);
         String token = new JSONObject(tokenResponse.body).optString("access_token", "");
         if (token.isBlank()) throw new HttpFailure(401);
+        return token;
+    }
 
+    private List<JSONObject> spotify(String query, String clientId, String clientSecret, int offset, int limit) throws Exception {
+        String token = spotifyToken(clientId, clientSecret);
+        return spotifyTrackSearch(token, query, limit, offset);
+    }
+
+    private List<JSONObject> spotifyTrackSearch(String token, String query, int limit, int offset) throws Exception {
         String url = SPOTIFY_SEARCH + "?q=" + encode(query) + "&type=track&limit=" + limit + "&offset=" + offset;
         HttpResult response = request("GET", url, Map.of("Authorization", "Bearer " + token), null);
         if (response.status < 200 || response.status >= 300) throw new HttpFailure(response.status);
@@ -157,6 +165,89 @@ final class TurkifySearchService {
                     .put("previewUrl", item.isNull("preview_url") ? JSONObject.NULL : item.optString("preview_url")));
         }
         return result;
+    }
+
+    private static final long SIMILAR_TTL_MS = 60L * 60L * 1000L;
+    private static final Map<String, SimilarEntry> SIMILAR_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static final class SimilarEntry {
+        final long expiresAt;
+        final List<JSONObject> results;
+
+        SimilarEntry(long expiresAt, List<JSONObject> results) {
+            this.expiresAt = expiresAt;
+            this.results = results;
+        }
+    }
+
+    /**
+     * Smart mix candidates for a playing song, same contract as desktop
+     * `/api/spotify/similar`: two pages of the artist's tracks, then up to three
+     * of its genres. Versions of the seed and songs the user owns are filtered
+     * on the page. Any failure answers an empty list so playback never breaks.
+     */
+    Result similar(String requestUrl, JSONObject headers) throws Exception {
+        Map<String, String> params = queryParameters(requestUrl);
+        String artist = params.getOrDefault("artist", "").trim();
+        int requested = parsePositiveInt(params.get("limit"));
+        int limit = requested <= 0 ? 12 : Math.min(requested, 30);
+        String clientId = header(headers, "x-spotify-client-id");
+        String clientSecret = header(headers, "x-spotify-client-secret");
+        if (artist.isEmpty() || clientId.isBlank() || clientSecret.isBlank()) {
+            return new Result(200, new JSONObject().put("results", new JSONArray()));
+        }
+        String cacheKey = artist.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ");
+        SimilarEntry cached = SIMILAR_CACHE.get(cacheKey);
+        List<JSONObject> merged;
+        if (cached != null && cached.expiresAt > System.currentTimeMillis()) {
+            merged = cached.results;
+        } else {
+            merged = new ArrayList<>();
+            try {
+                String token = spotifyToken(clientId, clientSecret);
+                String artistName = artist;
+                List<String> genres = new ArrayList<>();
+                String artistUrl = SPOTIFY_SEARCH + "?q=" + encode("artist:\"" + artist + "\"") + "&type=artist&limit=1";
+                HttpResult artistResponse = request("GET", artistUrl, Map.of("Authorization", "Bearer " + token), null);
+                if (artistResponse.status >= 200 && artistResponse.status < 300) {
+                    JSONObject artists = new JSONObject(artistResponse.body).optJSONObject("artists");
+                    JSONArray items = artists == null ? null : artists.optJSONArray("items");
+                    JSONObject first = items == null ? null : items.optJSONObject(0);
+                    if (first != null) {
+                        artistName = first.optString("name", artist);
+                        JSONArray genreArray = first.optJSONArray("genres");
+                        for (int g = 0; genreArray != null && g < genreArray.length() && genres.size() < 3; g++) {
+                            String genre = genreArray.optString(g, "").trim();
+                            if (!genre.isEmpty()) genres.add(genre);
+                        }
+                    }
+                }
+                List<JSONObject> candidates = new ArrayList<>();
+                String artistQuery = "artist:\"" + artistName + "\"";
+                candidates.addAll(spotifyTrackSearch(token, artistQuery, 10, 0));
+                candidates.addAll(spotifyTrackSearch(token, artistQuery, 10, 10));
+                for (String genre : genres) {
+                    try {
+                        candidates.addAll(spotifyTrackSearch(token, "genre:\"" + genre + "\"", 10, 0));
+                    } catch (Exception ignored) {
+                        // A failed genre page leaves the artist pages.
+                    }
+                }
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                for (JSONObject candidate : candidates) {
+                    String id = candidate.optString("id", "");
+                    if (id.isEmpty() || !seen.add(id)) continue;
+                    merged.add(candidate);
+                    if (merged.size() >= 30) break;
+                }
+                SIMILAR_CACHE.put(cacheKey, new SimilarEntry(System.currentTimeMillis() + SIMILAR_TTL_MS, merged));
+            } catch (Exception error) {
+                merged = new ArrayList<>();
+            }
+        }
+        JSONArray results = new JSONArray();
+        for (int i = 0; i < merged.size() && i < limit; i++) results.put(merged.get(i));
+        return new Result(200, new JSONObject().put("results", results));
     }
 
     private YoutubePage youtube(String query, String apiKey, String pageToken, int limit) throws Exception {

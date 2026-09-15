@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { SmartNotice } from "../lib/smart-queue";
+import { SmartNoticeStack, useSmartNotices } from "./smart-notices";
 import Image from "next/image";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
 import type { ShuffleMode } from "../lib/smart-queue";
@@ -93,8 +95,9 @@ interface PlayerProps {
   onToggleMute: () => void;
   onNext: () => void;
   onPrev: () => void;
-  onCycleRepeat: () => void;
-  onCycleShuffle: () => void;
+  /** Returns notices to show when purple shuffle cannot suggest right now. */
+  onCycleRepeat: () => SmartNotice[] | void;
+  onCycleShuffle: () => SmartNotice[] | void;
   shuffleMode: ShuffleMode;
   isSmartSuggestion: boolean;
   /** Navigation key that closes the open menu on page change. */
@@ -159,6 +162,7 @@ export function Player({
   onSaveTrackRemix,
 }: PlayerProps) {
   const { locale, t } = useI18n();
+  const { notices: smartNotices, push: pushNotices } = useSmartNotices();
   const max =
     duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
 
@@ -559,7 +563,8 @@ export function Player({
         </div>
 
         <div className="flex flex-col md:flex-1">
-          <div className="flex items-center justify-between px-3 sm:justify-center sm:gap-1 sm:px-0">
+          <div className="relative flex items-center justify-between px-3 sm:justify-center sm:gap-1 sm:px-0">
+            <SmartNoticeStack notices={smartNotices} />
             <button
               ref={remixButtonRef}
               type="button"
@@ -578,7 +583,7 @@ export function Player({
             </button>
             <button
               type="button"
-              onClick={onCycleShuffle}
+              onClick={() => pushNotices(onCycleShuffle())}
               aria-label={
                 shuffleMode === "off"
                   ? t.player.shuffleOff
@@ -645,7 +650,7 @@ export function Player({
             </button>
             <button
               type="button"
-              onClick={onCycleRepeat}
+              onClick={() => pushNotices(onCycleRepeat())}
               data-repeat-mode={repeatMode}
               aria-label={
                 repeatMode === "off"

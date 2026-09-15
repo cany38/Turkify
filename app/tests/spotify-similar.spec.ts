@@ -9,7 +9,11 @@ import {
   findRhythmSlot,
   interleaveSuggestions,
   isListContextKey,
+  mergeSimilarPools,
+  upcomingOtherArtists,
+  smartShuffleNotices,
   songIdentity,
+  songTitleKeys,
   takeFreshSimilar,
 } from "../src/lib/smart-queue";
 import {
@@ -152,28 +156,42 @@ test("standalone playback keeps the selected song first and appends each library
     makeTrack("b"),
     makeTrack("a"),
   ]);
+
   expect(queue.map((track) => track.id)).toEqual(["selected", "a", "b"]);
 });
 
 test("standalone context repeat replays the current song instead of changing it", () => {
   const current = makeTrack("selected");
   const other = makeTrack("other");
+
   expect(contextRepeatTarget([current], current.id, true)?.id).toBe("selected");
   expect(contextRepeatTarget([current, other], current.id, false)?.id).toBe("other");
 });
 
 test("a streamed smart suggestion retains enough Spotify data to be downloaded", () => {
   const streamed = toStreamedTrack(makeSpotify("abc"), "aac");
-  expect(streamedTrackToExternal(streamed)).toEqual(makeSpotify("abc"));
+  const external = streamedTrackToExternal(streamed);
+
+  expect(external).toEqual({
+    id: "spotify-abc",
+    title: "Song abc",
+    artist: "Radiohead",
+    album: "Album abc",
+    duration: 240,
+    cover: "https://example.com/cover.jpg",
+    source: "spotify",
+    externalUrl: "https://open.spotify.com/track/abc",
+    previewUrl: null,
+  });
 });
 
-test("smart shuffle is list-only: search/stream contexts fall back to plain shuffle", () => {
+test("smart shuffle is playlist-only: every other context falls back to plain shuffle", () => {
   expect(isListContextKey("playlist:abc")).toBe(true);
-  expect(isListContextKey("liked")).toBe(true);
-  expect(isListContextKey("all")).toBe(true);
-  expect(isListContextKey("home:liked")).toBe(true);
-  expect(isListContextKey("local")).toBe(true);
-  expect(isListContextKey("featured")).toBe(true);
+  expect(isListContextKey("liked")).toBe(false);
+  expect(isListContextKey("all")).toBe(false);
+  expect(isListContextKey("home:liked")).toBe(false);
+  expect(isListContextKey("local")).toBe(false);
+  expect(isListContextKey("featured")).toBe(false);
   expect(isListContextKey("search:queen")).toBe(false);
   expect(isListContextKey("search:external:spotify-abc")).toBe(false);
   expect(isListContextKey("stream:spotify-abc")).toBe(false);
@@ -181,7 +199,8 @@ test("smart shuffle is list-only: search/stream contexts fall back to plain shuf
   expect(isListContextKey("default")).toBe(false);
 
   expect(effectiveShuffleForContext("smart", "playlist:abc", false)).toBe("smart");
-  expect(effectiveShuffleForContext("smart", "liked", false)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "liked", false)).toBe("on");
+  expect(effectiveShuffleForContext("smart", "all", false)).toBe("on");
   expect(effectiveShuffleForContext("smart", "search:queen", true)).toBe("on");
   expect(effectiveShuffleForContext("smart", "search:queen", false)).toBe("on");
   expect(effectiveShuffleForContext("smart", "fallback", false)).toBe("on");
@@ -189,15 +208,82 @@ test("smart shuffle is list-only: search/stream contexts fall back to plain shuf
   expect(effectiveShuffleForContext("off", "playlist:abc", false)).toBe("off");
 });
 
+test("purple shuffle explains why no suggestions come", () => {
+  expect(smartShuffleNotices("smart", "playlist:abc", false, "off")).toEqual([]);
+  expect(smartShuffleNotices("smart", "search:queen", true, "off")).toEqual(["list-only"]);
+  expect(smartShuffleNotices("smart", "liked", false, "off")).toEqual(["list-only"]);
+  expect(smartShuffleNotices("smart", "playlist:abc", false, "one")).toEqual(["repeat-one"]);
+  expect(smartShuffleNotices("smart", "all", false, "one")).toEqual(["list-only", "repeat-one"]);
+  expect(smartShuffleNotices("on", "search:queen", true, "one")).toEqual([]);
+  expect(smartShuffleNotices("off", "playlist:abc", false, "one")).toEqual([]);
+});
+
+test("other versions of a song share its title keys", () => {
+  const base = songTitleKeys("Bu Partide Yalnızsın");
+  for (const variant of [
+    "Bu Partide Yalnızsın (Slowed + Reverb)",
+    "Bu Partide Yalnızsın - Sped Up",
+    "BU PARTIDE YALNIZSIN [Nightcore]",
+    "Bu Partide Yalnızsın - Remastered 2011",
+    "Lin Pesto - Bu Partide Yalnızsın",
+  ]) {
+    expect(songTitleKeys(variant).some((key) => base.includes(key))).toBe(true);
+  }
+  expect(songTitleKeys("Kolay Değil").some((key) => base.includes(key))).toBe(false);
+});
+
+test("suggestions skip versions of known songs and repeat no song twice", () => {
+  const known = [
+    { ...makeTrack("a"), title: "Maaz" },
+    { ...makeTrack("b"), title: "Lin Pesto - Sadece" },
+  ];
+  const similar = [
+    { ...makeTrack("s1"), title: "Maaz (Slowed)", artist: "slowed songs" },
+    { ...makeTrack("s2"), title: "Sadece - Sped Up" },
+    { ...makeTrack("s3"), title: "Kolay Değil" },
+    { ...makeTrack("s4"), title: "Kolay Değil (Remix)" },
+    { ...makeTrack("s5"), title: "Avlu" },
+  ];
+  expect(excludeLibrarySongs(similar, known).map((track) => track.id)).toEqual(["s3", "s5"]);
+});
+
+test("the candidate pool keeps the playing song's answer first and earlier ones as reserve", () => {
+  const merged = mergeSimilarPools(
+    [makeTrack("new1"), makeTrack("old1")],
+    [makeTrack("old1"), makeTrack("old2")],
+  );
+  expect(merged.map((track) => track.id)).toEqual(["new1", "old1", "old2"]);
+  expect(mergeSimilarPools([makeTrack("a"), makeTrack("b"), makeTrack("c")], [], 2).map((t) => t.id)).toEqual(["a", "b"]);
+});
+
+test("borrowed seeds come from the next other artists of the playlist", () => {
+  const list = [
+    { ...makeTrack("1"), artist: "Lin Pesto" },
+    { ...makeTrack("2"), artist: "Lin Pesto" },
+    { ...makeTrack("3"), artist: "Model" },
+    { ...makeTrack("4"), artist: "Lin Pesto" },
+    { ...makeTrack("5"), artist: "Mor ve Ötesi" },
+    { ...makeTrack("6"), artist: "model" },
+  ];
+  expect(upcomingOtherArtists(list, "2", "Lin Pesto", 2)).toEqual(["Model", "Mor ve Ötesi"]);
+  expect(upcomingOtherArtists(list, "5", "Mor ve Ötesi", 5)).toEqual(["model", "Lin Pesto"]);
+});
+
 test("smart refill appends only after two consecutive normal songs", () => {
+  const normal = (id: string) => makeTrack(id);
   const suggestion = makeTrack("suggestion");
-  expect(canAppendSmartSuggestion([makeTrack("a"), makeTrack("b")], new Set())).toBe(true);
-  expect(canAppendSmartSuggestion(
-    [makeTrack("a"), makeTrack("b"), suggestion, makeTrack("c")],
-    new Set([suggestion.id]),
-  )).toBe(false);
-  expect(canAppendSmartSuggestion(
-    [makeTrack("a"), makeTrack("b"), suggestion, makeTrack("c"), makeTrack("d")],
-    new Set([suggestion.id]),
-  )).toBe(true);
+
+  expect(canAppendSmartSuggestion([normal("a"), normal("b")], new Set())).toBe(true);
+  expect(
+    canAppendSmartSuggestion(
+      [normal("a"), normal("b"), suggestion, normal("c")],
+      new Set([suggestion.id]),
+    ),
+  ).toBe(false);
+  expect(
+    canAppendSmartSuggestion(
+      [normal("a"), normal("b"), suggestion, normal("c"), normal("d")],
+      new Set([suggestion.id]),
+    ),
+  ).toBe(true);
 });

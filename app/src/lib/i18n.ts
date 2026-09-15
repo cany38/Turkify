@@ -259,6 +259,8 @@ export interface Messages {
     shuffleOn: string;
     smartShuffle: string;
     smartBadge: string;
+    smartListOnly: string;
+    smartRepeatOne: string;
     trackMenu: string;
     seekLabel: string;
     mute: string;
@@ -703,6 +705,8 @@ const TR: Messages = {
     shuffleOn: "Liste karışık çalıyor; akıllı karıştırmayı aç",
     smartShuffle: "Akıllı karıştırma açık; kapat",
     smartBadge: "Öneri",
+    smartListOnly: "Önerilen şarkılar sadece çalma listelerinde çalışır",
+    smartRepeatOne: "Tek şarkı tekrarı açıkken önerilen şarkılar çalmaz",
     trackMenu: "Parça seçenekleri",
     seekLabel: "Parça konumu",
     mute: "Sessize al",
@@ -1175,6 +1179,8 @@ const EN: Messages = {
     shuffleOn: "Shuffling the playlist; turn on Smart Shuffle",
     smartShuffle: "Smart Shuffle is on; turn it off",
     smartBadge: "Suggested",
+    smartListOnly: "Suggestions only work in playlists",
+    smartRepeatOne: "Suggestions don't play while repeat-one is on",
     trackMenu: "Song options",
     seekLabel: "Track position",
     mute: "Mute",
@@ -1634,6 +1640,8 @@ const AZ: Messages = {
     shuffleOn: "Pleylist qarışıq oxudulur; ağıllı qarışdırmanı aktivləşdir",
     smartShuffle: "Ağıllı qarışdırma aktivdir; söndür",
     smartBadge: "Tövsiyə",
+    smartListOnly: "Tövsiyələr yalnız pleylistlərdə işləyir",
+    smartRepeatOne: "Tək mahnı təkrarı aktiv olanda tövsiyələr oxunmur",
     trackMenu: "Mahnı seçimləri",
     seekLabel: "Mahnıdakı mövqe",
     mute: "Səsi söndür",

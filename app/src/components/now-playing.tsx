@@ -2,6 +2,8 @@
 
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { SmartNotice } from "../lib/smart-queue";
+import { SmartNoticeStack, useSmartNotices } from "./smart-notices";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
 import type { ShuffleMode } from "../lib/smart-queue";
 import type { CSSProperties } from "react";
@@ -54,8 +56,8 @@ interface NowPlayingSheetProps {
   onToggle: () => void;
   onNext: () => void;
   onPrev: () => void;
-  onCycleRepeat: () => void;
-  onCycleShuffle: () => void;
+  onCycleRepeat: () => SmartNotice[] | void;
+  onCycleShuffle: () => SmartNotice[] | void;
   onToggleLike: () => void;
   onDownload: () => void;
   onAddToPlaylist: (playlistId: string, trackId: string) => string;
@@ -150,6 +152,7 @@ export function NowPlayingSheet({
   onRemoveCurrent,
 }: NowPlayingSheetProps) {
   const { t } = useI18n();
+  const { notices: smartNotices, push: pushNotices } = useSmartNotices();
   const [mounted, setMounted] = useState(open);
   const [entered, setEntered] = useState(false);
   const [dragY, setDragY] = useState(0);
@@ -573,10 +576,11 @@ export function NowPlayingSheet({
           </span>
         </div>
 
-        <div className="flex items-center justify-between px-1 pt-2">
+        <div className="relative flex items-center justify-between px-1 pt-2">
+          <SmartNoticeStack notices={smartNotices} />
           <button
             type="button"
-            onClick={onCycleShuffle}
+            onClick={() => pushNotices(onCycleShuffle())}
             aria-label={
               shuffleMode === "off"
                 ? t.player.shuffleOff
@@ -619,7 +623,7 @@ export function NowPlayingSheet({
           </button>
           <button
             type="button"
-            onClick={onCycleRepeat}
+            onClick={() => pushNotices(onCycleRepeat())}
             aria-label={
               repeatMode === "off"
                 ? t.player.repeatOff
