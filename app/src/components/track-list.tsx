@@ -388,7 +388,9 @@ export function TrackList({
                     </p>
                     <ul className="plk-scroll mt-1 flex max-h-64 flex-col gap-1 overflow-y-auto">
                       {playlists.map((p) => {
-                        const contains = p.trackIds.includes(track.id);
+                        const contains =
+                          p.trackIds.includes(track.id) ||
+                          (p.importedTracks ?? []).some((imp) => imp.id === track.id);
                         return (
                           <li key={p.id}>
                             <button
