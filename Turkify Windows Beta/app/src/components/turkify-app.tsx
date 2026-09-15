@@ -715,24 +715,17 @@ export function TurkifyApp() {
     (playlistId: string, trackId: string): string | null => {
       const playlist = library.playlists.find((p) => p.id === playlistId);
       if (!playlist) return null;
+      // Only an entry the list can show counts: a raw external id in
+      // trackIds (an older add from the player bar) is invisible, so the tap
+      // adds the song properly instead of "removing" nothing.
       const listed =
-        playlist.trackIds.includes(trackId) ||
+        (playlist.trackIds.includes(trackId) && tracksById.has(trackId)) ||
         (playlist.importedTracks ?? []).some((item) => item.id === trackId);
       if (!listed) return null;
       handleRemoveFromPlaylist(playlistId, trackId);
       return t.playlists.removedFromList({ name: playlist.name });
     },
-    [handleRemoveFromPlaylist, library.playlists, t],
-  );
-
-  const addToPlaylistMessage = useCallback(
-    (playlistId: string, trackId: string): string => {
-      const removed = removeIfListed(playlistId, trackId);
-      if (removed) return removed;
-      const result = library.addTrackToPlaylist(playlistId, trackId);
-      return result.message;
-    },
-    [library, removeIfListed],
+    [handleRemoveFromPlaylist, library.playlists, t, tracksById],
   );
 
   const addExternalToPlaylistMessage = useCallback(
@@ -743,6 +736,29 @@ export function TurkifyApp() {
       return result.message;
     },
     [library, removeIfListed],
+  );
+
+  /**
+   * Adds by id. A stream or search song (the player bar, liked stream rows)
+   * has no file on disk, so its bare id would sit in trackIds unseen; it goes
+   * in with its metadata as an imported entry instead.
+   */
+  const addToPlaylistMessage = useCallback(
+    (playlistId: string, trackId: string): string => {
+      if (!tracksById.has(trackId)) {
+        const snapshot =
+          externalSnapshotById.get(trackId) ??
+          musicSearch.results.find((track) => track.id === trackId) ??
+          searchRecents.find((track) => track.id === trackId) ??
+          (player.currentTrack?.id === trackId ? streamedTrackToExternal(player.currentTrack) : undefined);
+        if (snapshot) return addExternalToPlaylistMessage(playlistId, snapshot);
+      }
+      const removed = removeIfListed(playlistId, trackId);
+      if (removed) return removed;
+      const result = library.addTrackToPlaylist(playlistId, trackId);
+      return result.message;
+    },
+    [addExternalToPlaylistMessage, externalSnapshotById, library, musicSearch.results, player.currentTrack, removeIfListed, searchRecents, tracksById],
   );
 
   const searchResults = useMemo(() => {
