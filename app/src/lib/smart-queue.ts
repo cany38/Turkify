@@ -8,8 +8,11 @@ export const SHUFFLE_KEY = "turkify:shuffle-mode:v1";
 
 /** Two list songs play, then one suggestion. */
 export const SMART_EVERY = 2;
-/** Max suggestions in one context. */
-export const SMART_MAX = 6;
+/**
+ * Similar tracks fetched per playing song (the server caps at 12). Suggestions
+ * keep coming 2+1 until the playlist ends; each song change feeds the next slot.
+ */
+export const SMART_MAX = 12;
 /** Played in the last 24h stays out of the suggestion pool. */
 export const SMART_RECENT_MS = 24 * 60 * 60 * 1000;
 
@@ -26,22 +29,39 @@ export function saveShuffleMode(mode: ShuffleMode): void {
 }
 
 /**
- * Smart shuffle is a list-only feature. Real lists are playlists and the
- * browsable library sets (all / liked / home:liked / local / featured).
- * Anything else (search:, stream:, fallback, default, ...) plays standalone
- * and must never receive suggestions.
+ * Smart shuffle works only inside a playlist. All songs, Liked songs, local
+ * files, featured, Search and streams (search:, stream:, fallback, default,
+ * ...) never receive suggestions.
  */
-const LIST_CONTEXT_KEYS = new Set(["featured", "all", "home:liked", "liked", "local"]);
-
 export function isListContextKey(contextKey: string): boolean {
-  if (contextKey.startsWith("playlist:")) return true;
-  return LIST_CONTEXT_KEYS.has(contextKey);
+  return contextKey.startsWith("playlist:");
+}
+
+/** Short notices the player bar shows above the shuffle/repeat buttons. */
+export type SmartNotice = "list-only" | "repeat-one";
+
+/**
+ * Why a selected purple shuffle brings no suggestions right now. Purple may
+ * stay selected anywhere; outside a playlist it plays as plain shuffle, and
+ * repeat-one keeps replaying the same song. Both notices can apply at once.
+ */
+export function smartShuffleNotices(
+  mode: ShuffleMode,
+  contextKey: string,
+  standalone: boolean,
+  repeat: string,
+): SmartNotice[] {
+  if (mode !== "smart") return [];
+  const notices: SmartNotice[] = [];
+  if (standalone || !isListContextKey(contextKey)) notices.push("list-only");
+  if (repeat === "one") notices.push("repeat-one");
+  return notices;
 }
 
 /**
- * Coerces the requested shuffle mode for the context: smart outside a list
- * becomes plain green shuffle, so Search keeps shuffling through all songs
- * without suggestions.
+ * Effective shuffle mode for the context: a purple selection outside a
+ * playlist plays as plain green shuffle, without suggestions. The selection
+ * itself is kept, so starting a playlist turns suggestions back on.
  */
 export function effectiveShuffleForContext(
   mode: ShuffleMode,

@@ -36,6 +36,8 @@ import {
   canAppendSmartSuggestion,
   contextRepeatTarget,
   effectiveShuffleForContext,
+  smartShuffleNotices,
+  type SmartNotice,
   excludeLibrarySongs,
   findRhythmSlot,
   interleaveSuggestions,
@@ -484,7 +486,9 @@ export function useAudioPlayer(options: Options = {}) {
     // suggestions stay excluded, so rebuilds pick different songs.
     const exclude = new Set([...context.map((track) => track.id), ...memory]);
     const outside = excludeLibrarySongs(sim.similar.filter(canPlayTrack), sim.pool);
-    const suggestions = takeFreshSimilar(outside, exclude, SMART_MAX);
+    // Only the next slot is filled here; later slots fill as songs change, so
+    // every suggestion follows the song that is actually playing.
+    const suggestions = takeFreshSimilar(outside, exclude, 1);
     const built = interleaveSuggestions(context, suggestions);
     for (const id of built.smartIds) memory.add(id);
     return built;
@@ -1165,14 +1169,8 @@ export function useAudioPlayer(options: Options = {}) {
       standaloneContextRef.current = standalone;
       contextKeyRef.current = contextKey;
       setContextKey(contextKey);
-      // Smart shuffle is list-only: starting a Search/stream while purple is
-      // on drops to plain green shuffle instead of suggesting.
-      const coerced = effectiveShuffleForContext(shuffleModeRef.current, contextKey, standalone);
-      if (coerced !== shuffleModeRef.current) {
-        shuffleModeRef.current = coerced;
-        setShuffleMode(coerced);
-        saveShuffleMode(coerced);
-      }
+      // Purple stays selected outside a playlist; setupContext plays it as
+      // plain shuffle there and suggestions return in the next playlist.
       if (!canPlayTrack(start)) {
         requestRef.current += 1;
         loadedTrackIdRef.current = null;
@@ -1232,17 +1230,6 @@ export function useAudioPlayer(options: Options = {}) {
         storedContextKey.startsWith("search:") ||
         storedContextKey.startsWith("stream:") ||
         storedContextKey.startsWith("local:");
-      // A stored purple mode never restores into Search: it drops to green.
-      const restoredEffective = effectiveShuffleForContext(
-        shuffleModeRef.current,
-        storedContextKey,
-        standaloneContextRef.current,
-      );
-      if (restoredEffective !== shuffleModeRef.current) {
-        shuffleModeRef.current = restoredEffective;
-        setShuffleMode(restoredEffective);
-        saveShuffleMode(restoredEffective);
-      }
       contextKeyRef.current = storedContextKey;
       suggestedMemoryRef.current = { key: storedContextKey, ids: new Set() };
       currentRef.current = track;
@@ -1418,20 +1405,23 @@ export function useAudioPlayer(options: Options = {}) {
     return outside.some((t) => !exclude.has(t.id));
   }, [shuffleMode, contextKey, options.pool, queue, smartIds, similarTracks]);
   const orderedActive = orderIds !== null;
+  // Purple outside a playlist plays as plain shuffle, so only a playlist
+  // counts as "smart" for the buttons below.
+  const smartInPlaylist = shuffleMode === "smart" && isListContextKey(contextKey);
   // Repeat-one restarts the same song on next/previous, so both stay enabled.
   const repeatOneActive = repeatMode === "one" && currentTrack !== null;
   const canGoNext = repeatOneActive || (orderedActive
     ? repeatMode !== "off" || orderPos < orderIds.length - 1 || smartMayRefill
     : repeatMode === "off"
       ? (currentIndex >= 0 && currentIndex < playableQueue.length - 1) ||
-        (shuffleMode === "smart"
+        (smartInPlaylist
           ? smartMayRefill
           : playableFallbackQueue.some((t) => t.id !== currentTrack?.id))
       : canWrapContext);
   const canGoPrev = repeatOneActive || (orderedActive
     ? repeatMode !== "off" || orderPos > 0
     : repeatMode === "off"
-      ? currentIndex > 0 || (shuffleMode !== "smart" && fallbackIndex > 0)
+      ? currentIndex > 0 || (!smartInPlaylist && fallbackIndex > 0)
       : canWrapContext);
 
   const playNext = useCallback(() => {
@@ -1716,28 +1706,42 @@ export function useAudioPlayer(options: Options = {}) {
     return () => window.removeEventListener("pagehide", persist);
   }, []);
 
-  /** Cycles gray -> green -> purple -> gray in lists; outside lists purple is skipped. */
-  const cycleShuffle = useCallback(() => {
-    const allowSmart = !standaloneContextRef.current && isListContextKey(contextKeyRef.current);
-    const next: ShuffleMode = shuffleModeRef.current === "off"
+  /**
+   * Cycles gray -> green -> purple -> gray everywhere. Purple outside a
+   * playlist plays as green shuffle; the returned notices tell the player bar
+   * why no suggestions come (not a playlist, or repeat-one is on).
+   */
+  const cycleShuffle = useCallback((): SmartNotice[] => {
+    const previous = shuffleModeRef.current;
+    const next: ShuffleMode = previous === "off"
       ? "on"
-      : shuffleModeRef.current === "on"
-        ? (allowSmart ? "smart" : "off")
+      : previous === "on"
+        ? "smart"
         : "off";
     shuffleModeRef.current = next;
     setShuffleMode(next);
     saveShuffleMode(next);
+    const notices = smartShuffleNotices(
+      next,
+      contextKeyRef.current,
+      standaloneContextRef.current,
+      repeatModeRef.current,
+    );
+    const effective = effectiveShuffleForContext(next, contextKeyRef.current, standaloneContextRef.current);
+    const previousEffective = effectiveShuffleForContext(previous, contextKeyRef.current, standaloneContextRef.current);
+    // Green to purple outside a playlist plays the same: keep the order as it is.
+    if (effective === previousEffective) return notices;
     const context = contextTracksRef.current;
     const cur = currentRef.current;
-    if (!cur || context.length === 0) return;
+    if (!cur || context.length === 0) return notices;
     const rawContext = standaloneContextRef.current ? [cur] : context;
     const playbackContext = buildPlaybackContext(
       rawContext,
       cur.id,
-      next,
+      effective,
       repeatModeRef.current,
     );
-    const built = buildEffectiveQueue(playbackContext, next);
+    const built = buildEffectiveQueue(playbackContext, effective);
     let nextEffective = built.queue;
     let nextIds = built.smartIds;
     // When stepping the mode down, a playing suggestion dropped from the queue
@@ -1749,19 +1753,20 @@ export function useAudioPlayer(options: Options = {}) {
     queueRef.current = nextEffective;
     setQueue(nextEffective);
     applySmartIds(nextIds);
-    if (next !== "on") {
+    if (effective !== "on") {
       // Sequential modes (off and smart) follow the queue in order. Smart
       // relies on queue positions for its 2+1 suggestion rhythm, which any
       // shuffle would destroy.
       applyOrder(null, nextEffective.findIndex((t) => t.id === cur.id));
-      return;
+      return notices;
     }
     const playableIds = nextEffective.filter(canPlayTrack).map((t) => t.id);
     const order = buildShuffleOrder(playableIds, cur.id, listeningHistoryRef.current);
     applyOrder(order, Math.max(0, order.indexOf(cur.id)));
+    return notices;
   }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext]);
 
-  const cycleRepeatMode = useCallback(() => {
+  const cycleRepeatMode = useCallback((): SmartNotice[] => {
     const next: RepeatMode = repeatModeRef.current === "off"
       ? "context"
       : repeatModeRef.current === "context"
@@ -1769,8 +1774,13 @@ export function useAudioPlayer(options: Options = {}) {
         : "off";
     repeatModeRef.current = next;
     setRepeatMode(next);
+    // Repeat-one inside a playlist with purple on: suggestions stop until it is off.
+    const notices: SmartNotice[] = next === "one" &&
+      effectiveShuffleForContext(shuffleModeRef.current, contextKeyRef.current, standaloneContextRef.current) === "smart"
+      ? ["repeat-one"]
+      : [];
     const cur = currentRef.current;
-    if (!standaloneContextRef.current || !cur) return;
+    if (!standaloneContextRef.current || !cur) return notices;
     if (next !== "off") {
       const currentIndex = queueRef.current.findIndex((track) => track.id === cur.id);
       const queuedSuggestions = new Set(smartIdsRef.current);
@@ -1780,18 +1790,20 @@ export function useAudioPlayer(options: Options = {}) {
     }
     const rawContext = [cur];
     contextTracksRef.current = rawContext;
-    const playbackContext = buildPlaybackContext(rawContext, cur.id, shuffleModeRef.current, next);
-    const built = buildEffectiveQueue(playbackContext, shuffleModeRef.current);
+    const effective = effectiveShuffleForContext(shuffleModeRef.current, contextKeyRef.current, true);
+    const playbackContext = buildPlaybackContext(rawContext, cur.id, effective, next);
+    const built = buildEffectiveQueue(playbackContext, effective);
     queueRef.current = built.queue;
     setQueue(built.queue);
     applySmartIds(built.smartIds);
-    if (shuffleModeRef.current !== "on") {
+    if (effective !== "on") {
       applyOrder(null, built.queue.findIndex((track) => track.id === cur.id));
-      return;
+      return notices;
     }
     const playableIds = built.queue.filter(canPlayTrack).map((track) => track.id);
     const order = buildShuffleOrder(playableIds, cur.id, listeningHistoryRef.current);
     applyOrder(order, Math.max(0, order.indexOf(cur.id)));
+    return notices;
   }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext]);
 
   const dismissError = useCallback(() => setPlayerError(null), []);

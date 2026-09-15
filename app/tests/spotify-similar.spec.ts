@@ -9,6 +9,7 @@ import {
   findRhythmSlot,
   interleaveSuggestions,
   isListContextKey,
+  smartShuffleNotices,
   songIdentity,
   takeFreshSimilar,
 } from "../src/lib/smart-queue";
@@ -181,13 +182,13 @@ test("a streamed smart suggestion retains enough Spotify data to be downloaded",
   });
 });
 
-test("smart shuffle is list-only: search/stream contexts fall back to plain shuffle", () => {
+test("smart shuffle is playlist-only: every other context falls back to plain shuffle", () => {
   expect(isListContextKey("playlist:abc")).toBe(true);
-  expect(isListContextKey("liked")).toBe(true);
-  expect(isListContextKey("all")).toBe(true);
-  expect(isListContextKey("home:liked")).toBe(true);
-  expect(isListContextKey("local")).toBe(true);
-  expect(isListContextKey("featured")).toBe(true);
+  expect(isListContextKey("liked")).toBe(false);
+  expect(isListContextKey("all")).toBe(false);
+  expect(isListContextKey("home:liked")).toBe(false);
+  expect(isListContextKey("local")).toBe(false);
+  expect(isListContextKey("featured")).toBe(false);
   expect(isListContextKey("search:queen")).toBe(false);
   expect(isListContextKey("search:external:spotify-abc")).toBe(false);
   expect(isListContextKey("stream:spotify-abc")).toBe(false);
@@ -195,12 +196,23 @@ test("smart shuffle is list-only: search/stream contexts fall back to plain shuf
   expect(isListContextKey("default")).toBe(false);
 
   expect(effectiveShuffleForContext("smart", "playlist:abc", false)).toBe("smart");
-  expect(effectiveShuffleForContext("smart", "liked", false)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "liked", false)).toBe("on");
+  expect(effectiveShuffleForContext("smart", "all", false)).toBe("on");
   expect(effectiveShuffleForContext("smart", "search:queen", true)).toBe("on");
   expect(effectiveShuffleForContext("smart", "search:queen", false)).toBe("on");
   expect(effectiveShuffleForContext("smart", "fallback", false)).toBe("on");
   expect(effectiveShuffleForContext("on", "search:queen", true)).toBe("on");
   expect(effectiveShuffleForContext("off", "playlist:abc", false)).toBe("off");
+});
+
+test("purple shuffle explains why no suggestions come", () => {
+  expect(smartShuffleNotices("smart", "playlist:abc", false, "off")).toEqual([]);
+  expect(smartShuffleNotices("smart", "search:queen", true, "off")).toEqual(["list-only"]);
+  expect(smartShuffleNotices("smart", "liked", false, "off")).toEqual(["list-only"]);
+  expect(smartShuffleNotices("smart", "playlist:abc", false, "one")).toEqual(["repeat-one"]);
+  expect(smartShuffleNotices("smart", "all", false, "one")).toEqual(["list-only", "repeat-one"]);
+  expect(smartShuffleNotices("on", "search:queen", true, "one")).toEqual([]);
+  expect(smartShuffleNotices("off", "playlist:abc", false, "one")).toEqual([]);
 });
 
 test("smart refill appends only after two consecutive normal songs", () => {
