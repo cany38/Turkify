@@ -648,6 +648,17 @@ export function TurkifyApp() {
       downloadedLocalByExternalId.get(track.id);
     const snapshot = externalSnapshotById.get(track.id);
     if (snapshot && library.isLiked(track.id)) library.toggleExternalLike(snapshot);
+    // The three-dot trash removes the song from the whole library, not one
+    // list: every playlist entry (plain and imported) goes too.
+    if (snapshot || onDisk) {
+      library.detachTrackEverywhere(track.id);
+      for (const playlist of library.playlists) {
+        const listed =
+          playlist.trackIds.includes(track.id) ||
+          (playlist.importedTracks ?? []).some((item) => item.id === track.id);
+        if (listed) library.removeTrackFromPlaylist(playlist.id, track.id);
+      }
+    }
     if (onDisk) {
       if (onDisk.id !== track.id) player.removeTrack(track.id);
       void handleRemoveLocal(onDisk.id);
