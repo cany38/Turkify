@@ -192,12 +192,9 @@ export interface Messages {
     devicesDescription: string;
     devicesEmpty: string;
     devicesThisDevice: string;
-    devicesMainBadge: string;
     devicesOnline: string;
     devicesOffline: string;
     devicesChecking: string;
-    devicesSwitch: string;
-    devicesSetMain: string;
     devicesRemove: string;
     devicesAdd: string;
     devicesNamePlaceholder: string;
@@ -212,16 +209,6 @@ export interface Messages {
     devicesTransferFailed: (p: { count: number }) => string;
     devicesTransferCancel: string;
     devicesUrlHint: string;
-    transferExportTitle: string;
-    transferExportDescription: string;
-    transferExportSummary: (p: { tracks: number; covers: number; size: string }) => string;
-    transferExportSkipped: (p: { count: number }) => string;
-    transferExportEmpty: string;
-    transferExportButton: string;
-    transferExportStarted: string;
-    transferExportSteps: string;
-    transferExportKeysWarning: string;
-    transferExportUnavailable: string;
     serverTitle: string;
     serverDescription: string;
     serverRunning: string;
@@ -644,15 +631,12 @@ const TR: Messages = {
     shareFailed: "Paylaşılamadı. Tekrar dene.",
     shareNeedsKeys: "Önce en az bir API anahtarı gir.",
     devicesTitle: "Cihazlar",
-    devicesDescription: "Ana cihaz müzik arşivini tutar ve indirmeleri yapar. Telefonlar ona bağlanır. Bir cihaza dokunarak ona geçebilirsin.",
+    devicesDescription: "Eşleştirdiğin Turkify cihazları. Bir cihazın müziklerini ve ayarlarını “Aktar” ile bu cihaza çekebilirsin.",
     devicesEmpty: "Henüz başka cihaz eklenmedi.",
     devicesThisDevice: "Şu an buradasın",
-    devicesMainBadge: "Ana cihaz",
     devicesOnline: "Açık",
     devicesOffline: "Kapalı",
     devicesChecking: "Bakılıyor",
-    devicesSwitch: "Bu cihaza geç",
-    devicesSetMain: "Ana cihaz yap",
     devicesRemove: "Kaldır",
     devicesAdd: "Cihaz ekle",
     devicesNamePlaceholder: "Salon PC",
@@ -667,18 +651,6 @@ const TR: Messages = {
     devicesTransferFailed: ({ count }) => `${count} şarkı alınamadı.`,
     devicesTransferCancel: "Durdur",
     devicesUrlHint: "Diğer bilgisayarın yazdığı eşleşme adresini yapıştır.",
-    transferExportTitle: "iPhone'a aktar",
-    transferExportDescription:
-      "Şarkıları, kapakları, beğenileri, listeleri, API anahtarlarını, EQ ayarını ve dinleme geçmişini tek dosyada toplar. iPhone'daki Turkify bu dosyayı içe aktarır.",
-    transferExportSummary: ({ tracks, covers, size }) => `${tracks} şarkı, ${covers} kapak · yaklaşık ${size}`,
-    transferExportSkipped: ({ count }) => `${count} şarkı 200 MB'tan büyük olduğu için eklenmeyecek.`,
-    transferExportEmpty: "Müzik klasöründe şarkı yok; dosyada yalnız listeler ve ayarlar olur.",
-    transferExportButton: "Aktarım dosyasını indir",
-    transferExportStarted: "İndirme başladı. Bitince dosyayı iPhone'a gönder.",
-    transferExportSteps:
-      "Dosyayı AirDrop, iCloud Drive ya da başka bir yolla iPhone'a gönderip Dosyalar'a kaydet. Sonra iPhone'daki Turkify'da Ayarlar → Cihazlar → Bilgisayardan içe aktar'ı seç.",
-    transferExportKeysWarning: "Dosyada API anahtarların açık olarak durur. Kimseyle paylaşma, içe aktardıktan sonra sil.",
-    transferExportUnavailable: "Aktarım bilgisi alınamadı.",
     serverTitle: "Sunucu",
     serverDescription:
       "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
@@ -1131,15 +1103,12 @@ const EN: Messages = {
     shareFailed: "Could not share. Try again.",
     shareNeedsKeys: "Enter at least one API key first.",
     devicesTitle: "Devices",
-    devicesDescription: "The main device keeps the music library and does the downloading. Phones connect to it. Tap a device to switch to it.",
+    devicesDescription: "Your paired Turkify devices. Use “Transfer” to pull a device's music and settings to this one.",
     devicesEmpty: "No other device added yet.",
     devicesThisDevice: "You are here",
-    devicesMainBadge: "Main device",
     devicesOnline: "Online",
     devicesOffline: "Offline",
     devicesChecking: "Checking",
-    devicesSwitch: "Switch to this device",
-    devicesSetMain: "Make main device",
     devicesRemove: "Remove",
     devicesAdd: "Add device",
     devicesNamePlaceholder: "Living room PC",
@@ -1154,18 +1123,6 @@ const EN: Messages = {
     devicesTransferFailed: ({ count }) => `${count} tracks could not be copied.`,
     devicesTransferCancel: "Stop",
     devicesUrlHint: "Paste the pairing URL the other computer printed.",
-    transferExportTitle: "Send to iPhone",
-    transferExportDescription:
-      "Packs songs, covers, likes, playlists, API keys, EQ and listening history into one file. Turkify on the iPhone imports it.",
-    transferExportSummary: ({ tracks, covers, size }) => `${tracks} songs, ${covers} covers · about ${size}`,
-    transferExportSkipped: ({ count }) => `${count} songs are larger than 200 MB and will be left out.`,
-    transferExportEmpty: "There are no songs in the music folder; the file will hold only playlists and settings.",
-    transferExportButton: "Download transfer file",
-    transferExportStarted: "Download started. When it finishes, send the file to the iPhone.",
-    transferExportSteps:
-      "Send the file to the iPhone with AirDrop, iCloud Drive or any other route and save it in Files. Then in Turkify on the iPhone choose Settings → Devices → Import from computer.",
-    transferExportKeysWarning: "The file holds your API keys in plain text. Do not share it, and delete it after importing.",
-    transferExportUnavailable: "Could not read transfer details.",
     serverTitle: "Server",
     serverDescription:
       "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
@@ -1605,15 +1562,12 @@ const AZ: Messages = {
     shareFailed: "Paylaşmaq mümkün olmadı. Yenidən cəhd edin.",
     shareNeedsKeys: "Əvvəlcə ən azı bir API açarı daxil edin.",
     devicesTitle: "Cihazlar",
-    devicesDescription: "Ana cihaz musiqi kitabxanasını saxlayır və yükləmələri edir. Telefonlar ona qoşulur. Keçmək üçün cihaza toxun.",
+    devicesDescription: "Cütləşdirdiyin Turkify cihazları. “Köçür” ilə bir cihazın musiqisini və ayarlarını bu cihaza çəkə bilərsən.",
     devicesEmpty: "Hələ başqa cihaz əlavə edilməyib.",
     devicesThisDevice: "Buradasınız",
-    devicesMainBadge: "Ana cihaz",
     devicesOnline: "Açıq",
     devicesOffline: "Bağlı",
     devicesChecking: "Yoxlanılır",
-    devicesSwitch: "Bu cihaza keç",
-    devicesSetMain: "Ana cihaz et",
     devicesRemove: "Sil",
     devicesAdd: "Cihaz əlavə et",
     devicesNamePlaceholder: "Salon PC",
@@ -1628,18 +1582,6 @@ const AZ: Messages = {
     devicesTransferFailed: ({ count }) => `${count} mahnı köçürülə bilmədi.`,
     devicesTransferCancel: "Dayandır",
     devicesUrlHint: "Digər kompyuterin yazdığı qoşulma ünvanını yapışdırın.",
-    transferExportTitle: "iPhone-a köçür",
-    transferExportDescription:
-      "Mahnıları, qapaqları, bəyənmələri, siyahıları, API açarlarını, EQ ayarını və dinləmə tarixçəsini bir faylda toplayır. iPhone-dakı Turkify bu faylı idxal edir.",
-    transferExportSummary: ({ tracks, covers, size }) => `${tracks} mahnı, ${covers} qapaq · təxminən ${size}`,
-    transferExportSkipped: ({ count }) => `${count} mahnı 200 MB-dan böyük olduğu üçün əlavə edilməyəcək.`,
-    transferExportEmpty: "Musiqi qovluğunda mahnı yoxdur; faylda yalnız siyahılar və ayarlar olacaq.",
-    transferExportButton: "Köçürmə faylını endir",
-    transferExportStarted: "Endirmə başladı. Bitəndə faylı iPhone-a göndərin.",
-    transferExportSteps:
-      "Faylı AirDrop, iCloud Drive və ya başqa yolla iPhone-a göndərib Fayllar-da saxlayın. Sonra iPhone-dakı Turkify-da Ayarlar → Cihazlar → Kompyuterdən idxal et seçin.",
-    transferExportKeysWarning: "Faylda API açarlarınız açıq şəkildə saxlanılır. Heç kimlə paylaşmayın, idxaldan sonra silin.",
-    transferExportUnavailable: "Köçürmə məlumatı alına bilmədi.",
     serverTitle: "Server",
     serverDescription:
       "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
