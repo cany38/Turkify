@@ -224,16 +224,6 @@ export function DeviceSettings() {
     [currentList, mainUrl, save],
   );
 
-  const handleSetMain = useCallback(
-    async (deviceUrl: string) => {
-      await save({
-        devices: currentList.map((d) => ({ id: d.id, name: d.name, url: d.url })),
-        mainUrl: deviceUrl,
-      });
-    },
-    [currentList, save],
-  );
-
   return (
     <section aria-labelledby="devices-title" className="mt-8">
       <h2 id="devices-title" className="text-xl font-bold sm:text-2xl">
@@ -259,11 +249,6 @@ export function DeviceSettings() {
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-semibold text-white">
                   {device.name}
-                  {device.main && (
-                    <span className="ml-2 rounded-full bg-[#1DB954] px-2 py-0.5 text-[10px] font-extrabold text-black">
-                      {t.settings.devicesMainBadge}
-                    </span>
-                  )}
                 </span>
                 <span className="block truncate text-xs text-[#B3B3B3]">
                   {device.url.replace(/^https?:\/\//, "")}
@@ -279,23 +264,6 @@ export function DeviceSettings() {
               </span>
 
               {!here && (
-                <a
-                  href={offline ? undefined : device.url}
-                  aria-disabled={offline}
-                  title={offline ? t.settings.devicesOfflineHint : t.settings.devicesSwitch}
-                  className={`min-h-[36px] rounded-full px-4 py-2 text-xs font-bold ${
-                    offline
-                      ? "cursor-default bg-[#3A3A3A] text-[#808080]"
-                      : "bg-[#1DB954] text-black hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
-                  }`}
-                  onClick={(event) => {
-                    if (offline) event.preventDefault();
-                  }}
-                >
-                  {t.settings.devicesSwitch}
-                </a>
-              )}
-              {!here && (
                 <button
                   type="button"
                   disabled={busy || offline || !device.hasToken || job?.state === "running"}
@@ -310,16 +278,6 @@ export function DeviceSettings() {
                   {job?.state === "running" && job.deviceUrl === device.url
                     ? t.settings.devicesTransferring
                     : t.settings.devicesTransfer}
-                </button>
-              )}
-              {!device.main && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleSetMain(device.url)}
-                  className="min-h-[36px] rounded-full px-3 py-2 text-xs font-medium text-[#B3B3B3] hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
-                >
-                  {t.settings.devicesSetMain}
                 </button>
               )}
               <button
