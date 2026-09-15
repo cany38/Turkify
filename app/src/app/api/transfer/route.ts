@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { randomUUID } from "node:crypto";
 
 import { readDevices } from "../../../lib/device-store";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
-import { cancelTransfer, startTransfer, transferJobs } from "../../../lib/transfer";
+import {
+  cancelTransfer,
+  releaseTransfer,
+  reserveTransfer,
+  runningTransfer,
+  startTransfer,
+  transferJobs,
+} from "../../../lib/transfer";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -36,29 +42,35 @@ export async function POST(request: NextRequest) {
   const record = (body ?? {}) as Record<string, unknown>;
 
   if (record.cancel === true) {
-    const running = [...transferJobs.values()].find((job) => job.state === "running");
+    const running = runningTransfer();
     if (running) cancelTransfer(running.id);
     return NextResponse.json({ job: running ?? null }, { headers: NO_STORE });
   }
 
-  const already = [...transferJobs.values()].find((job) => job.state === "running");
-  if (already) {
-    return NextResponse.json({ job: already }, { headers: NO_STORE });
+  const deviceUrl = typeof record.url === "string" ? record.url : "";
+
+  // Claim the slot before the first await. Checking and claiming in separate
+  // turns would let two clicks arriving together both start a transfer, and
+  // they would then copy the same files on top of each other.
+  const id = reserveTransfer(deviceUrl);
+  if (!id) {
+    return NextResponse.json({ job: runningTransfer() }, { headers: NO_STORE });
   }
 
-  const deviceUrl = typeof record.url === "string" ? record.url : "";
   const { devices } = await readDevices();
   const device = devices.find((d) => d.url === deviceUrl);
   if (!device) {
+    releaseTransfer(id);
     return NextResponse.json({ error: "Cihaz listede yok." }, { status: 400 });
   }
   if (!device.token) {
+    releaseTransfer(id);
     return NextResponse.json(
       { error: "Bu cihazin eslesme anahtari yok. Cihazi eslesme adresiyle yeniden ekle." },
       { status: 400 },
     );
   }
 
-  const job = startTransfer(randomUUID(), device.url, device.token, { musicsDir: MUSICS_DIR });
+  const job = startTransfer(id, device.url, device.token, { musicsDir: MUSICS_DIR });
   return NextResponse.json({ job }, { headers: NO_STORE });
 }

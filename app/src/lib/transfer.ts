@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 /**
  * Pulling music from the main device onto this one.
@@ -117,6 +118,49 @@ const jobGlobal = globalThis as typeof globalThis & {
 export const transferJobs = (jobGlobal.__turkifyTransferJobs ??= new Map<string, TransferJob>());
 const transferAborts = (jobGlobal.__turkifyTransferAborts ??= new Map<string, AbortController>());
 
+/**
+ * Claims the single transfer slot, or returns null when one is already
+ * running. Synchronous on purpose: the check and the claim must happen in one
+ * turn of the event loop, or two requests arriving together both pass the
+ * check and start copying the same files over each other.
+ */
+export function reserveTransfer(deviceUrl: string): string | null {
+  for (const job of transferJobs.values()) {
+    if (job.state === "running") return null;
+  }
+  const id = randomUUID();
+  transferJobs.set(id, {
+    id,
+    deviceUrl,
+    state: "running",
+    total: 0,
+    copied: 0,
+    skipped: 0,
+    failed: 0,
+    currentFile: null,
+    error: null,
+    startedAt: Date.now(),
+    finishedAt: null,
+  });
+  return id;
+}
+
+/** Gives the slot back when the caller decides not to start after all. */
+export function releaseTransfer(id: string, error: string | null = null): void {
+  const job = transferJobs.get(id);
+  if (!job) return;
+  job.state = error ? "error" : "cancelled";
+  job.error = error;
+  job.finishedAt = Date.now();
+}
+
+export function runningTransfer(): TransferJob | null {
+  for (const job of transferJobs.values()) {
+    if (job.state === "running") return job;
+  }
+  return null;
+}
+
 export function cancelTransfer(id: string): boolean {
   const controller = transferAborts.get(id);
   if (!controller) return false;
@@ -195,7 +239,9 @@ async function copyOne(
 
   await fs.mkdir(deps.musicsDir, { recursive: true });
   const target = path.join(deps.musicsDir, track.fileName);
-  const temporary = `${target}.part-${process.pid}`;
+  // Unique per attempt: a second writer on the same temporary name would
+  // interleave bytes and then rename the result over the real file.
+  const temporary = `${target}.part-${process.pid}-${randomUUID()}`;
   try {
     await fs.writeFile(temporary, buffer);
     await fs.rename(temporary, target);
@@ -216,7 +262,9 @@ export function startTransfer(
   deps: TransferDeps,
 ): TransferJob {
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const job: TransferJob = {
+  // The slot was claimed by `reserveTransfer`; adopt that record so the job
+  // the caller already saw keeps its identity.
+  const job: TransferJob = transferJobs.get(id) ?? {
     id,
     deviceUrl,
     state: "running",
@@ -229,6 +277,8 @@ export function startTransfer(
     startedAt: Date.now(),
     finishedAt: null,
   };
+  job.state = "running";
+  job.deviceUrl = deviceUrl;
   transferJobs.set(id, job);
   const controller = new AbortController();
   transferAborts.set(id, controller);
