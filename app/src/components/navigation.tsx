@@ -3,7 +3,7 @@
 import type { MainView, Playlist } from "../lib/types";
 import { formatTotalDuration } from "../data/tracks";
 import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon, PauseIcon, PlayIcon, SettingsIcon, TurkifyLogo } from "./icons";
-import { playlistArtwork } from "../lib/playlist-art";
+import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import { useI18n } from "./locale-provider";
 
 interface NavigationProps {
@@ -120,7 +120,7 @@ export function Navigation({
                           {p.name}
                         </span>
                         <span className="block text-[11px] text-[#B3B3B3]">
-                          {t.playlistPanel.trackCount({ count: p.trackIds.length })}
+                          {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
                           {totalDuration && (
                             <>
                               <span aria-hidden="true"> • </span>
