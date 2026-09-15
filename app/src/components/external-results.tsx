@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import type { ExternalTrack, LocalTrack, Playlist } from "../lib/types";
 import { formatDuration } from "../data/tracks";
-import { playlistArtwork } from "../lib/playlist-art";
+import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import { CheckIcon, HeartIcon, PlusIcon } from "./icons";
 import { useI18n } from "./locale-provider";
 import type { DownloadState } from "../hooks/use-download";
@@ -456,7 +456,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                                   const message = onAddToPlaylist(p.id, track);
                                   setPickerMessage(message);
                                 }}
-                                aria-label={`${p.name} (${t.playlistPanel.trackCount({ count: p.trackIds.length })})`}
+                                aria-label={`${p.name} (${t.playlistPanel.trackCount({ count: playlistTrackCount(p) })})`}
                                 className="flex min-h-[56px] w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                               >
                                 <img
@@ -470,7 +470,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                                     {p.name}
                                   </span>
                                   <span className="block text-xs text-[#B3B3B3]">
-                                    {t.playlistPanel.trackCount({ count: p.trackIds.length })}
+                                    {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
                                   </span>
                                 </span>
                                 {contains ? (

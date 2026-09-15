@@ -11,7 +11,7 @@ import {
 } from "react";
 import type { Playlist, Track } from "../lib/types";
 import { formatTotalDuration, textIncludes } from "../data/tracks";
-import { playlistArtwork } from "../lib/playlist-art";
+import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import { CheckIcon, PlusIcon, TrashIcon } from "./icons";
 import { useI18n } from "./locale-provider";
 
@@ -522,7 +522,7 @@ export function PlaylistPanel({
                           {p.name}
                         </span>
                         <span className="truncate text-sm text-[#B3B3B3]">
-                          {t.playlistPanel.trackCount({ count: p.trackIds.length })}
+                          {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
                           {totalDuration && (
                             <>
                               <span aria-hidden="true"> • </span>
