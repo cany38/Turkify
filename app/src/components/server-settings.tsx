@@ -8,17 +8,14 @@ import type { Messages } from "../lib/i18n";
 interface ServerInfo {
   running: boolean;
   url: string;
-  uptimeSeconds: number;
+  uptimeSeconds?: number;
   version: string;
 }
 
-function formatUptime(totalSeconds: number, t: Messages["settings"]): string {
-  if (totalSeconds < 60) return t.serverJustNow;
-  const minutes = Math.floor(totalSeconds / 60);
-  if (minutes < 60) return t.serverUptimeMinutes({ count: minutes });
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return t.serverUptimeHours({ count: hours });
-  return t.serverUptimeDays({ count: Math.floor(hours / 24) });
+/** Whole hours only ("0 h", "100 h"); a missing or broken value reads as 0, never NaN. */
+function formatUptime(totalSeconds: number | undefined, t: Messages["settings"]): string {
+  const seconds = typeof totalSeconds === "number" && Number.isFinite(totalSeconds) ? totalSeconds : 0;
+  return t.serverUptimeHours({ count: Math.max(0, Math.floor(seconds / 3600)) });
 }
 
 /**
@@ -87,7 +84,8 @@ export function ServerSettings() {
             </span>
             {info && (
               <span className="truncate text-sm text-[#B3B3B3]">
-                {t.settings.serverAddress}: {info.url} • {t.settings.serverUptime}:{" "}
+                {info.url ? <>{t.settings.serverAddress}: {info.url} • </> : null}
+                {t.settings.serverUptime}:{" "}
                 {formatUptime(info.uptimeSeconds, t.settings)} •{" "}
                 {t.settings.serverVersion({ version: info.version })}
               </span>

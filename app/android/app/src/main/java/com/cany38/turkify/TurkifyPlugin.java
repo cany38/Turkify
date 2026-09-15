@@ -70,8 +70,12 @@ public class TurkifyPlugin extends Plugin {
 
         try {
             if (route.equals("/api/server") && method.equals("GET")) {
+                // Uptime of this app process; the settings page shows it in hours.
+                long uptimeSeconds = Math.max(0L,
+                        (android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis()) / 1000L);
                 resolveJson(call, 200, new JSONObject()
                         .put("running", true)
+                        .put("uptimeSeconds", uptimeSeconds)
                         .put("version", "0.2.0-android")
                         .put("accessMode", "local")
                         .put("platform", "android"));
