@@ -348,6 +348,7 @@ export interface Messages {
     created: (p: { name: string }) => string;
     notFound: string;
     alreadyInList: string;
+    removedFromList: (p: { name: string }) => string;
     addedToList: (p: { name: string }) => string;
   };
   remix: {
@@ -815,6 +816,7 @@ const TR: Messages = {
     notFound: "Liste bulunamadı.",
     alreadyInList: "Bu parça zaten listede.",
     addedToList: (p) => `"${p.name}" listesine eklendi.`,
+    removedFromList: (p) => `"${p.name}" listesinden çıkarıldı.`,
   },
   remix: {
     buttonLabel: "Remix ayarları",
@@ -1306,6 +1308,7 @@ const EN: Messages = {
     notFound: "Playlist not found.",
     alreadyInList: "This song is already in the playlist.",
     addedToList: (p) => `Added to "${p.name}".`,
+    removedFromList: (p) => `Removed from "${p.name}".`,
   },
   remix: {
     buttonLabel: "Remix settings",
@@ -1781,6 +1784,7 @@ const AZ: Messages = {
     notFound: "Pleylist tapılmadı.",
     alreadyInList: "Bu mahnı artıq pleylistdədir.",
     addedToList: (p) => `“${p.name}” pleylistinə əlavə olundu.`,
+    removedFromList: (p) => `“${p.name}” pleylistindən çıxarıldı.`,
   },
   remix: {
     buttonLabel: "Remiks parametrləri",

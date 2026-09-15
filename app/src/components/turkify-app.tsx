@@ -961,20 +961,42 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
     [player, codecPreference.audioFormat, downloadedLocalByExternalId, allTracks, searchDownloader, handleDownloaded, rememberSearchTap, playExternalViaComputer, playExternalInPwa, isPwa, t],
   );
 
+  /**
+   * The list picker toggles: tapping a list that already holds the song (the
+   * green check) takes it out again, so removing needs no trash.
+   */
+  const removeIfListed = useCallback(
+    (playlistId: string, trackId: string): string | null => {
+      const playlist = library.playlists.find((p) => p.id === playlistId);
+      if (!playlist) return null;
+      const listed =
+        playlist.trackIds.includes(trackId) ||
+        (playlist.importedTracks ?? []).some((item) => item.id === trackId);
+      if (!listed) return null;
+      handleRemoveFromPlaylist(playlistId, trackId);
+      return t.playlists.removedFromList({ name: playlist.name });
+    },
+    [handleRemoveFromPlaylist, library.playlists, t],
+  );
+
   const addToPlaylistMessage = useCallback(
     (playlistId: string, trackId: string): string => {
+      const removed = removeIfListed(playlistId, trackId);
+      if (removed) return removed;
       const result = library.addTrackToPlaylist(playlistId, trackId);
       return result.message;
     },
-    [library],
+    [library, removeIfListed],
   );
 
   const addExternalToPlaylistMessage = useCallback(
     (playlistId: string, track: ExternalTrack): string => {
+      const removed = removeIfListed(playlistId, track.id);
+      if (removed) return removed;
       const result = library.addExternalToPlaylist(playlistId, track);
       return result.message;
     },
-    [library],
+    [library, removeIfListed],
   );
 
   const searchResults = useMemo(() => {
