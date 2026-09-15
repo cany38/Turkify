@@ -184,12 +184,9 @@ export interface Messages {
     devicesDescription: string;
     devicesEmpty: string;
     devicesThisDevice: string;
-    devicesMainBadge: string;
     devicesOnline: string;
     devicesOffline: string;
     devicesChecking: string;
-    devicesSwitch: string;
-    devicesSetMain: string;
     devicesRemove: string;
     devicesAdd: string;
     devicesNamePlaceholder: string;
@@ -619,15 +616,12 @@ const TR: Messages = {
     removeConfirm: "Evet, kaldır",
     removeCancel: "Vazgeç",
     devicesTitle: "Cihazlar",
-    devicesDescription: "Ana cihaz müzik arşivini tutar ve indirmeleri yapar. Telefonlar ona bağlanır. Bir cihaza dokunarak ona geçebilirsin.",
+    devicesDescription: "Eşleştirdiğin Turkify cihazları. Bir cihazın müziklerini ve ayarlarını “Aktar” ile bu cihaza çekebilirsin.",
     devicesEmpty: "Henüz başka cihaz eklenmedi.",
     devicesThisDevice: "Şu an buradasın",
-    devicesMainBadge: "Ana cihaz",
     devicesOnline: "Açık",
     devicesOffline: "Kapalı",
     devicesChecking: "Bakılıyor",
-    devicesSwitch: "Bu cihaza geç",
-    devicesSetMain: "Ana cihaz yap",
     devicesRemove: "Kaldır",
     devicesAdd: "Cihaz ekle",
     devicesNamePlaceholder: "Salon PC",
@@ -1089,15 +1083,12 @@ const EN: Messages = {
     removeConfirm: "Yes, remove",
     removeCancel: "Cancel",
     devicesTitle: "Devices",
-    devicesDescription: "The main device keeps the music library and does the downloading. Phones connect to it. Tap a device to switch to it.",
+    devicesDescription: "Your paired Turkify devices. Use “Transfer” to pull a device's music and settings to this one.",
     devicesEmpty: "No other device added yet.",
     devicesThisDevice: "You are here",
-    devicesMainBadge: "Main device",
     devicesOnline: "Online",
     devicesOffline: "Offline",
     devicesChecking: "Checking",
-    devicesSwitch: "Switch to this device",
-    devicesSetMain: "Make main device",
     devicesRemove: "Remove",
     devicesAdd: "Add device",
     devicesNamePlaceholder: "Living room PC",
@@ -1546,15 +1537,12 @@ const AZ: Messages = {
     removeConfirm: "Bəli, sil",
     removeCancel: "Ləğv et",
     devicesTitle: "Cihazlar",
-    devicesDescription: "Ana cihaz musiqi kitabxanasını saxlayır və yükləmələri edir. Telefonlar ona qoşulur. Keçmək üçün cihaza toxun.",
+    devicesDescription: "Cütləşdirdiyin Turkify cihazları. “Köçür” ilə bir cihazın musiqisini və ayarlarını bu cihaza çəkə bilərsən.",
     devicesEmpty: "Hələ başqa cihaz əlavə edilməyib.",
     devicesThisDevice: "Buradasınız",
-    devicesMainBadge: "Ana cihaz",
     devicesOnline: "Açıq",
     devicesOffline: "Bağlı",
     devicesChecking: "Yoxlanılır",
-    devicesSwitch: "Bu cihaza keç",
-    devicesSetMain: "Ana cihaz et",
     devicesRemove: "Sil",
     devicesAdd: "Cihaz əlavə et",
     devicesNamePlaceholder: "Salon PC",
