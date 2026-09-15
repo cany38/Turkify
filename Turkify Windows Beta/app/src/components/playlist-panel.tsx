@@ -209,7 +209,10 @@ export function PlaylistAddSongs({
 
   const commit = () => {
     const fresh = selected.filter(
-      (id) => knownIds.has(id) && !playlist.trackIds.includes(id),
+      (id) =>
+        knownIds.has(id) &&
+        !playlist.trackIds.includes(id) &&
+        !(playlist.importedTracks ?? []).some((item) => item.id === id),
     );
     for (const id of fresh) onAddToPlaylist(playlist.id, id);
     onAdded(t.playlistPanel.addedBulk({ name: playlist.name, count: fresh.length }));

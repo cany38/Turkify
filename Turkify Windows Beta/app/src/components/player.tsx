@@ -888,7 +888,9 @@ export function Player({
                         <div className="w-64 rounded-lg bg-[#181818] p-2">
                           <ul className="plk-scroll flex max-h-64 flex-col gap-1 overflow-y-auto">
                             {menuPlaylists.map((p) => {
-                              const contains = p.trackIds.includes(currentTrack.id);
+                              const contains =
+                                p.trackIds.includes(currentTrack.id) ||
+                                (p.importedTracks ?? []).some((imp) => imp.id === currentTrack.id);
                               const totalDuration = formatTotalDuration(playlistDurations.get(p.id) ?? 0, locale);
                               return (
                                 <li key={p.id}>
