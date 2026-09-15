@@ -40,7 +40,7 @@ function useSmartNotices() {
 import Image from "next/image";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
 import type { ShuffleMode } from "../lib/smart-queue";
-import { playlistArtwork } from "../lib/playlist-art";
+import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import type { RemixSettings } from "../lib/audio-effects";
 import { DEFAULT_REMIX, isDefaultRemix, readTrackRemixForTrack } from "../lib/audio-effects";
 import { formatDuration, formatTotalDuration } from "../data/tracks";
@@ -910,7 +910,7 @@ export function Player({
                                         {p.name}
                                       </span>
                                       <span className="block text-xs text-[#B3B3B3]">
-                                        {t.playlistPanel.trackCount({ count: p.trackIds.length })}
+                                        {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
                                         {totalDuration && (
                                           <>
                                             <span aria-hidden="true"> • </span>
