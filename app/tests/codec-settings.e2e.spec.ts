@@ -126,7 +126,8 @@ test("future-only codec change persists without starting migration", async ({ pa
     });
   });
   await page.goto(APP_URL);
-  await page.evaluate(() => localStorage.removeItem("turkify:audio-format:v1"));
+  // Opus is the default now; start from an explicit AAC choice.
+  await page.evaluate(() => localStorage.setItem("turkify:audio-format:v1", "aac"));
   await page.reload();
   await openSettings(page);
 

@@ -11,10 +11,10 @@ import {
   parseAudioFormat,
 } from "../src/lib/audio-format";
 
-test("missing codec defaults to AAC while malformed codecs are rejected", () => {
-  expect(DEFAULT_AUDIO_FORMAT).toBe("aac");
-  expect(parseAudioFormat(null)).toEqual({ ok: true, value: "aac" });
-  expect(parseAudioFormat("")).toEqual({ ok: true, value: "aac" });
+test("missing codec defaults to Opus while malformed codecs are rejected", () => {
+  expect(DEFAULT_AUDIO_FORMAT).toBe("opus");
+  expect(parseAudioFormat(null)).toEqual({ ok: true, value: "opus" });
+  expect(parseAudioFormat("")).toEqual({ ok: true, value: "opus" });
   expect(parseAudioFormat("opus")).toEqual({ ok: true, value: "opus" });
   expect(parseAudioFormat("mp3")).toEqual({ ok: false, value: null });
 });

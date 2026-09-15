@@ -1,6 +1,6 @@
 export type AudioFormat = "aac" | "opus";
 
-export const DEFAULT_AUDIO_FORMAT: AudioFormat = "aac";
+export const DEFAULT_AUDIO_FORMAT: AudioFormat = "opus";
 export const AUDIO_FORMAT_STORAGE_KEY = "turkify:audio-format:v1";
 
 export type ParsedAudioFormat =
