@@ -718,13 +718,14 @@ export function TurkifyApp() {
       // trackIds (an older add from the player bar) is invisible, so the tap
       // adds the song properly instead of "removing" nothing.
       const listed =
-        (playlist.trackIds.includes(trackId) && tracksById.has(trackId)) ||
+        (playlist.trackIds.includes(trackId) &&
+          (tracksById.has(trackId) || downloadedLocalByExternalId.has(trackId))) ||
         (playlist.importedTracks ?? []).some((item) => item.id === trackId);
       if (!listed) return null;
       handleRemoveFromPlaylist(playlistId, trackId);
       return t.playlists.removedFromList({ name: playlist.name });
     },
-    [handleRemoveFromPlaylist, library.playlists, t, tracksById],
+    [downloadedLocalByExternalId, handleRemoveFromPlaylist, library.playlists, t, tracksById],
   );
 
   const addExternalToPlaylistMessage = useCallback(
@@ -927,8 +928,16 @@ export function TurkifyApp() {
   // A playlist's playable tracks: the header cover, Most played and the menu
   // share one resolution, fed from a single source.
   const resolvePlaylistTracks = useCallback((playlist: Playlist): Track[] => {
+    // A download added to a list by its catalog id (spotify-/youtube-) is on
+    // disk under another id; match it through the file's external id, or the
+    // song sits in the list unseen while the count includes it.
     const locals = playlist.trackIds
-      .map((id) => tracksById.get(id))
+      .map((id) => {
+        const local = tracksById.get(id);
+        if (local) return local;
+        const downloaded = downloadedLocalByExternalId.get(id);
+        return downloaded ? { ...downloaded, id } : undefined;
+      })
       .filter((t): t is Track => t !== undefined);
     const imported: LocalTrack[] = (playlist.importedTracks ?? [])
       .filter((track) => !tracksById.has(track.id))
