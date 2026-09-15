@@ -1,7 +1,42 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+import type { SmartNotice } from "../lib/smart-queue";
+
+/** How long a shuffle/repeat notice stays above the controls. */
+const NOTICE_MS = 2600;
+
+/**
+ * Short notices above the play controls. One per kind: pressing again renews
+ * it; two different notices stack (older on top) instead of overlapping.
+ */
+function useSmartNotices() {
+  const [notices, setNotices] = useState<{ id: number; kind: SmartNotice }[]>([]);
+  const seqRef = useRef(0);
+  const timersRef = useRef(new Map<SmartNotice, number>());
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer);
+    };
+  }, []);
+  const push = useCallback((kinds: SmartNotice[] | void) => {
+    if (!kinds) return;
+    for (const kind of kinds) {
+      seqRef.current += 1;
+      const id = seqRef.current;
+      setNotices((prev) => [...prev.filter((notice) => notice.kind !== kind), { id, kind }]);
+      const timers = timersRef.current;
+      window.clearTimeout(timers.get(kind));
+      timers.set(kind, window.setTimeout(() => {
+        setNotices((prev) => prev.filter((notice) => notice.id !== id));
+        timers.delete(kind);
+      }, NOTICE_MS));
+    }
+  }, []);
+  return { notices, push };
+}
 import Image from "next/image";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
 import type { ShuffleMode } from "../lib/smart-queue";
@@ -95,8 +130,9 @@ interface PlayerProps {
   onToggleMute: () => void;
   onNext: () => void;
   onPrev: () => void;
-  onCycleRepeat: () => void;
-  onCycleShuffle: () => void;
+  /** Returns notices to show when purple shuffle cannot suggest right now. */
+  onCycleRepeat: () => SmartNotice[] | void;
+  onCycleShuffle: () => SmartNotice[] | void;
   shuffleMode: ShuffleMode;
   isSmartSuggestion: boolean;
   /** Navigation key that closes the open menu on page change. */
@@ -158,6 +194,7 @@ export function Player({
   onSaveTrackRemix,
 }: PlayerProps) {
   const { locale, t } = useI18n();
+  const { notices: smartNotices, push: pushNotices } = useSmartNotices();
   const max =
     duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
 
@@ -631,7 +668,23 @@ export function Player({
           )}
         </div>
 
-        <div className="flex flex-col items-center gap-1 md:flex-1">
+        <div className="relative flex flex-col items-center gap-1 md:flex-1">
+          {smartNotices.length > 0 && (
+            <div
+              aria-live="polite"
+              className="pointer-events-none absolute bottom-[calc(100%+0.5rem)] left-1/2 z-50 flex -translate-x-1/2 flex-col items-center gap-1.5"
+            >
+              {smartNotices.map((notice) => (
+                <p
+                  key={notice.id}
+                  role="status"
+                  className="whitespace-nowrap rounded-full bg-[#A855F7] px-3 py-1.5 text-xs font-semibold text-white shadow-lg"
+                >
+                  {notice.kind === "list-only" ? t.player.smartListOnly : t.player.smartRepeatOne}
+                </p>
+              ))}
+            </div>
+          )}
           <div className="flex items-center gap-1 sm:gap-2">
             <button
               ref={remixButtonRef}
@@ -656,7 +709,7 @@ export function Player({
             </button>
             <button
               type="button"
-              onClick={onCycleShuffle}
+              onClick={() => pushNotices(onCycleShuffle())}
               aria-label={
                 shuffleMode === "off"
                   ? t.player.shuffleOff
@@ -723,7 +776,7 @@ export function Player({
             </button>
             <button
               type="button"
-              onClick={onCycleRepeat}
+              onClick={() => pushNotices(onCycleRepeat())}
               data-repeat-mode={repeatMode}
               aria-label={
                 repeatMode === "off"

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SpotifyTrack } from "../../../../lib/types";
+import { songTitleKeys } from "../../../../lib/smart-queue";
 
 export const dynamic = "force-dynamic";
 
@@ -70,11 +71,12 @@ function normalizeText(value: string): string {
   return value.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-async function searchTracks(token: string, query: string, limit: number): Promise<SpotifyApiTrack[]> {
+async function searchTracks(token: string, query: string, limit: number, offset = 0): Promise<SpotifyApiTrack[]> {
   const url = new URL(SPOTIFY_SEARCH_URL);
   url.searchParams.set("q", query);
   url.searchParams.set("type", "track");
   url.searchParams.set("limit", String(limit));
+  if (offset > 0) url.searchParams.set("offset", String(offset));
   const res = await fetch(url.toString(), {
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
@@ -113,7 +115,7 @@ export async function GET(request: NextRequest) {
     const artist = request.nextUrl.searchParams.get("artist")?.trim() ?? "";
     const title = request.nextUrl.searchParams.get("title")?.trim() ?? "";
     const rawLimit = Number.parseInt(request.nextUrl.searchParams.get("limit") ?? "", 10);
-    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 12) : 6;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 30) : 12;
     if (!artist) return NextResponse.json({ results: [] });
 
     const headerClientId = request.headers.get("x-spotify-client-id")?.trim() ?? "";
@@ -133,16 +135,25 @@ export async function GET(request: NextRequest) {
 
     const artistEntry = await searchArtist(token, artist);
     const artistName = artistEntry?.name ?? artist;
-    const topGenre = artistEntry?.genres[0] ?? "";
+    // Two pages of the artist and up to three of its genres: enough candidates
+    // that the 2+1 rhythm survives filtering out owned songs and versions.
+    const genres = (artistEntry?.genres ?? []).slice(0, 3);
 
-    const [byArtist, byGenre] = await Promise.all([
-      searchTracks(token, `artist:"${artistName}"`, 10),
-      topGenre ? searchTracks(token, `genre:"${topGenre}"`, 10) : Promise.resolve([] as SpotifyApiTrack[]),
+    const [artistPages, genrePages] = await Promise.all([
+      Promise.all([
+        searchTracks(token, `artist:"${artistName}"`, 10),
+        searchTracks(token, `artist:"${artistName}"`, 10, 10),
+      ]),
+      Promise.all(genres.map((genre) => searchTracks(token, `genre:"${genre}"`, 10))),
     ]);
+    const byArtist = artistPages.flat();
+    const byGenre = genrePages.flat();
 
-    const seedTitle = normalizeText(title);
-    const seedArtist = normalizeText(artistName);
     const seen = new Set<string>();
+    // The seed and every other version of it (slowed, sped up, remix, live,
+    // remaster...) are never suggested, whoever uploaded them; the answer also
+    // keeps only one version of each song.
+    const seenTitleKeys = new Set(songTitleKeys(title));
     const merged: SpotifyTrack[] = [];
     // Same-artist songs first: the closest possible match to the seed.
     for (const item of [...byArtist, ...byGenre]) {
@@ -150,17 +161,9 @@ export async function GET(request: NextRequest) {
       if (!spotifyId || seen.has(spotifyId)) continue;
       seen.add(spotifyId);
       const mapped = mapSpotifyTrack(item);
-      // The seed song must never be suggested back to itself, including
-      // retitled versions (remaster, live, edit). Short titles skip the
-      // substring rule so common words cannot wipe the whole answer.
-      if (seedTitle) {
-        const candidateTitle = normalizeText(mapped.title);
-        const sameTitle = candidateTitle === seedTitle;
-        const versionOfSeed = seedTitle.length >= 4 &&
-          normalizeText(mapped.artist).includes(seedArtist) &&
-          (candidateTitle.includes(seedTitle) || seedTitle.includes(candidateTitle));
-        if (sameTitle || versionOfSeed) continue;
-      }
+      const keys = songTitleKeys(mapped.title);
+      if (keys.length === 0 || keys.some((key) => seenTitleKeys.has(key))) continue;
+      for (const key of keys) seenTitleKeys.add(key);
       merged.push(mapped);
       if (merged.length >= limit) break;
     }
