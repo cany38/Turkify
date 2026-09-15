@@ -327,10 +327,7 @@ export function useLibrary() {
     (playlistId: string, track: ExternalTrack): PlaylistMutationResult => {
       const target = playlists.find((p) => p.id === playlistId);
       if (!target) return { ok: false, message: t.playlists.notFound };
-      if (
-        target.trackIds.includes(track.id) ||
-        (target.importedTracks ?? []).some((t) => t.id === track.id)
-      ) {
+      if ((target.importedTracks ?? []).some((t) => t.id === track.id)) {
         return { ok: false, message: t.playlists.alreadyInList };
       }
       const entry =
@@ -360,7 +357,13 @@ export function useLibrary() {
       setPlaylists((prev) =>
         prev.map((p) =>
           p.id === playlistId
-            ? { ...p, importedTracks: [...(p.importedTracks ?? []), entry] }
+            ? {
+                ...p,
+                // A bare external id left in trackIds never showed; the
+                // imported entry replaces it.
+                trackIds: p.trackIds.filter((id) => id !== track.id),
+                importedTracks: [...(p.importedTracks ?? []), entry],
+              }
             : p,
         ),
       );
