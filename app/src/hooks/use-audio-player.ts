@@ -41,6 +41,8 @@ import {
   excludeLibrarySongs,
   findRhythmSlot,
   interleaveSuggestions,
+  mergeSimilarPools,
+  upcomingOtherArtists,
   isListContextKey,
   loadShuffleMode,
   saveShuffleMode,
@@ -203,6 +205,8 @@ export function useAudioPlayer(options: Options = {}) {
   /** Server-side similar tracks for the playing song (Spotify genre/artist based). */
   const [similarTracks, setSimilarTracks] = useState<Track[]>([]);
   const similarRequestRef = useRef(0);
+  /** Playlist the candidate pool belongs to; a new playlist starts empty. */
+  const similarContextRef = useRef("");
   // Ids already suggested in this context. Survives queue rebuilds and row
   // removals, so later batches never repeat an earlier suggestion.
   const suggestedMemoryRef = useRef<{ key: string; ids: Set<string> }>({ key: "", ids: new Set() });
@@ -339,6 +343,7 @@ export function useAudioPlayer(options: Options = {}) {
   // runs resolve to an empty list and local scoring applies.
   useEffect(() => {
     if (shuffleMode !== "smart" || !currentTrack || !isListContextKey(contextKey)) {
+      similarContextRef.current = "";
       setSimilarTracks([]);
       return;
     }
@@ -347,17 +352,39 @@ export function useAudioPlayer(options: Options = {}) {
       setSimilarTracks([]);
       return;
     }
-    const seedId = currentTrack.id;
-    const seedArtist = currentTrack.artist;
-    const seedTitle = currentTrack.title;
+    // Candidates from earlier songs of the same playlist stay as a reserve,
+    // so the 2+1 rhythm does not run dry when one artist has nothing new.
+    const sameContext = similarContextRef.current === contextKey;
+    similarContextRef.current = contextKey;
+    const seed = currentTrack;
     const format = options.similarFormat ?? "aac";
     const requestId = ++similarRequestRef.current;
     const controller = new AbortController();
-    void fetchSimilarTracks(seedArtist, seedTitle, keys, SMART_MAX, controller.signal).then((externals) => {
-      if (similarRequestRef.current !== requestId) return;
-      if (currentRef.current?.id !== seedId) return;
-      setSimilarTracks(externals.map((track) => toStreamedTrack(track, format)));
-    });
+    const stale = () => similarRequestRef.current !== requestId || currentRef.current?.id !== seed.id;
+    const usableCount = (tracks: Track[]): number => {
+      const memory = suggestedMemoryRef.current.ids;
+      const queued = new Set(queueRef.current.map((track) => track.id));
+      return excludeLibrarySongs(
+        tracks.filter(canPlayTrack),
+        [...similarityRef.current.pool, ...queueRef.current],
+      ).filter((track) => !memory.has(track.id) && !queued.has(track.id)).length;
+    };
+    void (async () => {
+      const own = await fetchSimilarTracks(seed.artist, seed.title, keys, SMART_MAX, controller.signal);
+      if (stale()) return;
+      let fresh = own.map((track) => toStreamedTrack(track, format));
+      if (usableCount(fresh) === 0) {
+        // Nothing new around this artist: borrow from the next artists of the
+        // playlist, so suggestions keep the list's mood.
+        for (const artist of upcomingOtherArtists(contextTracksRef.current, seed.id, seed.artist, 2)) {
+          const borrowed = await fetchSimilarTracks(artist, "", keys, SMART_MAX, controller.signal);
+          if (stale()) return;
+          fresh = [...fresh, ...borrowed.map((track) => toStreamedTrack(track, format))];
+          if (usableCount(fresh) > 0) break;
+        }
+      }
+      setSimilarTracks((previous) => mergeSimilarPools(fresh, sameContext ? previous : []));
+    })();
     return () => controller.abort();
   }, [currentTrack, shuffleMode, contextKey, options.spotifyKeys, options.similarFormat]);
 
@@ -485,7 +512,8 @@ export function useAudioPlayer(options: Options = {}) {
     // Suggestions come only from outside the library (discovery). Earlier
     // suggestions stay excluded, so rebuilds pick different songs.
     const exclude = new Set([...context.map((track) => track.id), ...memory]);
-    const outside = excludeLibrarySongs(sim.similar.filter(canPlayTrack), sim.pool);
+    // Neither a library song nor another version of a song in this list.
+    const outside = excludeLibrarySongs(sim.similar.filter(canPlayTrack), [...sim.pool, ...context]);
     // Only the next slot is filled here; later slots fill as songs change, so
     // every suggestion follows the song that is actually playing.
     const suggestions = takeFreshSimilar(outside, exclude, 1);
@@ -509,7 +537,7 @@ export function useAudioPlayer(options: Options = {}) {
     if (slot < 0) return;
     const memory = suggestedMemoryRef.current.ids;
     const fresh = takeFreshSimilar(
-      excludeLibrarySongs(similarTracks.filter(canPlayTrack), similarityRef.current.pool),
+      excludeLibrarySongs(similarTracks.filter(canPlayTrack), [...similarityRef.current.pool, ...effective]),
       new Set([...effective.map((track) => track.id), ...memory]),
       1,
     );
@@ -733,7 +761,7 @@ export function useAudioPlayer(options: Options = {}) {
     // repeat of an earlier batch. No local fallback: without a server answer
     // (offline, keyless) the queue ends instead of suggesting owned songs.
     const exclude = new Set([...effectiveIds, ...memory]);
-    const outside = excludeLibrarySongs(sim.similar.filter(canPlayTrack), sim.pool);
+    const outside = excludeLibrarySongs(sim.similar.filter(canPlayTrack), [...sim.pool, ...effective]);
     const suggestions = takeFreshSimilar(outside, exclude, 1);
     if (suggestions.length === 0) return false;
     for (const track of suggestions) memory.add(track.id);
@@ -1401,7 +1429,7 @@ export function useAudioPlayer(options: Options = {}) {
     if (!isListContextKey(contextKey)) return false;
     if (!canAppendSmartSuggestion(queue, new Set(smartIds))) return false;
     const exclude = new Set([...queue.map((t) => t.id), ...smartIds]);
-    const outside = excludeLibrarySongs(similarTracks.filter(canPlayTrack), options.pool ?? []);
+    const outside = excludeLibrarySongs(similarTracks.filter(canPlayTrack), [...(options.pool ?? []), ...queue]);
     return outside.some((t) => !exclude.has(t.id));
   }, [shuffleMode, contextKey, options.pool, queue, smartIds, similarTracks]);
   const orderedActive = orderIds !== null;

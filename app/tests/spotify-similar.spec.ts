@@ -9,8 +9,11 @@ import {
   findRhythmSlot,
   interleaveSuggestions,
   isListContextKey,
+  mergeSimilarPools,
+  upcomingOtherArtists,
   smartShuffleNotices,
   songIdentity,
+  songTitleKeys,
   takeFreshSimilar,
 } from "../src/lib/smart-queue";
 import {
@@ -213,6 +216,57 @@ test("purple shuffle explains why no suggestions come", () => {
   expect(smartShuffleNotices("smart", "all", false, "one")).toEqual(["list-only", "repeat-one"]);
   expect(smartShuffleNotices("on", "search:queen", true, "one")).toEqual([]);
   expect(smartShuffleNotices("off", "playlist:abc", false, "one")).toEqual([]);
+});
+
+test("other versions of a song share its title keys", () => {
+  const base = songTitleKeys("Bu Partide Yalnızsın");
+  for (const variant of [
+    "Bu Partide Yalnızsın (Slowed + Reverb)",
+    "Bu Partide Yalnızsın - Sped Up",
+    "BU PARTIDE YALNIZSIN [Nightcore]",
+    "Bu Partide Yalnızsın - Remastered 2011",
+    "Lin Pesto - Bu Partide Yalnızsın",
+  ]) {
+    expect(songTitleKeys(variant).some((key) => base.includes(key))).toBe(true);
+  }
+  expect(songTitleKeys("Kolay Değil").some((key) => base.includes(key))).toBe(false);
+});
+
+test("suggestions skip versions of known songs and repeat no song twice", () => {
+  const known = [
+    { ...makeTrack("a"), title: "Maaz" },
+    { ...makeTrack("b"), title: "Lin Pesto - Sadece" },
+  ];
+  const similar = [
+    { ...makeTrack("s1"), title: "Maaz (Slowed)", artist: "slowed songs" },
+    { ...makeTrack("s2"), title: "Sadece - Sped Up" },
+    { ...makeTrack("s3"), title: "Kolay Değil" },
+    { ...makeTrack("s4"), title: "Kolay Değil (Remix)" },
+    { ...makeTrack("s5"), title: "Avlu" },
+  ];
+  expect(excludeLibrarySongs(similar, known).map((track) => track.id)).toEqual(["s3", "s5"]);
+});
+
+test("the candidate pool keeps the playing song's answer first and earlier ones as reserve", () => {
+  const merged = mergeSimilarPools(
+    [makeTrack("new1"), makeTrack("old1")],
+    [makeTrack("old1"), makeTrack("old2")],
+  );
+  expect(merged.map((track) => track.id)).toEqual(["new1", "old1", "old2"]);
+  expect(mergeSimilarPools([makeTrack("a"), makeTrack("b"), makeTrack("c")], [], 2).map((t) => t.id)).toEqual(["a", "b"]);
+});
+
+test("borrowed seeds come from the next other artists of the playlist", () => {
+  const list = [
+    { ...makeTrack("1"), artist: "Lin Pesto" },
+    { ...makeTrack("2"), artist: "Lin Pesto" },
+    { ...makeTrack("3"), artist: "Model" },
+    { ...makeTrack("4"), artist: "Lin Pesto" },
+    { ...makeTrack("5"), artist: "Mor ve Ötesi" },
+    { ...makeTrack("6"), artist: "model" },
+  ];
+  expect(upcomingOtherArtists(list, "2", "Lin Pesto", 2)).toEqual(["Model", "Mor ve Ötesi"]);
+  expect(upcomingOtherArtists(list, "5", "Mor ve Ötesi", 5)).toEqual(["model", "Lin Pesto"]);
 });
 
 test("smart refill appends only after two consecutive normal songs", () => {
