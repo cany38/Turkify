@@ -442,7 +442,9 @@ export function NowPlayingSheet({
               <div className="rounded-md bg-[#181818] p-1">
                 <ul className="plk-scroll max-h-44 overflow-y-auto">
                   {menuPlaylists.map((p) => {
-                    const contains = p.trackIds.includes(currentTrack.id);
+                    const contains =
+                      p.trackIds.includes(currentTrack.id) ||
+                      (p.importedTracks ?? []).some((imp) => imp.id === currentTrack.id);
                     return (
                       <li key={p.id}>
                         <button
