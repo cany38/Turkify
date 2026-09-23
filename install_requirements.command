@@ -100,6 +100,8 @@ step 'Setup.command'
 bash ./Setup.command
 
 printf '\nHer sey hazir. Turkify artik Turkify.app veya Launcher.command ile acilabilir.\n'
+# Guncelleyici kendi sorusunu sorar; o cagirdiginda burada sorulmaz.
+[[ -n "${TURKIFY_SKIP_LAUNCH_PROMPT:-}" ]] && exit 0
 read -r -p 'Turkify simdi acilsin mi? (E/h) ' answer || answer=h
 if [[ ! "$answer" =~ ^[hHnN] ]]; then
   if [[ -d Turkify.app ]]; then open Turkify.app; else bash ./Launcher.command; fi

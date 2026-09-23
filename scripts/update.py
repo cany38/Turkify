@@ -1,0 +1,432 @@
+"""Update an existing Turkify install in place from this (newer) package.
+
+Runs from the NEW package and writes its code files over the user's existing
+install. Data paths are never written: the library under the per-user data
+folder, the in-folder .runtime state, .env files, device pairings and the
+.venv. If installing or building fails, every changed code file is restored.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+SOURCE = Path(__file__).resolve().parents[1]
+PROTECTED_DIRS = {'Musics', '.runtime', '.git', '.venv', 'node_modules', '.next', '.claude',
+                  'test-results', 'playwright-report', 'Turkify.app', '__pycache__'}
+SKIP_WALK = {'node_modules', '.next', '.git', '.venv', 'update-backup', '__pycache__', 'npm-cache'}
+# Launcher/Setup state inside .runtime: rewritten on every start or setup, not user data.
+STATE_FILES = {'ready', 'instance', 'mode', 'server.plist', 'server.pid', 'server.log'}
+# Whole folders swapped as a unit (moved to the backup, not copied: vendor is ~700 MB).
+REPLACE_DIRS = ('vendor',)
+# Pure source folders mirrored file by file so files dropped upstream do not linger.
+MIRROR_DIRS = ('app/src',)
+LAUNCHERS = {'mac': 'Launcher.command', 'linux': 'Launcher.sh'}
+INSTALLERS = {'mac': 'install_requirements.command', 'linux': 'install_requirements.sh'}
+
+
+def say(text):
+    print('  ' + text, flush=True)
+
+
+def step(text):
+    print('\n== ' + text, flush=True)
+
+
+def is_protected(rel):
+    parts = rel.split('/')
+    if any(part in PROTECTED_DIRS for part in parts):
+        return True
+    leaf = parts[-1]
+    return (leaf.startswith('.env') or (leaf.startswith('.turkify-') and leaf.endswith('.json'))
+            or leaf.endswith('.log') or leaf in ('tsconfig.tsbuildinfo', 'next-env.d.ts', '.DS_Store'))
+
+
+def is_data(rel):
+    parts = rel.split('/')
+    leaf = parts[-1]
+    if leaf in STATE_FILES:
+        return False
+    if 'Musics' in parts or '.runtime' in parts:
+        return True
+    return leaf.startswith('.env') or (leaf.startswith('.turkify-') and leaf.endswith('.json'))
+
+
+def walk(root, skip):
+    """Yield POSIX relative paths of files under root, never entering skipped or linked dirs."""
+    root = Path(root)
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                if entry.name not in skip:
+                    stack.append(Path(entry.path))
+            elif entry.is_file(follow_symlinks=False) or entry.is_symlink():
+                yield Path(entry.path).relative_to(root).as_posix()
+
+
+def read_version(root):
+    try:
+        data = json.loads((Path(root) / 'turkify-version.json').read_text(encoding='utf-8'))
+        return data.get('platform'), str(data.get('version') or 'eski')
+    except (OSError, ValueError):
+        pass
+    for platform, launcher in LAUNCHERS.items():
+        if (Path(root) / launcher).is_file():
+            return platform, 'eski'
+    return None, 'eski'
+
+
+def data_dir(platform):
+    if platform == 'mac':
+        return Path.home() / 'Library/Application Support/Turkify'
+    base = os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local/share')
+    return Path(base) / 'Turkify'
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as stream:
+        for block in iter(lambda: stream.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def fingerprint(target, platform):
+    result = {}
+    sources = [(Path(target), True), (data_dir(platform), False)]
+    for root, filtered in sources:
+        if not root.is_dir():
+            continue
+        for rel in walk(root, SKIP_WALK):
+            if filtered and not is_data(rel):
+                continue
+            path = root / rel
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            value = '%d|%d' % (info.st_size, info.st_mtime_ns)
+            if info.st_size <= 1 << 20 and path.is_file():
+                value += '|' + sha256(path)
+            result[str(path)] = value
+    return result
+
+
+def valid_install(path, platform):
+    path = Path(path)
+    return ((path / 'app/package.json').is_file() and read_version(path)[0] == platform
+            and path.resolve() != SOURCE)
+
+
+def candidates(platform):
+    found = []
+    if platform == 'mac':
+        try:
+            listing = subprocess.run(['/bin/launchctl', 'list'], capture_output=True, text=True).stdout
+            for line in listing.splitlines():
+                label = line.split()[-1] if line.split() else ''
+                if label.startswith('local.turkify.'):
+                    info = subprocess.run(['/bin/launchctl', 'print', 'gui/%d/%s' % (os.getuid(), label)],
+                                          capture_output=True, text=True).stdout
+                    for row in info.splitlines():
+                        if 'working directory' in row and '=' in row:
+                            found.append(Path(row.split('=', 1)[1].strip()).parent)
+        except OSError:
+            pass
+        try:
+            hits = subprocess.run(['/usr/bin/mdfind', 'kMDItemFSName == "Launcher.command"'],
+                                  capture_output=True, text=True, timeout=20).stdout
+            found.extend(Path(line).parent for line in hits.splitlines() if line.strip())
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    launcher = LAUNCHERS[platform]
+    home = Path.home()
+    stack = [(home, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if (current / launcher).is_file() and (current / 'scripts/launcher.py').is_file():
+            found.append(current)
+        if depth >= 4:
+            continue
+        try:
+            for entry in os.scandir(current):
+                if (entry.is_dir(follow_symlinks=False) and not entry.name.startswith('.')
+                        and entry.name not in ('Library', 'node_modules', 'Musics', 'snap')):
+                    stack.append((Path(entry.path), depth + 1))
+        except OSError:
+            pass
+    unique = []
+    for path in found:
+        try:
+            path = path.resolve()
+        except OSError:
+            continue
+        if path not in unique and valid_install(path, platform):
+            unique.append(path)
+    return unique
+
+
+def pick_folder(platform):
+    if platform == 'mac':
+        script = 'POSIX path of (choose folder with prompt "Guncellenecek ESKI Turkify klasorunu sec")'
+        result = subprocess.run(['/usr/bin/osascript', '-e', script], capture_output=True, text=True)
+        return result.stdout.strip() or None
+    if shutil.which('zenity') and os.environ.get('DISPLAY', '') + os.environ.get('WAYLAND_DISPLAY', ''):
+        result = subprocess.run(['zenity', '--file-selection', '--directory',
+                                 '--title=Guncellenecek ESKI Turkify klasorunu sec'], capture_output=True, text=True)
+        return result.stdout.strip() or None
+    raw = input('Eski Turkify klasorunun yolunu yaz ya da klasoru buraya surukle: ').strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in '"\'':
+        raw = raw[1:-1]
+    return raw.replace('\\ ', ' ').strip() or None
+
+
+def ask(question, assume_yes):
+    if assume_yes:
+        return True
+    try:
+        answer = input(question + ' (E/h) ').strip()
+    except EOFError:
+        return False
+    return not answer[:1] in ('h', 'H', 'n', 'N')
+
+
+class Transaction:
+    def __init__(self, target):
+        self.target = Path(target)
+        base = self.target / '.runtime/update-backup'
+        if base.exists():
+            shutil.rmtree(base)
+        self.backup = base / time.strftime('%Y%m%d-%H%M%S')
+        self.changed, self.added, self.removed, self.swapped = [], [], [], []
+
+    def save(self, rel):
+        destination = self.backup / rel
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(self.target / rel, destination, follow_symlinks=False)
+
+    def write(self, rel, source):
+        destination = self.target / rel
+        if destination.exists() or destination.is_symlink():
+            if destination.is_file() and not destination.is_symlink() and source.stat().st_size == destination.stat().st_size \
+                    and sha256(source) == sha256(destination):
+                return
+            self.save(rel)
+            self.changed.append(rel)
+            destination.unlink()
+        else:
+            self.added.append(rel)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination, follow_symlinks=False)
+
+    def remove(self, rel):
+        self.save(rel)
+        (self.target / rel).unlink()
+        self.removed.append(rel)
+
+    def swap_dir(self, rel, source):
+        destination = self.target / rel
+        if destination.exists():
+            parked = self.backup / rel
+            parked.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(destination, parked)
+        self.swapped.append(rel)
+        shutil.copytree(source, destination, symlinks=True)
+
+    def undo(self):
+        say('Degisiklikler geri aliniyor...')
+        for rel in self.added:
+            path = self.target / rel
+            if path.exists() or path.is_symlink():
+                path.unlink()
+        for rel in self.changed + self.removed:
+            destination = self.target / rel
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists() or destination.is_symlink():
+                destination.unlink()
+            shutil.copy2(self.backup / rel, destination, follow_symlinks=False)
+        for rel in self.swapped:
+            shutil.rmtree(self.target / rel, ignore_errors=True)
+            if (self.backup / rel).exists():
+                os.replace(self.backup / rel, self.target / rel)
+        say('Eski surum geri yuklendi (%d dosya, %d yeni dosya silindi).'
+            % (len(self.changed) + len(self.removed), len(self.added)))
+
+
+def copy_package(tx):
+    source_files = [rel for rel in walk(SOURCE, PROTECTED_DIRS) if not is_protected(rel)]
+    source_set = set(source_files)
+    for folder in REPLACE_DIRS:
+        if (SOURCE / folder).is_dir():
+            tx.swap_dir(folder, SOURCE / folder)
+    for rel in source_files:
+        if rel.split('/')[0] in REPLACE_DIRS:
+            continue
+        tx.write(rel, SOURCE / rel)
+    for folder in MIRROR_DIRS:
+        if not (SOURCE / folder).is_dir() or not (tx.target / folder).is_dir():
+            continue
+        for rel in walk(tx.target / folder, PROTECTED_DIRS):
+            full = folder + '/' + rel
+            if full not in source_set and not is_protected(full):
+                tx.remove(full)
+    say('%d dosya guncellendi, %d dosya eklendi, %d eski dosya kaldirildi.'
+        % (len(tx.changed), len(tx.added), len(tx.removed)))
+
+
+def stop_server(target):
+    python = Path(target) / '.venv/bin/python3'
+    launcher = Path(target) / 'scripts/launcher.py'
+    if python.is_file() and launcher.is_file():
+        try:
+            subprocess.run([str(python), str(launcher), 'stop'], cwd=str(target))
+        except OSError as error:
+            # Bozuk bir .venv guncellemeyi engellemesin; Setup onu zaten yeniden kurar.
+            say('Sunucu durdurulamadi (%s), devam ediliyor.' % error)
+    else:
+        say('Calisan sunucu bulunamadi.')
+
+
+def run_installer(target, platform):
+    env = dict(os.environ, TURKIFY_SKIP_LAUNCH_PROMPT='1')
+    return subprocess.run(['/bin/bash', INSTALLERS[platform]], cwd=str(target), env=env).returncode == 0
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--target')
+    parser.add_argument('--yes', action='store_true')
+    parser.add_argument('--no-launch', action='store_true')
+    parser.add_argument('--skip-install', action='store_true')
+    args = parser.parse_args()
+
+    print('Turkify guncelleyici')
+    platform, version = read_version(SOURCE)
+    if platform not in LAUNCHERS or not (SOURCE / 'app/package.json').is_file():
+        print('HATA: Bu betik yeni Turkify paketinin icinde degil.')
+        return 1
+    say('Yeni surum: %s (%s)' % (version, platform))
+
+    step('Eski kurulum')
+    if args.target:
+        target = Path(os.path.expanduser(args.target)).resolve()
+    else:
+        found = candidates(platform)
+        target = None
+        if len(found) == 1:
+            target = found[0]
+        elif found:
+            for index, path in enumerate(found, 1):
+                say('[%d] %s (surum: %s)' % (index, path, read_version(path)[1]))
+            choice = input('Hangisi guncellensin? (numara) ').strip()
+            if choice.isdigit() and 1 <= int(choice) <= len(found):
+                target = found[int(choice) - 1]
+        if target is None:
+            say('Kurulum otomatik bulunamadi.')
+            picked = pick_folder(platform)
+            if not picked:
+                print('Iptal edildi.')
+                return 1
+            target = Path(os.path.expanduser(picked)).resolve()
+    if target == SOURCE:
+        print('HATA: Yeni paketin kendisi secildi. Eski kurulumun klasorunu sec.')
+        return 1
+    if not (target / 'app/package.json').is_file():
+        print('HATA: Bu klasor bir Turkify kurulumu degil: %s' % target)
+        return 1
+    target_platform, target_version = read_version(target)
+    if target_platform != platform:
+        print('HATA: Platform uyusmuyor (kurulum: %s, yeni paket: %s).' % (target_platform, platform))
+        return 1
+    say('Kurulum: %s' % target)
+    say('Surum:   %s -> %s' % (target_version, version))
+
+    if target_version != 'eski' and target_version == version:
+        if not ask('Bu kurulum zaten ayni surumde. Yine de yeniden yazilsin mi?', args.yes):
+            return 0
+    elif target_version != 'eski' and target_version > version:
+        say('UYARI: Yeni paket kurulumdan DAHA ESKI bir surum.')
+        if not ask('Yine de eski surume donulsun mu?', args.yes):
+            return 0
+    if not ask('Bu kurulum guncellensin mi? Muzik, kutuphane ve ayarlar korunur.', args.yes):
+        print('Iptal edildi.')
+        return 0
+
+    step('Turkify durduruluyor')
+    stop_server(target)
+
+    step('Veri kontrolu (once)')
+    before = fingerprint(target, platform)
+    say('%d veri dosyasi kayit altina alindi.' % len(before))
+
+    step('Dosyalar guncelleniyor')
+    tx = Transaction(target)
+    failed = None
+    try:
+        copy_package(tx)
+        step('Gereksinimler, paketler ve derleme')
+        if args.skip_install:
+            say('Kurulum adimi atlandi.')
+        elif not run_installer(target, platform):
+            failed = 'Kurulum ya da derleme basarisiz oldu.'
+    except Exception as error:  # noqa: BLE001 - any failure must roll back
+        failed = str(error)
+    if failed:
+        print('\nHATA: ' + failed)
+        try:
+            tx.undo()
+        except Exception as error:  # noqa: BLE001
+            print('Geri alma tamamlanamadi: %s. Yedek: %s' % (error, tx.backup))
+        else:
+            if not args.skip_install:
+                say('Eski surum yeniden derleniyor...')
+                try:
+                    if not run_installer(target, platform):
+                        say('Eski surum derlenemedi; Setup dosyasini elle calistir.')
+                except OSError as error:
+                    say('Eski surum derlenemedi (%s); Setup dosyasini elle calistir.' % error)
+
+    step('Veri kontrolu (sonra)')
+    after = fingerprint(target, platform)
+    problems = []
+    for path, value in before.items():
+        if path not in after:
+            problems.append('KAYIP: ' + path)
+        elif after[path] != value:
+            problems.append('DEGISTI: ' + path)
+    if problems:
+        print('  UYARI: Veri dosyalarinda beklenmeyen fark var:')
+        for line in problems[:20]:
+            print('    ' + line)
+        return 3
+    say('Tum veri dosyalari ayni (%d dosya).' % len(before))
+    if failed:
+        return 1
+
+    print('\nGuncelleme tamam: %s -> %s' % (target_version, version))
+    say('Kod yedegi: %s' % tx.backup)
+    say('Bu yeni paket klasorunu artik silebilirsin; Turkify eski yerinde calismaya devam eder.')
+    if not args.no_launch and not args.yes and ask('Turkify simdi acilsin mi?', False):
+        if platform == 'mac' and (target / 'Turkify.app').is_dir():
+            subprocess.run(['/usr/bin/open', str(target / 'Turkify.app')])
+        else:
+            subprocess.run(['/bin/bash', LAUNCHERS[platform]], cwd=str(target))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print('\nIptal edildi.')
+        sys.exit(1)
