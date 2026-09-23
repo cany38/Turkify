@@ -145,6 +145,8 @@ chmod u+x ./*.sh
 bash ./Setup.sh
 
 printf '\nHer sey hazir. Turkify artik ./Launcher.sh veya turkify-linux.desktop ile acilabilir.\n'
+# Guncelleyici kendi sorusunu sorar; o cagirdiginda burada sorulmaz.
+[[ -n "${TURKIFY_SKIP_LAUNCH_PROMPT:-}" ]] && exit 0
 read -r -p 'Turkify simdi acilsin mi? (E/h) ' answer || answer=h
 if [[ ! "$answer" =~ ^[hHnN] ]]; then
   bash ./Launcher.sh
