@@ -41,8 +41,6 @@ export interface SearchApiResponse {
   results: ExternalTrack[];
   /** Provider-level error messages on partial failure */
   errors?: string[];
-  /** Spotify key missing or rejected; the UI shows the key entry panel */
-  needsSpotifyKeys?: boolean;
   needsYoutubeKey?: boolean;
   /** YouTube daily quota spent (429); a short warning replaces the raw error text */
   youtubeQuotaExceeded?: boolean;
@@ -50,12 +48,6 @@ export interface SearchApiResponse {
   nextSpotifyOffset?: number;
   /** Page token YouTube gave; undefined on the last page. */
   nextYoutubePageToken?: string;
-}
-
-/** Spotify API keys stored in the browser (for external search). */
-export interface SpotifyKeys {
-  clientId: string;
-  clientSecret: string;
 }
 
 export interface ImportedPlaylistTrack extends BaseTrack {

@@ -59,16 +59,17 @@ export async function POST(request: NextRequest) {
 
   const { devices } = await readDevices();
   const device = devices.find((d) => d.url === deviceUrl);
+  // A refusal stays on record as the job's error: released as "cancelled" it
+  // was hidden by the page and the Transfer button seemed to do nothing.
   if (!device) {
-    releaseTransfer(id);
-    return NextResponse.json({ error: "Cihaz listede yok." }, { status: 400 });
+    const message = "Cihaz listede yok.";
+    releaseTransfer(id, message);
+    return NextResponse.json({ error: message, job: transferJobs.get(id) ?? null }, { status: 400 });
   }
   if (!device.token) {
-    releaseTransfer(id);
-    return NextResponse.json(
-      { error: "Bu cihazin eslesme anahtari yok. Cihazi eslesme adresiyle yeniden ekle." },
-      { status: 400 },
-    );
+    const message = "Bu cihazin eslesme anahtari yok. Cihazi eslesme adresiyle yeniden ekle.";
+    releaseTransfer(id, message);
+    return NextResponse.json({ error: message, job: transferJobs.get(id) ?? null }, { status: 400 });
   }
 
   const job = startTransfer(id, device.url, device.token, { musicsDir: MUSICS_DIR });

@@ -1,5 +1,9 @@
 ﻿LICENSE
 README.md
+install_requirements.command
+scripts/update.py
+turkify-version.json
+update.command
 Setup.command
 Launcher.command
 Stop.command
@@ -54,7 +58,6 @@ app/src/app/api/search/route.ts
 app/src/app/api/server/route.ts
 app/src/app/api/server/pair/route.ts
 app/src/app/api/spotify/playlist/route.ts
-app/src/app/api/spotify/verify/route.ts
 app/src/app/api/stream/route.ts
 app/src/app/api/stream/resolve/route.ts
 app/src/app/api/suggest/route.ts
@@ -71,7 +74,6 @@ app/src/components/navigation.tsx
 app/src/components/player.tsx
 app/src/components/playlist-panel.tsx
 app/src/components/sw-register.tsx
-app/src/components/spotify-keys-panel.tsx
 app/src/components/spotify-playlist-import.tsx
 app/src/components/track-cover.tsx
 app/src/components/track-list.tsx
@@ -117,10 +119,8 @@ app/src/lib/playlist-download.ts
 app/src/lib/remix-export.ts
 app/src/lib/server-status.ts
 app/src/lib/smart-queue.ts
-app/src/lib/spotify-keys.ts
 app/src/lib/spotify-playlist-source.ts
-app/src/lib/spotify-track-details.ts
-app/src/lib/spotify-verify.ts
+app/src/lib/spotify-web.ts
 app/src/lib/storage.ts
 app/src/lib/stream-resolve.ts
 app/src/lib/track-meta.ts

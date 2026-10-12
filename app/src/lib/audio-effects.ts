@@ -15,6 +15,11 @@ export interface RemixSettings {
 
 export const DEFAULT_REMIX: RemixSettings = { speed: 1, reverb: 0, bass: 0 };
 
+/** Seconds as heard at this remix speed: a 10:00 track at 1.2x lasts 8:20. */
+export function heardSeconds(mediaSeconds: number, speed: number): number {
+  return speed > 0 && Number.isFinite(speed) ? mediaSeconds / speed : mediaSeconds;
+}
+
 export const REMIX_STORAGE_KEY = "turkify:remix:v1";
 export const TRACK_REMIX_STORAGE_KEY = "turkify:track-remix:v1";
 
@@ -70,6 +75,187 @@ export function writeTrackRemixForTrack(track: { id: string; externalId?: string
     if (writeTrackRemix(key, settings)) ok = true;
   }
   return ok;
+}
+
+/** Cap for per-track remix entries in a transfer bundle. */
+export const MAX_TRANSFER_TRACK_REMIX = 500;
+
+export type TrackRemixMap = Record<string, RemixSettings>;
+
+/**
+ * Validates a staged per-track remix map: bad keys and entries drop out,
+ * default-valued entries drop out, the rest is capped. Never throws.
+ */
+export function cleanTrackRemixMap(value: unknown, limit: number = MAX_TRANSFER_TRACK_REMIX): TrackRemixMap {
+  const out: TrackRemixMap = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  let count = 0;
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (count >= limit) break;
+    if (!key || key.length > 200 || key.startsWith("blob:")) continue;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const record = raw as Record<string, unknown>;
+    if (typeof record.speed !== "number" || !Number.isFinite(record.speed)) continue;
+    if (typeof record.reverb !== "number" || !Number.isFinite(record.reverb)) continue;
+    if (typeof record.bass !== "number" || !Number.isFinite(record.bass)) continue;
+    const settings = sanitizeRemix({ speed: record.speed, reverb: record.reverb, bass: record.bass });
+    if (isDefaultRemix(settings)) continue;
+    out[key] = settings;
+    count += 1;
+  }
+  return out;
+}
+
+/** Reads this browser's per-track remix map for transfer staging. */
+export function loadTrackRemixMap(): TrackRemixMap {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return {};
+    return cleanTrackRemixMap(JSON.parse(window.localStorage.getItem(TRACK_REMIX_STORAGE_KEY) ?? "{}"));
+  } catch {
+    return {};
+  }
+}
+
+export function removeTrackRemix(trackId: string): boolean {
+  try {
+    const raw = window.localStorage.getItem(TRACK_REMIX_STORAGE_KEY);
+    const records = raw ? JSON.parse(raw) : {};
+    if (!records || typeof records !== "object" || Array.isArray(records)) return false;
+    if (!Object.hasOwn(records, trackId)) return true;
+    delete records[trackId];
+    window.localStorage.setItem(TRACK_REMIX_STORAGE_KEY, JSON.stringify(records));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Per-track remix values last taken from the main device, keyed by local id. */
+export const TRACK_REMIX_ADOPTED_KEY = "turkify:track-remix-adopted:v1";
+
+export function readAdoptedTrackRemix(): TrackRemixMap {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return {};
+    return cleanTrackRemixMap(
+      JSON.parse(window.localStorage.getItem(TRACK_REMIX_ADOPTED_KEY) ?? "{}"),
+      Number.POSITIVE_INFINITY,
+    );
+  } catch {
+    return {};
+  }
+}
+
+export function writeAdoptedTrackRemix(map: TrackRemixMap): boolean {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return false;
+    window.localStorage.setItem(TRACK_REMIX_ADOPTED_KEY, JSON.stringify(map));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sameRemix(a: RemixSettings, b: RemixSettings): boolean {
+  return (
+    Math.abs(a.speed - b.speed) < 1e-6 &&
+    Math.abs(a.reverb - b.reverb) < 1e-6 &&
+    Math.abs(a.bass - b.bass) < 1e-6
+  );
+}
+
+export interface TrackRemixStore {
+  read: (key: string) => RemixSettings | null;
+  write: (key: string, settings: RemixSettings) => boolean;
+  remove: (key: string) => boolean;
+}
+
+export interface TrackRemixSyncResult {
+  /** Baseline to persist: entries this device now holds as the main device's. */
+  adopted: TrackRemixMap;
+  /** Local keys whose stored remix changed. */
+  changed: string[];
+}
+
+/**
+ * Syncs per-track remix from the main device. Its value wins for every song
+ * this device has not re-tuned since the last sync (no local entry, or the
+ * local entry still equals the one adopted last time), so a remix changed on
+ * the main device updates here while one set on this device stays. Entries
+ * the main device dropped are removed under the same rule, but only when the
+ * incoming map is complete rather than cut at the transfer cap. `remap` turns
+ * main-device ids (e.g. `disk-<file>`) into this device's ids. Never throws.
+ */
+export function syncTrackRemixMap(
+  value: unknown,
+  previous: TrackRemixMap,
+  store: TrackRemixStore,
+  remap: (key: string) => string = (key) => key,
+): TrackRemixSyncResult {
+  const cleaned = cleanTrackRemixMap(value);
+  const complete = Object.keys(cleaned).length < MAX_TRANSFER_TRACK_REMIX;
+  const incoming: TrackRemixMap = {};
+  for (const [key, settings] of Object.entries(cleaned)) incoming[remap(key)] = settings;
+
+  const adopted: TrackRemixMap = {};
+  const changed: string[] = [];
+  for (const [key, settings] of Object.entries(incoming)) {
+    try {
+      const local = store.read(key);
+      const base = Object.hasOwn(previous, key) ? previous[key] : null;
+      // Re-tuned on this device: keep it and stop tracking it as adopted.
+      if (local !== null && !sameRemix(local, settings) && !(base && sameRemix(local, base))) continue;
+      if (local === null || !sameRemix(local, settings)) {
+        if (!store.write(key, settings)) continue;
+        changed.push(key);
+      }
+      adopted[key] = settings;
+    } catch {
+      // One hostile entry must not stop the rest.
+    }
+  }
+  for (const [key, base] of Object.entries(previous)) {
+    if (Object.hasOwn(incoming, key)) continue;
+    try {
+      const local = store.read(key);
+      if (local === null || !sameRemix(local, base)) continue;
+      if (!complete) {
+        adopted[key] = base;
+      } else if (store.remove(key)) {
+        changed.push(key);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return { adopted, changed };
+}
+
+/**
+ * Moves stored per-track remix records and their adopted baseline from old
+ * ids to new ones (`disk-<file>` -> `download-<id>`); a record already under
+ * the new id wins. False when storage is unreadable.
+ */
+export function remapTrackRemixKeys(mapping: Record<string, string>): boolean {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return false;
+    for (const storageKey of [TRACK_REMIX_STORAGE_KEY, TRACK_REMIX_ADOPTED_KEY]) {
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw) continue;
+      const records = JSON.parse(raw);
+      if (!records || typeof records !== "object" || Array.isArray(records)) continue;
+      let moved = false;
+      for (const [from, to] of Object.entries(mapping)) {
+        if (from === to || !Object.hasOwn(records, from)) continue;
+        if (!Object.hasOwn(records, to)) records[to] = records[from];
+        delete records[from];
+        moved = true;
+      }
+      if (moved) window.localStorage.setItem(storageKey, JSON.stringify(records));
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const SPEED_MIN = 0.5;
@@ -202,8 +388,8 @@ export function sanitizeEq(input: unknown): EqSettings {
  * `playbackRate` on the element itself, so a sped-up track still plays on the
  * native path. Only reverb, bass and the equalizer need the graph.
  */
-export function needsAudioGraph(remix: RemixSettings, eq: EqSettings): boolean {
-  if (remix.reverb !== 0 || remix.bass !== 0) return true;
+export function needsAudioGraph(remix: RemixSettings, eq: EqSettings, leveler = false): boolean {
+  if (leveler || remix.reverb !== 0 || remix.bass !== 0) return true;
   return !isDefaultEq(eq);
 }
 
@@ -235,6 +421,232 @@ export function writeStoredEq(eq: EqSettings): boolean {
     // Quota full / access blocked: ignore silently.
     return false;
   }
+}
+
+/** Volume leveler on/off; device-wide like the equalizer, kept across restarts. */
+export const LEVELER_STORAGE_KEY = "turkify:leveler:v1";
+
+/** Null when nothing valid was stored, so the caller keeps its default. */
+export function readStoredLeveler(): boolean | null {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return null;
+    const raw = window.localStorage.getItem(LEVELER_STORAGE_KEY);
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredLeveler(on: boolean): boolean {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return false;
+    window.localStorage.setItem(LEVELER_STORAGE_KEY, on ? "1" : "0");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const LEVELER_PROCESSOR = "turkify-leveler";
+
+/**
+ * Volume leveler, run on the audio thread.
+ *
+ * It measures loudness the way ITU-R BS.1770 does (K-weighted mean square,
+ * about the 400 ms "momentary" window) and moves one gain for the whole
+ * signal toward a target level. The gain changes over seconds, never within
+ * a waveform, so the sound itself is not reshaped: a quiet song or intro is
+ * raised, a loud one lowered, and drums keep their attack.
+ *
+ * - Boosts are capped by the peaks of the last seconds, so a raised passage
+ *   is not pushed into limiting.
+ * - A 256-sample lookahead (about 5 ms) sees every peak before it is played
+ *   and lowers the gain in time, so no sample ever leaves above the ceiling:
+ *   nothing reaches the hard clipper further down, hence no crackle.
+ * - Silence and fade-outs below the gate hold the gain, so hiss between songs
+ *   is never pumped up.
+ * - The gain moves per sample along a line between block values: no zipper
+ *   noise, no clicks.
+ */
+export const LEVELER_SOURCE = `
+const TARGET_LUFS = -14;
+const GATE_LUFS = -45;
+const MAX_BOOST_DB = 10;
+const MAX_CUT_DB = -12;
+const CEILING_DB = -1;
+const PEAK_ALLOWANCE_DB = 1;
+const DETECT_SECONDS = 0.4;
+const PEAK_HOLD_SECONDS = 4;
+const RISE_SECONDS = 2.5;
+const FALL_SECONDS = 0.3;
+const LOOKAHEAD = 256;
+
+function shelf(fs) {
+  const f0 = 1681.974450955533, g = 3.999843853973347, q = 0.7071752369554196;
+  const k = Math.tan(Math.PI * f0 / fs);
+  const vh = Math.pow(10, g / 20);
+  const vb = Math.pow(vh, 0.4996667741545416);
+  const a0 = 1 + k / q + k * k;
+  return [
+    (vh + vb * k / q + k * k) / a0,
+    2 * (k * k - vh) / a0,
+    (vh - vb * k / q + k * k) / a0,
+    2 * (k * k - 1) / a0,
+    (1 - k / q + k * k) / a0,
+  ];
+}
+
+function highpass(fs) {
+  const f0 = 38.13547087602444, q = 0.5003270373238773;
+  const k = Math.tan(Math.PI * f0 / fs);
+  const a0 = 1 + k / q + k * k;
+  return [1, -2, 1, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0];
+}
+
+class TurkifyLeveler extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.shelf = shelf(sampleRate);
+    this.highpass = highpass(sampleRate);
+    // Per channel: shelf input x1 x2, shelf output m1 m2, high-pass output y1 y2.
+    this.state = [];
+    this.delay = [];
+    // Peaks of the latest blocks; together they cover everything still in the delay.
+    this.recent = new Float64Array(16);
+    this.reset();
+    this.port.onmessage = (event) => {
+      if (event.data === "reset") this.reset();
+    };
+  }
+
+  reset() {
+    this.primed = false;
+    this.power = 0;
+    this.peak = 0;
+    this.gainDb = 0;
+    this.gain = 1;
+    this.pos = 0;
+    this.recent.fill(0);
+    this.recentPos = 0;
+    for (const s of this.state) s.fill(0);
+    for (const d of this.delay) d.fill(0);
+  }
+
+  process(inputs, outputs) {
+    const input = inputs[0];
+    const output = outputs[0];
+    if (!input || input.length === 0 || !output || output.length === 0) return true;
+    const frames = input[0].length;
+    const channels = Math.min(input.length, output.length);
+    while (this.state.length < channels) this.state.push(new Float64Array(6));
+    while (this.delay.length < channels) this.delay.push(new Float32Array(LOOKAHEAD));
+    const s0 = this.shelf[0], s1 = this.shelf[1], s2 = this.shelf[2], s3 = this.shelf[3], s4 = this.shelf[4];
+    const h0 = this.highpass[0], h1 = this.highpass[1], h2 = this.highpass[2], h3 = this.highpass[3], h4 = this.highpass[4];
+    let sum = 0;
+    let blockPeak = 0;
+    for (let c = 0; c < channels; c += 1) {
+      const x = input[c];
+      const st = this.state[c];
+      let x1 = st[0], x2 = st[1], m1 = st[2], m2 = st[3], y1 = st[4], y2 = st[5];
+      for (let i = 0; i < frames; i += 1) {
+        const v = x[i];
+        const a = v < 0 ? -v : v;
+        if (a > blockPeak) blockPeak = a;
+        const m = s0 * v + s1 * x1 + s2 * x2 - s3 * m1 - s4 * m2;
+        const y = h0 * m + h1 * m1 + h2 * m2 - h3 * y1 - h4 * y2;
+        x2 = x1; x1 = v; m2 = m1; m1 = m; y2 = y1; y1 = y;
+        sum += y * y;
+      }
+      st[0] = x1; st[1] = x2; st[2] = m1; st[3] = m2; st[4] = y1; st[5] = y2;
+    }
+
+    const seconds = frames / sampleRate;
+    const blockPower = sum / frames;
+    const blockLoudness = -0.691 + 10 * Math.log10(blockPower + 1e-12);
+    if (!this.primed && blockLoudness > GATE_LUFS) {
+      // The first sound sets the estimate outright; ramping up from silence
+      // would read it as quiet and boost the opening.
+      this.power = blockPower;
+      this.primed = true;
+    } else {
+      this.power += (blockPower - this.power) * (1 - Math.exp(-seconds / DETECT_SECONDS));
+    }
+    this.peak = Math.max(blockPeak, this.peak * Math.exp(-seconds / PEAK_HOLD_SECONDS));
+
+    const loudness = -0.691 + 10 * Math.log10(this.power + 1e-12);
+    let target = this.gainDb;
+    if (this.primed && loudness > GATE_LUFS) {
+      target = Math.min(MAX_BOOST_DB, Math.max(MAX_CUT_DB, TARGET_LUFS - loudness));
+    }
+    target = Math.min(target, CEILING_DB + PEAK_ALLOWANCE_DB - 20 * Math.log10(this.peak + 1e-9));
+    const tau = target > this.gainDb ? RISE_SECONDS : FALL_SECONDS;
+    this.gainDb += (target - this.gainDb) * (1 - Math.exp(-seconds / tau));
+
+    // Hard ceiling: the samples played during this block entered within the
+    // lookahead, so the peak of the latest blocks bounds every one of them.
+    // Ramping to a gain that keeps that peak under the ceiling - and having
+    // ramped from one that did the same - keeps every sample under it.
+    this.recent[this.recentPos] = blockPeak;
+    this.recentPos = (this.recentPos + 1) % this.recent.length;
+    const span = Math.min(this.recent.length, Math.ceil(LOOKAHEAD / frames) + 1);
+    let windowPeak = 0;
+    for (let k = 1; k <= span; k += 1) {
+      const p = this.recent[(this.recentPos - k + this.recent.length) % this.recent.length];
+      if (p > windowPeak) windowPeak = p;
+    }
+    // Recovery from a caught peak follows the slow rise, never a jump back.
+    this.gainDb = Math.min(this.gainDb, CEILING_DB - 20 * Math.log10(windowPeak + 1e-9));
+
+    const next = Math.pow(10, this.gainDb / 20);
+    const step = (next - this.gain) / frames;
+    const start = this.pos;
+    for (let c = 0; c < channels; c += 1) {
+      const x = input[c];
+      const y = output[c];
+      const d = this.delay[c];
+      let p = start;
+      let g = this.gain;
+      for (let i = 0; i < frames; i += 1) {
+        g += step;
+        const delayed = d[p];
+        d[p] = x[i];
+        y[i] = delayed * g;
+        p = p + 1 === LOOKAHEAD ? 0 : p + 1;
+      }
+      this.pos = p;
+    }
+    this.gain = next;
+    return true;
+  }
+}
+
+registerProcessor("${LEVELER_PROCESSOR}", TurkifyLeveler);
+`;
+
+const levelerModules = new WeakMap<BaseAudioContext, Promise<void>>();
+
+/** Loads the leveler processor into a context once; rejects when the device cannot run it. */
+export function loadLevelerModule(ctx: BaseAudioContext): Promise<void> {
+  let loading = levelerModules.get(ctx);
+  if (!loading) {
+    loading = (async () => {
+      if (!ctx.audioWorklet || typeof AudioWorkletNode !== "function") {
+        throw new Error("AudioWorklet unsupported");
+      }
+      const url = URL.createObjectURL(new Blob([LEVELER_SOURCE], { type: "text/javascript" }));
+      try {
+        await ctx.audioWorklet.addModule(url);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    })();
+    levelerModules.set(ctx, loading);
+    // A failed load may succeed on a later toggle.
+    loading.catch(() => levelerModules.delete(ctx));
+  }
+  return loading;
 }
 
 /** Tiny PRNG producing the same tail for the same seed every time. */
@@ -294,6 +706,8 @@ export interface RemixChain {
   output: AudioNode;
   apply(settings: RemixSettings): void;
   applyEq(eq: EqSettings): void;
+  /** Rejects when the device cannot run the leveler; the sound is left as it was. */
+  setLeveler(on: boolean): Promise<void>;
   dispose(): void;
 }
 
@@ -302,7 +716,7 @@ export interface RemixChain {
  * also run on an `OfflineAudioContext` to measure clipping.
  *
  * Graph (effect mode):
- * input -> bass filter -> dry path + (convolver -> wet filters) -> limiter -> output
+ * input -> bass filter -> dry path + (convolver -> wet filters) -> [leveler] -> limiter -> output
  */
 export function createRemixChain(ctx: BaseAudioContext): RemixChain {
   const input = ctx.createGain();
@@ -352,6 +766,16 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
   const limiter = ctx.createDynamicsCompressor();
   const safetyClipper = ctx.createWaveShaper();
   const ceilingGain = ctx.createGain();
+  // Leveler sits right before the limiter: it levels whatever EQ, bass and
+  // reverb produced, and the limiter still guards its peaks. The worklet node
+  // is created on first use; dry/wet gains crossfade it in and out.
+  const levelerDry = ctx.createGain();
+  const levelerWet = ctx.createGain();
+  let levelerNode: AudioWorkletNode | null = null;
+  let levelerOn = false;
+  let levelerLinked = false;
+  let lastSettings: RemixSettings = { ...DEFAULT_REMIX };
+  let disposed = false;
 
   const convolver = ctx.createConvolver();
   convolver.normalize = false;
@@ -390,7 +814,11 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
   wetHighPass.connect(wetLowPass);
   wetLowPass.connect(wetGain);
   wetGain.connect(masterGain);
-  masterGain.connect(limiter);
+  levelerDry.gain.value = 1;
+  levelerWet.gain.value = 0;
+  masterGain.connect(levelerDry);
+  levelerDry.connect(limiter);
+  levelerWet.connect(limiter);
   limiter.connect(safetyClipper);
   safetyClipper.connect(ceilingGain);
   ceilingGain.connect(effectGain);
@@ -431,8 +859,25 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     }
   }
 
+  /** Linking starts the leveler from unity gain, never from a stale boost. */
+  function linkLeveler(on: boolean): void {
+    if (!levelerNode || on === levelerLinked) return;
+    try {
+      if (on) {
+        levelerNode.port.postMessage("reset");
+        masterGain.connect(levelerNode);
+      } else {
+        masterGain.disconnect(levelerNode);
+      }
+      levelerLinked = on;
+    } catch {
+      // ignore
+    }
+  }
+
   function apply(settings: RemixSettings): void {
     const next = sanitizeRemix(settings);
+    lastSettings = next;
     const now = ctx.currentTime;
     const bassDb = next.bass * BASS_MAX_DB;
     // Equal-power dry/wet mix: total level must not swell with reverb. The IR
@@ -443,11 +888,15 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     // Bass compensation: takes back two thirds of the shelf gain (dB); a net
     // +3 dB bass lift remains.
     const master = Math.pow(10, -bassDb / 30);
-    const shouldBypass = isDefaultRemix(next);
+    // The leveler lives on the effect path, so it keeps that path in use.
+    const leveling = levelerOn && levelerNode !== null;
+    const shouldBypass = isDefaultRemix(next) && !leveling;
     const bypassTarget = shouldBypass ? 1 : 0;
     const effectTarget = shouldBypass ? 0 : 1;
     const wantEffect = !shouldBypass;
     const wantWet = wantEffect && next.reverb > 0;
+    const wantLeveler = wantEffect && leveling;
+    const levelerTarget = wantLeveler ? 1 : 0;
     if (unlinkTimer !== undefined) {
       clearTimeout(unlinkTimer);
       unlinkTimer = undefined;
@@ -455,6 +904,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     // Branches that must carry sound are linked before their gains rise.
     if (wantEffect) linkEffect(true);
     if (wantWet) linkWet(true);
+    if (wantLeveler) linkLeveler(true);
     if (firstApply) {
       bassFilter.gain.setValueAtTime(bassDb, now);
       dryGain.gain.setValueAtTime(dry, now);
@@ -462,10 +912,13 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       masterGain.gain.setValueAtTime(master, now);
       bypassGain.gain.setValueAtTime(bypassTarget, now);
       effectGain.gain.setValueAtTime(effectTarget, now);
+      levelerWet.gain.setValueAtTime(levelerTarget, now);
+      levelerDry.gain.setValueAtTime(1 - levelerTarget, now);
       firstApply = false;
       // Gains jump, so the idle branches can go right away.
       linkEffect(wantEffect);
       linkWet(wantWet);
+      linkLeveler(wantLeveler);
     } else {
       bassFilter.gain.setTargetAtTime(bassDb, now, SMOOTHING_TIME);
       dryGain.gain.setTargetAtTime(dry, now, SMOOTHING_TIME);
@@ -473,12 +926,15 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       masterGain.gain.setTargetAtTime(master, now, SMOOTHING_TIME);
       bypassGain.gain.setTargetAtTime(bypassTarget, now, SMOOTHING_TIME);
       effectGain.gain.setTargetAtTime(effectTarget, now, SMOOTHING_TIME);
-      if (realtime && (!wantEffect || !wantWet)) {
+      levelerWet.gain.setTargetAtTime(levelerTarget, now, SMOOTHING_TIME);
+      levelerDry.gain.setTargetAtTime(1 - levelerTarget, now, SMOOTHING_TIME);
+      if (realtime && (!wantEffect || !wantWet || !wantLeveler)) {
         // setTargetAtTime is within 1% after five time constants.
         unlinkTimer = setTimeout(() => {
           unlinkTimer = undefined;
           if (!wantEffect) linkEffect(false);
           if (!wantWet) linkWet(false);
+          if (!wantLeveler) linkLeveler(false);
         }, SMOOTHING_TIME * 5 * 1000 + 50);
       }
     }
@@ -494,7 +950,22 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     }
   }
 
+  async function setLeveler(on: boolean): Promise<void> {
+    levelerOn = on;
+    if (on && !levelerNode) {
+      await loadLevelerModule(ctx);
+      if (disposed) return;
+      if (!levelerNode) {
+        levelerNode = new AudioWorkletNode(ctx, LEVELER_PROCESSOR);
+        levelerNode.connect(levelerWet);
+      }
+    }
+    // Before the first apply the flag is enough: that apply sets everything.
+    if (!firstApply) apply(lastSettings);
+  }
+
   function dispose(): void {
+    disposed = true;
     if (unlinkTimer !== undefined) {
       clearTimeout(unlinkTimer);
       unlinkTimer = undefined;
@@ -548,6 +1019,13 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       // ignore
     }
     try {
+      levelerDry.disconnect();
+      levelerWet.disconnect();
+      levelerNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
       bypassGain.disconnect();
       effectGain.disconnect();
       limiter.disconnect();
@@ -563,5 +1041,5 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     }
   }
 
-  return { input, output, apply, applyEq, dispose };
+  return { input, output, apply, applyEq, setLeveler, dispose };
 }

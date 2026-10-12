@@ -19,6 +19,10 @@ PORT = 3401
 URL = f'http://127.0.0.1:{PORT}'
 
 
+def open_ui(root):
+    subprocess.run(['/usr/bin/open', URL], check=True)
+
+
 def check_port(port):
     with socket.socket() as probe:
         try:
@@ -164,7 +168,7 @@ def control(action, lan=False):
         try:
             with opener.open(URL + '/api/server', timeout=1) as response:
                 if json.load(response).get('instance') == instance:
-                    subprocess.run(['/usr/bin/open', URL], check=True)
+                    open_ui(root)
                     if lan:
                         print_pairing(PORT, lan_token(state))
                     return

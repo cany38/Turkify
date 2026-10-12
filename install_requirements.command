@@ -78,16 +78,7 @@ step 'FFmpeg ve Deno'
 if [[ -f vendor/SHA256.json ]]; then
   say 'Paketle birlikte geliyor (vendor), ayrica kurulum gerekmez.'
 else
-  missing=()
-  for tool in ffmpeg ffprobe deno; do command -v "$tool" >/dev/null || missing+=("$tool"); done
-  if (( ${#missing[@]} == 0 )); then
-    say 'Hazir.'
-  elif have_brew; then
-    say "Homebrew ile kuruluyor: ${missing[*]}"
-    brew install ffmpeg deno
-  else
-    fail "Eksik: ${missing[*]}. Bu kopyada vendor klasoru yok; Homebrew kurup (https://brew.sh) tekrar dene."
-  fi
+  say 'Setup sabit surumleri indirip SHA256 ile dogrulayacak; Homebrew gerekmez.'
 fi
 
 step 'Dosya izinleri'

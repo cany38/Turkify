@@ -1,0 +1,65 @@
+export const SEARCH_HISTORY_STORAGE_KEY = "turkify:search-history:v1";
+export const DISMISSED_SEARCHES_STORAGE_KEY = "turkify:search-history-dismissed:v1";
+
+export type SearchSuggestionItem = { value: string; fromHistory: boolean };
+type SearchHistoryUpdate = { history: string[]; dismissed: string[] };
+
+function normalized(value: string, locale: string) { return value.normalize("NFKC").toLocaleLowerCase(locale); }
+
+function cleanEntries(value: unknown, locale: string) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const entries: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (trimmed.length < 2 || trimmed.length > 200) continue;
+    const key = normalized(trimmed, locale);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    entries.push(trimmed);
+  }
+  return entries;
+}
+
+function parseEntries(raw: string | null, locale: string) {
+  try { return cleanEntries(JSON.parse(raw ?? "[]"), locale); } catch { return []; }
+}
+
+export function parseSearchHistory(raw: string | null, locale: string) { return parseEntries(raw, locale); }
+export function parseDismissedSearches(raw: string | null, locale: string) { return parseEntries(raw, locale); }
+
+export function addSearchHistoryEntry(history: string[], dismissed: string[], value: string, locale: string): SearchHistoryUpdate {
+  const trimmed = value.trim();
+  if (trimmed.length < 2 || trimmed.length > 200) return { history, dismissed };
+  const key = normalized(trimmed, locale);
+  return {
+    history: [trimmed, ...history.filter((item) => normalized(item, locale) !== key)],
+    dismissed: dismissed.filter((item) => normalized(item, locale) !== key),
+  };
+}
+
+export function removeSearchHistoryEntry(history: string[], dismissed: string[], value: string, locale: string): SearchHistoryUpdate {
+  const key = normalized(value, locale);
+  return {
+    history: history.filter((item) => normalized(item, locale) !== key),
+    dismissed: [value, ...dismissed.filter((item) => normalized(item, locale) !== key)],
+  };
+}
+
+export function buildSearchSuggestionItems(history: string[], providerSuggestions: string[], dismissed: string[], query: string, locale: string, limit = 10): SearchSuggestionItem[] {
+  const normalizedQuery = normalized(query.trim(), locale);
+  const dismissedKeys = new Set(cleanEntries(dismissed, locale).map((item) => normalized(item, locale)));
+  const seen = new Set<string>();
+  const result: SearchSuggestionItem[] = [];
+  const append = (value: string, fromHistory: boolean) => {
+    const key = normalized(value, locale);
+    if (dismissedKeys.has(key) || seen.has(key) || result.length >= limit) return;
+    if (normalizedQuery && !key.startsWith(normalizedQuery)) return;
+    seen.add(key);
+    result.push({ value, fromHistory });
+  };
+  for (const item of cleanEntries(history, locale)) append(item, true);
+  if (normalizedQuery) for (const item of cleanEntries(providerSuggestions, locale)) append(item, false);
+  return result;
+}

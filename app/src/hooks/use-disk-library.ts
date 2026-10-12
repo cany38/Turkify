@@ -151,12 +151,11 @@ export function useDiskLibrary(): UseDiskLibraryResult {
       );
       setDownloadedStems(data.map((item) => diskStem(item.fileName)));
     } catch (err) {
+      // Only the message changes: a folder read that fails (or times out on a
+      // large library) must not erase the list already on screen. Wiping it
+      // collapsed Most Played onto the playlists for as long as the read took.
+      // A successful read of an empty folder still clears the list properly.
       setError(err instanceof Error ? err.message : "Liste alınamadı.");
-      setTracks([]);
-      tracksRef.current = [];
-      setDownloadedExternalIds([]);
-      setDownloadedStems([]);
-      setLegacyIdMapping({});
     } finally {
       setIsLoading(false);
     }
@@ -179,7 +178,19 @@ export function useDiskLibrary(): UseDiskLibraryResult {
     const timer = setTimeout(() => {
       void reload();
     }, 0);
-    return () => clearTimeout(timer);
+    // A device transfer writes audio, covers and records straight into the
+    // folder, behind this list's back. The settings view announces each batch
+    // of finished songs while the copy runs and once more when it ends, so a
+    // long transfer fills the library as it goes instead of doing nothing
+    // visible until the very last file.
+    const adopt = () => {
+      void reload();
+    };
+    window.addEventListener("turkify-library-updated", adopt);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("turkify-library-updated", adopt);
+    };
   }, [reload]);
 
   return {

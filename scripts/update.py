@@ -243,6 +243,12 @@ class Transaction:
         self.swapped.append(rel)
         shutil.copytree(source, destination, symlinks=True)
 
+    def park_dir(self, rel):
+        parked = self.backup / rel
+        parked.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(self.target / rel, parked)
+        self.swapped.append(rel)
+
     def undo(self):
         say('Degisiklikler geri aliniyor...')
         for rel in self.added:
@@ -269,6 +275,10 @@ def copy_package(tx):
     for folder in REPLACE_DIRS:
         if (SOURCE / folder).is_dir():
             tx.swap_dir(folder, SOURCE / folder)
+        elif (tx.target / folder / 'SHA256.json').is_file():
+            # A slim package installs online; the old offline bundle would
+            # feed setup npm tarballs that no longer match package-lock.json.
+            tx.park_dir(folder)
     for rel in source_files:
         if rel.split('/')[0] in REPLACE_DIRS:
             continue

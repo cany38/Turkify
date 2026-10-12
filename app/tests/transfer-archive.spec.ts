@@ -113,7 +113,6 @@ test("send-to-iPhone archive carries audio, covers, metadata, library and settin
       },
     });
     expect(settings).toEqual({
-      spotify: { clientId: "0123456789abcdef0123456789abcdef", clientSecret: "secret-value-1234" },
       audioFormat: "opus",
       eq: [1, 2, 3, 4, 5, 6, 7, 20],
       remix: { speed: 1.2, reverb: 0.3, bass: 0 },

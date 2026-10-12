@@ -1,71 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { ExternalTrack, SearchApiResponse, SpotifyTrack, YoutubeTrack } from "../../../lib/types";
 import { decodeHtmlEntities } from "../../../lib/html-entities";
+import { searchSpotifyTracks } from "../../../lib/spotify-web";
 
 export const dynamic = "force-dynamic";
 
-const TOKEN_URL = "https://accounts.spotify.com/api/token";
-const SPOTIFY_SEARCH_URL = "https://api.spotify.com/v1/search";
 const YOUTUBE_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search";
 const YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
 
-const tokenCache = new Map<string, { token: string; expiresAt: number }>();
-
-async function getSpotifyToken(clientId: string, clientSecret: string): Promise<string | null> {
-  if (!clientId || !clientSecret) return null;
-  const now = Date.now();
-  const cached = tokenCache.get(clientId);
-  if (cached && now < cached.expiresAt - 60_000) return cached.token;
-  const basic = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  try {
-    const res = await fetch(TOKEN_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${basic}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: "grant_type=client_credentials",
-      cache: "no-store",
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { access_token?: string; expires_in?: number };
-    if (!data.access_token) return null;
-    const ttl = Number.isFinite(data.expires_in) && (data.expires_in ?? 0) > 0 ? data.expires_in! : 3600;
-    tokenCache.set(clientId, { token: data.access_token, expiresAt: now + ttl * 1000 });
-    return data.access_token;
-  } catch {
-    // Network/DNS failure reaching Spotify: no token, not a crash.
-    return null;
-  }
-}
 /** Network-level failure text for a provider; shown as a warning, not a 500. */
 function providerUnreachable(name: string, err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   return `${name} aramasına ulaşılamadı (${msg.slice(0, 120)}). İnternet bağlantını kontrol edip tekrar dene.`;
-}
-
-interface SpotifyApiTrack {
-  id: string;
-  name: string;
-  artists: { name: string }[];
-  album: { name: string; images: { url: string }[] };
-  duration_ms: number;
-  external_urls: { spotify: string };
-  preview_url: string | null;
-}
-
-function mapSpotifyTrack(item: SpotifyApiTrack): SpotifyTrack {
-  return {
-    id: `spotify-${item.id}`,
-    title: item.name,
-    artist: item.artists.map((a) => a.name).join(", ") || "Bilinmeyen sanatçı",
-    album: item.album.name,
-    duration: Math.round(item.duration_ms / 1000),
-    cover: item.album.images[0]?.url ?? "/covers/demo-01.svg",
-    source: "spotify",
-    externalUrl: item.external_urls.spotify,
-    previewUrl: item.preview_url,
-  };
 }
 
 interface YoutubeSearchItem {
@@ -105,36 +51,18 @@ function parseIsoDurationToSeconds(iso: string): number {
   return h * 3600 + m * 60 + s;
 }
 
+/** Spotify through the web player's own search: no key, nothing to configure. */
 async function fetchSpotify(
   query: string,
-  clientId: string,
-  clientSecret: string,
   offset: number,
   limit: number,
-): Promise<{ results: SpotifyTrack[]; error?: string; authFailed: boolean }> {
-  const token = await getSpotifyToken(clientId, clientSecret);
-  if (!token) {
-    return { results: [], error: "Spotify anahtarları yok ya da token alınamadı.", authFailed: true };
-  }
-  const url = new URL(SPOTIFY_SEARCH_URL);
-  url.searchParams.set("q", query);
-  url.searchParams.set("type", "track");
-  url.searchParams.set("limit", String(limit));
-  url.searchParams.set("offset", String(offset));
+): Promise<{ results: SpotifyTrack[]; error?: string; nextOffset?: number }> {
   try {
-    const res = await fetch(url.toString(), {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      const authFailed = res.status === 401 || res.status === 403;
-      return { results: [], error: `Spotify hatası (${res.status}): ${text.slice(0, 300)}`, authFailed };
-    }
-    const data = (await res.json()) as { tracks?: { items: SpotifyApiTrack[] } };
-    return { results: (data.tracks?.items ?? []).map(mapSpotifyTrack), authFailed: false };
+    const page = await searchSpotifyTracks(query, offset, limit);
+    return { results: page.tracks, nextOffset: page.nextOffset };
   } catch (err) {
-    return { results: [], error: providerUnreachable("Spotify", err), authFailed: false };
+    const msg = err instanceof Error ? err.message : String(err);
+    return { results: [], error: `Spotify araması başarısız: ${msg.slice(0, 200)}` };
   }
 }
 
@@ -224,11 +152,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(body);
   }
 
-  const headerClientId = request.headers.get("x-spotify-client-id")?.trim() ?? "";
-  const headerClientSecret = request.headers.get("x-spotify-client-secret")?.trim() ?? "";
-  const spotifyClientId = headerClientId || process.env.SPOTIFY_CLIENT_ID || "";
-  const spotifyClientSecret = headerClientSecret || process.env.SPOTIFY_CLIENT_SECRET || "";
-  const hasSpotifyKey = spotifyClientId.length > 0 && spotifyClientSecret.length > 0;
   const headerYoutubeKey = request.headers.get("x-youtube-api-key")?.trim() ?? "";
   const youtubeApiKey = headerYoutubeKey || process.env.YOUTUBE_API_KEY || "";
   const hasYoutubeKey = youtubeApiKey.length > 0;
@@ -241,16 +164,6 @@ export async function GET(request: NextRequest) {
   const spotifyOffset = Number.isFinite(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0;
   const youtubePageToken = request.nextUrl.searchParams.get("youtubePageToken")?.trim() ?? "";
 
-  if (!hasSpotifyKey && !hasYoutubeKey) {
-    return NextResponse.json(
-      {
-        error:
-          "Harici arama için API anahtarı yok. app/.env.local dosyasına SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET ve YOUTUBE_API_KEY ekleyin (örnek: .env.example).",
-      },
-      { status: 503 },
-    );
-  }
-
   // A pagination request never re-queries an exhausted provider: the first
   // page carries neither parameter, a page turn carries at least one. A
   // missing one means exhausted; otherwise the first page pulls again, burns
@@ -258,8 +171,8 @@ export async function GET(request: NextRequest) {
   const isPaginationRequest = hasSpotifyParam || hasYoutubeParam;
   const spotifyPromise: Promise<Awaited<ReturnType<typeof fetchSpotify>>> =
     spotifySelected && (!isPaginationRequest || hasSpotifyParam)
-      ? fetchSpotify(query, spotifyClientId, spotifyClientSecret, spotifyOffset, limit)
-      : Promise.resolve({ results: [], authFailed: false });
+      ? fetchSpotify(query, spotifyOffset, limit)
+      : Promise.resolve({ results: [] });
   const youtubePromise: Promise<Awaited<ReturnType<typeof fetchYoutube>>> =
     youtubeSelected && (!isPaginationRequest || hasYoutubeParam)
       ? fetchYoutube(query, youtubeApiKey, youtubePageToken, limit)
@@ -278,16 +191,17 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  // An unconfigured provider's "no key" message needs no warning display.
+  // An unconfigured YouTube's "no key" message needs no warning display.
   // A quota error (429) travels on its own flag, raw text stays out of warnings.
+  // Spotify needs no key, so its failures always show.
   const errors: string[] = [];
-  if (hasSpotifyKey && spotify.error) errors.push(spotify.error);
+  if (spotify.error) errors.push(spotify.error);
   if (hasYoutubeKey && youtube.error && !youtube.quotaExceeded) errors.push(youtube.error);
 
   const results = interleave(spotify.results, youtube.results);
 
-  // A silent Spotify counts as exhausted; no YouTube token means last page.
-  const nextSpotifyOffset = spotify.results.length === 0 ? undefined : spotifyOffset + spotify.results.length;
+  // Spotify's own cursor ends at the last page; no YouTube token means last page.
+  const nextSpotifyOffset = spotify.nextOffset;
   const nextYoutubePageToken = youtube.nextPageToken ? youtube.nextPageToken : undefined;
 
   const body: SearchApiResponse = {
@@ -295,7 +209,6 @@ export async function GET(request: NextRequest) {
     query,
     results,
     errors: errors.length ? errors : undefined,
-    needsSpotifyKeys: !hasSpotifyKey || spotify.authFailed ? true : undefined,
     needsYoutubeKey: !hasYoutubeKey || youtube.authFailed ? true : undefined,
     ...(youtube.quotaExceeded ? { youtubeQuotaExceeded: true as const } : {}),
     nextSpotifyOffset,
