@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -42,6 +43,8 @@ import java.util.concurrent.TimeUnit;
 public class TurkifyPlugin extends Plugin {
     private static final ExecutorService WORKERS = Executors.newFixedThreadPool(3);
     private static final Map<String, Integer> PROGRESS = new ConcurrentHashMap<>();
+    /** Downloads the user cancelled; the downloader checks at every progress step. */
+    private static final Set<String> CANCELLED = ConcurrentHashMap.newKeySet();
 
     private TurkifyStorage storage;
     private volatile String lastPlaybackBody;
@@ -132,7 +135,7 @@ public class TurkifyPlugin extends Plugin {
             } else if (route.equals("/api/download") && method.equals("POST")) {
                 download(call, body);
             } else if (route.equals("/api/download/cancel") && method.equals("POST")) {
-                resolveJson(call, 200, new JSONObject().put("cancelled", true));
+                resolveJson(call, 200, new JSONObject().put("cancelled", cancelDownloads(body)));
             } else if (route.equals("/api/devices") && method.equals("GET")) {
                 devicesGet(call);
             } else if (route.equals("/api/devices") && method.equals("PUT")) {
@@ -716,6 +719,11 @@ public class TurkifyPlugin extends Plugin {
         TurkifyDownloadGate.ExternalIdLease externalIdLease = null;
         try {
         try (TurkifyDownloadGate.Lease ignored = TurkifyDownloadGate.acquire("codec".equals(payload.optString("priority", "")))) {
+            // Cancelled while it waited for its turn: nothing starts.
+            if (CANCELLED.contains(progressId)) {
+                resolveJson(call, 499, jsonError("İndirme iptal edildi."));
+                return;
+            }
             String externalId = downloadExternalId(payload, source);
             if ((source.equals("youtube") || source.equals("spotify")) && externalId == null) {
                 resolveJson(call, 400, jsonError("Geçersiz müzik kimliği."));
@@ -762,6 +770,12 @@ public class TurkifyPlugin extends Plugin {
                     throw new IllegalArgumentException("Desteklenmeyen müzik kaynağı.");
                 }
             } catch (Exception error) {
+                // The cancel button stopped it; the downloader already removed
+                // what it had written.
+                if (CANCELLED.contains(progressId)) {
+                    resolveJson(call, 499, jsonError("İndirme iptal edildi."));
+                    return;
+                }
                 if (isYoutubeEnforcement(error)) TurkifyDownloadGate.pauseForEnforcement();
                 throw error;
             }
@@ -806,7 +820,35 @@ public class TurkifyPlugin extends Plugin {
         PROGRESS.remove(progressId);
         } finally {
             if (externalIdLease != null) externalIdLease.close();
+            CANCELLED.remove(progressId);
+            PROGRESS.remove(progressId);
         }
+    }
+
+    /**
+     * Marks downloads as cancelled. The downloader asks at every progress step
+     * and stops there; one still waiting for its turn stops before it starts.
+     * This used to answer "cancelled" and do nothing, so a cancelled song kept
+     * downloading and turned up in the library anyway.
+     */
+    private static int cancelDownloads(String body) throws JSONException {
+        JSONObject request = new JSONObject(body == null ? "{}" : body);
+        List<String> ids = new ArrayList<>();
+        JSONArray many = request.optJSONArray("progressIds");
+        if (many != null) {
+            for (int index = 0; index < many.length(); index++) ids.add(many.optString(index, ""));
+        }
+        String one = request.optString("progressId", "");
+        if (!one.isEmpty()) ids.add(one);
+        // A cancel for a download that never came is never cleaned up by one.
+        if (CANCELLED.size() > 500) CANCELLED.clear();
+        int cancelled = 0;
+        for (String id : ids) {
+            if (!id.matches("[A-Za-z0-9-]{1,80}")) continue;
+            CANCELLED.add(id);
+            if (PROGRESS.containsKey(id)) cancelled += 1;
+        }
+        return cancelled;
     }
 
     private static String downloadExternalId(JSONObject payload, String source) {
@@ -933,6 +975,10 @@ public class TurkifyPlugin extends Plugin {
 
         public void onProgress(int percent) {
             PROGRESS.put(progressId, Math.max(0, Math.min(100, percent)));
+        }
+
+        public boolean isCancelled() {
+            return CANCELLED.contains(progressId);
         }
     }
 }

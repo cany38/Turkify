@@ -311,11 +311,18 @@ export function useAudioPlayer(options: Options = {}) {
         lastPlayed: Math.max(previous?.lastPlayed ?? 0, lastPlayed),
       };
     }
-    const trimmed = Object.fromEntries(
-      Object.entries(merged)
-        .sort(([, a], [, b]) => b.count - a.count || b.lastPlayed - a.lastPlayed)
-        .slice(0, 500),
-    );
+    // The cap is on what arrives, not on what this device already holds:
+    // ordinary listening never trims the history, so one transfer must not
+    // drop this device's rarely played songs to make room for the source's.
+    const own = new Set(Object.keys(listeningHistoryRef.current));
+    const arrivals = Object.entries(merged)
+      .filter(([id]) => !own.has(id))
+      .sort(([, a], [, b]) => b.count - a.count || b.lastPlayed - a.lastPlayed)
+      .slice(0, 500);
+    const trimmed = Object.fromEntries([
+      ...Object.entries(merged).filter(([id]) => own.has(id)),
+      ...arrivals,
+    ]);
     listeningHistoryRef.current = trimmed;
     setListeningHistory(trimmed);
     try {
@@ -1460,20 +1467,20 @@ export function useAudioPlayer(options: Options = {}) {
         pool,
         similarityRef.current.playlists,
       );
-      queueRef.current = nextQueue;
       fallbackQueueRef.current = pool;
-      contextTracksRef.current = nextQueue;
       standaloneContextRef.current =
         storedContextKey.startsWith("search:") ||
         storedContextKey.startsWith("stream:") ||
         storedContextKey.startsWith("local:");
       contextKeyRef.current = storedContextKey;
-      suggestedMemoryRef.current = { key: storedContextKey, ids: new Set() };
       currentRef.current = track;
       currentTimeRef.current = resumeAt;
       pendingSeekRef.current = resumeAt;
       persistedTimeBucketRef.current = Math.floor(resumeAt / 5);
-      setQueue(nextQueue);
+      // Built the way a tap builds it, so shuffle (and purple's shuffled
+      // base) survives a reload; the list used to come back in plain order
+      // under a lit shuffle button.
+      setupContext(nextQueue, track.id);
       setFallbackQueue(pool);
       setContextKey(storedContextKey);
       setCurrentTrack(track);
@@ -1481,8 +1488,6 @@ export function useAudioPlayer(options: Options = {}) {
       setDuration(track.duration);
       setIsPlaying(false);
       setPlayerError(null);
-      applySmartIds([]);
-      applyOrder(null, 0);
 
       const el = audioRef.current;
       const url = getPlayableUrl(track);
@@ -1503,7 +1508,7 @@ export function useAudioPlayer(options: Options = {}) {
         loadedTrackIdRef.current = null;
       }
     },
-    [applyOrder, applySmartIds],
+    [setupContext],
   );
 
   useEffect(() => {
@@ -2159,7 +2164,10 @@ export function useAudioPlayer(options: Options = {}) {
 
   /** A removed local file must not stick in queue/current and replay. */
   const removeTrack = useCallback((trackId: string) => {
-    requestRef.current += 1;
+    // Only the playing song's own load is cut short. Bumping this for any
+    // removed row made a stream that was still resolving ignore its own
+    // answer: it never played and the spinner never stopped.
+    if (currentRef.current?.id === trackId) requestRef.current += 1;
     const nextQueue = queueRef.current.filter((t) => t.id !== trackId);
     queueRef.current = nextQueue;
     setQueue(nextQueue);
@@ -2183,6 +2191,10 @@ export function useAudioPlayer(options: Options = {}) {
       pendingSeekRef.current = null;
       loadedTrackIdRef.current = null;
       clearPlaybackSession();
+      // A stream still resolving for it is dropped too, server side included.
+      resolveAbortRef.current?.abort();
+      resolveAbortRef.current = null;
+      setIsResolving(false);
       const el = audioRef.current;
       if (el) {
         try {

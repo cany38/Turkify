@@ -121,6 +121,16 @@ final class TurkifyStorage {
                     item.put("externalId", normalizeExternalId(item.optString("externalId", "")));
                 }
                 copyOptional(meta, item, "libraryId");
+                // Ids a transfer replaced: the page maps them to this song.
+                JSONArray previousIds = meta.optJSONArray("previousLibraryIds");
+                if (previousIds != null) {
+                    JSONArray valid = new JSONArray();
+                    for (int index = 0; index < previousIds.length(); index++) {
+                        String id = previousIds.optString(index, "");
+                        if (TurkifyTransfer.validId(id)) valid.put(id);
+                    }
+                    if (valid.length() > 0) item.put("previousLibraryIds", valid);
+                }
                 String coverFile = meta.optString("coverFile", "");
                 File cover = safeChild(coverFile);
                 if (cover != null && cover.isFile()) {
@@ -138,7 +148,7 @@ final class TurkifyStorage {
         if (BridgeRequestValidator.safeAudioFileName(fileName) == null) {
             throw new JSONException("Invalid audio file name");
         }
-        JSONObject metadata = readJsonObject(new File(musicDirectory, META_FILE));
+        JSONObject metadata = readMetaForWrite();
         JSONObject entry = new JSONObject();
         entry.put("title", payload.optString("title", fileName));
         entry.put("artist", payload.optString("artist", "Downloaded"));
@@ -168,7 +178,7 @@ final class TurkifyStorage {
             throw new JSONException("Invalid audio file name");
         }
         meta.put("updatedAt", System.currentTimeMillis());
-        JSONObject metadata = readJsonObject(new File(musicDirectory, META_FILE));
+        JSONObject metadata = readMetaForWrite();
         metadata.put(fileName, meta);
         writeAtomically(new File(musicDirectory, META_FILE), metadata.toString());
     }
@@ -184,7 +194,7 @@ final class TurkifyStorage {
                 || BridgeRequestValidator.safePulledAudioFileName(newFileName) == null) {
             throw new JSONException("Invalid audio file name");
         }
-        JSONObject metadata = readJsonObject(new File(musicDirectory, META_FILE));
+        JSONObject metadata = readMetaForWrite();
         JSONObject oldEntry = metadata.optJSONObject(oldFileName);
         if (oldEntry == null || !libraryId.equals(oldEntry.optString("libraryId", ""))) {
             throw new JSONException("Eski kayit bulunamadi.");
@@ -233,16 +243,37 @@ final class TurkifyStorage {
         File audio = safeChild(safeName);
         if (audio == null || !audio.isFile()) return false;
 
-        JSONObject metadata = readJsonObject(new File(musicDirectory, META_FILE));
+        JSONObject metadata;
+        try {
+            metadata = readMetaForWrite();
+        } catch (IOException unreadable) {
+            // The song still goes; the unreadable record file is left as it is.
+            if (!audio.delete()) throw new IOException("Audio file could not be deleted");
+            return true;
+        }
         JSONObject entry = metadata.optJSONObject(safeName);
         if (!audio.delete()) throw new IOException("Audio file could not be deleted");
         if (entry != null) {
-            File cover = safeChild(entry.optString("coverFile", ""));
+            String coverFile = entry.optString("coverFile", "");
+            // A transfer can hand two songs the same picture; it goes with the last one.
+            File cover = coverSharedWithOther(metadata, safeName, coverFile) ? null : safeChild(coverFile);
             if (cover != null && cover.isFile()) cover.delete();
         }
         metadata.remove(safeName);
         writeAtomically(new File(musicDirectory, META_FILE), metadata.toString());
         return true;
+    }
+
+    private static boolean coverSharedWithOther(JSONObject metadata, String fileName, String coverFile) {
+        if (coverFile == null || coverFile.isEmpty()) return false;
+        java.util.Iterator<String> keys = metadata.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (key.equals(fileName)) continue;
+            JSONObject other = metadata.optJSONObject(key);
+            if (other != null && coverFile.equalsIgnoreCase(other.optString("coverFile", ""))) return true;
+        }
+        return false;
     }
 
     /**
@@ -321,9 +352,32 @@ final class TurkifyStorage {
     private static JSONObject readJsonObject(File file) {
         if (!file.isFile()) return new JSONObject();
         try {
-            return new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+            return new JSONObject(withoutBom(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)));
         } catch (IOException | JSONException error) {
             return new JSONObject();
+        }
+    }
+
+    /** A file saved by a Windows editor may start with a byte-order mark; org.json rejects it. */
+    private static String withoutBom(String text) {
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
+    }
+
+    /**
+     * The metadata map for a read-modify-write pass. A file that is there but
+     * will not parse is refused rather than read as empty: writing an empty
+     * map plus one entry back wiped every other title, cover and library id
+     * on the next download, delete or transfer.
+     */
+    private JSONObject readMetaForWrite() throws IOException {
+        File file = new File(musicDirectory, META_FILE);
+        if (!file.isFile()) return new JSONObject();
+        String text = withoutBom(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        if (text.trim().isEmpty()) return new JSONObject();
+        try {
+            return new JSONObject(text);
+        } catch (JSONException error) {
+            throw new IOException("Muzik kayit dosyasi okunamadi; uzerine yazilmadi.", error);
         }
     }
 

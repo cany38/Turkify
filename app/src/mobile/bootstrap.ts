@@ -58,12 +58,28 @@ export function createRuntimeFetch(
       (typeof Request !== "undefined" && input instanceof Request
         ? input.method.toUpperCase()
         : "GET");
-    const nativeResponse = await nativeBridge.request({
+    const pending = nativeBridge.request({
       url,
       method,
       headers,
       body: requestBody(input, init),
     });
+    // The native call cannot be taken back, but the page must not wait on it:
+    // an aborted fetch rejects at once, as it does in a browser. Without this
+    // a cancelled download or a timed-out read hung until the bridge answered.
+    const signal = init?.signal ??
+      (typeof Request !== "undefined" && input instanceof Request ? input.signal : undefined);
+    const nativeResponse = signal
+      ? await new Promise<NativeRuntimeResponse>((resolve, reject) => {
+          const abort = () => reject(new DOMException("The operation was aborted.", "AbortError"));
+          if (signal.aborted) {
+            abort();
+            return;
+          }
+          signal.addEventListener("abort", abort, { once: true });
+          pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+        })
+      : await pending;
 
     return new Response(nativeResponse.body ?? null, {
       status: nativeResponse.status,

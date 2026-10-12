@@ -2,8 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
-import { readTrackMeta, saveTrackMetaEntry } from "./track-meta";
-import { readLibraryFile, writeLibraryFile } from "./library-store";
+import { readTrackMeta, saveTrackMetaEntry, type TrackMetaEntry } from "./track-meta";
+import { readLibraryFile, withLibraryLock, writeLibraryFile } from "./library-store";
 import { stableDownloadTrackId } from "./library-identity";
 
 /**
@@ -813,7 +813,7 @@ export async function alignTrackIds(
       }
       await saveTrackMetaEntry(
         track.fileName,
-        { ...record, libraryId: track.libraryId, updatedAt: Date.now() },
+        { ...record, libraryId: track.libraryId, ...formerLibraryIds(record), updatedAt: Date.now() },
         musicsDir,
       );
       mapping[previous] = next;
@@ -842,13 +842,28 @@ export async function alignTrackIds(
     }
     await saveTrackMetaEntry(
       localFile,
-      { ...localRecord, libraryId: track.libraryId, updatedAt: Date.now() },
+      { ...localRecord, libraryId: track.libraryId, ...formerLibraryIds(localRecord), updatedAt: Date.now() },
       musicsDir,
     );
     mapping[previous] = next;
     claimedLocal.add(localFile);
   }
   return mapping;
+}
+
+/**
+ * The ids a record answered to before taking the source's.
+ *
+ * The merge moves likes and lists onto the new id, but only on the server and
+ * only when it runs to the end. Song remixes and play counts live in the page
+ * under the old id and were left behind, so a shared song lost its remix and
+ * its place in Most Played. Kept on the record, the page maps the old id to
+ * the new one itself, and a merge that never ran is caught up the same way.
+ */
+function formerLibraryIds(record: TrackMetaEntry): Pick<TrackMetaEntry, "previousLibraryIds"> {
+  if (!record.libraryId) return {};
+  const ids = [...(record.previousLibraryIds ?? []), record.libraryId];
+  return { previousLibraryIds: Array.from(new Set(ids)).slice(-50) };
 }
 
 /** The source's library state, or null when it will not give one. */
@@ -944,14 +959,17 @@ async function pullLibraryAndSettings(
     const mapping = await alignTrackIds(remote, deps.musicsDir);
     const remoteState = await fetchRemoteLibraryState(deviceUrl, token, deps.fetchImpl, timed());
     if (remoteState) {
-      const localState = await readLibraryFile(deps.musicsDir);
-      const merged = mergeLibraryStates(
-        localState,
-        remoteState,
-        mapping,
-        sourceLibraryIdSet(remote),
-      );
-      await writeLibraryFile(merged, deps.musicsDir);
+      // Under the same lock as a page's save, so neither overwrites the other.
+      await withLibraryLock(async () => {
+        const localState = await readLibraryFile(deps.musicsDir);
+        const merged = mergeLibraryStates(
+          localState,
+          remoteState,
+          mapping,
+          sourceLibraryIdSet(remote),
+        );
+        await writeLibraryFile(merged, deps.musicsDir);
+      });
       job.libraryMerged = true;
     } else {
       job.syncError = "Cihaz liste vermedi. Sarkilar duruyor.";
@@ -1110,7 +1128,9 @@ export function startTransfer(
           controller.signal,
         );
       }
-      if (job.state === "running") job.state = "done";
+      // A cancel during the closing pass breaks its requests and they are
+      // recorded as sync errors, so the job would still read "done".
+      if (job.state === "running") job.state = controller.signal.aborted ? "cancelled" : "done";
     } catch (error) {
       job.state = controller.signal.aborted ? "cancelled" : "error";
       job.error = error instanceof Error ? error.message : String(error);

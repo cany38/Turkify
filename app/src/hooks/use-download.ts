@@ -31,7 +31,9 @@ function sendCancel(progressIds: string[]): void {
   if (progressIds.length === 0) return;
   try {
     const body = JSON.stringify({ progressIds });
-    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+    // On the phone only `fetch` reaches the native bridge; a beacon goes to
+    // the WebView's own server and the download was never told to stop.
+    if (!Capacitor.isNativePlatform() && typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
       const blob = new Blob([body], { type: "application/json" });
       if (navigator.sendBeacon("/api/download/cancel", blob)) return;
     }
@@ -329,6 +331,9 @@ export function useDownload(audioFormat: AudioFormat) {
       formatOverride?: AudioFormat,
     ): Promise<boolean> => {
       const id = track.id;
+      // A new request starts clean: a cancel that landed as the previous
+      // attempt finished must not make this one's real error read "cancelled".
+      cancelledRef.current.delete(id);
       queueIdsRef.current.set(id, id);
       setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
       const queued = enqueueQueuedDownload({
@@ -350,7 +355,10 @@ export function useDownload(audioFormat: AudioFormat) {
       onSaved: (local: LocalTrack) => void,
       callbacks?: Pick<DownloadQueueBatch<boolean>, "onTaskStart" | "onTaskSettled">,
     ): Promise<boolean[]> => {
-      for (const track of tracks) queueIdsRef.current.set(track.id, track.id);
+      for (const track of tracks) {
+        cancelledRef.current.delete(track.id);
+        queueIdsRef.current.set(track.id, track.id);
+      }
       const queued = mediaDownloadQueue.enqueueBatch({
         id: batchId,
         priority: "normal",

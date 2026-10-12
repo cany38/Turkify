@@ -16,3 +16,4 @@ app/playwright-report/
 vendor/
 dist/
 *.apk
+app/.gradle/

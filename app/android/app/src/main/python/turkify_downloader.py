@@ -124,9 +124,25 @@ def _is_youtube_url(value: str) -> bool:
     return parsed.scheme == "https" and (host == "youtu.be" or host.endswith(".youtube.com") or host == "youtube.com")
 
 
+def _cancel_requested(progress: Any) -> bool:
+    checker = getattr(progress, "isCancelled", None)
+    try:
+        return bool(checker()) if callable(checker) else False
+    except Exception:
+        return False
+
+
 def _progress_hook(progress: Any):
     def report(event: dict[str, Any]) -> None:
-        if progress is None or event.get("status") != "downloading":
+        if progress is None:
+            return
+        # The app's cancel button: stop at the next chunk instead of finishing
+        # a download nobody wants any more.
+        if _cancel_requested(progress):
+            from yt_dlp.utils import DownloadCancelled
+
+            raise DownloadCancelled("Download cancelled")
+        if event.get("status") != "downloading":
             return
         total = event.get("total_bytes") or event.get("total_bytes_estimate") or 0
         downloaded = event.get("downloaded_bytes") or 0
@@ -250,6 +266,8 @@ def _download(
         for leftover in root.glob(f"{file_id}.*"):
             leftover.unlink(missing_ok=True)
         if isinstance(error, (ValueError, KeyboardInterrupt, SystemExit)):
+            raise
+        if type(error).__name__ == "DownloadCancelled":
             raise
         raise _friendly_yt_error(error) from error
 

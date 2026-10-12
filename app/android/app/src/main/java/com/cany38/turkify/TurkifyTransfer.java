@@ -569,6 +569,12 @@ final class TurkifyTransfer {
         }
         meta.put("libraryId", libraryId);
         if (coverFile != null) meta.put("coverFile", coverFile);
+        // Earlier names and ids stay on the record: the page maps them to this
+        // song, so remixes and play counts kept under an old id follow it.
+        JSONArray previousNames = existing == null ? null : existing.optJSONArray("previousFileNames");
+        if (previousNames != null && previousNames.length() > 0) meta.put("previousFileNames", previousNames);
+        JSONArray previousIds = previousLibraryIds(existing, idChanged ? oldLibraryId : null, libraryId);
+        if (previousIds.length() > 0) meta.put("previousLibraryIds", previousIds);
 
         boolean unchanged = false;
         if (existing != null) {
@@ -589,6 +595,27 @@ final class TurkifyTransfer {
                 mapping.put("download-" + oldLibraryId, "download-" + libraryId);
             }
         }
+    }
+
+    /** The record's former library ids plus the one it is giving up, oldest first, at most 50. */
+    private static JSONArray previousLibraryIds(JSONObject existing, String dropped, String current) {
+        java.util.LinkedHashSet<String> ids = new java.util.LinkedHashSet<>();
+        JSONArray earlier = existing == null ? null : existing.optJSONArray("previousLibraryIds");
+        if (earlier != null) {
+            for (int index = 0; index < earlier.length(); index++) {
+                String id = earlier.optString(index, "");
+                if (validId(id)) ids.add(id);
+            }
+        }
+        if (dropped != null && validId(dropped)) {
+            ids.remove(dropped);
+            ids.add(dropped);
+        }
+        ids.remove(current);
+        List<String> ordered = new ArrayList<>(ids);
+        JSONArray out = new JSONArray();
+        for (String id : ordered.subList(Math.max(0, ordered.size() - 50), ordered.size())) out.put(id);
+        return out;
     }
 
     /**
