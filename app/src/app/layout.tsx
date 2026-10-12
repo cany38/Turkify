@@ -22,7 +22,7 @@ const geistMono = localFont({
 export const metadata: Metadata = {
   title: "Turkify",
   description:
-    "Yerel müzik kütüphanesi: arama, beğeni ve çalma listesi yönetimi, kendi ses dosyalarını çalma.",
+    "Turkify — local music library: search, likes and playlist management. / Yerel müzik kütüphanesi: arama, beğeni ve çalma listesi yönetimi. / Yerli musiqi kitabxanası: axtarış, bəyənmə və pleylist idarəsi.",
   applicationName: "Turkify",
   appleWebApp: {
     capable: true,
@@ -39,6 +39,11 @@ export const viewport: Viewport = {
   themeColor: "#121212",
 };
 
+// Some browser extensions stamp bis_skin_checked / bis_register on every div
+// before React hydrates, and the mismatch shows up as a hydration error. Strip
+// them as they appear; stop watching a few seconds after load.
+const stripExtensionAttrs = `(function(){var n=["bis_skin_checked","bis_register"];var o=new MutationObserver(function(r){for(var i=0;i<r.length;i++)r[i].target.removeAttribute(r[i].attributeName)});o.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:n});addEventListener("load",function(){setTimeout(function(){o.disconnect()},5000)})})();`;
+
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
@@ -52,8 +57,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           credentials or the phone gets a 403 and loses the app identity.
         */}
         <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
+        <script dangerouslySetInnerHTML={{ __html: stripExtensionAttrs }} />
       </head>
-      <body className="flex min-h-full flex-col bg-[#121212] text-white">
+      <body className="flex min-h-full flex-col bg-[#121212] text-white" suppressHydrationWarning>
         <SwRegister />
         <LocaleProvider>{children}</LocaleProvider>
       </body>

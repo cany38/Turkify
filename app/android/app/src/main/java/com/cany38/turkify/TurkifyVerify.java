@@ -1,7 +1,5 @@
 package com.cany38.turkify;
 
-import android.util.Base64;
-
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -24,11 +22,9 @@ import java.nio.charset.StandardCharsets;
  * runtime differs.
  *
  * No pairing token is attached anywhere here: these calls go straight to
- * Spotify/Google over https, never to a paired device.
+ * Google over https, never to a paired device. Spotify needs no key.
  */
 final class TurkifyVerify {
-    private static final String SPOTIFY_TOKEN_URL = "https://accounts.spotify.com/api/token";
-    private static final String SPOTIFY_SEARCH_URL = "https://api.spotify.com/v1/search";
     private static final String YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
     /** Fixed, ever-present video id to keep the quota cheap (same probe as desktop). */
     private static final String PROBE_VIDEO_ID = "dQw4w9WgXcQ";
@@ -37,73 +33,6 @@ final class TurkifyVerify {
     private static final int READ_TIMEOUT_MS = 20_000;
 
     private TurkifyVerify() {}
-
-    /** Spotify client id + secret check: token, then a 1-result search. */
-    static String verifySpotify(String requestBody) {
-        String clientId = "";
-        String clientSecret = "";
-        try {
-            JSONObject body = new JSONObject(requestBody == null ? "{}" : requestBody);
-            clientId = body.optString("clientId", "").trim();
-            clientSecret = body.optString("clientSecret", "").trim();
-        } catch (JSONException ignored) {
-            // Empty check below trips on a broken body.
-        }
-
-        StringBuilder out = new StringBuilder();
-        if (clientId.isEmpty() || clientSecret.isEmpty()) {
-            return event(out, "token", "fail", "Client ID ve Client Secret bo\u015f olamaz.");
-        }
-
-        event(out, "token", "running", null);
-        String token = "";
-        String tokenError = "";
-        try {
-            String basic = Base64.encodeToString(
-                    (clientId + ":" + clientSecret).getBytes(StandardCharsets.UTF_8),
-                    Base64.NO_WRAP);
-            HttpResult res = request(
-                    "POST",
-                    SPOTIFY_TOKEN_URL,
-                    new String[][]{
-                            {"Authorization", "Basic " + basic},
-                            {"Content-Type", "application/x-www-form-urlencoded"},
-                    },
-                    "grant_type=client_credentials");
-            if (res.status >= 200 && res.status < 300) {
-                token = new JSONObject(res.body).optString("access_token", "");
-                if (token.isEmpty()) tokenError = "Spotify yan\u0131t\u0131nda access_token yok.";
-            } else {
-                tokenError = describeTokenError(res.status, res.body);
-            }
-        } catch (Exception error) {
-            tokenError = error.getMessage() == null ? "Spotify'a ba\u011flan\u0131lamad\u0131." : error.getMessage();
-        }
-        if (token.isEmpty()) {
-            return event(out, "token", "fail", tokenError);
-        }
-        event(out, "token", "ok", null);
-
-        event(out, "search", "running", null);
-        try {
-            String url = SPOTIFY_SEARCH_URL + "?q=test&type=track&limit=1";
-            HttpResult res = request(
-                    "GET",
-                    url,
-                    new String[][]{{"Authorization", "Bearer " + token}},
-                    null);
-            if (res.status >= 200 && res.status < 300) {
-                event(out, "search", "ok", null);
-            } else {
-                event(out, "search", "fail",
-                        ("Arama iste\u011fi reddedildi (" + res.status + "). " + res.body).trim());
-            }
-        } catch (Exception error) {
-            event(out, "search", "fail",
-                    error.getMessage() == null ? "Arama denemesi ba\u015far\u0131s\u0131z." : error.getMessage());
-        }
-        return out.toString();
-    }
 
     /** YouTube API key check: a single 1-unit videos.list call. */
     static String verifyYoutube(String requestBody) {
@@ -135,17 +64,6 @@ final class TurkifyVerify {
                     error.getMessage() == null ? "YouTube'a ba\u011flan\u0131lamad\u0131." : error.getMessage());
         }
         return out.toString();
-    }
-
-    private static String describeTokenError(int status, String body) {
-        if (status == 400 || status == 401) {
-            return "Spotify bu Client ID / Secret ikilisini kabul etmedi. De\u011ferleri Settings sayfas\u0131ndan yeniden kopyalay\u0131n.";
-        }
-        if (status == 429) {
-            return "Spotify \u00e7ok fazla istek ald\u0131 (429). Biraz bekleyip tekrar deneyin.";
-        }
-        String clipped = body == null ? "" : body.substring(0, Math.min(body.length(), 200));
-        return ("Spotify token hatas\u0131 (" + status + "). " + clipped).trim();
     }
 
     private static String describeKeyError(int status, String body) {

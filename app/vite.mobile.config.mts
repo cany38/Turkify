@@ -8,8 +8,10 @@ import { defineConfig } from "vite";
 const root = path.dirname(fileURLToPath(import.meta.url));
 
 /**
- * "With API" build only (TURKIFY_WITH_API=1): bakes the keys from the
+ * "With API" build only (TURKIFY_WITH_API=1): bakes the YouTube key from the
  * git-ignored .signing folder into the bundle. Every other build gets null.
+ * Spotify needs no key (search runs through its web player), so any Spotify
+ * entry in that file stays out of the bundle.
  */
 function bundledKeys(): unknown {
   if (process.env.TURKIFY_WITH_API !== "1") return null;
@@ -17,7 +19,8 @@ function bundledKeys(): unknown {
   if (!fs.existsSync(file)) {
     throw new Error(`TURKIFY_WITH_API=1 but ${file} does not exist.`);
   }
-  return JSON.parse(fs.readFileSync(file, "utf8"));
+  const keys = JSON.parse(fs.readFileSync(file, "utf8")) as { youtube?: unknown };
+  return { youtube: keys.youtube };
 }
 
 export default defineConfig({

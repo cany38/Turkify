@@ -43,10 +43,29 @@ export function useSmartNotices() {
   return { notices, push };
 }
 
+/** How long a failed suggestion request stays above the controls. */
+const SUGGESTION_ERROR_MS = 6000;
+
+export interface SuggestionError {
+  id: number;
+  message: string;
+}
+
+/** The latest suggestion failure, shown for a while; each failure has its own id. */
+export function useSuggestionError(error: SuggestionError | null | undefined): SuggestionError | null {
+  const [hiddenId, setHiddenId] = useState(0);
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => setHiddenId(error.id), SUGGESTION_ERROR_MS);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+  return error && error.id !== hiddenId ? error : null;
+}
+
 /** Stack placed right above a row of play controls (its parent is `relative`). */
-export function SmartNoticeStack({ notices }: { notices: SmartNoticeItem[] }) {
+export function SmartNoticeStack({ notices, error }: { notices: SmartNoticeItem[]; error?: SuggestionError | null }) {
   const { t } = useI18n();
-  if (notices.length === 0) return null;
+  if (notices.length === 0 && !error) return null;
   return (
     <div
       aria-live="polite"
@@ -61,6 +80,14 @@ export function SmartNoticeStack({ notices }: { notices: SmartNoticeItem[] }) {
           {notice.kind === "list-only" ? t.player.smartListOnly : t.player.smartRepeatOne}
         </p>
       ))}
+      {error && (
+        <p
+          role="alert"
+          className="rounded-2xl bg-[#E91429] px-3 py-1.5 text-center text-xs font-semibold text-white shadow-lg"
+        >
+          {t.player.smartFetchFailed}: {error.message}
+        </p>
+      )}
     </div>
   );
 }

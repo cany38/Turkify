@@ -1,8 +1,11 @@
 package com.cany38.turkify;
 
 import android.content.Context;
+import android.content.Intent;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.net.Uri;
+import androidx.core.content.FileProvider;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.getcapacitor.JSObject;
@@ -26,6 +29,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,6 +44,7 @@ public class TurkifyPlugin extends Plugin {
     private static final Map<String, Integer> PROGRESS = new ConcurrentHashMap<>();
 
     private TurkifyStorage storage;
+    private volatile String lastPlaybackBody;
     private TurkifySearchService searchService;
     private TurkifyDeviceStore deviceStore;
 
@@ -81,6 +86,9 @@ public class TurkifyPlugin extends Plugin {
                         .put("platform", "android"));
             } else if (route.equals("/api/system-insets") && method.equals("GET")) {
                 systemInsets(call);
+            } else if (route.equals("/api/youtube/link") && method.equals("GET")) {
+                TurkifySearchService.Result result = searchService.youtubeLink(requestUrl, headers);
+                resolve(call, result.status, result.body, null);
             } else if (route.equals("/api/search") && method.equals("GET")) {
                 TurkifySearchService.Result result = searchService.search(requestUrl, headers);
                 String sources = queryValue(requestUrl, "sources");
@@ -94,15 +102,12 @@ public class TurkifyPlugin extends Plugin {
                     resolve(call, result.status, result.body, null);
                 }
             } else if (route.equals("/api/spotify/similar") && method.equals("GET")) {
-                TurkifySearchService.Result result = searchService.similar(requestUrl, headers);
+                TurkifySearchService.Result result = searchService.similar(requestUrl);
                 resolve(call, result.status, result.body, null);
             } else if (route.equals("/api/spotify/playlist") && method.equals("POST")) {
                 PyObject result = Python.getInstance()
                         .getModule("turkify_playlists")
-                        .callAttr("spotify_playlist_json",
-                                playlistUrl(body),
-                                TurkifySearchService.header(headers, "x-spotify-client-id"),
-                                TurkifySearchService.header(headers, "x-spotify-client-secret"));
+                        .callAttr("spotify_playlist_json", playlistUrl(body));
                 resolvePythonRoute(call, result.toString());
             } else if (route.equals("/api/youtube/playlist") && method.equals("POST")) {
                 PyObject result = Python.getInstance()
@@ -110,7 +115,8 @@ public class TurkifyPlugin extends Plugin {
                         .callAttr("youtube_playlist_json", playlistUrl(body));
                 resolvePythonRoute(call, result.toString());
             } else if (route.equals("/api/suggest") && method.equals("GET")) {
-                resolveJson(call, 200, new JSONObject().put("suggestions", new JSONArray()));
+                TurkifySearchService.Result result = searchService.suggest(requestUrl);
+                resolve(call, result.status, result.body, null);
             } else if (route.equals("/api/format") && method.equals("GET")) {
                 formatProbe(call, requestUrl);
             } else if (route.equals("/api/library") && method.equals("GET")) {
@@ -136,10 +142,6 @@ public class TurkifyPlugin extends Plugin {
                 resolveJson(call, 200, new JSONObject().put("job", jobJson(TurkifyTransfer.currentJob())));
             } else if (route.equals("/api/transfer") && method.equals("POST")) {
                 transferPost(call, body);
-            } else if (route.equals("/api/spotify/verify") && method.equals("POST")) {
-                JSObject ndjson = new JSObject();
-                ndjson.put("Content-Type", "application/x-ndjson; charset=utf-8");
-                resolve(call, 200, TurkifyVerify.verifySpotify(body), ndjson);
             } else if (route.equals("/api/youtube/verify") && method.equals("POST")) {
                 JSObject ndjson = new JSObject();
                 ndjson.put("Content-Type", "application/x-ndjson; charset=utf-8");
@@ -148,13 +150,34 @@ public class TurkifyPlugin extends Plugin {
                 migrationGet(call);
             } else if (route.equals("/api/codec-migration") && method.equals("POST")) {
                 migrationPost(call, body);
+            } else if (route.equals("/api/lan-server") && method.equals("GET")) {
+                resolveJson(call, 200, TurkifyLanServer.status(getContext()));
+            } else if (route.equals("/api/lan-server") && method.equals("POST")) {
+                lanServer(call, body);
+            } else if (route.equals("/api/device-keys") && method.equals("PUT")) {
+                // The desktop stages keys in server memory; the phone has no
+                // server to stage into, so its own bundle is written to disk
+                // through the very gate a pulled bundle passes.
+                stageSettings(call, body);
             } else if (route.equals("/api/device-keys") && method.equals("GET")) {
                 // The bundle a transfer pulled from the main device. Served to
                 // this phone's own web UI only (the bridge is WebView-bound),
                 // which adopts its blanks from it.
-                JSONObject bundle = storage.readSharedSettings();
+                // "?pulled=1" asks what another device gave this phone, and
+                // only the pulled slot may answer it - the phone's own staged
+                // snapshot coming back is what stopped a transfer's keys,
+                // remixes and play counts from ever being adopted. Anything
+                // else is the phone's own offer, falling back to what it
+                // received so a bundle can be passed along.
+                boolean wantsPulled = BridgeRequestValidator.wantsPulledBundle(requestUrl);
+                JSONObject pulled = storage.readSharedSettings();
+                JSONObject bundle = wantsPulled
+                        ? pulled
+                        : (storage.readStagedSettings() != null ? storage.readStagedSettings() : pulled);
                 resolveJson(call, 200, new JSONObject()
                         .put("bundle", bundle == null ? JSONObject.NULL : bundle));
+            } else if (route.equals("/api/transfer-export") && method.equals("POST")) {
+                exportIosTransfer(call);
             } else if (route.equals("/api/audio-output") && method.equals("GET")) {
                 audioOutput(call);
             } else if (route.equals("/api/playback/state") && method.equals("POST")) {
@@ -162,11 +185,13 @@ public class TurkifyPlugin extends Plugin {
             } else if (route.equals("/api/stream/resolve") && method.equals("GET")) {
                 // Warms the address; the element's `/api/stream` request then
                 // streams at once through TurkifyWebViewClient.
-                TurkifyStreamProxy.Target target = TurkifyStreamProxy.targetFor(android.net.Uri.parse(requestUrl));
+                android.net.Uri streamUri = android.net.Uri.parse(requestUrl);
+                TurkifyStreamProxy.Target target = TurkifyStreamProxy.targetFor(streamUri);
                 if (target == null) {
                     resolveJson(call, 400, jsonError("Geçersiz akış isteği."));
                 } else {
                     try {
+                        if ("1".equals(streamUri.getQueryParameter("fresh"))) TurkifyStreamProxy.forget(target);
                         TurkifyStreamProxy.warm(target);
                         resolveJson(call, 200, new JSONObject().put("ok", true));
                     } catch (Exception streamError) {
@@ -178,7 +203,112 @@ public class TurkifyPlugin extends Plugin {
             }
         } catch (Exception error) {
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-            resolveJson(call, 500, jsonError("Android işlemi başarısız: " + truncate(message, 320)));
+            boolean enforcement = isYoutubeEnforcement(error);
+            JSONObject errorBody = jsonError("Android işlemi başarısız: " + truncate(message, 320));
+            if (enforcement) {
+                TurkifyDownloadGate.pauseForEnforcement();
+                try { errorBody.put("code", "YOUTUBE_RATE_LIMITED"); } catch (JSONException ignored) { }
+            }
+            resolveJson(call, enforcement ? 429 : 500, errorBody);
+        }
+    }
+
+    /**
+     * Turns phone-to-phone sharing on or off.
+     *
+     * The listener is opened first and the foreground service second, so a
+     * port that cannot be bound surfaces as an error on the switch instead of
+     * a notification with nothing behind it. Stopping goes the other way: the
+     * service is asked to end and its onDestroy closes the socket, which
+     * keeps a single owner for the lifetime.
+     */
+    private void lanServer(PluginCall call, String body) throws Exception {
+        JSONObject request = new JSONObject(body == null ? "{}" : body);
+        boolean wanted = request.optBoolean("enabled", false);
+        if (wanted == TurkifyLanServer.isRunning()) {
+            resolveJson(call, 200, TurkifyLanServer.status(getContext()));
+            return;
+        }
+        if (wanted) {
+            try {
+                TurkifyLanServer.start(getContext(), storage);
+            } catch (IOException error) {
+                resolveJson(call, 503, jsonError(
+                        "Paylaşım açılamadı: " + truncate(error.getMessage(), 200)));
+                return;
+            }
+            TurkifyLanServerService.start(getContext(), TurkifyLanServer.lanAddress());
+        } else {
+            TurkifyLanServerService.stop(getContext());
+            TurkifyLanServer.stop();
+        }
+        resolveJson(call, 200, TurkifyLanServer.status(getContext()));
+    }
+
+    /** This phone's keys, audio settings and history, ready for another device to pull. */
+    private void stageSettings(PluginCall call, String body) throws Exception {
+        JSONObject state = new JSONObject(body == null ? "{}" : body).optJSONObject("state");
+        JSONObject cleaned = state == null ? new JSONObject() : TurkifyTransfer.cleanSharedBundle(state);
+        if (cleaned.length() == 0) {
+            resolveJson(call, 400, jsonError("Paylaşılacak geçerli anahtar ya da ayar yok."));
+            return;
+        }
+        // The staged slot, never the pulled one: this phone's own snapshot
+        // must not erase what a transfer brought it.
+        storage.writeStagedSettings(cleaned);
+        resolveJson(call, 200, new JSONObject().put("staged", true));
+    }
+
+    /** Builds the complete v1 archive and opens Android's system share sheet. */
+    private void exportIosTransfer(PluginCall call) throws Exception {
+        cleanupOldTransferArchives();
+        File output = new File(getContext().getCacheDir(),
+                "Turkify-iPhone-" + System.currentTimeMillis() + ".tar");
+        TurkifyTransferArchive.Summary summary = TurkifyTransferArchive.write(
+                output,
+                storage.musicDirectory(),
+                storage.libraryStateOrNull(),
+                storage.readStagedSettings(),
+                System.currentTimeMillis());
+        android.app.Activity activity = getActivity();
+        if (activity == null) {
+            output.delete();
+            resolveJson(call, 503, jsonError("Paylaşım penceresi açılamadı."));
+            return;
+        }
+        Uri uri = FileProvider.getUriForFile(
+                getContext(), getContext().getPackageName() + ".fileprovider", output);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("application/x-tar");
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        activity.runOnUiThread(() -> {
+            try {
+                activity.startActivity(Intent.createChooser(send, "Turkify arşivini iPhone'a aktar"));
+                resolveJson(call, 200, new JSONObject()
+                        .put("shared", true)
+                        .put("tracks", summary.tracks)
+                        .put("covers", summary.covers)
+                        .put("bytes", summary.bytes)
+                        .put("skippedLarge", summary.skippedLarge));
+            } catch (Exception error) {
+                output.delete();
+                resolveJson(call, 500, jsonError("Paylaşım açılamadı."));
+            }
+        });
+    }
+
+    private void cleanupOldTransferArchives() {
+        File cache = getContext().getCacheDir();
+        File[] files = cache.listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
+        for (File file : files) {
+            if (file.getName().startsWith("Turkify-iPhone-")
+                    && file.getName().endsWith(".tar")
+                    && file.lastModified() < cutoff) {
+                file.delete();
+            }
         }
     }
 
@@ -193,8 +323,10 @@ public class TurkifyPlugin extends Plugin {
     }
 
     /**
-     * Known devices with fresh reachability. The phone is never one of the
-     * entries (it does not serve anyone), so nothing is marked "current".
+     * Known devices with fresh reachability. Nothing is marked "current": the
+     * phone may now serve its own library over {@link TurkifyLanServer}, but
+     * this list is of places to pull *from*, and a phone pulling from itself
+     * is not one of them.
      */
     private void devicesGet(PluginCall call) throws Exception {
         List<TurkifyDeviceStore.Device> devices = deviceStore.read();
@@ -330,35 +462,82 @@ public class TurkifyPlugin extends Plugin {
      * for headset resume while releasing the wake lock and audio focus.
      */
     private void playbackState(PluginCall call, String body) {
+        lastPlaybackBody = body;
+        try {
+            applyPlaybackState(body);
+            resolveJson(call, 200, new JSONObject().put("ok", true));
+        } catch (Exception error) {
+            resolveJson(call, 200, new JSONObject());
+        }
+    }
+
+    private void applyPlaybackState(String body) throws Exception {
         boolean playing = false;
         String title = null;
         String artist = null;
         String cover = null;
+        String coverUrl = null;
+        long positionMs = 0L;
+        long durationMs = 0L;
+        float playbackRate = 1f;
+        boolean liked = false;
         try {
             JSONObject payload = new JSONObject(body == null ? "{}" : body);
             playing = payload.optBoolean("playing", false);
             title = payload.isNull("title") ? null : payload.optString("title", null);
             artist = payload.isNull("artist") ? null : payload.optString("artist", null);
             cover = payload.isNull("cover") ? null : payload.optString("cover", null);
+            coverUrl = payload.isNull("coverUrl") ? null : payload.optString("coverUrl", null);
+            positionMs = secondsToMillis(payload.optDouble("position", 0d));
+            durationMs = secondsToMillis(payload.optDouble("duration", 0d));
+            double nextRate = payload.optDouble("playbackRate", 1d);
+            if (Double.isFinite(nextRate) && nextRate > 0d && nextRate <= 8d) {
+                playbackRate = (float) nextRate;
+            }
+            liked = payload.optBoolean("liked", false);
         } catch (JSONException ignored) {
             // Defaults above apply.
         }
-        try {
-            String coverPath = resolveCoverPath(cover);
-            if (playing) {
-                if (getActivity() instanceof MainActivity) {
-                    ((MainActivity) getActivity()).ensurePlaybackNotificationPermission();
-                }
-                TurkifyPlaybackService.show(getContext(), title, artist, coverPath);
-            } else if (title != null) {
-                TurkifyPlaybackService.pause(getContext(), title, artist, coverPath);
-            } else {
-                TurkifyPlaybackService.stop(getContext());
-            }
-            resolveJson(call, 200, new JSONObject().put("ok", true));
-        } catch (Exception error) {
-            resolveJson(call, 200, new JSONObject());
+        String coverPath = resolveCoverPath(cover);
+        if (coverPath == null && coverUrl != null) {
+            String wanted = coverUrl;
+            coverPath = TurkifyRemoteArt.pathFor(new File(getContext().getCacheDir(), "notification-art"),
+                    wanted, () -> replayPlaybackStateFor(wanted));
         }
+        if (playing) {
+            if (getActivity() instanceof MainActivity) {
+                ((MainActivity) getActivity()).ensurePlaybackNotificationPermission();
+            }
+            TurkifyPlaybackService.show(getContext(), title, artist, coverPath,
+                    positionMs, durationMs, playbackRate, liked);
+        } else if (title != null) {
+            TurkifyPlaybackService.pause(getContext(), title, artist, coverPath,
+                    positionMs, durationMs, playbackRate, liked);
+        } else {
+            TurkifyPlaybackService.stop(getContext());
+        }
+    }
+
+    /**
+     * A stream's cover finished downloading. While playing, the page's next
+     * state report picks it up; a paused song sends none, so its last state is
+     * applied again, now with the cover. A song that moved on is left alone.
+     */
+    private void replayPlaybackStateFor(String coverUrl) {
+        String latest = lastPlaybackBody;
+        if (latest == null) return;
+        try {
+            JSONObject payload = new JSONObject(latest);
+            if (payload.optBoolean("playing", false) || !coverUrl.equals(payload.optString("coverUrl", ""))) return;
+            applyPlaybackState(latest);
+        } catch (Exception ignored) {
+            // The next state report retries.
+        }
+    }
+
+    private static long secondsToMillis(double seconds) {
+        if (!Double.isFinite(seconds) || seconds <= 0d) return 0L;
+        return Math.round(Math.min(seconds, 9_000_000_000_000d) * 1000d);
     }
 
     /**
@@ -533,29 +712,59 @@ public class TurkifyPlugin extends Plugin {
             return;
         }
 
-        PROGRESS.put(progressId, 1);
-        PyObject module = Python.getInstance().getModule("turkify_downloader");
         PyObject result;
-        ProgressReporter reporter = new ProgressReporter(progressId);
-        if (source.equals("youtube")) {
-            String videoId = payload.optString("videoId", "");
-            if (!videoId.matches("[A-Za-z0-9_-]{6,20}")) throw new IllegalArgumentException("Geçersiz YouTube video kimliği.");
-            result = module.callAttr(
-                    "download_audio_json",
-                    "https://www.youtube.com/watch?v=" + videoId,
-                    title,
-                    storage.musicDirectory().getAbsolutePath(),
-                    reporter,
-                    null,
-                    format
-            );
-        } else if (source.equals("spotify")) {
-            String query = (title + " " + payload.optString("artist", "")).trim();
-            // Spotify's length picks the right-length YouTube upload, same as playback.
-            int expectedDuration = TurkifyStreamProxy.durationSeconds(payload.optString("duration", ""));
-            result = module.callAttr("download_search_json", query, title, storage.musicDirectory().getAbsolutePath(), reporter, null, format, expectedDuration);
-        } else {
-            throw new IllegalArgumentException("Desteklenmeyen müzik kaynağı.");
+        TurkifyDownloadGate.ExternalIdLease externalIdLease = null;
+        try {
+        try (TurkifyDownloadGate.Lease ignored = TurkifyDownloadGate.acquire("codec".equals(payload.optString("priority", "")))) {
+            String externalId = downloadExternalId(payload, source);
+            if ((source.equals("youtube") || source.equals("spotify")) && externalId == null) {
+                resolveJson(call, 400, jsonError("Geçersiz müzik kimliği."));
+                return;
+            }
+            String existing = externalId == null ? null : storage.findExistingAudioFile(externalId);
+            if (existing != null) {
+                resolveJson(call, 409, new JSONObject()
+                        .put("code", "ALREADY_DOWNLOADED")
+                        .put("error", "Bu parça zaten kütüphanede (" + existing + ")."));
+                return;
+            }
+            if (externalId != null) {
+                externalIdLease = TurkifyDownloadGate.reserveExternalId(externalId);
+                if (externalIdLease == null) {
+                    resolveJson(call, 409, new JSONObject()
+                            .put("code", "ALREADY_DOWNLOADED")
+                            .put("error", "Bu parça zaten indiriliyor."));
+                    return;
+                }
+            }
+            PROGRESS.put(progressId, 1);
+            try {
+                PyObject module = Python.getInstance().getModule("turkify_downloader");
+                ProgressReporter reporter = new ProgressReporter(progressId);
+                if (source.equals("youtube")) {
+                    String videoId = payload.optString("videoId", "");
+                    if (!videoId.matches("[A-Za-z0-9_-]{6,20}")) throw new IllegalArgumentException("Geçersiz YouTube video kimliği.");
+                    result = module.callAttr(
+                            "download_audio_json",
+                            "https://www.youtube.com/watch?v=" + videoId,
+                            title,
+                            storage.musicDirectory().getAbsolutePath(),
+                            reporter,
+                            null,
+                            format
+                    );
+                } else if (source.equals("spotify")) {
+                    String query = (title + " " + payload.optString("artist", "")).trim();
+                    // Spotify's length picks the right-length YouTube upload, same as playback.
+                    int expectedDuration = TurkifyStreamProxy.durationSeconds(payload.optString("duration", ""));
+                    result = module.callAttr("download_search_json", query, title, storage.musicDirectory().getAbsolutePath(), reporter, null, format, expectedDuration);
+                } else {
+                    throw new IllegalArgumentException("Desteklenmeyen müzik kaynağı.");
+                }
+            } catch (Exception error) {
+                if (isYoutubeEnforcement(error)) TurkifyDownloadGate.pauseForEnforcement();
+                throw error;
+            }
         }
 
         JSONObject downloadResult = new JSONObject(result == null ? "{}" : result.toString());
@@ -595,6 +804,21 @@ public class TurkifyPlugin extends Plugin {
         }
         resolve(call, 200, "", responseHeaders);
         PROGRESS.remove(progressId);
+        } finally {
+            if (externalIdLease != null) externalIdLease.close();
+        }
+    }
+
+    private static String downloadExternalId(JSONObject payload, String source) {
+        if ("youtube".equals(source)) {
+            String videoId = payload.optString("videoId", "");
+            return videoId.matches("[A-Za-z0-9_-]{6,20}") ? "youtube-" + videoId : null;
+        }
+        if ("spotify".equals(source)) {
+            String spotifyId = TurkifyStorage.normalizeExternalId("spotify-" + payload.optString("spotifyId", ""));
+            return spotifyId.endsWith("-") ? null : spotifyId;
+        }
+        return null;
     }
 
     private String saveCover(String coverUrl, String stem) {
@@ -659,6 +883,27 @@ public class TurkifyPlugin extends Plugin {
         } catch (JSONException impossible) {
             return new JSONObject();
         }
+    }
+
+    static boolean isYoutubeEnforcement(Throwable error) {
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            String message = current.getMessage();
+            if (message == null) continue;
+            String lower = message.toLowerCase(Locale.ROOT);
+            if (lower.contains("sign in to confirm")
+                    || lower.contains("not a bot")
+                    // turkify_downloader.py rewrites the bot check to this text.
+                    || lower.contains("geçici blokladı")
+                    || lower.contains("http error 403")
+                    || lower.contains("http error 429")
+                    || lower.contains("too many requests")
+                    || lower.contains("hız limiti")
+                    || lower.contains("erişimi reddetti")
+                    || lower.contains("doğrulama istiyor")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String truncate(String value, int limit) {

@@ -238,7 +238,7 @@ class DownloaderTest(unittest.TestCase):
 
     def test_download_failing_midway_leaves_no_file_behind(self):
         with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(ValueError) as raised:
                 turkify_downloader.download_audio(
                     "https://www.youtube.com/watch?v=video-1",
                     "My Song",
@@ -246,7 +246,93 @@ class DownloaderTest(unittest.TestCase):
                     ydl_factory=FakeBrokenMidDownloadYoutubeDL,
                     audio_format="opus",
                 )
+            self.assertIn("YouTube", str(raised.exception))
             self.assertEqual([], list(Path(directory).iterdir()))
+
+    def test_refused_stream_is_extracted_again_and_downloads(self):
+        class FakeRefusedOnceYoutubeDL(FakeYoutubeDL):
+            calls = 0
+
+            def extract_info(self, url, download):
+                FakeRefusedOnceYoutubeDL.calls += 1
+                if FakeRefusedOnceYoutubeDL.calls == 1:
+                    part = Path(FakeYoutubeDL.last_options["outtmpl"].replace("%(ext)s", "m4a.part"))
+                    part.write_bytes(b"p" * 4096)
+                    raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+                return super().extract_info(url, download)
+
+        with tempfile.TemporaryDirectory() as directory:
+            result = turkify_downloader.download_audio(
+                "https://www.youtube.com/watch?v=video-1", "My Song", directory, ydl_factory=FakeRefusedOnceYoutubeDL
+            )
+            self.assertEqual(2, FakeRefusedOnceYoutubeDL.calls)
+            self.assertEqual([result["fileName"]], [path.name for path in Path(directory).iterdir()])
+
+    def test_refused_stream_gives_up_after_the_retries(self):
+        class FakeAlwaysRefusedYoutubeDL(FakeYoutubeDL):
+            calls = 0
+
+            def extract_info(self, url, download):
+                FakeAlwaysRefusedYoutubeDL.calls += 1
+                raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError) as raised:
+                turkify_downloader.download_audio(
+                    "https://www.youtube.com/watch?v=video-1", "My Song", directory, ydl_factory=FakeAlwaysRefusedYoutubeDL
+                )
+            self.assertEqual(1 + turkify_downloader.STREAM_REFUSED_RETRIES, FakeAlwaysRefusedYoutubeDL.calls)
+            self.assertIn("erişimi reddetti", str(raised.exception))
+
+    def test_bot_check_is_not_retried(self):
+        class FakeBotOnlyYoutubeDL(FakeYoutubeDL):
+            calls = 0
+
+            def extract_info(self, url, download):
+                FakeBotOnlyYoutubeDL.calls += 1
+                raise RuntimeError("ERROR: [youtube] abc: Sign in to confirm you're not a bot")
+
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError):
+                turkify_downloader.download_audio(
+                    "https://www.youtube.com/watch?v=video-1", "My Song", directory, ydl_factory=FakeBotOnlyYoutubeDL
+                )
+            self.assertEqual(1, FakeBotOnlyYoutubeDL.calls)
+
+    def test_bot_check_is_reported_as_network_block(self):
+        class FakeBotBlockYoutubeDL(FakeYoutubeDL):
+            def extract_info(self, url, download):
+                raise RuntimeError(
+                    "ERROR: [youtube] -yntg8d8diA: Sign in to confirm you're not a bot. "
+                    "Use --cookies-from-browser or --cookies for the authentication."
+                )
+
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(ValueError) as raised:
+                turkify_downloader.download_audio(
+                    "https://www.youtube.com/watch?v=-yntg8d8diA",
+                    "My Song",
+                    directory,
+                    ydl_factory=FakeBotBlockYoutubeDL,
+                )
+            self.assertIn("bloklad", str(raised.exception))
+
+        with self.assertRaises(ValueError) as raised:
+            turkify_downloader.resolve_stream(
+                "youtube", "-yntg8d8diA", "aac", ydl_factory=FakeBotBlockYoutubeDL
+            )
+        self.assertIn("bloklad", str(raised.exception))
+
+    def test_yt_dlp_leaves_client_choice_to_yt_dlp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            turkify_downloader.download_audio(
+                "https://www.youtube.com/watch?v=video-1",
+                "My Song",
+                directory,
+                ydl_factory=FakeYoutubeDL,
+            )
+        clients = FakeYoutubeDL.last_options.get("extractor_args", {}).get("youtube", {}).get("player_client", [])
+        self.assertEqual(["default"], clients)
 
     def test_oversized_video_reports_the_size_limit(self):
         with tempfile.TemporaryDirectory() as directory:

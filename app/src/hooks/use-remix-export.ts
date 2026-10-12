@@ -5,6 +5,7 @@ import type { RemixSettings } from "../lib/audio-effects";
 import type { Track } from "../lib/types";
 import { buildRemixFileName, renderRemix } from "../lib/remix-export";
 import { getPlayableUrl } from "./use-audio-player";
+import { useI18n } from "../components/locale-provider";
 
 export type RemixExportStatus =
   | { phase: "idle" }
@@ -41,6 +42,7 @@ async function readError(response: Response): Promise<string> {
  * so the user never re-picks a location per download.
  */
 export function useRemixExport() {
+  const { t } = useI18n();
   const [dirInfo, setDirInfo] = useState<RemixDirInfo | null>(null);
   const [status, setStatus] = useState<RemixExportStatus>({ phase: "idle" });
   const runningRef = useRef(false);
@@ -75,9 +77,9 @@ export function useRemixExport() {
         body: JSON.stringify({ dir: next }),
       });
     } catch {
-      return "Sunucuya ulaşılamadı.";
+      return t.remixExport.serverUnreachable;
     }
-    if (!response.ok) return await readError(response);
+    if (!response.ok) return t.remixExport.serverError({ status: response.status });
     const data: unknown = await response.json().catch(() => null);
     const dir =
       typeof data === "object" && data !== null && typeof (data as Record<string, unknown>).dir === "string"
@@ -85,21 +87,21 @@ export function useRemixExport() {
         : next;
     setDirInfo({ dir, custom: true, problem: null });
     return null;
-  }, []);
+  }, [t]);
 
   const exportRemix = useCallback(
     async (track: Track, settings: RemixSettings): Promise<void> => {
       if (runningRef.current) return;
       const url = getPlayableUrl(track);
       if (!url) {
-        setStatus({ phase: "error", message: "Bu parçanın ses kaynağı yok." });
+        setStatus({ phase: "error", message: t.remixExport.noSource });
         return;
       }
       runningRef.current = true;
       setStatus({ phase: "rendering" });
       try {
         const response = await fetch(url);
-        if (!response.ok) throw new Error("Ses dosyası alınamadı.");
+        if (!response.ok) throw new Error(t.remixExport.fetchFailed);
         const audioData = await response.arrayBuffer();
         const blob = await renderRemix(audioData, settings);
 
@@ -110,20 +112,19 @@ export function useRemixExport() {
           headers: { "Content-Type": "audio/wav" },
           body: blob,
         });
-        if (!saved.ok) throw new Error(await readError(saved));
+        if (!saved.ok) throw new Error(t.remixExport.serverError({ status: saved.status }));
         const data: unknown = await saved.json();
         const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
         const savedName = typeof record.name === "string" ? record.name : name;
         const savedDir = typeof record.dir === "string" ? record.dir : (dirInfo?.dir ?? "");
         setStatus({ phase: "done", name: savedName, dir: savedDir });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        setStatus({ phase: "error", message: message.slice(0, 280) });
+      } catch {
+        setStatus({ phase: "error", message: t.remixExport.fetchFailed });
       } finally {
         runningRef.current = false;
       }
     },
-    [dirInfo],
+    [dirInfo, t],
   );
 
   const resetStatus = useCallback(() => setStatus({ phase: "idle" }), []);

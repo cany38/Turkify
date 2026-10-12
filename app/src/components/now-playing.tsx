@@ -3,11 +3,12 @@
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SmartNotice } from "../lib/smart-queue";
-import { SmartNoticeStack, useSmartNotices } from "./smart-notices";
+import { SmartNoticeStack, useSmartNotices, useSuggestionError, type SuggestionError } from "./smart-notices";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
 import type { ShuffleMode } from "../lib/smart-queue";
 import type { CSSProperties } from "react";
 import { formatDuration } from "../data/tracks";
+import { heardSeconds } from "../lib/audio-effects";
 import { playlistArtwork } from "../lib/playlist-art";
 import {
   CheckIcon,
@@ -40,6 +41,8 @@ interface NowPlayingSheetProps {
   isPlaying: boolean;
   currentTime: number;
   duration: number;
+  /** Remix speed; the time labels show how long the track lasts as heard. */
+  playbackRate: number;
   isResolving: boolean;
   canGoNext: boolean;
   canGoPrev: boolean;
@@ -47,6 +50,8 @@ interface NowPlayingSheetProps {
   shuffleMode: ShuffleMode;
   isLiked: boolean;
   isSmartSuggestion: boolean;
+  /** Why the last suggestion request failed; shown briefly with its real reason. */
+  suggestionError?: SuggestionError | null;
   downloadable: boolean;
   downloaded: boolean;
   downloading: boolean;
@@ -128,6 +133,7 @@ export function NowPlayingSheet({
   isPlaying,
   currentTime,
   duration,
+  playbackRate,
   isResolving,
   canGoNext,
   canGoPrev,
@@ -135,6 +141,7 @@ export function NowPlayingSheet({
   shuffleMode,
   isLiked,
   isSmartSuggestion,
+  suggestionError,
   downloadable,
   downloaded,
   downloading,
@@ -153,6 +160,7 @@ export function NowPlayingSheet({
 }: NowPlayingSheetProps) {
   const { t } = useI18n();
   const { notices: smartNotices, push: pushNotices } = useSmartNotices();
+  const visibleSuggestionError = useSuggestionError(suggestionError);
   const [mounted, setMounted] = useState(open);
   const [entered, setEntered] = useState(false);
   const [dragY, setDragY] = useState(0);
@@ -557,7 +565,7 @@ export function NowPlayingSheet({
 
         <div className="flex items-center gap-2 pt-2">
           <span className="w-10 shrink-0 text-right text-xs text-[#B3B3B3] tabular-nums">
-            {formatDuration(currentTime)}
+            {formatDuration(heardSeconds(currentTime, playbackRate))}
           </span>
           <label htmlFor="seek-now-playing" className="sr-only">
             {t.player.seekLabel}
@@ -574,12 +582,12 @@ export function NowPlayingSheet({
             className="h-6 min-w-0 flex-1 accent-[#1DB954] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
           />
           <span className="w-10 shrink-0 text-xs text-[#B3B3B3] tabular-nums">
-            {formatDuration(max)}
+            {formatDuration(heardSeconds(max, playbackRate))}
           </span>
         </div>
 
         <div className="relative flex items-center justify-between px-1 pt-2">
-          <SmartNoticeStack notices={smartNotices} />
+          <SmartNoticeStack notices={smartNotices} error={visibleSuggestionError} />
           <button
             type="button"
             onClick={() => pushNotices(onCycleShuffle())}

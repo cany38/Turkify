@@ -103,6 +103,11 @@ final class TurkifyStreamProxy {
         resolve(target);
     }
 
+    /** Drops the cached address; the player's silent retry resolves anew. */
+    static void forget(Target target) {
+        RESOLVED.remove(target.key());
+    }
+
     private static Resolved resolve(Target target) throws Exception {
         for (int attempt = 0; attempt < 2; attempt++) {
             CompletableFuture<Resolved> future = RESOLVED.computeIfAbsent(target.key(),

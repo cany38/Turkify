@@ -40,6 +40,12 @@
             android:name=".TurkifyPlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Alive while this phone is giving its library to another one. -->
+        <service
+            android:name=".TurkifyLanServerService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
     <!-- Permissions -->
@@ -49,4 +55,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Phone-to-phone transfer: this phone answers the other one over Wi-Fi.
+         No new network reach is granted here - INTERNET already covers the
+         socket. ACCESS_WIFI_STATE is for the Wi-Fi lock that keeps a long
+         copy from stalling under power saving, and DATA_SYNC is the
+         foreground type the sharing notification declares. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 </manifest>

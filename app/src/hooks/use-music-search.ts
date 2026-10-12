@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ExternalTrack, SearchApiResponse, SpotifyKeys, YoutubeKey } from "../lib/types";
+import type { ExternalTrack, SearchApiResponse, YoutubeKey } from "../lib/types";
+import { useI18n } from "../components/locale-provider";
 
 interface UseMusicSearchResult {
   query: string;
@@ -15,14 +16,14 @@ interface UseMusicSearchResult {
   error: string | null;
   hasSearched: boolean;
   warnings: string[];
-  needsSpotifyKeys: boolean;
   needsYoutubeKey: boolean;
   youtubeQuotaExceeded: boolean;
   loadMore: () => void;
 }
 
 
-export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey | null, sources = "spotify,youtube"): UseMusicSearchResult {
+export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify,youtube"): UseMusicSearchResult {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [submission, setSubmission] = useState({ query: "", version: 0 });
   const submitSearch = useCallback((q: string) => {
@@ -36,7 +37,6 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
-  const [needsSpotifyKeys, setNeedsSpotifyKeys] = useState(false);
   const [needsYoutubeKey, setNeedsYoutubeKey] = useState(false);
   const [youtubeQuotaExceeded, setYoutubeQuotaExceeded] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -64,7 +64,6 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
       setHasSearched(false);
       setError(null);
       setWarnings([]);
-      setNeedsSpotifyKeys(false);
       setNeedsYoutubeKey(false);
       setYoutubeQuotaExceeded(false);
       setHasMore(false);
@@ -82,16 +81,11 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
     setIsLoading(true);
     setError(null);
     setWarnings([]);
-    setNeedsSpotifyKeys(false);
     setNeedsYoutubeKey(false);
     setYoutubeQuotaExceeded(false);
 
     try {
       const headers: Record<string, string> = {};
-      if (keys?.clientId && keys?.clientSecret) {
-        headers["x-spotify-client-id"] = keys.clientId;
-        headers["x-spotify-client-secret"] = keys.clientSecret;
-      }
       if (youtubeKey?.apiKey) {
         headers["x-youtube-api-key"] = youtubeKey.apiKey;
       }
@@ -106,12 +100,11 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
       try {
         data = (raw ? JSON.parse(raw) : {}) as SearchApiResponse & { error?: string };
       } catch {
-        throw new Error("Arama sunucusundan geçersiz yanıt alındı. Tekrar dene.");
+        throw new Error(t.search.invalidResponse);
       }
       if (!res.ok) {
-        setNeedsSpotifyKeys(data.needsSpotifyKeys === true);
         setNeedsYoutubeKey(data.needsYoutubeKey === true);
-        setError(data.error ?? "Arama başarısız oldu.");
+        setError(t.search.failed);
         setResults([]);
         setHasSearched(true);
         setHasMore(false);
@@ -123,22 +116,20 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
       nextYoutubePageTokenRef.current = data.nextYoutubePageToken;
       setHasMore(data.nextSpotifyOffset !== undefined || !!data.nextYoutubePageToken);
       setWarnings(data.errors ?? []);
-      setNeedsSpotifyKeys(data.needsSpotifyKeys === true);
       setNeedsYoutubeKey(data.needsYoutubeKey === true);
       setYoutubeQuotaExceeded(data.youtubeQuotaExceeded === true);
       setHasSearched(true);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(err instanceof Error ? err.message : "Bilinmeyen hata.");
+      setError(t.search.unknownError);
       setResults([]);
-      setNeedsSpotifyKeys(false);
       setNeedsYoutubeKey(false);
       setHasSearched(true);
       setHasMore(false);
     } finally {
       if (!controller.signal.aborted) setIsLoading(false);
     }
-  }, [keys, youtubeKey, sources]);
+  }, [youtubeKey, sources, t]);
 
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current) return;
@@ -153,10 +144,6 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
     loadMoreAbortRef.current = controller;
     try {
       const headers: Record<string, string> = {};
-      if (keys?.clientId && keys?.clientSecret) {
-        headers["x-spotify-client-id"] = keys.clientId;
-        headers["x-spotify-client-secret"] = keys.clientSecret;
-      }
       if (youtubeKey?.apiKey) {
         headers["x-youtube-api-key"] = youtubeKey.apiKey;
       }
@@ -195,7 +182,7 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
       loadingMoreRef.current = false;
       setIsLoadingMore(false);
     }
-  }, [keys, youtubeKey, sources]);
+  }, [youtubeKey, sources]);
 
   useEffect(() => {
     const trimmed = submission.query;
@@ -218,5 +205,5 @@ export function useMusicSearch(keys: SpotifyKeys | null, youtubeKey: YoutubeKey 
     };
   }, []);
 
-  return { query, setQuery, submitSearch, submittedQuery: submission.query, results, isLoading, isLoadingMore, hasMore, error, hasSearched, warnings, needsSpotifyKeys, needsYoutubeKey, youtubeQuotaExceeded, loadMore };
+  return { query, setQuery, submitSearch, submittedQuery: submission.query, results, isLoading, isLoadingMore, hasMore, error, hasSearched, warnings, needsYoutubeKey, youtubeQuotaExceeded, loadMore };
 }

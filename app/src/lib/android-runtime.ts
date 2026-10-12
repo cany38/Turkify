@@ -1,4 +1,4 @@
-export type NativeMediaAction = "play" | "pause" | "next" | "previous";
+export type NativeMediaAction = "play" | "pause" | "next" | "previous" | "seek" | "like";
 
 interface CryptoLike {
   randomUUID?: () => string;
@@ -48,9 +48,16 @@ export function createProgressId(
 export function readNativeMediaAction(value: unknown): NativeMediaAction | null {
   if (!value || typeof value !== "object") return null;
   const action = (value as { action?: unknown }).action;
-  return action === "play" || action === "pause" || action === "next" || action === "previous"
+  return action === "play" || action === "pause" || action === "next" || action === "previous" || action === "seek" || action === "like"
     ? action
     : null;
+}
+
+export function readNativeMediaSeekSeconds(value: unknown): number | null {
+  if (!value || typeof value !== "object") return null;
+  const detail = value as { action?: unknown; seconds?: unknown };
+  if (detail.action !== "seek" || typeof detail.seconds !== "number") return null;
+  return Number.isFinite(detail.seconds) && detail.seconds >= 0 ? detail.seconds : null;
 }
 
 export function completedTransferAnnouncementKey(job: TransferLike | null | undefined): string | null {

@@ -3,16 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useI18n } from "./locale-provider";
+import { TRANSFER_STARTED_EVENT } from "../hooks/use-transfer-watch";
 import { parsePairingUrl, type DeviceStatus } from "../lib/devices";
 
 /**
- * Settings, just above the Server section: which computers run Turkify, which
- * one is the main device, and whether each is up.
+ * Settings, just above the Server section: which devices run Turkify, which
+ * one is the main device, and whether each is up. A device here is any
+ * Turkify that answers on an address - a computer, or a phone with sharing
+ * switched on.
  *
  * Switching device navigates to that server. It moves no data - each device
  * keeps its own library - so the wording promises only what happens.
  */
 interface TransferJob {
+  id: string;
   deviceUrl: string;
   state: "running" | "done" | "error" | "cancelled";
   total: number;
@@ -20,6 +24,11 @@ interface TransferJob {
   failed: number;
   currentFile: string | null;
   error: string | null;
+  lastError?: string | null;
+  libraryMerged?: boolean;
+  syncError?: string | null;
+  settingsState?: "pulled" | "not_staged" | "error";
+  settingsError?: string | null;
 }
 
 export function DeviceSettings() {
@@ -31,7 +40,13 @@ export function DeviceSettings() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<TransferJob | null>(null);
+  // A transfer that could not start. It used to land in the add-device form's
+  // error slot, which is only on screen while that form is open, so pressing
+  // Transfer looked like it did nothing at all.
+  const [transferError, setTransferError] = useState<string | null>(null);
   const liveRef = useRef(true);
+  // The library re-reads itself through `useTransferWatch`, which runs on every
+  // screen; this section only shows progress.
 
   const load = useCallback(async () => {
     try {
@@ -54,6 +69,7 @@ export function DeviceSettings() {
 
   const startTransfer = useCallback(async (deviceUrl: string) => {
     setBusy(true);
+    setTransferError(null);
     try {
       const response = await fetch("/api/transfer", {
         method: "POST",
@@ -61,11 +77,13 @@ export function DeviceSettings() {
         body: JSON.stringify({ url: deviceUrl }),
       });
       const data = (await response.json()) as { job?: TransferJob; error?: string };
+      if (response.ok) window.dispatchEvent(new CustomEvent(TRANSFER_STARTED_EVENT));
       if (!liveRef.current) return;
       if (data.job) setJob(data.job);
-      if (data.error) setError(data.error);
-    } catch {
-      // Nothing started; the next poll shows the truth.
+      if (data.error) setTransferError(data.error);
+      else if (!response.ok) setTransferError(`HTTP ${response.status}`);
+    } catch (err) {
+      if (liveRef.current) setTransferError(err instanceof Error ? err.message : String(err));
     } finally {
       if (liveRef.current) setBusy(false);
     }
@@ -131,7 +149,12 @@ export function DeviceSettings() {
     const trimmed = name.trim();
     await save({
       devices: [
-        ...currentList.map((d) => ({ id: d.id, name: d.name, url: d.url })),
+        // Adding an address that is already listed replaces that entry, so a
+        // pasted pairing URL renews its token instead of being dropped as a
+        // duplicate behind the old one.
+        ...currentList
+          .filter((d) => d.url !== parsed.url)
+          .map((d) => ({ id: d.id, name: d.name, url: d.url })),
         {
           id: parsed.url.replace(/[^A-Za-z0-9]/g, "-").slice(0, 64),
           name: trimmed || parsed.url.replace(/^https?:\/\//, ""),
@@ -232,13 +255,27 @@ export function DeviceSettings() {
         )}
       </ul>
 
-      {job && job.state !== "cancelled" && (
+      {transferError && (
+        <p role="alert" className="mt-3 rounded-lg bg-[#181818] px-4 py-3 text-sm text-[#FFB4BC]">
+          {transferError}
+        </p>
+      )}
+
+      {job && job.state !== "cancelled" && !(transferError && job.error === transferError) && (
         <div className="mt-3 rounded-lg bg-[#181818] px-4 py-3">
           {job.state === "running" ? (
             <>
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm text-white">
                   {t.settings.devicesTransferProgress({ copied: job.copied, total: job.total })}
+                  {/* Failures used to be invisible until the run ended, so a
+                      source that had gone looked the same as one still
+                      working. */}
+                  {job.failed > 0
+                    ? ` · ${t.settings.devicesTransferFailed({ count: job.failed })}${
+                        job.lastError ? ` (${t.settings.devicesTransferLastError({ reason: job.lastError })})` : ""
+                      }`
+                    : ""}
                   {job.currentFile ? ` · ${job.currentFile}` : ""}
                 </p>
                 <button
@@ -263,13 +300,27 @@ export function DeviceSettings() {
               </div>
             </>
           ) : (
-            <p role="status" className={job.state === "error" ? "text-sm text-[#FFB4BC]" : "text-sm text-[#1DB954]"}>
-              {job.state === "error"
-                ? job.error
-                : `${t.settings.devicesTransferDone({ copied: job.copied })}${
-                    job.failed > 0 ? ` ${t.settings.devicesTransferFailed({ count: job.failed })}` : ""
-                  }`}
-            </p>
+            <div role="status" className="flex flex-col gap-1">
+              <p className={job.state === "error" ? "text-sm text-[#FFB4BC]" : "text-sm text-[#1DB954]"}>
+                {job.state === "error"
+                  ? job.error
+                  : `${t.settings.devicesTransferDone({ copied: job.copied })}${
+                      job.failed > 0 ? ` ${t.settings.devicesTransferFailed({ count: job.failed })}` : ""
+                    }`}
+              </p>
+              {/* What else did or did not come: these used to be recorded on
+                  the job and never shown, so a failed merge looked like success. */}
+              {job.state === "done" && job.failed > 0 && job.lastError && (
+                <p className="text-xs text-[#FFB4BC]">{t.settings.devicesTransferLastError({ reason: job.lastError })}</p>
+              )}
+              {job.syncError && <p className="text-xs text-[#FFB4BC]">{job.syncError}</p>}
+              {job.settingsState === "error" && job.settingsError && (
+                <p className="text-xs text-[#FFB4BC]">{job.settingsError}</p>
+              )}
+              {job.settingsState === "not_staged" && (
+                <p className="text-xs text-[#B3B3B3]">{t.settings.devicesTransferNoSettings}</p>
+              )}
+            </div>
           )}
         </div>
       )}

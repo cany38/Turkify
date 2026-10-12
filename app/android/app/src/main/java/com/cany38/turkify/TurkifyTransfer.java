@@ -66,6 +66,69 @@ final class TurkifyTransfer {
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     private static final int READ_TIMEOUT_MS = 30_000;
     private static final int PROBE_TIMEOUT_MS = 2_500;
+    /** Marks a file that is still being written; never an audio extension. */
+    static final String PART_SUFFIX = ".part-";
+    /**
+     * How many copies in a row may fail before the whole transfer gives up.
+     *
+     * A single unreadable track must not end a thousand-song run, so one
+     * failure is never fatal. Five in a row is well past any plausible run of
+     * individually broken files.
+     */
+    private static final int MAX_CONSECUTIVE_FAILURES = 5;
+
+    /** `youtube-`/`spotify-` only; anything else is not an id we know. Package-visible for tests. */
+    static String normalizeExternalId(String input) {
+        if (input == null) return null;
+        String trimmed = input.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 200) return null;
+        if (!trimmed.matches("^(youtube|spotify)-[A-Za-z0-9_.-]{1,160}$")) return null;
+        return trimmed;
+    }
+
+    /** Local externalIds present in the metadata snapshot. Package-visible for tests. */
+    static Set<String> localExternalIds(JSONObject metadata) {
+        Set<String> ids = new HashSet<>();
+        if (metadata == null) return ids;
+        for (Iterator<String> keys = metadata.keys(); keys.hasNext(); ) {
+            String file = keys.next();
+            JSONObject entry = metadata.optJSONObject(file);
+            if (entry == null) continue;
+            String ext = normalizeExternalId(entry.optString("externalId", ""));
+            if (ext != null) ids.add(ext);
+        }
+        return ids;
+    }
+
+    /** Local file holding this externalId, or null. Package-visible for tests. */
+    static String findLocalFileByExternalId(JSONObject metadata, String externalId, Set<String> claimed) {
+        if (metadata == null || externalId == null) return null;
+        for (Iterator<String> keys = metadata.keys(); keys.hasNext(); ) {
+            String file = keys.next();
+            if (claimed != null && claimed.contains(file)) continue;
+            JSONObject entry = metadata.optJSONObject(file);
+            if (entry == null) continue;
+            if (externalId.equals(normalizeExternalId(entry.optString("externalId", "")))) return file;
+        }
+        return null;
+    }
+
+    /** Claims a remote identity before filename fallback can skip its first occurrence. */
+    static boolean shouldQueueRemoteTrack(String name, String externalId, boolean hidden,
+            Set<String> localNames, Set<String> localExternalIds,
+            Set<String> seenNames, Set<String> seenExternalIds) {
+        if (hidden) return false;
+        if (externalId != null) {
+            if (localExternalIds.contains(externalId) || seenExternalIds.contains(externalId)) {
+                return false;
+            }
+            seenExternalIds.add(externalId);
+        }
+        String key = name.toLowerCase(Locale.ROOT);
+        if (localNames.contains(key) || seenNames.contains(key)) return false;
+        seenNames.add(key);
+        return true;
+    }
 
     private TurkifyTransfer() {}
 
@@ -147,6 +210,9 @@ final class TurkifyTransfer {
 
     private static void run(Job job, String deviceUrl, String token, TurkifyStorage storage) {
         JSONArray remote = new JSONArray();
+        // Whatever an interrupted run left half-written goes first, before a
+        // byte of this one is fetched.
+        sweepPartials(storage.musicDirectory());
         try {
             remote = fetchRemoteTracks(deviceUrl, token);
             // The main device's hidden ids, read before the copy pass: hidden
@@ -156,21 +222,32 @@ final class TurkifyTransfer {
             String libraryBody = fetchLibraryBodyOrNull(deviceUrl, token);
             Set<String> pcRemoved = parseRemovedIds(libraryBody);
             Set<String> local = localTrackNames(storage);
+            // Shared with the closing pass; read before the copy decision so the
+            // externalId fallback (Windows title-artist vs APK random hex) works.
+            JSONObject metadata = storage.metaSnapshot();
+            Set<String> localExts = localExternalIds(metadata);
             JSONArray pending = new JSONArray();
             Set<String> seen = new HashSet<>();
+            Set<String> seenExternal = new HashSet<>();
             for (int index = 0; index < remote.length(); index++) {
                 JSONObject track = remote.optJSONObject(index);
                 if (track == null) continue;
                 String name = BridgeRequestValidator.safePulledAudioFileName(track.optString("fileName", ""));
                 if (name == null) continue;
-                String key = name.toLowerCase(Locale.ROOT);
-                if (local.contains(key) || seen.contains(key)) continue;
-                if (isPcHidden(track, pcRemoved)) continue;
-                seen.add(key);
+                String ext = normalizeExternalId(track.optString("externalId", ""));
+                if (!shouldQueueRemoteTrack(name, ext, isPcHidden(track, pcRemoved),
+                        local, localExts, seen, seenExternal)) continue;
                 pending.put(track);
             }
             job.skipped = remote.length() - pending.length();
             job.total = pending.length();
+
+            // Shared with the closing pass, which compares against these very
+            // records; a separate snapshot would make it rewrite every file.
+            JSONObject mapping = new JSONObject();
+            // Reset by every success: what matters is failures in a row, not
+            // the total, so a few bad files spread through a big run is fine.
+            int consecutiveFailures = 0;
 
             for (int index = 0; index < pending.length(); index++) {
                 if (cancelRequested) break;
@@ -180,23 +257,70 @@ final class TurkifyTransfer {
                 if (fileName == null) continue;
                 job.currentFile = track.optString("title", fileName);
                 try {
-                    copyOne(deviceUrl, token, fileName, storage);
+                    File target = storage.safeChild(fileName);
+                    if (target == null) throw new IOException("Gecersiz dosya adi.");
+                    File staged = downloadToTemp(deviceUrl, token, fileName, storage);
+                    try {
+                        // Cover and record before the move: the move is what
+                        // publishes the track, so by the time the library can
+                        // see it, it is already titled and has its art.
+                        // Not caught: a record or a cover that could not be
+                        // written means this track is not ready, so it is not
+                        // published at all. The staged audio is dropped below
+                        // and the next run fetches the whole thing again -
+                        // better than a song that is here but wrong for good.
+                        relabelOne(job, deviceUrl, token, storage, metadata, mapping, track, fileName);
+                        moveIntoPlace(staged, target);
+                    } catch (Exception error) {
+                        staged.delete();
+                        throw error;
+                    }
                     job.copied += 1;
+                    consecutiveFailures = 0;
                 } catch (Exception error) {
                     if (cancelRequested) break;
                     // One bad track must not end the whole transfer.
                     job.failed += 1;
+                    consecutiveFailures += 1;
+
+                    // But a source that has gone must end it now. Without
+                    // this the run worked through every remaining song
+                    // against a device that was no longer there - each
+                    // attempt waiting out its own timeout - showing
+                    // "copying" for hours and never saying what went wrong.
+                    if (!probe(deviceUrl)) {
+                        if (cancelRequested) break;
+                        job.state = "error";
+                        job.error = "Cihaz baglantisi koptu. " + job.copied
+                                + " parca alindi, aktarim durduruldu.";
+                        break;
+                    }
+                    if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                        job.state = "error";
+                        job.error = "Ust uste " + consecutiveFailures
+                                + " parca alinamadi. " + job.copied
+                                + " parca alindi, aktarim durduruldu.";
+                        break;
+                    }
                 }
             }
             if (cancelRequested) {
+                // The song being written when the user pressed stop is gone
+                // already; this clears anything a torn read left over.
+                sweepPartials(storage.musicDirectory());
                 job.state = "cancelled";
+            } else if ("error".equals(job.state)) {
+                // The source went away mid-run. What arrived is sound and
+                // stays; the closing pass needs a device to talk to, so it
+                // is skipped rather than made to fail track by track.
+                sweepPartials(storage.musicDirectory());
             } else {
                 // The sync pass runs BEFORE "done" is published: the settings
                 // UI announces the finished job to the library hooks, and that
                 // announcement must observe the merged lists, not the
                 // pre-merge file. Its failure still keeps finished audio.
                 try {
-                    pullExtras(job, deviceUrl, token, storage, remote, libraryBody);
+                    pullExtras(job, deviceUrl, token, storage, remote, libraryBody, metadata, mapping);
                 } catch (Exception error) {
                     if (job.syncError == null) {
                         job.syncError = error.getMessage() == null
@@ -236,11 +360,21 @@ final class TurkifyTransfer {
     }
 
     /**
-     * Copies one file down. Streams to a temporary name and renames on
-     * success, so an interrupted transfer never leaves a half track that
-     * looks playable.
+     * Streams one file down to a staging name and returns it, still unnamed.
+     *
+     * The rename belongs to the caller, on purpose. A track becomes visible
+     * to the library the instant a file in the Musics folder carries an audio
+     * name, so the caller writes the cover and the record first and only then
+     * moves the audio into place. Watching a long transfer therefore shows
+     * finished tracks arriving one by one, each already titled - never a row
+     * that is half a song, and never a row with no name waiting for a closing
+     * pass to fix it.
+     *
+     * A run that dies mid-file leaves a `.part-` file behind. The library
+     * skips it (the extension is not audio) and {@link #sweepPartials} clears
+     * it before the next transfer starts.
      */
-    private static void copyOne(String deviceUrl, String token, String fileName, TurkifyStorage storage) throws Exception {
+    private static File downloadToTemp(String deviceUrl, String token, String fileName, TurkifyStorage storage) throws Exception {
         HttpURLConnection connection = openConnection(
                 deviceUrl + "/api/media?f=" + urlEncode(fileName),
                 token);
@@ -252,7 +386,10 @@ final class TurkifyTransfer {
 
             File target = storage.safeChild(fileName);
             if (target == null) throw new IOException("Gecersiz dosya adi.");
-            File temporary = new File(target.getParentFile(), target.getName() + ".part-" + android.os.Process.myPid());
+            // Unique per attempt: a leftover from a killed run must never be
+            // appended to or mistaken for this one's staging file.
+            File temporary = new File(target.getParentFile(),
+                    target.getName() + PART_SUFFIX + android.os.Process.myPid() + "-" + UUID.randomUUID());
             try {
                 long written = 0;
                 byte[] buffer = new byte[32 * 1024];
@@ -267,11 +404,7 @@ final class TurkifyTransfer {
                     }
                 }
                 if (written == 0) throw new IOException("Bos dosya.");
-                try {
-                    Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (IOException atomicMoveError) {
-                    Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                }
+                return temporary;
             } catch (Exception error) {
                 // An interrupted copy never stays behind as a playable-looking file.
                 temporary.delete();
@@ -282,13 +415,51 @@ final class TurkifyTransfer {
         }
     }
 
+    /** Publishes a staged file under its real name; this is what makes it visible. */
+    private static void moveIntoPlace(File staged, File target) throws IOException {
+        try {
+            Files.move(staged.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException atomicMoveError) {
+            Files.move(staged.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /**
+     * Clears staging files an interrupted run left behind.
+     *
+     * A killed process cannot delete its own temporary, and a phone that was
+     * rebooted mid-transfer keeps whatever bytes had landed. Nothing shows
+     * them - the library only reads audio extensions - but they are dead
+     * weight on a device where space is the reason the user is copying music
+     * in the first place. Cleared at the start of every run rather than at
+     * the end of the failed one, which by definition never got the chance.
+     */
+    static int sweepPartials(File musicDirectory) {
+        File[] entries = musicDirectory.listFiles();
+        if (entries == null) return 0;
+        int removed = 0;
+        for (File entry : entries) {
+            if (!entry.isFile() || !entry.getName().contains(PART_SUFFIX)) continue;
+            if (entry.delete()) removed += 1;
+        }
+        return removed;
+    }
+
+    /** Keeps the first cause; later ones would only bury it. */
+    private static void noteSyncError(Job job, String what, Exception error) {
+        if (job.syncError != null) return;
+        String detail = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+        job.syncError = what + " (" + detail + ").";
+    }
+
     /**
      * Second pass once the audio is down: label every present track with the
      * main device's record and cover, then merge the main device's library
      * state (likes, playlists) into the phone's.
      */
     private static void pullExtras(Job job, String deviceUrl, String token, TurkifyStorage storage,
-            JSONArray remote, String libraryBody) throws Exception {
+            JSONArray remote, String libraryBody, JSONObject metadata, JSONObject mapping) throws Exception {
         // Shared settings (keys, format, eq) ride along when the main device
         // staged them; absent staging is the normal case and stays silent.
         TurkifySettingsPullResult settings = pullSettings(deviceUrl, token, storage);
@@ -296,11 +467,15 @@ final class TurkifyTransfer {
         job.settingsError = settings.error;
         job.historyEntries = settings.historyEntries;
 
-        // Track ids that relabeling changes, "download-<old>" -> "download-<new>",
-        // so the phone's existing likes keep pointing at the same music.
-        JSONObject mapping = new JSONObject();
-        JSONObject metadata = storage.metaSnapshot();
+        // `metadata` and `mapping` come from the copy pass, which already
+        // labelled everything it pulled. What is left for this loop is the
+        // tracks that were here before the transfer: their records still have
+        // to follow the source, and `relabelOne` writes nothing when they
+        // already match. `mapping` carries the id changes ("download-<old>"
+        // -> "download-<new>") that keep this phone's likes pointing at the
+        // same music.
 
+        Set<String> claimed = new HashSet<>();
         for (int index = 0; index < remote.length(); index++) {
             if (cancelRequested) return;
             JSONObject track = remote.optJSONObject(index);
@@ -308,7 +483,21 @@ final class TurkifyTransfer {
             String fileName = BridgeRequestValidator.safePulledAudioFileName(track.optString("fileName", ""));
             if (fileName == null) continue;
             File audio = storage.safeChild(fileName);
-            if (audio == null || !audio.isFile()) continue;
+            if (audio == null || !audio.isFile()) {
+                // Cross-platform fallback: same song under another file name
+                // (Windows title-artist vs APK random hex). Claim the local
+                // file instead of leaving its id unmapped.
+                String ext = normalizeExternalId(track.optString("externalId", ""));
+                if (ext == null) continue;
+                String localMatch = findLocalFileByExternalId(metadata, ext, claimed);
+                if (localMatch == null) continue;
+                File localAudio = storage.safeChild(localMatch);
+                if (localAudio == null || !localAudio.isFile()) continue;
+                fileName = localMatch;
+                audio = localAudio;
+            }
+            if (claimed.contains(fileName)) continue;
+            claimed.add(fileName);
 
             try {
                 relabelOne(job, deviceUrl, token, storage, metadata, mapping, track, fileName);
@@ -347,6 +536,10 @@ final class TurkifyTransfer {
         if (coverFile != null) {
             File cover = storage.safeChild(coverFile);
             if (cover == null || !cover.isFile()) {
+                // A throw here is deliberate and travels up: the track is not
+                // published, its staged audio is dropped and the next run
+                // fetches song and cover together. Recording "no cover"
+                // instead would look complete and never be retried.
                 if (pullCover(deviceUrl, token, coverFile, storage)) {
                     job.coversPulled += 1;
                 } else {
@@ -361,9 +554,7 @@ final class TurkifyTransfer {
                 ? track.optString("libraryId")
                 : validId(oldLibraryId) ? oldLibraryId : null;
         if (libraryId == null) libraryId = UUID.randomUUID().toString();
-        if (validId(oldLibraryId) && !oldLibraryId.equals(libraryId)) {
-            mapping.put("download-" + oldLibraryId, "download-" + libraryId);
-        }
+        boolean idChanged = validId(oldLibraryId) && !oldLibraryId.equals(libraryId);
 
         JSONObject meta = new JSONObject();
         String stem = fileName.substring(0, fileName.lastIndexOf('.'));
@@ -390,6 +581,13 @@ final class TurkifyTransfer {
         if (!unchanged) {
             storage.writeMetaEntry(fileName, meta);
             metadata.put(fileName, meta);
+            // Recorded only once the new record is safely on disk. The other
+            // order loses likes: the remap moves a like to the new id while
+            // the record still carries the old one, so it points at a song
+            // that does not exist under that name.
+            if (idChanged) {
+                mapping.put("download-" + oldLibraryId, "download-" + libraryId);
+            }
         }
     }
 
@@ -434,16 +632,10 @@ final class TurkifyTransfer {
         }
     }
 
-    private static JSONObject cleanSharedBundle(JSONObject bundle) throws JSONException {
+    /** Package-visible: the phone's own settings staging validates through the same gate. */
+    static JSONObject cleanSharedBundle(JSONObject bundle) throws JSONException {
         JSONObject out = new JSONObject();
-        JSONObject spotify = bundle.optJSONObject("spotify");
-        if (spotify != null) {
-            String id = spotify.optString("clientId", "").trim();
-            String secret = spotify.optString("clientSecret", "").trim();
-            if (id.matches("(?i)[0-9a-f]{32}") && secret.length() >= 16) {
-                out.put("spotify", new JSONObject().put("clientId", id).put("clientSecret", secret));
-            }
-        }
+        // Spotify keys from an older device are dropped: search needs none now.
         JSONObject youtube = bundle.optJSONObject("youtube");
         if (youtube != null) {
             String key = youtube.optString("apiKey", "").trim();
@@ -800,41 +992,75 @@ final class TurkifyTransfer {
         return input != null && !input.isEmpty() && input.length() <= 64 && input.matches("[A-Za-z0-9_-]+");
     }
 
-    private static boolean pullCover(String deviceUrl, String token, String coverFile, TurkifyStorage storage) {
+    /**
+     * Fetches one cover. True when it is here, false when the source has no
+     * such image - and it throws when the image could not be fetched rather
+     * than merely being absent.
+     *
+     * That difference matters more than it looks. Treating both as "no cover"
+     * meant a connection that dropped while the cover was in flight wrote a
+     * record saying the song has no art and then published the song. The
+     * record looked complete, so the next run skipped the file and the art
+     * never came back - which is what left the last song of an interrupted
+     * transfer permanently without its picture.
+     *
+     * An HTTP answer, even a refusal, proves the source is still answering;
+     * only a transport failure means it is gone.
+     */
+    private static boolean pullCover(String deviceUrl, String token, String coverFile, TurkifyStorage storage)
+            throws IOException {
+        File target = storage.safeChild(coverFile);
+        if (target == null) return false;
+        HttpURLConnection connection = openConnectionOrThrow(deviceUrl + "/api/media?f=" + urlEncode(coverFile), token);
         try {
-            File target = storage.safeChild(coverFile);
-            if (target == null) return false;
-            HttpURLConnection connection = openConnection(deviceUrl + "/api/media?f=" + urlEncode(coverFile), token);
+            int status;
             try {
-                int status = connection.getResponseCode();
-                if (status < 200 || status >= 300) return false;
-                long declared = connection.getContentLengthLong();
-                if (declared > MAX_COVER_BYTES) return false;
-                File temporary = new File(target.getParentFile(), target.getName() + ".part-" + android.os.Process.myPid());
-                try {
-                    long written = 0;
-                    byte[] buffer = new byte[16 * 1024];
-                    try (InputStream input = connection.getInputStream();
-                         java.io.FileOutputStream output = new java.io.FileOutputStream(temporary)) {
-                        int count;
-                        while ((count = input.read(buffer)) != -1) {
-                            written += count;
-                            if (written > MAX_COVER_BYTES) throw new IOException("Kapak cok buyuk.");
-                            output.write(buffer, 0, count);
-                        }
-                    }
-                    if (written == 0) throw new IOException("Bos kapak.");
-                    Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    return true;
-                } catch (Exception error) {
-                    temporary.delete();
-                    return false;
-                }
-            } finally {
-                connection.disconnect();
+                status = connection.getResponseCode();
+            } catch (IOException dropped) {
+                throw dropped;
             }
+            // The source answered that it has no such image. Nothing to wait for.
+            if (status == 404 || status == 410) return false;
+            if (status < 200 || status >= 300) {
+                throw new IOException("Kapak alinamadi (HTTP " + status + ").");
+            }
+            long declared = connection.getContentLengthLong();
+            // An absurd image is the source's problem, not the connection's.
+            if (declared > MAX_COVER_BYTES) return false;
+            File temporary = new File(target.getParentFile(),
+                    target.getName() + PART_SUFFIX + android.os.Process.myPid() + "-" + UUID.randomUUID());
+            try {
+                long written = 0;
+                byte[] buffer = new byte[16 * 1024];
+                try (InputStream input = connection.getInputStream();
+                     java.io.FileOutputStream output = new java.io.FileOutputStream(temporary)) {
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        written += count;
+                        if (written > MAX_COVER_BYTES) throw new IOException("Kapak cok buyuk.");
+                        output.write(buffer, 0, count);
+                    }
+                }
+                if (written == 0) throw new IOException("Bos kapak.");
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                return true;
+            } catch (IOException error) {
+                temporary.delete();
+                throw error;
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    /** {@link #openConnection} with its checked exception narrowed for callers. */
+    private static HttpURLConnection openConnectionOrThrow(String spec, String token) throws IOException {
+        try {
+            return openConnection(spec, token);
+        } catch (IOException error) {
+            throw error;
         } catch (Exception error) {
-            return false;
+            throw new IOException(error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
         }
     }
 

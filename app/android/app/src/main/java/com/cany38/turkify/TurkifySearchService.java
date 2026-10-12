@@ -1,12 +1,11 @@
 package com.cany38.turkify;
 
-import android.util.Base64;
-
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -15,12 +14,21 @@ import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Iterator;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 final class TurkifySearchService {
     static final class Result {
@@ -33,9 +41,13 @@ final class TurkifySearchService {
         }
     }
 
-    private static final String SPOTIFY_TOKEN = "https://accounts.spotify.com/api/token";
-    private static final String SPOTIFY_SEARCH = "https://api.spotify.com/v1/search";
+    private static final String SUGGEST_URL = "https://suggestqueries.google.com/complete/search";
+    private static final Map<String, SuggestEntry> SUGGEST_CACHE = new LinkedHashMap<>();
     private static final String YOUTUBE_SEARCH = "https://www.googleapis.com/youtube/v3/search";
+    private static final String YOUTUBE_VIDEOS = "https://www.googleapis.com/youtube/v3/videos";
+    private static final Pattern YOUTUBE_VIDEO_ID = Pattern.compile("[A-Za-z0-9_-]{6,20}");
+    private static final Pattern YOUTUBE_DURATION = Pattern.compile(
+            "PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?", Pattern.CASE_INSENSITIVE);
 
     Result search(String requestUrl, JSONObject headers) throws Exception {
         Map<String, String> params = queryParameters(requestUrl);
@@ -45,31 +57,31 @@ final class TurkifySearchService {
             return new Result(200, baseResponse(query, new JSONArray()));
         }
 
-        String spotifyId = header(headers, "x-spotify-client-id");
-        String spotifySecret = header(headers, "x-spotify-client-secret");
         String youtubeKey = header(headers, "x-youtube-api-key");
         boolean wantsSpotify = sources.contains("spotify");
         boolean wantsYoutube = sources.contains("youtube");
-        if (spotifyId.isBlank() && youtubeKey.isBlank()) {
-            return new Result(503, new JSONObject().put("error", "Arama için Spotify veya YouTube API anahtarı gerekli."));
-        }
 
         List<JSONObject> spotify = new ArrayList<>();
         List<JSONObject> youtube = new ArrayList<>();
         JSONArray errors = new JSONArray();
-        boolean spotifyAuthFailed = false;
         boolean youtubeAuthFailed = false;
         boolean youtubeQuotaExceeded = false;
         String nextYoutubeToken = "";
+        Integer nextSpotifyOffset = null;
         int spotifyOffset = parsePositiveInt(params.get("spotifyOffset"));
         int limit = wantsSpotify && wantsYoutube ? 5 : 10;
+        // A page turn without a Spotify cursor means Spotify already ran out;
+        // asking again would only repeat its first page (same rule as desktop).
+        boolean pageTurn = params.containsKey("spotifyOffset") || params.containsKey("youtubePageToken");
 
-        if (wantsSpotify && !spotifyId.isBlank() && !spotifySecret.isBlank()) {
-            try {
-                spotify = spotify(query, spotifyId, spotifySecret, spotifyOffset, limit);
-            } catch (HttpFailure error) {
-                spotifyAuthFailed = error.status == 400 || error.status == 401 || error.status == 403;
-                errors.put("Spotify hatası (" + error.status + ").");
+        // Spotify needs no key: the web player's own search, so its failures always show.
+        if (wantsSpotify && (!pageTurn || params.containsKey("spotifyOffset"))) {
+            TurkifySpotifyWeb.Page page = TurkifySpotifyWeb.search(query, spotifyOffset, limit);
+            if (page.error != null) {
+                errors.put(page.error);
+            } else {
+                spotify = page.tracks;
+                nextSpotifyOffset = page.nextOffset;
             }
         }
 
@@ -100,154 +112,186 @@ final class TurkifySearchService {
         JSONObject body = baseResponse(query, interleaved);
         if (errors.length() > 0) body.put("errors", errors);
         if (youtubeQuotaExceeded) body.put("youtubeQuotaExceeded", true);
-        if (wantsSpotify && (spotifyId.isBlank() || spotifySecret.isBlank() || spotifyAuthFailed)) body.put("needsSpotifyKeys", true);
         if (wantsYoutube && (youtubeKey.isBlank() || youtubeAuthFailed)) body.put("needsYoutubeKey", true);
-        if (!spotify.isEmpty()) body.put("nextSpotifyOffset", spotifyOffset + spotify.size());
+        if (nextSpotifyOffset != null) body.put("nextSpotifyOffset", nextSpotifyOffset);
         if (!nextYoutubeToken.isBlank()) body.put("nextYoutubePageToken", nextYoutubeToken);
         return new Result(200, body);
     }
 
-    private String spotifyToken(String clientId, String clientSecret) throws Exception {
-        String credentials = clientId + ":" + clientSecret;
-        String basic = Base64.encodeToString(credentials.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
-        HttpResult tokenResponse = request(
-                "POST",
-                SPOTIFY_TOKEN,
-                Map.of("Authorization", "Basic " + basic, "Content-Type", "application/x-www-form-urlencoded"),
-                "grant_type=client_credentials"
-        );
-        if (tokenResponse.status < 200 || tokenResponse.status >= 300) throw new HttpFailure(tokenResponse.status);
-        String token = new JSONObject(tokenResponse.body).optString("access_token", "");
-        if (token.isBlank()) throw new HttpFailure(401);
-        return token;
+    Result youtubeLink(String requestUrl, JSONObject headers) throws Exception {
+        String raw = queryParameters(requestUrl).getOrDefault("url", "");
+        String videoId = youtubeVideoId(raw);
+        if (videoId == null) {
+            return youtubeLinkError(400, "YOUTUBE_LINK_INVALID");
+        }
+        String apiKey = header(headers, "x-youtube-api-key");
+        if (apiKey.isBlank()) {
+            return youtubeLinkError(503, "YOUTUBE_API_KEY_MISSING");
+        }
+
+        String url = YOUTUBE_VIDEOS + "?part=snippet,contentDetails&id="
+                + encode(videoId) + "&key=" + encode(apiKey);
+        HttpResult response = request("GET", url, Map.of(), null);
+        if (response.status < 200 || response.status >= 300) {
+            return youtubeLinkError(response.status, response.status == 429
+                    ? "YOUTUBE_LINK_QUOTA_EXCEEDED"
+                    : "YOUTUBE_LINK_UNAVAILABLE");
+        }
+
+        JSONObject root = new JSONObject(response.body);
+        JSONArray items = root.optJSONArray("items");
+        JSONObject item = items == null || items.length() == 0 ? null : items.optJSONObject(0);
+        if (item == null) {
+            return youtubeLinkError(404, "YOUTUBE_LINK_NOT_FOUND");
+        }
+        return new Result(200, new JSONObject().put("track", mapYoutubeVideo(item, videoId)));
     }
 
-    private List<JSONObject> spotify(String query, String clientId, String clientSecret, int offset, int limit) throws Exception {
-        String token = spotifyToken(clientId, clientSecret);
-        return spotifyTrackSearch(token, query, limit, offset);
+    // Same service, parameters and cache rules as the desktop /api/suggest route.
+    Result suggest(String requestUrl) throws Exception {
+        String query = queryParameters(requestUrl).getOrDefault("q", "").trim();
+        if (query.length() < 2 || query.length() > 200) {
+            return new Result(200, new JSONObject().put("suggestions", new JSONArray()));
+        }
+        String key = query.toLowerCase(new Locale("tr", "TR"));
+        synchronized (SUGGEST_CACHE) {
+            SuggestEntry hit = SUGGEST_CACHE.get(key);
+            if (hit != null && hit.expires > System.currentTimeMillis()) {
+                return new Result(200, new JSONObject().put("suggestions", new JSONArray(hit.values)));
+            }
+        }
+        List<String> values;
+        try {
+            String url = SUGGEST_URL + "?client=firefox&ds=yt&hl=tr&gl=TR&q=" + encode(query);
+            HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+            connection.setConnectTimeout(2_500);
+            connection.setReadTimeout(2_500);
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                connection.disconnect();
+                return new Result(200, new JSONObject().put("suggestions", new JSONArray()));
+            }
+            byte[] bytes;
+            try (InputStream stream = connection.getInputStream()) {
+                bytes = readAll(stream);
+            } finally {
+                connection.disconnect();
+            }
+            values = parseSuggestions(decodeSuggestBody(bytes));
+        } catch (Exception ignored) {
+            // Suggestions must not block search; failures are never cached.
+            return new Result(200, new JSONObject().put("suggestions", new JSONArray()));
+        }
+        synchronized (SUGGEST_CACHE) {
+            if (SUGGEST_CACHE.size() >= 300) {
+                Iterator<String> oldest = SUGGEST_CACHE.keySet().iterator();
+                oldest.next();
+                oldest.remove();
+            }
+            SUGGEST_CACHE.put(key, new SuggestEntry(values, System.currentTimeMillis() + 300_000L));
+        }
+        return new Result(200, new JSONObject().put("suggestions", new JSONArray(values)));
     }
 
-    private List<JSONObject> spotifyTrackSearch(String token, String query, int limit, int offset) throws Exception {
-        String url = SPOTIFY_SEARCH + "?q=" + encode(query) + "&type=track&limit=" + limit + "&offset=" + offset;
-        HttpResult response = request("GET", url, Map.of("Authorization", "Bearer " + token), null);
-        if (response.status < 200 || response.status >= 300) throw new HttpFailure(response.status);
-        JSONObject tracks = new JSONObject(response.body).optJSONObject("tracks");
-        JSONArray items = tracks == null ? null : tracks.optJSONArray("items");
-        List<JSONObject> result = new ArrayList<>();
-        if (items == null) return result;
-        for (int index = 0; index < items.length(); index++) {
-            JSONObject item = items.optJSONObject(index);
-            if (item == null) continue;
-            JSONObject album = item.optJSONObject("album");
-            JSONArray artists = item.optJSONArray("artists");
-            StringBuilder artist = new StringBuilder();
-            if (artists != null) {
-                for (int a = 0; a < artists.length(); a++) {
-                    if (a > 0) artist.append(", ");
-                    JSONObject artistItem = artists.optJSONObject(a);
-                    if (artistItem != null) artist.append(artistItem.optString("name", ""));
+    /** The service mostly sends Turkish letters as windows-1254; strict UTF-8 first. */
+    static String decodeSuggestBody(byte[] bytes) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
+        } catch (CharacterCodingException error) {
+            return new String(bytes, Charset.forName("windows-1254"));
+        }
+    }
+
+    static List<String> parseSuggestions(String body) throws JSONException {
+        JSONArray root = new JSONArray(body);
+        JSONArray items = root.optJSONArray(1);
+        LinkedHashSet<String> unique = new LinkedHashSet<>();
+        if (items != null) {
+            for (int index = 0; index < items.length() && unique.size() < 8; index++) {
+                Object item = items.opt(index);
+                if (item instanceof String && ((String) item).length() <= 200) unique.add((String) item);
+            }
+        }
+        return new ArrayList<>(unique);
+    }
+
+    private static byte[] readAll(InputStream stream) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = stream.read(buffer)) != -1) out.write(buffer, 0, read);
+        return out.toByteArray();
+    }
+
+    private static Result youtubeLinkError(int status, String code) throws JSONException {
+        return new Result(status, new JSONObject().put("code", code));
+    }
+
+    static String youtubeVideoId(String value) {
+        String raw = value == null ? "" : value.trim();
+        if (YOUTUBE_VIDEO_ID.matcher(raw).matches()) return raw;
+        if (raw.isBlank()) return null;
+        try {
+            URI uri = new URI(raw.matches("(?i)^https?://.*") ? raw : "https://" + raw);
+            String host = uri.getHost();
+            if (host == null) return null;
+            host = host.toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
+            String candidate = null;
+            if (host.equals("youtu.be")) {
+                candidate = firstPathPart(uri.getPath());
+            } else if (host.equals("youtube.com") || host.equals("m.youtube.com") || host.equals("music.youtube.com")) {
+                candidate = queryParameter(uri.getRawQuery(), "v");
+                if (candidate == null) {
+                    String[] parts = uri.getPath() == null ? new String[0] : uri.getPath().split("/");
+                    if (parts.length >= 3 && (parts[1].equals("shorts") || parts[1].equals("embed") || parts[1].equals("live"))) {
+                        candidate = parts[2];
+                    }
                 }
             }
-            String cover = "/covers/demo-01.svg";
-            if (album != null) {
-                JSONArray images = album.optJSONArray("images");
-                if (images != null && images.length() > 0) cover = images.optJSONObject(0).optString("url", cover);
-            }
-            result.add(new JSONObject()
-                    .put("id", "spotify-" + item.optString("id"))
-                    .put("title", item.optString("name", "Unknown"))
-                    .put("artist", artist.length() == 0 ? "Unknown artist" : artist.toString())
-                    .put("album", album == null ? "Spotify" : album.optString("name", "Spotify"))
-                    .put("duration", Math.round(item.optLong("duration_ms", 0) / 1000.0))
-                    .put("cover", cover)
-                    .put("source", "spotify")
-                    .put("externalUrl", optionalString(item.optJSONObject("external_urls"), "spotify"))
-                    .put("previewUrl", item.isNull("preview_url") ? JSONObject.NULL : item.optString("preview_url")));
+            return candidate != null && YOUTUBE_VIDEO_ID.matcher(candidate).matches() ? candidate : null;
+        } catch (Exception ignored) {
+            return null;
         }
-        return result;
     }
 
-    private static final long SIMILAR_TTL_MS = 60L * 60L * 1000L;
-    private static final Map<String, SimilarEntry> SIMILAR_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
-
-    private static final class SimilarEntry {
-        final long expiresAt;
-        final List<JSONObject> results;
-
-        SimilarEntry(long expiresAt, List<JSONObject> results) {
-            this.expiresAt = expiresAt;
-            this.results = results;
-        }
+    static JSONObject mapYoutubeVideo(JSONObject item, String videoId) throws JSONException {
+        JSONObject snippet = item.optJSONObject("snippet");
+        JSONObject details = item.optJSONObject("contentDetails");
+        JSONObject thumbnails = snippet == null ? null : snippet.optJSONObject("thumbnails");
+        String cover = thumbnail(thumbnails, "high", thumbnail(thumbnails, "medium", thumbnail(thumbnails, "default", "/covers/demo-01.svg")));
+        return new JSONObject()
+                .put("id", "youtube-" + videoId)
+                .put("externalId", "youtube-" + videoId)
+                .put("title", snippet == null ? "YouTube video" : snippet.optString("title", "YouTube video"))
+                .put("artist", snippet == null ? "YouTube" : snippet.optString("channelTitle", "YouTube"))
+                .put("album", "YouTube")
+                .put("duration", parseYoutubeDuration(details == null ? "" : details.optString("duration", "")))
+                .put("cover", cover)
+                .put("source", "youtube")
+                .put("videoId", videoId)
+                .put("externalUrl", "https://www.youtube.com/watch?v=" + videoId);
     }
 
     /**
      * Smart mix candidates for a playing song, same contract as desktop
-     * `/api/spotify/similar`: two pages of the artist's tracks, then up to three
-     * of its genres. Versions of the seed and songs the user owns are filtered
-     * on the page. Any failure answers an empty list so playback never breaks.
+     * `/api/spotify/similar`: the artist's top tracks, then those of its
+     * closest related artists, from the Spotify web player without a key.
+     * Versions of the seed and songs the user owns are filtered on the page.
+     * A failure answers 502 with the real reason, which the player shows.
      */
-    Result similar(String requestUrl, JSONObject headers) throws Exception {
+    Result similar(String requestUrl) throws Exception {
         Map<String, String> params = queryParameters(requestUrl);
         String artist = params.getOrDefault("artist", "").trim();
+        String title = params.getOrDefault("title", "").trim();
         int requested = parsePositiveInt(params.get("limit"));
         int limit = requested <= 0 ? 12 : Math.min(requested, 30);
-        String clientId = header(headers, "x-spotify-client-id");
-        String clientSecret = header(headers, "x-spotify-client-secret");
-        if (artist.isEmpty() || clientId.isBlank() || clientSecret.isBlank()) {
-            return new Result(200, new JSONObject().put("results", new JSONArray()));
-        }
-        String cacheKey = artist.toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ");
-        SimilarEntry cached = SIMILAR_CACHE.get(cacheKey);
-        List<JSONObject> merged;
-        if (cached != null && cached.expiresAt > System.currentTimeMillis()) {
-            merged = cached.results;
-        } else {
-            merged = new ArrayList<>();
-            try {
-                String token = spotifyToken(clientId, clientSecret);
-                String artistName = artist;
-                List<String> genres = new ArrayList<>();
-                String artistUrl = SPOTIFY_SEARCH + "?q=" + encode("artist:\"" + artist + "\"") + "&type=artist&limit=1";
-                HttpResult artistResponse = request("GET", artistUrl, Map.of("Authorization", "Bearer " + token), null);
-                if (artistResponse.status >= 200 && artistResponse.status < 300) {
-                    JSONObject artists = new JSONObject(artistResponse.body).optJSONObject("artists");
-                    JSONArray items = artists == null ? null : artists.optJSONArray("items");
-                    JSONObject first = items == null ? null : items.optJSONObject(0);
-                    if (first != null) {
-                        artistName = first.optString("name", artist);
-                        JSONArray genreArray = first.optJSONArray("genres");
-                        for (int g = 0; genreArray != null && g < genreArray.length() && genres.size() < 3; g++) {
-                            String genre = genreArray.optString(g, "").trim();
-                            if (!genre.isEmpty()) genres.add(genre);
-                        }
-                    }
-                }
-                List<JSONObject> candidates = new ArrayList<>();
-                String artistQuery = "artist:\"" + artistName + "\"";
-                candidates.addAll(spotifyTrackSearch(token, artistQuery, 10, 0));
-                candidates.addAll(spotifyTrackSearch(token, artistQuery, 10, 10));
-                for (String genre : genres) {
-                    try {
-                        candidates.addAll(spotifyTrackSearch(token, "genre:\"" + genre + "\"", 10, 0));
-                    } catch (Exception ignored) {
-                        // A failed genre page leaves the artist pages.
-                    }
-                }
-                java.util.Set<String> seen = new java.util.HashSet<>();
-                for (JSONObject candidate : candidates) {
-                    String id = candidate.optString("id", "");
-                    if (id.isEmpty() || !seen.add(id)) continue;
-                    merged.add(candidate);
-                    if (merged.size() >= 30) break;
-                }
-                SIMILAR_CACHE.put(cacheKey, new SimilarEntry(System.currentTimeMillis() + SIMILAR_TTL_MS, merged));
-            } catch (Exception error) {
-                merged = new ArrayList<>();
-            }
-        }
-        JSONArray results = new JSONArray();
-        for (int i = 0; i < merged.size() && i < limit; i++) results.put(merged.get(i));
-        return new Result(200, new JSONObject().put("results", results));
+        if (artist.isEmpty()) return new Result(200, new JSONObject().put("results", new JSONArray()));
+        JSONObject answer = TurkifySpotifyWeb.similar(artist, title, limit);
+        return new Result(answer.has("error") ? 502 : 200, answer);
     }
 
     private YoutubePage youtube(String query, String apiKey, String pageToken, int limit) throws Exception {
@@ -290,6 +334,35 @@ final class TurkifySearchService {
         return value == null ? fallback : value.optString("url", fallback);
     }
 
+    private static String firstPathPart(String path) {
+        if (path == null) return null;
+        for (String part : path.split("/")) if (!part.isBlank()) return part;
+        return null;
+    }
+
+    private static String queryParameter(String rawQuery, String wanted) {
+        if (rawQuery == null) return null;
+        for (String pair : rawQuery.split("&")) {
+            String[] parts = pair.split("=", 2);
+            if (parts.length == 2 && wanted.equals(decode(parts[0]))) return decode(parts[1]);
+        }
+        return null;
+    }
+
+    private static int parseYoutubeDuration(String value) {
+        Matcher matcher = YOUTUBE_DURATION.matcher(value == null ? "" : value);
+        if (!matcher.matches()) return 0;
+        long hours = parseLong(matcher.group(1));
+        long minutes = parseLong(matcher.group(2));
+        long seconds = parseLong(matcher.group(3));
+        return (int) Math.min(Integer.MAX_VALUE, hours * 3600L + minutes * 60L + seconds);
+    }
+
+    private static long parseLong(String value) {
+        try { return value == null ? 0L : Long.parseLong(value); }
+        catch (NumberFormatException ignored) { return 0L; }
+    }
+
     private static JSONObject baseResponse(String query, JSONArray results) throws JSONException {
         return new JSONObject().put("source", "mixed").put("query", query).put("results", results);
     }
@@ -304,10 +377,6 @@ final class TurkifySearchService {
             if (key.equalsIgnoreCase(name)) return headers.optString(key, "").trim();
         }
         return "";
-    }
-
-    private static String optionalString(JSONObject object, String key) {
-        return object == null ? "" : object.optString(key, "");
     }
 
     private static Map<String, String> queryParameters(String requestUrl) throws Exception {
@@ -371,6 +440,16 @@ final class TurkifySearchService {
         HttpResult(int status, String body) {
             this.status = status;
             this.body = body;
+        }
+    }
+
+    private static final class SuggestEntry {
+        final List<String> values;
+        final long expires;
+
+        SuggestEntry(List<String> values, long expires) {
+            this.values = values;
+            this.expires = expires;
         }
     }
 

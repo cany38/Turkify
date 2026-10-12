@@ -280,25 +280,34 @@ final class TurkifyMigration {
     /** Re-downloads one track into the staging dir; returns the plain file name. */
     private static String downloadOne(TurkifyStorage storage, String origin, String externalId,
             String title, String artist, File staging) throws Exception {
-        PyObject module = Python.getInstance().getModule("turkify_downloader");
-        TurkifyPlugin.ProgressReporter reporter =
-                new TurkifyPlugin.ProgressReporter("migration-" + UUID.randomUUID());
         PyObject result;
-        if ("youtube".equals(origin)) {
-            String videoId = externalId.startsWith("youtube-") ? externalId.substring("youtube-".length()) : "";
-            if (videoId.isEmpty()) throw new IOException("Gecersiz kayit.");
-            result = module.callAttr(
-                    "download_audio_json",
-                    "https://www.youtube.com/watch?v=" + videoId,
-                    title,
-                    staging.getAbsolutePath(),
-                    reporter);
-        } else if ("spotify".equals(origin)) {
-            String query = (title + " " + artist).trim();
-            if (query.isEmpty()) throw new IOException("Gecersiz kayit.");
-            result = module.callAttr("download_search_json", query, title, staging.getAbsolutePath(), reporter);
-        } else {
-            throw new IOException("Gecersiz kayit.");
+        try (TurkifyDownloadGate.Lease ignored = TurkifyDownloadGate.acquire(true)) {
+            try {
+                PyObject module = Python.getInstance().getModule("turkify_downloader");
+                TurkifyPlugin.ProgressReporter reporter =
+                        new TurkifyPlugin.ProgressReporter("migration-" + UUID.randomUUID());
+                if ("youtube".equals(origin)) {
+                    String videoId = externalId.startsWith("youtube-") ? externalId.substring("youtube-".length()) : "";
+                    if (videoId.isEmpty()) throw new IOException("Gecersiz kayit.");
+                    result = module.callAttr(
+                            "download_audio_json",
+                            "https://www.youtube.com/watch?v=" + videoId,
+                            title,
+                            staging.getAbsolutePath(),
+                            reporter);
+                } else if ("spotify".equals(origin)) {
+                    String query = (title + " " + artist).trim();
+                    if (query.isEmpty()) throw new IOException("Gecersiz kayit.");
+                    result = module.callAttr("download_search_json", query, title, staging.getAbsolutePath(), reporter);
+                } else {
+                    throw new IOException("Gecersiz kayit.");
+                }
+            } catch (Exception error) {
+                if (TurkifyPlugin.isYoutubeEnforcement(error)) {
+                    TurkifyDownloadGate.pauseForEnforcement();
+                }
+                throw error;
+            }
         }
         JSONObject downloadResult = new JSONObject(result == null ? "{}" : result.toString());
         String name = downloadResult.optString("fileName", "");

@@ -3,24 +3,23 @@
 Every entry point returns the route contract as `{"status": int, "body": {...}}`,
 so the Java bridge resolves it as is and never has to interpret Python errors.
 
-Spotify: the desktop reads lists through spotDL/SpotAPI, which need native
-libraries the phone does not have, and the official Web API refuses playlist
-tracks to app keys. The public embed page carries the list (name, cover and at
-most the first 100 tracks) without a key; album and per-track cover are then
-filled from `/v1/tracks/{id}` with the user's keys when present.
+Spotify: the desktop reads lists through SpotAPI, whose native dependencies
+(curl_cffi/cffi) have no Android build. The phone makes the same web player
+`fetchPlaylist` query with plain urllib instead (`turkify_spotify`): the
+anonymous token comes from the list's own embed page, the query hash from the
+web player's JS bundle. The whole list arrives with album and cover per track.
+Any failure is returned as an error; there is no fallback source.
 
 YouTube: same yt-dlp flat extraction as `scripts/youtube-playlist.py`.
 """
 
-import base64
 import json
 import re
-import threading
-import time
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
+
+import turkify_spotify
 
 DEFAULT_COVER = "/covers/demo-01.svg"
 USER_AGENT = (
@@ -33,12 +32,8 @@ YOUTUBE_LIST_RE = re.compile(r"[?&]list=([A-Za-z0-9_-]+)")
 YOUTUBE_BARE_ID_RE = re.compile(r"(?:PL|RD|OL|UU|LL|FL)[A-Za-z0-9_-]{8,}")
 NEXT_DATA_RE = re.compile(r'<script id="__NEXT_DATA__" type="application/json">(.+?)</script>', re.S)
 
-# The embed page never lists more tracks than this.
-SPOTIFY_EMBED_LIMIT = 100
-# Cover enrichment: a few parallel requests, bounded in time, so a long list
-# does not eat the shared key's rate limit or keep the user waiting.
-DETAIL_WORKERS = 4
-DETAIL_DEADLINE_SECONDS = 30
+# SpotAPI's page size; a 10000-track list is 30 requests.
+SPOTIFY_PAGE_SIZE = 343
 
 SPOTIFY_NOT_FOUND = "Liste bulunamadı ya da gizli. Public olduğundan emin ol."
 YOUTUBE_NOT_FOUND = "Liste bulunamadı ya da gizli. Herkese açık olduğundan emin ol."
@@ -89,157 +84,146 @@ def extract_spotify_playlist_id(value: str) -> str | None:
     return match.group(1) if match else None
 
 
-def parse_spotify_embed(html: str) -> dict[str, Any] | None:
-    """The playlist entity inside the embed page's Next.js data, or None."""
+def parse_spotify_embed(html: str) -> tuple[str | None, bool]:
+    """(anonymous web token, whether the list exists) from the embed page.
+
+    A missing list still answers 200, with `pageProps.status` 404 and no state.
+    """
     match = NEXT_DATA_RE.search(html or "")
     if not match:
-        return None
+        return None, True
     try:
-        entity = json.loads(match.group(1))["props"]["pageProps"]["state"]["data"]["entity"]
+        page = json.loads(match.group(1))["props"]["pageProps"]
     except (ValueError, KeyError, TypeError):
-        return None
-    return entity if isinstance(entity, dict) and isinstance(entity.get("trackList"), list) else None
-
-
-def map_spotify_tracks(track_list: list[Any], playlist_cover: str) -> tuple[list[dict[str, Any]], int]:
-    """Embed entries to the UI's imported track; returns (tracks, skipped)."""
-    fallback_cover = playlist_cover or DEFAULT_COVER
-    tracks = []
-    for entry in track_list:
-        if not isinstance(entry, dict) or entry.get("entityType", "track") != "track":
-            continue
-        uri = entry.get("uri")
-        title = entry.get("title")
-        if not isinstance(uri, str) or not uri.startswith("spotify:track:"):
-            continue
-        if not isinstance(title, str) or not title.strip():
-            continue
-        track_id = uri.removeprefix("spotify:track:")
-        # Multiple artists arrive as "A,\xa0B".
-        artist = " ".join(str(entry.get("subtitle") or "").replace("\xa0", " ").split())
-        duration_ms = entry.get("duration")
-        tracks.append(
-            {
-                "id": f"spotify-{track_id}",
-                "source": "spotify",
-                "spotifyId": track_id,
-                "spotifyUrl": f"https://open.spotify.com/track/{track_id}",
-                "title": title.strip(),
-                "artist": artist or "Bilinmeyen sanatçı",
-                "album": "Spotify",
-                "duration": round(duration_ms / 1000) if isinstance(duration_ms, (int, float)) else 0,
-                "cover": fallback_cover,
-            }
-        )
-    return tracks, len(track_list) - len(tracks)
-
-
-def _spotify_token(client_id: str, client_secret: str, fetch: Fetch) -> str | None:
-    basic = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("ascii")
+        return None, True
+    if not isinstance(page, dict):
+        return None, True
+    if page.get("status") == 404:
+        return None, False
     try:
-        status, text = fetch(
-            "https://accounts.spotify.com/api/token",
-            {"Authorization": f"Basic {basic}", "Content-Type": "application/x-www-form-urlencoded"},
-            b"grant_type=client_credentials",
-        )
-        if status != 200:
-            return None
-        token = json.loads(text).get("access_token")
-        return token if isinstance(token, str) and token else None
-    except Exception:
+        token = page["state"]["settings"]["session"]["accessToken"]
+    except (KeyError, TypeError):
+        return None, True
+    return (token if isinstance(token, str) and token else None), True
+
+
+class SpotifyImportError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _playlist_page(fetch: Fetch, token: str, playlist_id: str, offset: int) -> dict[str, Any]:
+    """One `playlistV2` page through the web player's `fetchPlaylist` query."""
+    variables = {
+        "uri": f"spotify:playlist:{playlist_id}",
+        "offset": offset,
+        "limit": SPOTIFY_PAGE_SIZE,
+        "enableWatchFeedEntrypoint": False,
+    }
+    try:
+        data = turkify_spotify.query(fetch, "fetchPlaylist", variables, token=token)
+    except turkify_spotify.SpotifyWebError as error:
+        raise SpotifyImportError(error.status, f"Liste okunamadı: {error}") from error
+    playlist = data.get("playlistV2")
+    if not isinstance(playlist, dict) or playlist.get("__typename") == "NotFound":
+        raise SpotifyImportError(404, SPOTIFY_NOT_FOUND)
+    if playlist.get("__typename") != "Playlist":
+        raise SpotifyImportError(502, f"Liste okunamadı: Spotify beklenmeyen yanıt verdi ({playlist.get('__typename')}).")
+    return playlist
+
+
+def map_spotify_item(entry: Any, playlist_cover: str) -> dict[str, Any] | None:
+    """A `fetchPlaylist` item to the UI's imported track; None for non-tracks."""
+    wrapper = entry.get("itemV2") if isinstance(entry, dict) else None
+    track = wrapper.get("data") if isinstance(wrapper, dict) else None
+    if not isinstance(track, dict) or track.get("mediaType") != "AUDIO":
         return None
+    uri = track.get("uri")
+    title = track.get("name")
+    if not isinstance(uri, str) or not uri.startswith("spotify:track:"):
+        return None
+    if not isinstance(title, str) or not title.strip():
+        return None
+    track_id = uri.removeprefix("spotify:track:")
+    artists = (track.get("artists") or {}).get("items")
+    names = [
+        str((artist.get("profile") or {}).get("name") or "").strip()
+        for artist in (artists if isinstance(artists, list) else [])
+        if isinstance(artist, dict)
+    ]
+    album = track.get("albumOfTrack") if isinstance(track.get("albumOfTrack"), dict) else {}
+    album_name = album.get("name")
+    cover = _best_image((album.get("coverArt") or {}).get("sources"))
+    duration_ms = (track.get("trackDuration") or {}).get("totalMilliseconds")
+    return {
+        "id": f"spotify-{track_id}",
+        "source": "spotify",
+        "spotifyId": track_id,
+        "spotifyUrl": f"https://open.spotify.com/track/{track_id}",
+        "title": title.strip(),
+        "artist": ", ".join(name for name in names if name) or "Bilinmeyen sanatçı",
+        "album": album_name.strip() if isinstance(album_name, str) and album_name.strip() else "Spotify",
+        "duration": round(duration_ms / 1000) if isinstance(duration_ms, (int, float)) else 0,
+        "cover": cover or playlist_cover or DEFAULT_COVER,
+    }
 
 
-def spotify_track_details(
-    ids: list[str], client_id: str, client_secret: str, fetch: Fetch
-) -> dict[str, dict[str, str]]:
-    """Album name and cover per track id; never raises, returns what it got.
+def spotify_playlist(url: str, fetch: Fetch | None = None) -> dict[str, Any]:
+    """The whole list through the web player's `fetchPlaylist`; failures return as errors.
 
-    Missing keys or token give nothing. A rate limit or refusal stops the rest;
-    those tracks keep the playlist cover.
+    The web player's anonymous token needs no user key.
     """
-    details: dict[str, dict[str, str]] = {}
-    if not client_id or not client_secret or not ids:
-        return details
-    token = _spotify_token(client_id, client_secret, fetch)
-    if not token:
-        return details
-    stop = threading.Event()
-    deadline = time.monotonic() + DETAIL_DEADLINE_SECONDS
-
-    def one(track_id: str) -> tuple[str, dict[str, str]] | None:
-        if stop.is_set() or time.monotonic() > deadline:
-            return None
-        try:
-            status, text = fetch(
-                f"https://api.spotify.com/v1/tracks/{track_id}", {"Authorization": f"Bearer {token}"}, None
-            )
-            if status in (401, 403, 429):
-                stop.set()
-                return None
-            if status != 200:
-                return None
-            album = json.loads(text).get("album") or {}
-            name = album.get("name")
-            cover = _best_image(album.get("images"))
-            if isinstance(name, str) and name and cover:
-                return track_id, {"album": name, "cover": cover}
-        except Exception:
-            return None
-        return None
-
-    with ThreadPoolExecutor(max_workers=DETAIL_WORKERS) as pool:
-        for found in pool.map(one, ids):
-            if found:
-                details[found[0]] = found[1]
-    return details
-
-
-def spotify_playlist(
-    url: str, client_id: str = "", client_secret: str = "", fetch: Fetch | None = None
-) -> dict[str, Any]:
     fetch = fetch or _http
     playlist_id = extract_spotify_playlist_id(url)
     if not playlist_id:
         return _error(400, "Geçerli bir Spotify playlist bağlantısı yapıştır.")
     try:
         status, html = fetch(f"https://open.spotify.com/embed/playlist/{playlist_id}", {}, None)
+        if status in (400, 404):
+            return _error(404, SPOTIFY_NOT_FOUND)
+        if status != 200:
+            return _error(502, f"Liste okunamadı: Spotify embed sayfası {status} döndü.")
+        token, exists = parse_spotify_embed(html)
+        if not exists:
+            return _error(404, SPOTIFY_NOT_FOUND)
+        if not token:
+            return _error(502, "Liste okunamadı: Spotify embed sayfasında oturum anahtarı yok.")
+
+        first = _playlist_page(fetch, token, playlist_id, 0)
+        content = first.get("content") or {}
+        items = list(content.get("items") or [])
+        total = content.get("totalCount")
+        total = total if isinstance(total, int) else len(items)
+        while len(items) < total:
+            page = (_playlist_page(fetch, token, playlist_id, len(items)).get("content") or {}).get("items") or []
+            if not page:
+                break
+            items.extend(page)
+    except SpotifyImportError as error:
+        return _error(error.status, str(error))
     except Exception as error:
         return _error(502, f"Liste okunamadı: {_short(error)}")
-    if status in (400, 404):
-        return _error(404, SPOTIFY_NOT_FOUND)
-    if status != 200:
-        return _error(502, f"Liste okunamadı: Spotify yanıtı {status}.")
-    entity = parse_spotify_embed(html)
-    if entity is None:
-        return _error(404, SPOTIFY_NOT_FOUND)
 
-    cover = _best_image((entity.get("coverArt") or {}).get("sources"))
-    track_list = entity["trackList"]
-    tracks, skipped = map_spotify_tracks(track_list, cover)
-    details = spotify_track_details([track["spotifyId"] for track in tracks], client_id, client_secret, fetch)
-    for track in tracks:
-        detail = details.get(track["spotifyId"])
-        if detail:
-            track["album"] = detail["album"]
-            track["cover"] = detail["cover"]
-
-    name = entity.get("name")
+    if len(items) < total:
+        return _error(502, f"Liste okunamadı: {total} şarkıdan yalnızca {len(items)} tanesi geldi.")
+    image_items = (first.get("images") or {}).get("items") or []
+    cover = _best_image(image_items[0].get("sources")) if image_items and isinstance(image_items[0], dict) else ""
+    tracks = [track for track in (map_spotify_item(entry, cover) for entry in items) if track]
+    name = first.get("name")
     body: dict[str, Any] = {
         "id": playlist_id,
         "name": name if isinstance(name, str) and name else "Spotify playlist",
         "tracks": tracks,
-        "skipped": skipped,
+        "skipped": len(items) - len(tracks),
     }
     if cover:
         body["cover"] = cover
-    if len(track_list) >= SPOTIFY_EMBED_LIMIT:
-        body["truncated"] = True
     return _result(200, body)
 
 
-def spotify_playlist_json(url: str, client_id: str = "", client_secret: str = "") -> str:
-    return json.dumps(spotify_playlist(url, client_id, client_secret), ensure_ascii=False)
+def spotify_playlist_json(url: str) -> str:
+    return json.dumps(spotify_playlist(url), ensure_ascii=False)
 
 
 # --- YouTube -----------------------------------------------------------------
@@ -301,7 +285,14 @@ def youtube_playlist(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | No
         from yt_dlp import YoutubeDL
 
         ydl_factory = YoutubeDL
-    options = {"extract_flat": True, "quiet": True, "no_warnings": True, "socket_timeout": 30}
+    options = {
+        "extract_flat": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 30,
+        "extractor_args": {"youtube": {"player_client": ["android", "mweb"]}},
+        "http_headers": {"User-Agent": USER_AGENT},
+    }
     try:
         with ydl_factory(options) as client:
             info = client.extract_info(f"https://www.youtube.com/playlist?list={playlist_id}", download=False)

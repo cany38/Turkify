@@ -20,6 +20,49 @@ DURATION_TOLERANCE_SECONDS = 3
 MATCH_CANDIDATES = 5
 VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 
+# Telefonda JS çalıştırıcısı yok; yt-dlp bu durumda JS istemeyen varsayılan
+# istemciyi (visionos) seçiyor. android+mweb zorlamak artık hiç ses akışı
+# döndürmüyor ("Requested format is not available"), o yüzden seçimi yt-dlp'ye bırak.
+# User-Agent de zorlanmıyor: mobil Chrome UA'sı YouTube'dan mobil sayfa getiriyor
+# ve arama sıfır sonuç dönüyor; yt-dlp her istemciye uygun başlığı kendisi koyuyor.
+YT_PLAYER_CLIENTS = ["default"]
+
+BOT_BLOCK_MESSAGE = (
+    "YouTube bu ağı geçici blokladı. Uçak modunu aç-kapat ya da WiFi değiştirip "
+    "1-2 dakika sonra tekrar dene."
+)
+
+
+def _yt_base_options() -> dict[str, Any]:
+    return {
+        "quiet": True,
+        "no_warnings": True,
+        "extractor_args": {"youtube": {"player_client": list(YT_PLAYER_CLIENTS)}},
+    }
+
+
+def _friendly_yt_error(error: Exception) -> Exception:
+    text = str(error)
+    lowered = text.lower()
+    if "sign in to confirm" in lowered or "not a bot" in lowered:
+        return ValueError(f"Parça çalınamadı: {BOT_BLOCK_MESSAGE}")
+    if "http error 429" in lowered or "too many requests" in lowered:
+        return ValueError("Parça çalınamadı: YouTube hız limiti koydu, 1-2 dakika sonra tekrar dene.")
+    if "http error 403" in lowered or "forbidden" in lowered:
+        return ValueError("Parça çalınamadı: YouTube erişimi reddetti, ağı değiştirip tekrar dene.")
+    short = text.strip().splitlines()[0][:200] if text.strip() else error.__class__.__name__
+    return ValueError(f"Parça çalınamadı: {short}")
+
+
+# Extra attempts after a refused stream (403) before the download fails and
+# the bridge pauses the queue.
+STREAM_REFUSED_RETRIES = 2
+
+
+def _is_stream_refused(error: Exception) -> bool:
+    lowered = str(error).lower()
+    return "http error 403" in lowered or "forbidden" in lowered
+
 
 def pick_by_duration(candidates: list[tuple[str, int | None]], expected: int) -> str | None:
     """The desktop's pickBestCandidate rule: the first candidate within 3 s of
@@ -45,10 +88,9 @@ def match_by_duration(
     without opening each video. None when the search itself fails.
     """
     options = {
+        **_yt_base_options(),
         "extract_flat": "in_playlist",
         "skip_download": True,
-        "quiet": True,
-        "no_warnings": True,
         "socket_timeout": 15,
     }
     try:
@@ -159,6 +201,7 @@ def _download(
         ydl_factory = YoutubeDL
 
     options = {
+        **_yt_base_options(),
         "format": selector,
         "outtmpl": output_template,
         "noplaylist": True,
@@ -166,16 +209,26 @@ def _download(
         "retries": 3,
         "fragment_retries": 3,
         "socket_timeout": 20,
-        "quiet": True,
-        "no_warnings": True,
         "progress_hooks": [_progress_hook(progress)],
     }
     if default_search is not None:
         options["default_search"] = default_search
 
     try:
-        with ydl_factory(options) as downloader:
-            info = downloader.extract_info(target, download=True)
+        attempt = 0
+        while True:
+            try:
+                with ydl_factory(options) as downloader:
+                    info = downloader.extract_info(target, download=True)
+                break
+            except Exception as error:
+                # YouTube now and then refuses one signed stream URL with a
+                # 403; a fresh extraction gets a new URL that usually works.
+                if attempt >= STREAM_REFUSED_RETRIES or not _is_stream_refused(error):
+                    raise
+                attempt += 1
+                for leftover in root.glob(f"{file_id}.*"):
+                    leftover.unlink(missing_ok=True)
 
         # A search ("ytsearch1") answers a playlist; the downloaded file is
         # described on its entry, not on the wrapper.
@@ -190,13 +243,15 @@ def _download(
         size = path.stat().st_size
         if size < 1024 or size > MAX_AUDIO_BYTES:
             raise ValueError("Downloaded audio file size is invalid")
-    except BaseException:
+    except BaseException as error:
         # However a download ends badly (no match, 403, dropped connection,
         # cancel), nothing of it stays in Musics: an audio file without a
         # record would list as a nameless track, a .part file just takes space.
         for leftover in root.glob(f"{file_id}.*"):
             leftover.unlink(missing_ok=True)
-        raise
+        if isinstance(error, (ValueError, KeyboardInterrupt, SystemExit)):
+            raise
+        raise _friendly_yt_error(error) from error
 
     if progress is not None:
         progress.onProgress(100)
@@ -290,15 +345,17 @@ def search_youtube(
 
         ydl_factory = YoutubeDL
     options = {
+        **_yt_base_options(),
         "default_search": f"ytsearch{count}",
         "extract_flat": "in_playlist",
         "skip_download": True,
-        "quiet": True,
-        "no_warnings": True,
         "socket_timeout": 15,
     }
-    with ydl_factory(options) as downloader:
-        info = downloader.extract_info(_search_target(count, cleaned), download=False)
+    try:
+        with ydl_factory(options) as downloader:
+            info = downloader.extract_info(_search_target(count, cleaned), download=False)
+    except Exception as error:
+        raise _friendly_yt_error(error) from error
     results = []
     for entry in (info or {}).get("entries") or []:
         video_id = str(entry.get("id") or "")
@@ -363,18 +420,20 @@ def resolve_stream(
             target = f"https://www.youtube.com/watch?v={matched}"
 
     options = {
+        **_yt_base_options(),
         "format": selector,
         "noplaylist": True,
         "skip_download": True,
         "socket_timeout": 20,
-        "quiet": True,
-        "no_warnings": True,
     }
     if default_search is not None:
         options["default_search"] = default_search
 
-    with ydl_factory(options) as downloader:
-        info = downloader.extract_info(target, download=False)
+    try:
+        with ydl_factory(options) as downloader:
+            info = downloader.extract_info(target, download=False)
+    except Exception as error:
+        raise _friendly_yt_error(error) from error
 
     info = _first_entry(info)
     if not info:

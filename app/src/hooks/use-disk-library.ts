@@ -115,7 +115,7 @@ export function useDiskLibrary(): UseDiskLibraryResult {
     setError(null);
     try {
       const res = await fetch("/api/media/list", { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(t.files.listFailed);
       const data = (await res.json()) as DiskListItem[];
       const artist = t.files.localArtist;
       const album = t.files.localAlbum;
@@ -163,13 +163,12 @@ export function useDiskLibrary(): UseDiskLibraryResult {
         data.map((item) => item.externalId).filter((id): id is string => !!id),
       );
       setDownloadedStems(data.map((item) => diskStem(item.fileName)));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Liste alınamadı.");
-      setTracks([]);
-      tracksRef.current = [];
-      setDownloadedExternalIds([]);
-      setDownloadedStems([]);
-      setLegacyIdMapping({});
+    } catch {
+      // Only the message changes: a folder read that fails (or times out on a
+      // large library) must not erase the list already on screen. Wiping it
+      // collapsed Most Played onto the playlists for as long as the read took.
+      // A successful read of an empty folder still clears the list properly.
+      setError(t.files.listFailed);
     } finally {
       setIsLoading(false);
     }

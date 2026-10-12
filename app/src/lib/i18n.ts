@@ -111,6 +111,9 @@ export interface Messages {
     resultsCount: (p: { count: number }) => string;
     hint: string;
     noResults: (p: { query: string }) => string;
+    invalidResponse: string;
+    failed: string;
+    unknownError: string;
   };
   library: {
     title: string;
@@ -133,6 +136,7 @@ export interface Messages {
     saveFailed: (p: { names: string }) => string;
     removeFailed: (p: { title: string }) => string;
     unsupported: (p: { names: string }) => string;
+    listFailed: string;
   };
   liked: {
     title: string;
@@ -169,9 +173,10 @@ export interface Messages {
     dismissFailed: string;
     dismissSummary: string;
     migrationCompleted: string;
+    migrationStatusFailed: string;
+    migrationStartFailed: string;
     connectionsTitle: string;
     connectionsDescription: string;
-    spotifyLabel: string;
     youtubeLabel: string;
     statusConnected: string;
     statusNotConnected: string;
@@ -180,14 +185,12 @@ export interface Messages {
     removeConfirmMessage: string;
     removeConfirm: string;
     removeCancel: string;
-    shareTitle: string;
-    shareDescription: string;
-    shareIncludesHistory: string;
-    shareButton: string;
-    sharing: string;
-    shared: string;
-    shareFailed: string;
-    shareNeedsKeys: string;
+    iphoneTransferTitle: string;
+    iphoneTransferDescription: string;
+    iphoneTransferButton: string;
+    iphoneTransferSharing: string;
+    iphoneTransferShared: string;
+    iphoneTransferFailed: string;
     devicesTitle: string;
     devicesDescription: string;
     devicesEmpty: string;
@@ -208,7 +211,24 @@ export interface Messages {
     devicesTransferDone: (p: { copied: number }) => string;
     devicesTransferFailed: (p: { count: number }) => string;
     devicesTransferCancel: string;
+    devicesTransferLastError: (p: { reason: string }) => string;
+    devicesTransferNoSettings: string;
     devicesUrlHint: string;
+    shareServerTitle: string;
+    shareServerDescription: string;
+    shareServerOn: string;
+    shareServerOff: string;
+    shareServerStarting: string;
+    shareServerEnable: string;
+    shareServerDisable: string;
+    shareServerAddressLabel: string;
+    shareServerCopy: string;
+    shareServerCopied: string;
+    shareServerOfflineHint: string;
+    shareServerHint: string;
+    shareServerBatteryHint: string;
+    shareServerFailed: string;
+    shareServerSettingsFailed: (p: { error: string }) => string;
     serverTitle: string;
     serverDescription: string;
     serverRunning: string;
@@ -261,6 +281,7 @@ export interface Messages {
     smartBadge: string;
     smartListOnly: string;
     smartRepeatOne: string;
+    smartFetchFailed: string;
     trackMenu: string;
     seekLabel: string;
     mute: string;
@@ -330,6 +351,8 @@ export interface Messages {
   };
   playerErrors: {
     corruptFile: string;
+    /** A streamed (non-downloaded) track whose source could not be reached. */
+    streamFailed: string;
     noAudio: string;
     missingSource: string;
     blocked: string;
@@ -357,6 +380,9 @@ export interface Messages {
     saveTrackDefault: string;
     trackDefaultSaved: string;
     trackDefaultFailed: string;
+    levelerLabel: string;
+    levelerHint: string;
+    levelerUnavailable: string;
     speedValue: (p: { value: string }) => string;
     percentValue: (p: { value: number }) => string;
   };
@@ -373,6 +399,10 @@ export interface Messages {
     folderSave: string;
     folderCancel: string;
     errorPrefix: string;
+    serverError: (p: { status: number }) => string;
+    serverUnreachable: string;
+    noSource: string;
+    fetchFailed: string;
   };
   eq: {
     buttonLabel: string;
@@ -391,7 +421,6 @@ export interface Messages {
     valueDb: (p: { value: string }) => string;
   };
   externalSearch: {
-    mixedHint: string;
     loading: string;
     loadingMore: string;
     noMoreResults: string;
@@ -409,6 +438,11 @@ export interface Messages {
     matching: string;
     done: string;
     failedPrefix: string;
+    youtubeBlockHint: string;
+    failedGeneric: string;
+    fileTooSmall: string;
+    fallbackArtist: string;
+    fallbackAlbum: string;
     opusUnavailableQuestion: string;
     opusFailedAacQuestion: string;
     useAac: string;
@@ -435,31 +469,8 @@ export interface Messages {
     bulkCancelConfirm: string;
     bulkCancelKeep: string;
     nothingPending: string;
-  };
-  spotifyKeys: {
-    title: string;
-    intro: string;
-    steps: string[];
-    clientIdLabel: string;
-    clientIdPlaceholder: string;
-    clientSecretLabel: string;
-    clientSecretPlaceholder: string;
-    verifyAndSave: string;
-    verifying: string;
-    verifiedSaved: string;
-    verifyTitle: string;
-    verifyNotice: string;
-    stepFormat: string;
-    stepToken: string;
-    stepSearch: string;
-    statusPending: string;
-    statusRunning: string;
-    statusOk: string;
-    statusFail: string;
-    verifyRequestFailed: (p: { status: number }) => string;
-    invalidId: string;
-    invalidSecret: string;
-    authFailed: string;
+    rateWarning: (p: { count: number }) => string;
+    rateWarningClose: string;
   };
   youtubeKey: {
     title: string;
@@ -481,6 +492,44 @@ export interface Messages {
     verifyRequestFailed: (p: { status: number }) => string;
     invalidKey: string;
     keyFailed: string;
+  };
+  youtubeLink: {
+    sourceLabel: string;
+    invalidLink: string;
+    apiKeyMissing: string;
+    unavailable: string;
+    quotaExceeded: string;
+    notFound: string;
+    fetchError: string;
+    inputLabel: string;
+    placeholder: string;
+    search: string;
+    searching: string;
+    close: string;
+    hint: string;
+  };
+  youtubePlaylist: {
+    title: string;
+    intro: string;
+    urlLabel: string;
+    import: string;
+    importing: string;
+    imported: (p: { count: number; skipped: number }) => string;
+    privateHint: string;
+    updateNote: string;
+    importError: string;
+  };
+  spotifyPlaylist: {
+    title: string;
+    intro: string;
+    urlLabel: string;
+    import: string;
+    importing: string;
+    imported: (p: { count: number; skipped: number }) => string;
+    privateHint: string;
+    updateNote: string;
+    truncated: string;
+    importError: string;
   };
 }
 
@@ -542,6 +591,9 @@ const TR: Messages = {
     resultsCount: (p) => `${p.count} sonuç`,
     hint: "Sevdiğin parçayı ya da sanatçıyı yaz, listeden seçip dinle.",
     noResults: (p) => `“${p.query}” için sonuç yok. Başka bir parça ya da sanatçı dene.`,
+    invalidResponse: "Arama sunucusundan geçersiz yanıt alındı. Tekrar dene.",
+    failed: "Arama başarısız oldu.",
+    unknownError: "Bilinmeyen hata.",
   },
   library: {
     title: "Kitaplığım",
@@ -566,6 +618,7 @@ const TR: Messages = {
     added: (p) => `${p.count} ses dosyası eklendi. Liste “Kitaplığım” bölümünde.`,
     unsupported: (p) =>
       `Desteklenmeyen dosya: ${p.names}. Yalnızca ses dosyası seç.`,
+    listFailed: "Liste alınamadı.",
   },
   liked: {
     title: "Beğendiklerim",
@@ -611,10 +664,11 @@ const TR: Messages = {
     dismissFailed: "Bunları geç",
     dismissSummary: "Özeti kapat",
     migrationCompleted: "Dönüştürme tamamlandı.",
+    migrationStatusFailed: "Durum alınamadı.",
+    migrationStartFailed: "İşlem başlatılamadı.",
     connectionsTitle: "Servis bağlantıları",
     connectionsDescription:
-      "Kayıtlı API anahtarların. Anahtarlar yalnız bu tarayıcıda durur. Kaldırırsan arama çalışmaz ve anahtarı yeniden girmen gerekir; Spotify ya da Google hesabındaki anahtar silinmez.",
-    spotifyLabel: "Spotify",
+      "Kayıtlı YouTube API anahtarın. Anahtar yalnız bu tarayıcıda durur. Kaldırırsan YouTube araması çalışmaz ve anahtarı yeniden girmen gerekir; Google hesabındaki anahtar silinmez.",
     youtubeLabel: "YouTube",
     statusConnected: "Bağlı",
     statusNotConnected: "Bağlı değil",
@@ -624,15 +678,12 @@ const TR: Messages = {
       "Anahtar bu tarayıcıdan silinecek ve arama çalışmayı bırakacak. Geri almak için anahtarı yeniden girmen gerekir.",
     removeConfirm: "Evet, kaldır",
     removeCancel: "Vazgeç",
-    shareTitle: "Aktarım için paylaş",
-    shareDescription:
-      "Anahtarlar ve ses ayarları 30 dakikalığına bu bilgisayarda paylaşıma açılır; telefon bir sonraki aktarımda boş olanları doldurur. Telefonda dolu olan hiçbir şeyin üstüne yazılmaz.",
-    shareIncludesHistory: "Dinleme geçmişin de gelir; En çok dinlediklerin telefonda hazır olur.",
-    shareButton: "Aktarım için paylaş",
-    sharing: "Paylaşılıyor…",
-    shared: "Paylaşıldı. Telefonda Şarkıları aktar'a basman yeterli.",
-    shareFailed: "Paylaşılamadı. Tekrar dene.",
-    shareNeedsKeys: "Önce en az bir API anahtarı gir.",
+    iphoneTransferTitle: "iPhone'a tam aktar",
+    iphoneTransferDescription: "Müziklerin, kapakların, listelerin, beğenilerin ve ses ayarların iPhone'da içe aktarılabilecek tek bir dosya olarak paylaşılır.",
+    iphoneTransferButton: "iPhone'a aktar",
+    iphoneTransferSharing: "Arşiv hazırlanıyor…",
+    iphoneTransferShared: "Hazır. Paylaşım ekranından iPhone veya Dosyalar'ı seç.",
+    iphoneTransferFailed: "iPhone arşivi hazırlanamadı. Tekrar dene.",
     devicesTitle: "Cihazlar",
     devicesDescription: "Eşleştirdiğin Turkify cihazları. Bir cihazın müziklerini ve ayarlarını “Aktar” ile bu cihaza çekebilirsin.",
     devicesEmpty: "Henüz başka cihaz eklenmedi.",
@@ -653,7 +704,24 @@ const TR: Messages = {
     devicesTransferDone: ({ copied }) => `${copied} şarkı bu cihaza alındı.`,
     devicesTransferFailed: ({ count }) => `${count} şarkı alınamadı.`,
     devicesTransferCancel: "Durdur",
+    devicesTransferLastError: ({ reason }) => `Son hata: ${reason}`,
+    devicesTransferNoSettings: "Karşı cihaz ayar paylaşmamış: YouTube anahtarı ve ses ayarları gelmedi. Orada Turkify sayfasını açıp tekrar aktar.",
     devicesUrlHint: "Diğer bilgisayarın yazdığı eşleşme adresini yapıştır.",
+    shareServerTitle: "Bu telefondan veri ver",
+    shareServerDescription: "Açtığında bu telefon, aynı Wi-Fi'daki başka bir Turkify cihazının müziklerini, beğenilerini ve çalma listelerini çekebileceği bir kaynak olur. YouTube anahtarın, ses ayarların ve dinleme geçmişin de gider; karşı cihaz yalnız kendinde boş olanları doldurur.",
+    shareServerOn: "Paylaşım açık",
+    shareServerOff: "Paylaşım kapalı",
+    shareServerStarting: "Açılıyor",
+    shareServerEnable: "Paylaşımı aç",
+    shareServerDisable: "Paylaşımı kapat",
+    shareServerAddressLabel: "Diğer cihaza yazılacak adres",
+    shareServerCopy: "Kopyala",
+    shareServerCopied: "Kopyalandı",
+    shareServerOfflineHint: "Wi-Fi'ya bağlan; mobil veride paylaşım açılmaz.",
+    shareServerHint: "Bu adresi diğer cihazın “Cihaz ekle” alanına yapıştır. Adres eşleşme anahtarını taşır, sadece güvendiğin cihazla paylaş.",
+    shareServerBatteryHint: "Aktarım sürerken bu telefonu kilitleyebilirsin; paylaşım bildirimi açık kaldığı sürece devam eder.",
+    shareServerFailed: "Paylaşım açılamadı.",
+    shareServerSettingsFailed: ({ error }) => `Anahtar ve ayarlar paylaşılamadı: ${error}`,
     serverTitle: "Sunucu",
     serverDescription:
       "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
@@ -708,6 +776,7 @@ const TR: Messages = {
     smartBadge: "Öneri",
     smartListOnly: "Önerilen şarkılar sadece çalma listelerinde çalışır",
     smartRepeatOne: "Tek şarkı tekrarı açıkken önerilen şarkılar çalmaz",
+    smartFetchFailed: "Önerilen şarkılar alınamadı",
     trackMenu: "Parça seçenekleri",
     seekLabel: "Parça konumu",
     mute: "Sessize al",
@@ -779,6 +848,7 @@ const TR: Messages = {
   playerErrors: {
     corruptFile:
       "Bu ses dosyası çalınamadı. Dosya bozuk ya da desteklenmeyen biçimde olabilir.",
+    streamFailed: "Bu parça şu an akışla çalınamadı. Birazdan tekrar dene.",
     noAudio: "Bu kayıt için çalınabilir ses bulunamadı.",
     missingSource:
       "Bu dosya için ses kaynağı bulunamadı. Dosyayı yeniden seç.",
@@ -807,6 +877,9 @@ const TR: Messages = {
     saveTrackDefault: "Varsayılan yap",
     trackDefaultSaved: "Bu şarkı için kaydedildi.",
     trackDefaultFailed: "Ayar kaydedilemedi. Tekrar dene.",
+    levelerLabel: "Ses yüksekliğini düzeltme",
+    levelerHint: "Şarkılar arasında ve şarkı içinde sesin bir anda çok yükselmesini ya da alçalmasını önler.",
+    levelerUnavailable: "Bu cihaz ses yüksekliğini düzeltmeyi çalıştıramıyor.",
     speedValue: (p) => `${p.value}x`,
     percentValue: (p) => `%${p.value}`,
   },
@@ -823,6 +896,10 @@ const TR: Messages = {
     folderSave: "Kaydet",
     folderCancel: "Vazgeç",
     errorPrefix: "Hata:",
+    serverError: (p) => `Sunucu ${p.status} döndü.`,
+    serverUnreachable: "Sunucuya ulaşılamadı.",
+    noSource: "Bu parçanın ses kaynağı yok.",
+    fetchFailed: "Ses dosyası alınamadı.",
   },
   eq: {
     buttonLabel: "Ekolayzer ayarları",
@@ -842,7 +919,6 @@ const TR: Messages = {
     valueDb: (p) => `${p.value} dB`,
   },
   externalSearch: {
-    mixedHint: "Spotify ve YouTube birlikte aranır; kartın sağındaki rozet kaynağı gösterir.",
     loading: "Aranıyor...",
     loadingMore: "Daha fazla yükleniyor...",
     noMoreResults: "Başka sonuç yok.",
@@ -860,6 +936,11 @@ const TR: Messages = {
     matching: "Eşleşiyor…",
     done: "İndirildi",
     failedPrefix: "İndirme hatası:",
+    youtubeBlockHint: "YouTube sizi bot sandı. Modeminizi kapatıp 1-2 dakika bekleyin, sonra yeniden açın. Mobil veriye bağlıysanız 1-2 dakika uçak moduna alıp geri açın.",
+    failedGeneric: "İndirme başarısız oldu. Tekrar dene.",
+    fileTooSmall: "Dosya çok küçük veya boş.",
+    fallbackArtist: "İndirilen",
+    fallbackAlbum: "İndirilenler",
     opusUnavailableQuestion: "Opus yok. Bu parça AAC olarak indirilsin mi?",
     opusFailedAacQuestion: "Opus ile indirilemedi. AAC ile tekrar denensin mi?",
     useAac: "AAC kullan",
@@ -886,40 +967,8 @@ const TR: Messages = {
     bulkCancelConfirm: "Evet, iptal et",
     bulkCancelKeep: "Vazgeç",
     nothingPending: "Listedeki tüm Spotify parçaları zaten indirilmiş.",
-  },
-  spotifyKeys: {
-    title: "Spotify bağlantısı",
-    intro: "Spotify ve YouTube araması için Spotify anahtarları gerekli. Anahtarlar yalnız bu tarayıcıda saklanır, başka bir yere kaydedilmez.",
-    steps: [
-      "developer.spotify.com/dashboard adresine git ve Spotify hesabınla giriş yap.",
-      "Create app düğmesine bas.",
-      "Uygulama adı yaz (örnek: Turkify), kısa bir açıklama ekle.",
-      "Redirect URI kutusuna http://127.0.0.1:3400/callback yaz ve Add düğmesine bas. Bu adres bu akışta hiç kullanılmıyor, Spotify sadece dolu olmasını istiyor; ama http ile yalnız 127.0.0.1 kabul edilir, localhost reddedilir.",
-      "Kullanım koşullarını onayla ve Save ile uygulamayı oluştur.",
-      "Dashboard'a dönünce listeden uygulamanın adına tıkla. Settings düğmesi ana sayfada değil, uygulamanın kendi sayfasının sağ üstündedir.",
-      "Settings sayfasında Client ID düz yazı olarak görünür, kopyala. Hemen altındaki View client secret bağlantısına basınca Client Secret açılır, onu da kopyala.",
-      "İkisini aşağıdaki kutulara yapıştır ve Doğrula ve kaydet düğmesine bas.",
-    ],
-    clientIdLabel: "Client ID",
-    clientIdPlaceholder: "Spotify Client ID",
-    clientSecretLabel: "Client Secret",
-    clientSecretPlaceholder: "Spotify Client Secret",
-    verifyAndSave: "Doğrula ve kaydet",
-    verifying: "Doğrulanıyor…",
-    verifiedSaved: "Anahtarlar Spotify tarafından doğrulandı ve bu tarayıcıya kaydedildi.",
-    verifyTitle: "Doğrulama",
-    verifyNotice: "Anahtarlar önce Spotify'a sorulur; üç adım da geçmeden kaydedilmez.",
-    stepFormat: "Biçim kontrolü",
-    stepToken: "Spotify anahtarları tanıyor mu",
-    stepSearch: "Arama izni çalışıyor mu",
-    statusPending: "bekliyor",
-    statusRunning: "sürüyor",
-    statusOk: "başarılı",
-    statusFail: "başarısız",
-    verifyRequestFailed: (p) => `Doğrulama isteği başarısız oldu (${p.status}).`,
-    invalidId: "Client ID hatalı görünüyor. 32 karakter olmalı, Settings sayfasından kopyala.",
-    invalidSecret: "Client Secret hatalı görünüyor. View client secret ile bakıp yeniden yapıştır.",
-    authFailed: "Bu anahtarlar Spotify tarafından kabul edilmedi. Kopyalarken boşluk kalmadığını kontrol edip yeniden dene.",
+    rateWarning: (p) => `Son 1 saatte ${p.count} şarkı indirildi. Saatte 800’den fazla indirme YouTube kaynaklı IP banını tetikleyebilir.`,
+    rateWarningClose: "Uyarıyı kapat",
   },
   youtubeKey: {
     title: "YouTube bağlantısı",
@@ -949,6 +998,47 @@ const TR: Messages = {
     verifyRequestFailed: (p) => `Doğrulama isteği başarısız oldu (${p.status}).`,
     invalidKey: "API anahtarı hatalı görünüyor. “AIza” ile başlayan 39 karakter olmalı, Credentials sayfasından kopyala.",
     keyFailed: "Bu anahtar YouTube tarafından kabul edilmedi. Kopyalarken boşluk kalmadığını kontrol edip yeniden dene.",
+  },
+  youtubeLink: {
+    sourceLabel: "YouTube bağlantısı",
+    invalidLink: "Geçerli bir YouTube bağlantısı yapıştır.",
+    apiKeyMissing: "YouTube API anahtarı yapılandırılmadı.",
+    unavailable: "YouTube'a ulaşılamadı. İnternet bağlantını kontrol edip tekrar dene.",
+    quotaExceeded: "YouTube arama kotası doldu. Biraz sonra tekrar dene.",
+    notFound: "Bu YouTube videosu bulunamadı veya erişilemiyor.",
+    fetchError: "YouTube bağlantısı okunamadı.",
+    inputLabel: "YouTube bağlantısı",
+    placeholder: "YouTube bağlantısını yapıştır",
+    search: "Bul",
+    searching: "Bulunuyor…",
+    close: "Kapat",
+    hint: "YouTube, YouTube Music veya youtu.be bağlantısı.",
+  },
+  youtubePlaylist: {
+    title: "YouTube’dan playlist aktar",
+    intro: "Herkese açık YouTube / YouTube Music playlist bağlantısını yapıştır, liste adı, kapağı ve tüm şarkılar Turkify’a kaydedilir. Giriş yapman gerekmez, ses dosyaları otomatik indirilmez, sonra satırdan indirirsin.",
+    urlLabel: "Playlist bağlantısı (herkese açık olmalı)",
+    import: "Playlisti aktar",
+    importing: "Aktarılıyor…",
+    imported: (p) => `${p.count} parça aktarıldı.` + (p.skipped > 0 ? ` ${p.skipped} kayıt atlandı.` : ""),
+    privateHint: "Gizli liste aktarılamaz. YouTube’da listeyi herkese açık yapıp bağlantıyı öyle yapıştır.",
+    updateNote: "Aynı YouTube listesini tekrar aktarırsan kopya oluşmaz, mevcut liste güncellenir.",
+    importError: "YouTube playlist aktarılamadı.",
+  },
+  spotifyPlaylist: {
+    title: "Spotify’dan playlist aktar",
+    intro:
+      "Public playlist bağlantısını yapıştır, liste adı, kapağı ve tüm şarkılar Turkify’a kaydedilir. Giriş yapman gerekmez, ses dosyaları otomatik indirilmez, sonra satırdan indirirsin.",
+    urlLabel: "Playlist bağlantısı (public olmalı)",
+    import: "Playlisti aktar",
+    importing: "Aktarılıyor…",
+    imported: (p: { count: number; skipped: number }) =>
+      `${p.count} parça aktarıldı.` + (p.skipped > 0 ? ` ${p.skipped} kayıt atlandı.` : ""),
+    privateHint: "Private liste aktarılamaz. Spotify’da listeyi public yapıp bağlantıyı öyle yapıştır.",
+    updateNote: "Aynı Spotify listesini tekrar aktarırsan kopya oluşmaz, mevcut liste güncellenir.",
+    truncated:
+      "Telefonda bir Spotify listesinin en fazla ilk 100 parçası aktarılabiliyor. Liste daha uzunsa tamamı için listeyi bilgisayardaki Turkify’dan aktar, sonra telefona Aktarım ile çek.",
+    importError: "Spotify playlist aktarılamadı.",
   },
 };
 
@@ -1010,6 +1100,9 @@ const EN: Messages = {
     resultsCount: (p) => (p.count === 1 ? "1 result" : `${p.count} results`),
     hint: "Type a song or artist you love, then pick from the list to play.",
     noResults: (p) => `No results for “${p.query}”. Try another song or artist.`,
+    invalidResponse: "Got an invalid response from the search server. Try again.",
+    failed: "Search failed.",
+    unknownError: "Unknown error.",
   },
   library: {
     title: "Your Library",
@@ -1037,6 +1130,7 @@ const EN: Messages = {
         : `${p.count} audio files added. Find them under “Your Library”.`,
     unsupported: (p) =>
       `Unsupported file: ${p.names}. Please choose audio files only.`,
+    listFailed: "Could not load the list.",
   },
   liked: {
     title: "Liked",
@@ -1086,10 +1180,11 @@ const EN: Messages = {
     dismissFailed: "Skip these",
     dismissSummary: "Dismiss summary",
     migrationCompleted: "Conversion completed.",
+    migrationStatusFailed: "Could not get the status.",
+    migrationStartFailed: "Could not start the operation.",
     connectionsTitle: "Service connections",
     connectionsDescription:
-      "Your saved API keys. They live only in this browser. Removing one stops search from working and you will have to enter the key again; nothing is deleted from your Spotify or Google account.",
-    spotifyLabel: "Spotify",
+      "Your saved YouTube API key. It lives only in this browser. Removing it stops YouTube search and you will have to enter the key again; nothing is deleted from your Google account.",
     youtubeLabel: "YouTube",
     statusConnected: "Connected",
     statusNotConnected: "Not connected",
@@ -1099,15 +1194,12 @@ const EN: Messages = {
       "The key will be deleted from this browser and search will stop working. To undo this you will have to enter the key again.",
     removeConfirm: "Yes, remove",
     removeCancel: "Cancel",
-    shareTitle: "Share for transfer",
-    shareDescription:
-      "Keys and audio settings open for sharing on this computer for 30 minutes; the phone fills its blanks on the next transfer. Nothing already set on the phone is overwritten.",
-    shareIncludesHistory: "Listening history comes along too, so Most played is ready on the phone.",
-    shareButton: "Share for transfer",
-    sharing: "Sharing…",
-    shared: "Shared. Just press Copy the music here on the phone.",
-    shareFailed: "Could not share. Try again.",
-    shareNeedsKeys: "Enter at least one API key first.",
+    iphoneTransferTitle: "Transfer everything to iPhone",
+    iphoneTransferDescription: "Share one file containing music, covers, playlists, likes, and audio settings for import in the iPhone app.",
+    iphoneTransferButton: "Transfer to iPhone",
+    iphoneTransferSharing: "Preparing archive…",
+    iphoneTransferShared: "Ready. Choose iPhone or Files in the share sheet.",
+    iphoneTransferFailed: "Could not prepare the iPhone archive. Try again.",
     devicesTitle: "Devices",
     devicesDescription: "Your paired Turkify devices. Use “Transfer” to pull a device's music and settings to this one.",
     devicesEmpty: "No other device added yet.",
@@ -1128,7 +1220,24 @@ const EN: Messages = {
     devicesTransferDone: ({ copied }) => `${copied} tracks are now on this device.`,
     devicesTransferFailed: ({ count }) => `${count} tracks could not be copied.`,
     devicesTransferCancel: "Stop",
+    devicesTransferLastError: ({ reason }) => `Last error: ${reason}`,
+    devicesTransferNoSettings: "The other device shared no settings: the YouTube key and audio settings did not come. Open Turkify there and transfer again.",
     devicesUrlHint: "Paste the pairing URL the other computer printed.",
+    shareServerTitle: "Give from this phone",
+    shareServerDescription: "Turn this on and the phone becomes a source: another Turkify device on the same Wi-Fi can pull its music, likes and playlists. Your YouTube key, audio settings and listening history go along; the other device only fills in what it is missing.",
+    shareServerOn: "Sharing is on",
+    shareServerOff: "Sharing is off",
+    shareServerStarting: "Starting",
+    shareServerEnable: "Start sharing",
+    shareServerDisable: "Stop sharing",
+    shareServerAddressLabel: "Address for the other device",
+    shareServerCopy: "Copy",
+    shareServerCopied: "Copied",
+    shareServerOfflineHint: "Join a Wi-Fi network; sharing does not start on mobile data.",
+    shareServerHint: "Paste this into the other device's “Add device” field. It carries the pairing key, so share it only with a device you trust.",
+    shareServerBatteryHint: "You can lock this phone while the transfer runs; it continues as long as the sharing notification is up.",
+    shareServerFailed: "Sharing could not be started.",
+    shareServerSettingsFailed: ({ error }) => `Your key and settings could not be shared: ${error}`,
     serverTitle: "Server",
     serverDescription:
       "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
@@ -1183,6 +1292,7 @@ const EN: Messages = {
     smartBadge: "Suggested",
     smartListOnly: "Suggestions only work in playlists",
     smartRepeatOne: "Suggestions don't play while repeat-one is on",
+    smartFetchFailed: "Couldn't load suggestions",
     trackMenu: "Song options",
     seekLabel: "Track position",
     mute: "Mute",
@@ -1254,6 +1364,7 @@ const EN: Messages = {
   playerErrors: {
     corruptFile:
       "This audio file could not be played. It may be damaged or in an unsupported format.",
+    streamFailed: "This song could not be streamed right now. Try again in a moment.",
     noAudio: "No playable audio found for this recording.",
     missingSource:
       "Audio source missing for this file. Please pick the file again.",
@@ -1282,6 +1393,9 @@ const EN: Messages = {
     saveTrackDefault: "Set as default",
     trackDefaultSaved: "Saved for this song.",
     trackDefaultFailed: "Could not save. Try again.",
+    levelerLabel: "Volume leveling",
+    levelerHint: "Keeps songs, and loud or quiet parts within a song, from suddenly getting much louder or quieter.",
+    levelerUnavailable: "This device cannot run volume leveling.",
     speedValue: (p) => `${p.value}x`,
     percentValue: (p) => `${p.value}%`,
   },
@@ -1298,6 +1412,10 @@ const EN: Messages = {
     folderSave: "Save",
     folderCancel: "Cancel",
     errorPrefix: "Error:",
+    serverError: (p) => `Server returned ${p.status}.`,
+    serverUnreachable: "Could not reach the server.",
+    noSource: "This track has no audio source.",
+    fetchFailed: "Could not fetch the audio file.",
   },
   eq: {
     buttonLabel: "Equalizer settings",
@@ -1317,7 +1435,6 @@ const EN: Messages = {
     valueDb: (p) => `${p.value} dB`,
   },
   externalSearch: {
-    mixedHint: "Spotify and YouTube are searched together; the badge on the right shows the source.",
     loading: "Searching...",
     loadingMore: "Loading more...",
     noMoreResults: "No more results.",
@@ -1335,6 +1452,11 @@ const EN: Messages = {
     matching: "Matching…",
     done: "Downloaded",
     failedPrefix: "Download error:",
+    youtubeBlockHint: "YouTube thinks you are a bot. Turn your modem off, wait 1-2 minutes, then turn it back on. On mobile data, switch on airplane mode for 1-2 minutes, then switch it off.",
+    failedGeneric: "Download failed. Try again.",
+    fileTooSmall: "File is too small or empty.",
+    fallbackArtist: "Downloaded",
+    fallbackAlbum: "Downloads",
     opusUnavailableQuestion: "Opus is unavailable. Download this track as AAC?",
     opusFailedAacQuestion: "The Opus download failed. Retry this track as AAC?",
     useAac: "Use AAC",
@@ -1361,40 +1483,8 @@ const EN: Messages = {
     bulkCancelConfirm: "Yes, cancel it",
     bulkCancelKeep: "Keep going",
     nothingPending: "All Spotify tracks in this playlist are already downloaded.",
-  },
-  spotifyKeys: {
-    title: "Spotify connection",
-    intro: "Spotify keys are needed for Spotify and YouTube search. Keys are stored only in this browser and never saved anywhere else.",
-    steps: [
-      "Go to developer.spotify.com/dashboard and sign in with your Spotify account.",
-      "Press the Create app button.",
-      "Type an app name (for example: Turkify) and add a short description.",
-      "Type http://127.0.0.1:3400/callback into the Redirect URI box and press Add. This address is never used in this flow, Spotify only requires it to be filled in; note that over http only 127.0.0.1 is accepted, localhost is rejected.",
-      "Accept the terms and create the app with Save.",
-      "Back on the dashboard, click your app's name in the list. The Settings button is not on the dashboard itself, it is at the top right of the app's own page.",
-      "On the Settings page the Client ID is shown as plain text, copy it. Press the View client secret link right below it to reveal the Client Secret, and copy that too.",
-      "Paste both into the boxes below and press Verify and save.",
-    ],
-    clientIdLabel: "Client ID",
-    clientIdPlaceholder: "Spotify Client ID",
-    clientSecretLabel: "Client Secret",
-    clientSecretPlaceholder: "Spotify Client Secret",
-    verifyAndSave: "Verify and save",
-    verifying: "Verifying…",
-    verifiedSaved: "Keys verified by Spotify and saved in this browser.",
-    verifyTitle: "Verification",
-    verifyNotice: "The keys are checked against Spotify first; nothing is saved until all three steps pass.",
-    stepFormat: "Format check",
-    stepToken: "Does Spotify recognise the keys",
-    stepSearch: "Does search access work",
-    statusPending: "pending",
-    statusRunning: "running",
-    statusOk: "passed",
-    statusFail: "failed",
-    verifyRequestFailed: (p) => `Verification request failed (${p.status}).`,
-    invalidId: "The Client ID looks wrong. It must be 32 characters; copy it from the Settings page.",
-    invalidSecret: "The Client Secret looks wrong. Reveal it with View client secret and paste again.",
-    authFailed: "Spotify rejected these keys. Check for extra spaces and try again.",
+    rateWarning: (p) => `In the last hour, ${p.count} tracks were downloaded. Downloading more than 800 tracks per hour may trigger an IP ban from YouTube.`,
+    rateWarningClose: "Dismiss warning",
   },
   youtubeKey: {
     title: "YouTube connection",
@@ -1424,6 +1514,47 @@ const EN: Messages = {
     verifyRequestFailed: (p) => `Verification request failed (${p.status}).`,
     invalidKey: "The API key looks wrong. It must be 39 characters starting with “AIza”; copy it from the Credentials page.",
     keyFailed: "YouTube rejected this key. Check for extra spaces and try again.",
+  },
+  youtubeLink: {
+    sourceLabel: "YouTube link",
+    invalidLink: "Paste a valid YouTube link.",
+    apiKeyMissing: "A YouTube API key is not configured.",
+    unavailable: "YouTube could not be reached. Check your internet connection and try again.",
+    quotaExceeded: "The YouTube search quota is exhausted. Try again later.",
+    notFound: "This YouTube video could not be found or is unavailable.",
+    fetchError: "The YouTube link could not be read.",
+    inputLabel: "YouTube link",
+    placeholder: "Paste a YouTube link",
+    search: "Find",
+    searching: "Finding…",
+    close: "Close",
+    hint: "A YouTube, YouTube Music or youtu.be link.",
+  },
+  youtubePlaylist: {
+    title: "Import playlists from YouTube",
+    intro: "Paste a public YouTube / YouTube Music playlist link, the name, cover and all tracks are saved to Turkify. No login needed, audio files are not downloaded automatically, download them per row later.",
+    urlLabel: "Playlist link (must be public)",
+    import: "Import playlist",
+    importing: "Importing…",
+    imported: (p) => `${p.count} tracks imported.` + (p.skipped > 0 ? ` ${p.skipped} entries skipped.` : ""),
+    privateHint: "Private lists cannot be imported. Make the list public on YouTube, then paste the link.",
+    updateNote: "Re-importing the same YouTube list updates it instead of duplicating.",
+    importError: "The YouTube playlist could not be imported.",
+  },
+  spotifyPlaylist: {
+    title: "Import playlists from Spotify",
+    intro:
+      "Paste a public playlist link, the name, cover and all tracks are saved to Turkify. No login needed, audio files are not downloaded automatically, download them per row later.",
+    urlLabel: "Playlist link (must be public)",
+    import: "Import playlist",
+    importing: "Importing…",
+    imported: (p: { count: number; skipped: number }) =>
+      `${p.count} tracks imported.` + (p.skipped > 0 ? ` ${p.skipped} entries skipped.` : ""),
+    privateHint: "Private lists cannot be imported. Make the list public on Spotify, then paste the link.",
+    updateNote: "Re-importing the same Spotify list updates it instead of duplicating.",
+    truncated:
+      "On the phone at most the first 100 tracks of a Spotify list can be imported. If the list is longer, import it in Turkify on your computer, then pull it to the phone with Transfer.",
+    importError: "The Spotify playlist could not be imported.",
   },
 };
 
@@ -1485,6 +1616,9 @@ const AZ: Messages = {
     resultsCount: (p) => `${p.count} nəticə`,
     hint: "Sevdiyiniz mahnını və ya ifaçını yazın, siyahıdan seçib dinləyin.",
     noResults: (p) => `“${p.query}” üçün nəticə yoxdur. Başqa mahnı və ya ifaçı sınayın.`,
+    invalidResponse: "Axtarış serverindən yanlış cavab alındı. Yenidən sınayın.",
+    failed: "Axtarış uğursuz oldu.",
+    unknownError: "Naməlum xəta.",
   },
   library: {
     title: "Kitabxanam",
@@ -1508,6 +1642,7 @@ const AZ: Messages = {
     saveFailed: (p) => `Saxlanılmayan fayllar: ${p.names}. Yenidən sınayın.`,
     removeFailed: (p) => `${p.title} silinmədi. Bəyənmələr və pleylistlər qorundu.`,
     unsupported: (p) => `Dəstəklənməyən fayl: ${p.names}. Yalnız audio fayl seçin.`,
+    listFailed: "Siyahını almaq mümkün olmadı.",
   },
   liked: {
     title: "Bəyəndiklərim",
@@ -1548,10 +1683,11 @@ const AZ: Messages = {
     dismissFailed: "Bunları keç",
     dismissSummary: "Xülasəni bağla",
     migrationCompleted: "Çevirmə tamamlandı.",
+    migrationStatusFailed: "Statusu almaq mümkün olmadı.",
+    migrationStartFailed: "Əməliyyatı başlatmaq mümkün olmadı.",
     connectionsTitle: "Xidmət bağlantıları",
     connectionsDescription:
-      "Saxlanmış API açarlarınız. Açarlar yalnız bu brauzerdə saxlanılır. Açarı silsəniz, axtarış işləməyəcək və onu yenidən daxil etməli olacaqsınız; Spotify və ya Google hesabınızdakı açar silinmir.",
-    spotifyLabel: "Spotify",
+      "Saxlanmış YouTube API açarınız. Açar yalnız bu brauzerdə saxlanılır. Açarı silsəniz, YouTube axtarışı işləməyəcək və onu yenidən daxil etməli olacaqsınız; Google hesabınızdakı açar silinmir.",
     youtubeLabel: "YouTube",
     statusConnected: "Qoşulub",
     statusNotConnected: "Qoşulmayıb",
@@ -1561,15 +1697,12 @@ const AZ: Messages = {
       "Açar bu brauzerdən silinəcək və axtarış dayanacaq. Geri qaytarmaq üçün açarı yenidən daxil etməlisiniz.",
     removeConfirm: "Bəli, sil",
     removeCancel: "Ləğv et",
-    shareTitle: "Köçürmə üçün paylaş",
-    shareDescription:
-      "Açarlar və səs ayarları 30 dəqiqə bu kompüterdə paylaşıma açılır; telefon növbəti köçürmədə boş yerləri doldurur. Telefonda dolu olan heç nə silinmir.",
-    shareIncludesHistory: "Dinləmə tarixçəsi də gəlir; Ən çox dinlədiklərin telefonda hazır olur.",
-    shareButton: "Köçürmə üçün paylaş",
-    sharing: "Paylaşılır…",
-    shared: "Paylaşıldı. Telefonda Musiqini bura köçür düyməsinə basın.",
-    shareFailed: "Paylaşmaq mümkün olmadı. Yenidən cəhd edin.",
-    shareNeedsKeys: "Əvvəlcə ən azı bir API açarı daxil edin.",
+    iphoneTransferTitle: "iPhone-a tam köçür",
+    iphoneTransferDescription: "Musiqilər, üzlüklər, siyahılar, bəyənmələr və səs ayarları iPhone-da idxal ediləcək bir fayl kimi paylaşılır.",
+    iphoneTransferButton: "iPhone-a köçür",
+    iphoneTransferSharing: "Arxiv hazırlanır…",
+    iphoneTransferShared: "Hazırdır. Paylaşım ekranında iPhone və ya Files seçin.",
+    iphoneTransferFailed: "iPhone arxivi hazırlana bilmədi. Yenidən cəhd edin.",
     devicesTitle: "Cihazlar",
     devicesDescription: "Cütləşdirdiyin Turkify cihazları. “Köçür” ilə bir cihazın musiqisini və ayarlarını bu cihaza çəkə bilərsən.",
     devicesEmpty: "Hələ başqa cihaz əlavə edilməyib.",
@@ -1590,7 +1723,24 @@ const AZ: Messages = {
     devicesTransferDone: ({ copied }) => `${copied} mahnı bu cihazdadır.`,
     devicesTransferFailed: ({ count }) => `${count} mahnı köçürülə bilmədi.`,
     devicesTransferCancel: "Dayandır",
+    devicesTransferLastError: ({ reason }) => `Son xəta: ${reason}`,
+    devicesTransferNoSettings: "Digər cihaz ayar paylaşmayıb: YouTube açarı və səs ayarları gəlmədi. Orada Turkify səhifəsini açıb yenidən köçürün.",
     devicesUrlHint: "Digər kompyuterin yazdığı qoşulma ünvanını yapışdırın.",
+    shareServerTitle: "Bu telefondan ver",
+    shareServerDescription: "Açdığında bu telefon mənbəyə çevrilir: eyni Wi-Fi-dakı başqa bir Turkify cihazı onun musiqisini, bəyəndiklərini və pleylistlərini çəkə bilər. YouTube açarın, səs ayarların və dinləmə tarixçən də gedir; digər cihaz yalnız özündə boş olanları doldurur.",
+    shareServerOn: "Paylaşım açıqdır",
+    shareServerOff: "Paylaşım bağlıdır",
+    shareServerStarting: "Açılır",
+    shareServerEnable: "Paylaşımı aç",
+    shareServerDisable: "Paylaşımı bağla",
+    shareServerAddressLabel: "Digər cihaza yazılacaq ünvan",
+    shareServerCopy: "Kopyala",
+    shareServerCopied: "Kopyalandı",
+    shareServerOfflineHint: "Wi-Fi-a qoşul; mobil internetdə paylaşım açılmır.",
+    shareServerHint: "Bu ünvanı digər cihazın “Cihaz əlavə et” sahəsinə yapışdır. Ünvan qoşulma açarını daşıyır, yalnız etibar etdiyin cihazla paylaş.",
+    shareServerBatteryHint: "Köçürmə gedərkən telefonu kilidləyə bilərsən; paylaşım bildirişi açıq qaldıqca davam edir.",
+    shareServerFailed: "Paylaşım açıla bilmədi.",
+    shareServerSettingsFailed: ({ error }) => `Açar və ayarlar paylaşıla bilmədi: ${error}`,
     serverTitle: "Server",
     serverDescription:
       "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
@@ -1645,6 +1795,7 @@ const AZ: Messages = {
     smartBadge: "Tövsiyə",
     smartListOnly: "Tövsiyələr yalnız pleylistlərdə işləyir",
     smartRepeatOne: "Tək mahnı təkrarı aktiv olanda tövsiyələr oxunmur",
+    smartFetchFailed: "Tövsiyələr yüklənmədi",
     trackMenu: "Mahnı seçimləri",
     seekLabel: "Mahnıdakı mövqe",
     mute: "Səsi söndür",
@@ -1714,6 +1865,7 @@ const AZ: Messages = {
   },
   playerErrors: {
     corruptFile: "Bu audio faylı oxutmaq mümkün olmadı. Fayl zədələnmiş və ya dəstəklənməyən formatda ola bilər.",
+    streamFailed: "Bu mahnını hazırda axınla oxutmaq mümkün olmadı. Bir az sonra yenidən sınayın.",
     noAudio: "Bu qeyd üçün oxudula bilən audio tapılmadı.",
     missingSource: "Bu fayl üçün audio mənbə tapılmadı. Faylı yenidən seçin.",
     blocked: "Brauzer oxutmanı blokladı. Yenidən sınayın.",
@@ -1741,6 +1893,9 @@ const AZ: Messages = {
     saveTrackDefault: "Standart et",
     trackDefaultSaved: "Bu mahnı üçün saxlanıldı.",
     trackDefaultFailed: "Parametri saxlamaq mümkün olmadı. Yenidən sınayın.",
+    levelerLabel: "Səs səviyyəsini düzəltmə",
+    levelerHint: "Mahnılar arasında və mahnı daxilində səsin birdən çox yüksəlməsinin və ya azalmasının qarşısını alır.",
+    levelerUnavailable: "Bu cihaz səs səviyyəsini düzəltməni işlədə bilmir.",
     speedValue: (p) => `${p.value}x`,
     percentValue: (p) => `%${p.value}`,
   },
@@ -1757,6 +1912,10 @@ const AZ: Messages = {
     folderSave: "Yadda saxla",
     folderCancel: "Ləğv et",
     errorPrefix: "Xəta:",
+    serverError: (p) => `Server ${p.status} qaytardı.`,
+    serverUnreachable: "Serverə çatmaq olmur.",
+    noSource: "Bu mahnının audio mənbəyi yoxdur.",
+    fetchFailed: "Audio faylı almaq mümkün olmadı.",
   },
   eq: {
     buttonLabel: "Ekvalayzer parametrləri",
@@ -1776,7 +1935,6 @@ const AZ: Messages = {
     valueDb: (p) => `${p.value} dB`,
   },
   externalSearch: {
-    mixedHint: "Spotify və YouTube birlikdə axtarılır; sağdakı nişan mənbəni göstərir.",
     loading: "Axtarılır...",
     loadingMore: "Daha çox nəticə yüklənir...",
     noMoreResults: "Başqa nəticə yoxdur.",
@@ -1794,6 +1952,11 @@ const AZ: Messages = {
     matching: "Uyğun nəticə tapılır…",
     done: "Endirildi",
     failedPrefix: "Endirmə xətası:",
+    youtubeBlockHint: "YouTube sizi bot hesab etdi. Modeminizi söndürün, 1-2 dəqiqə gözləyin, sonra yenidən yandırın. Mobil internetə qoşulmusunuzsa, 1-2 dəqiqəlik təyyarə rejimini açıb sonra bağlayın.",
+    failedGeneric: "Endirmə uğursuz oldu. Yenidən sınayın.",
+    fileTooSmall: "Fayl çox kiçik və ya boşdur.",
+    fallbackArtist: "Endirilmiş",
+    fallbackAlbum: "Endirilənlər",
     opusUnavailableQuestion: "Opus mövcud deyil. Bu mahnı AAC formatında endirilsin?",
     opusFailedAacQuestion: "Opus formatında endirmək alınmadı. Mahnı AAC formatında yenidən endirilsin?",
     useAac: "AAC istifadə et",
@@ -1820,40 +1983,8 @@ const AZ: Messages = {
     bulkCancelConfirm: "Bəli, ləğv et",
     bulkCancelKeep: "Davam et",
     nothingPending: "Bu pleylistdəki bütün Spotify mahnıları artıq endirilib.",
-  },
-  spotifyKeys: {
-    title: "Spotify bağlantısı",
-    intro: "Spotify və YouTube axtarışı üçün Spotify açarları tələb olunur. Açarlar yalnız bu brauzerdə saxlanılır və başqa yerə yazılmır.",
-    steps: [
-      "developer.spotify.com/dashboard ünvanına keçin və Spotify hesabınıza daxil olun.",
-      "Create app düyməsini basın.",
-      "Tətbiq adı yazın (məsələn, Turkify) və qısa təsvir əlavə edin.",
-      "Redirect URI xanasına http://127.0.0.1:3400/callback yazın və Add düyməsini basın. Bu ünvan bu prosesdə istifadə edilmir, Spotify sadəcə xananın doldurulmasını tələb edir; http ilə yalnız 127.0.0.1 qəbul olunur, localhost isə rədd edilir.",
-      "Şərtləri qəbul edin və Save düyməsi ilə tətbiqi yaradın.",
-      "Dashboard-a qayıtdıqdan sonra siyahıdan tətbiqin adına klikləyin. Settings düyməsi əsas səhifədə deyil, tətbiqin öz səhifəsinin sağ yuxarı hissəsindədir.",
-      "Settings səhifəsində Client ID açıq mətn kimi görünür, onu kopyalayın. Altındakı View client secret keçidinə klikləyərək Client Secret-i göstərin və onu da kopyalayın.",
-      "Hər ikisini aşağıdakı xanalara yapışdırın və Yoxla və yadda saxla düyməsini basın.",
-    ],
-    clientIdLabel: "Client ID",
-    clientIdPlaceholder: "Spotify Client ID",
-    clientSecretLabel: "Client Secret",
-    clientSecretPlaceholder: "Spotify Client Secret",
-    verifyAndSave: "Yoxla və yadda saxla",
-    verifying: "Yoxlanılır…",
-    verifiedSaved: "Açarlar Spotify tərəfindən yoxlanıldı və bu brauzerdə saxlanıldı.",
-    verifyTitle: "Yoxlama",
-    verifyNotice: "Açarlar əvvəlcə Spotify vasitəsilə yoxlanılır; üç mərhələ tamamlanmadan saxlanılmır.",
-    stepFormat: "Format yoxlaması",
-    stepToken: "Spotify açarları tanıyırmı",
-    stepSearch: "Axtarış icazəsi işləyirmi",
-    statusPending: "gözləyir",
-    statusRunning: "davam edir",
-    statusOk: "uğurlu",
-    statusFail: "uğursuz",
-    verifyRequestFailed: (p) => `Yoxlama sorğusu uğursuz oldu (${p.status}).`,
-    invalidId: "Client ID səhv görünür. 32 simvoldan ibarət olmalıdır; Settings səhifəsindən kopyalayın.",
-    invalidSecret: "Client Secret səhv görünür. View client secret ilə göstərin və yenidən yapışdırın.",
-    authFailed: "Spotify bu açarları qəbul etmədi. Artıq boşluqları yoxlayıb yenidən sınayın.",
+    rateWarning: (p) => `Son 1 saatda ${p.count} mahnı endirildi. Saatda 800-dən çox endirmə YouTube mənşəli IP banını işə sala bilər.`,
+    rateWarningClose: "Xəbərdarlığı bağla",
   },
   youtubeKey: {
     title: "YouTube bağlantısı",
@@ -1883,6 +2014,47 @@ const AZ: Messages = {
     verifyRequestFailed: (p) => `Yoxlama sorğusu uğursuz oldu (${p.status}).`,
     invalidKey: "API açarı səhv görünür. “AIza” ilə başlayan 39 simvoldan ibarət olmalıdır; Credentials səhifəsindən kopyalayın.",
     keyFailed: "YouTube bu açarı qəbul etmədi. Artıq boşluqları yoxlayıb yenidən sınayın.",
+  },
+  youtubeLink: {
+    sourceLabel: "YouTube keçidi",
+    invalidLink: "Etibarlı YouTube keçidi yapışdırın.",
+    apiKeyMissing: "YouTube API açarı konfiqurasiya edilməyib.",
+    unavailable: "YouTube-a qoşulmaq mümkün olmadı. İnternet bağlantınızı yoxlayıb yenidən sınayın.",
+    quotaExceeded: "YouTube axtarış limiti bitib. Bir az sonra yenidən sınayın.",
+    notFound: "Bu YouTube videosu tapılmadı və ya əlçatan deyil.",
+    fetchError: "YouTube keçidini oxumaq mümkün olmadı.",
+    inputLabel: "YouTube keçidi",
+    placeholder: "YouTube keçidini yapışdırın",
+    search: "Tap",
+    searching: "Axtarılır…",
+    close: "Bağla",
+    hint: "YouTube, YouTube Music və ya youtu.be keçidi.",
+  },
+  youtubePlaylist: {
+    title: "YouTube-dan pleylist idxal et",
+    intro: "Hamı üçün açıq YouTube və ya YouTube Music pleylist keçidini yapışdırın; pleylistin adı, üz qabığı və bütün mahnıları Turkify-da saxlanılacaq. Hesaba daxil olmaq lazım deyil. Audio fayllar avtomatik endirilmir, onları daha sonra ayrı-ayrılıqda endirə bilərsiniz.",
+    urlLabel: "Pleylist keçidi (hamı üçün açıq olmalıdır)",
+    import: "Pleylisti idxal et",
+    importing: "İdxal olunur…",
+    imported: (p) => `${p.count} mahnı idxal olundu.` + (p.skipped > 0 ? ` ${p.skipped} qeyd ötürüldü.` : ""),
+    privateHint: "Məxfi pleylisti idxal etmək mümkün deyil. YouTube-da pleylisti hamı üçün açıq edin və keçidi yenidən yapışdırın.",
+    updateNote: "Eyni YouTube pleylistini yenidən idxal etdikdə surət yaradılmır, mövcud pleylist yenilənir.",
+    importError: "YouTube pleylistini idxal etmək mümkün olmadı.",
+  },
+  spotifyPlaylist: {
+    title: "Spotify-dan pleylist idxal et",
+    intro:
+      "Hamı üçün açıq pleylist keçidini yapışdırın; pleylistin adı, üz qabığı və bütün mahnıları Turkify-da saxlanılacaq. Hesaba daxil olmaq lazım deyil. Audio fayllar avtomatik endirilmir, onları daha sonra ayrı-ayrılıqda endirə bilərsiniz.",
+    urlLabel: "Pleylist keçidi (hamı üçün açıq olmalıdır)",
+    import: "Pleylisti idxal et",
+    importing: "İdxal olunur…",
+    imported: (p) =>
+      `${p.count} mahnı idxal olundu.` + (p.skipped > 0 ? ` ${p.skipped} qeyd ötürüldü.` : ""),
+    privateHint: "Məxfi pleylisti idxal etmək mümkün deyil. Spotify-da pleylisti hamı üçün açıq edin və keçidi yenidən yapışdırın.",
+    updateNote: "Eyni Spotify pleylistini yenidən idxal etdikdə surət yaradılmır, mövcud pleylist yenilənir.",
+    truncated:
+      "Telefonda Spotify pleylistinin ən çox ilk 100 mahnısı idxal oluna bilir. Pleylist daha uzundursa, hamısı üçün onu kompüterdəki Turkify-dan idxal edin, sonra telefona Köçürmə ilə çəkin.",
+    importError: "Spotify pleylistini idxal etmək mümkün olmadı.",
   },
 };
 

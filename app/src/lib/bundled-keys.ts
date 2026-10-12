@@ -1,7 +1,6 @@
-import type { SpotifyKeys, YoutubeKey } from "./types";
+import type { YoutubeKey } from "./types";
 
 interface BundledKeys {
-  spotify?: SpotifyKeys;
   youtube?: YoutubeKey;
 }
 

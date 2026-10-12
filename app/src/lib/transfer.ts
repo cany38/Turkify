@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
+import { readTrackMeta, saveTrackMetaEntry } from "./track-meta";
+import { readLibraryFile, writeLibraryFile } from "./library-store";
+import { stableDownloadTrackId } from "./library-identity";
+
 /**
  * Pulling music from the main device onto this one.
  *
@@ -20,6 +24,17 @@ export interface RemoteTrack {
   artist?: string;
   album?: string;
   duration?: number;
+  /** The source's cover image, served from the same Musics folder. */
+  coverFile?: string;
+  /** `youtube-<id>` / `spotify-<id>`; greys out the Download button later. */
+  externalId?: string;
+  origin?: "spotify" | "youtube";
+  /**
+   * The source's permanent id for this track. Copied verbatim on purpose: the
+   * library derives a track id from it, so a like or a playlist entry on the
+   * source names the same song here.
+   */
+  libraryId?: string;
 }
 
 export interface TransferJob {
@@ -32,6 +47,15 @@ export interface TransferJob {
   failed: number;
   currentFile: string | null;
   error: string | null;
+  /** Why the most recent track failed; a count alone never said what broke. */
+  lastError?: string | null;
+  /** True once the source's likes and lists were folded into this device's. */
+  libraryMerged?: boolean;
+  /** Why the bookkeeping did not come across, when the songs still did. */
+  syncError?: string | null;
+  /** Whether the source had keys and audio settings staged to hand over. */
+  settingsState?: "pulled" | "not_staged" | "error";
+  settingsError?: string | null;
   startedAt: number;
   finishedAt: number | null;
 }
@@ -69,6 +93,110 @@ export function safeTransferName(input: unknown): string | null {
   return trimmed;
 }
 
+/**
+ * How many copies in a row may fail before the whole transfer gives up.
+ *
+ * A single unreadable track must not end a thousand-song run, so one failure
+ * is never fatal. But a source that has gone - a phone off Wi-Fi, a laptop
+ * asleep - fails every remaining track in turn, and the job used to sit at
+ * "copying" working through hundreds of doomed songs in silence. Five in a
+ * row is well past any plausible run of individually broken files.
+ */
+const MAX_CONSECUTIVE_FAILURES = 5;
+
+/** Long enough to be sure, short enough that a dead source is noticed at once. */
+const REACHABILITY_TIMEOUT_MS = 4000;
+
+/**
+ * The likes, lists and settings requests after the copy. A source that went
+ * quiet must not leave the job at "running" with every song already here.
+ */
+const BOOKKEEPING_TIMEOUT_MS = 20_000;
+
+/**
+ * Whether the source is still answering at all.
+ *
+ * Asked after a failed copy, to tell "this one track is broken" from "the
+ * device is gone" - the two need opposite responses and look identical from a
+ * single failed request. Any HTTP reply counts, including a refusal: it still
+ * proves something is listening. Only a transport failure means gone.
+ */
+async function stillReachable(
+  deviceUrl: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    const response = await fetchImpl(`${deviceUrl}/api/server`, {
+      cache: "no-store",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(REACHABILITY_TIMEOUT_MS)]),
+    });
+    return response.status >= 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Marks a file that is still being written; never an audio extension. */
+export const PART_SUFFIX = ".part-";
+
+/**
+ * Clears staging files an interrupted run left behind.
+ *
+ * A process that is killed mid-copy cannot delete its own temporary, so the
+ * bytes that had landed stay on disk. Nothing plays them - the library reads
+ * audio extensions only, and `.part-…` is not one - but they are dead weight,
+ * and on a second machine the user is copying to precisely because space
+ * matters. Swept at the start of a run rather than at the end of the failed
+ * one, which by definition never got the chance.
+ */
+export async function sweepPartials(musicsDir: string): Promise<number> {
+  let entries: string[];
+  try {
+    entries = await fs.readdir(musicsDir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of entries) {
+    if (!name.includes(PART_SUFFIX)) continue;
+    try {
+      await fs.unlink(path.join(musicsDir, name));
+      removed += 1;
+    } catch {
+      // Held open by something else; the next run tries again.
+    }
+  }
+  return removed;
+}
+
+/** Cover images ride the same endpoint; the same jailing rules apply. */
+const ALLOWED_IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".webp"]);
+
+export function safeCoverName(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > 255) return null;
+  if (trimmed.startsWith(".")) return null;
+  // Reject any path structure outright rather than trying to strip it.
+  if (/[\\/]/.test(trimmed) || trimmed.includes("\0")) return null;
+  return ALLOWED_IMAGE_EXT.has(path.extname(trimmed).toLowerCase()) ? trimmed : null;
+}
+
+/** `youtube-<id>` / `spotify-<id>` only; anything else is not an id we know. */
+export function safeExternalId(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const trimmed = input.trim();
+  return /^(youtube|spotify)-[A-Za-z0-9_.-]{1,160}$/.test(trimmed) ? trimmed : null;
+}
+
+/** The source's permanent track id: an opaque token, never a path. */
+export function safeLibraryId(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const trimmed = input.trim();
+  return /^[A-Za-z0-9_-]{1,64}$/.test(trimmed) ? trimmed : null;
+}
+
 /** Names already on this device, so the same track is not fetched twice. */
 export async function localFileNames(musicsDir: string): Promise<Set<string>> {
   try {
@@ -84,20 +212,36 @@ export async function localFileNames(musicsDir: string): Promise<Set<string>> {
 /**
  * Which of the remote tracks this device still needs.
  *
- * Comparison is by file name: the main device names a file from its title and
+ * Comparison is by file name first: the main device names a file from its title and
  * artist, so the same download lands under the same name on both machines.
  * Track ids cannot be used - they are random per machine.
+ * `localExternalIds` is the cross-platform fallback: Windows names by
+ * title-artist while the APK names by random hex, so the same song never
+ * shares a file name. A remote `youtube-`/`spotify-` id already present
+ * locally means the song is here under another name.
  */
+export function normalizeExternalIdForTransfer(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const trimmed = input.trim();
+  return /^(youtube|spotify)-[A-Za-z0-9_.-]{1,160}$/.test(trimmed) ? trimmed : null;
+}
+
 export function pendingTransfers(
   remote: RemoteTrack[],
   local: Set<string>,
+  localExternalIds?: ReadonlySet<string>,
 ): RemoteTrack[] {
   const seen = new Set<string>();
+  const seenExternal = new Set<string>();
   const out: RemoteTrack[] = [];
   for (const track of remote) {
     const name = safeTransferName(track.fileName);
     if (!name) continue;
     const key = name.toLowerCase();
+    const ext = normalizeExternalIdForTransfer(track.externalId);
+    if (ext && localExternalIds?.has(ext)) continue;
+    if (ext && seenExternal.has(ext)) continue;
+    if (ext) seenExternal.add(ext);
     if (local.has(key) || seen.has(key)) continue;
     seen.add(key);
     out.push({ ...track, fileName: name });
@@ -202,20 +346,128 @@ export async function fetchRemoteTracks(
     const record = item as Record<string, unknown>;
     const fileName = safeTransferName(record.fileName);
     if (!fileName) continue;
+    const origin = record.origin;
     out.push({
       fileName,
       title: typeof record.title === "string" ? record.title : undefined,
       artist: typeof record.artist === "string" ? record.artist : undefined,
       album: typeof record.album === "string" ? record.album : undefined,
       duration: typeof record.duration === "number" ? record.duration : undefined,
+      // Kept, not dropped: a phone names its files by id and holds the real
+      // title in its record, so throwing these away turns a transferred
+      // library into hundreds of hex file names with no covers.
+      coverFile: safeCoverName(record.coverFile) ?? undefined,
+      externalId: safeExternalId(record.externalId) ?? undefined,
+      origin: origin === "spotify" || origin === "youtube" ? origin : undefined,
+      libraryId: safeLibraryId(record.libraryId) ?? undefined,
     });
   }
   return out;
 }
 
+/** A cover is small; a source that offers a huge one is offering something else. */
+const MAX_COVER_BYTES = 5 * 1024 * 1024;
+
 /**
- * Copies one file down. Writes to a temporary name and renames on success, so
- * an interrupted transfer never leaves a half track that looks playable.
+ * Fetches the source's cover for a track, if it has one we do not already
+ * hold. Returns the name to reference, or null when the source genuinely has
+ * no usable image.
+ *
+ * It throws when the image could not be fetched rather than merely being
+ * absent, and the difference matters more than it looks. Swallowing both
+ * cases meant a connection that dropped while the cover was in flight wrote a
+ * record saying "this song has no cover" and then published the song. The
+ * record looked complete, so the next run skipped the file entirely and the
+ * art never came back - which is exactly what left the last song of an
+ * interrupted transfer permanently without its picture.
+ *
+ * An HTTP answer, even a refusal, proves the source is there and answering;
+ * only a transport failure means it is gone. So a 404 is "no such image, go
+ * on without it" and a dropped connection is "hand the whole track back".
+ */
+async function pullCover(
+  deviceUrl: string,
+  token: string | undefined,
+  coverFile: string,
+  deps: Required<Pick<TransferDeps, "musicsDir">> & { fetchImpl: typeof fetch },
+  signal: AbortSignal,
+): Promise<string | null> {
+  const target = path.join(deps.musicsDir, coverFile);
+  try {
+    const existing = await fs.stat(target);
+    if (existing.isFile() && existing.size > 0) return coverFile;
+  } catch {
+    // Not here yet; fetch it below.
+  }
+
+  const response = await deps.fetchImpl(
+    `${deviceUrl}/api/media?f=${encodeURIComponent(coverFile)}`,
+    { headers: authHeaders(token), cache: "no-store", signal },
+  );
+  // The source answered that it has no such image. Nothing to wait for.
+  if (response.status === 404 || response.status === 410) return null;
+  if (!response.ok) throw new Error(`Kapak alinamadi (HTTP ${response.status}).`);
+
+  const buffer = Buffer.from(await response.arrayBuffer());
+  // An empty or absurd image is the source's problem, not the connection's.
+  if (buffer.byteLength === 0 || buffer.byteLength > MAX_COVER_BYTES) return null;
+
+  const temporary = `${target}${PART_SUFFIX}${process.pid}-${randomUUID()}`;
+  try {
+    await fs.writeFile(temporary, buffer);
+    await fs.rename(temporary, target);
+    return coverFile;
+  } catch (error) {
+    await fs.unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Writes the source's record for a track it just handed over.
+ *
+ * Without this the folder fills with playable files and nothing else. That is
+ * invisible when both sides are computers - a desktop names a file from its
+ * title and artist, so the name carries the information - but a phone names
+ * its files by id and keeps the title in its record. Pulling from one without
+ * copying its records turned a library into hundreds of hex file names with
+ * no artist and no art.
+ *
+ * `libraryId` is copied verbatim rather than minted here: the library derives
+ * a track id from it, so a like or a playlist entry made on the source points
+ * at the same song on this device.
+ */
+async function writeTransferMeta(
+  track: RemoteTrack,
+  coverFile: string | null,
+  musicsDir: string,
+): Promise<void> {
+  const ext = path.extname(track.fileName);
+  const stem = track.fileName.slice(0, track.fileName.length - ext.length);
+  await saveTrackMetaEntry(
+    track.fileName,
+    {
+      title: track.title?.trim() || stem,
+      artist: track.artist?.trim() ?? "",
+      album: track.album?.trim() ?? "",
+      ...(track.origin ? { origin: track.origin } : {}),
+      ...(coverFile ? { coverFile } : {}),
+      ...(track.externalId ? { externalId: track.externalId } : {}),
+      ...(track.libraryId ? { libraryId: track.libraryId } : {}),
+      updatedAt: Date.now(),
+    },
+    musicsDir,
+  );
+}
+
+/**
+ * Copies one file down. Streams to a temporary name and renames on success,
+ * so an interrupted transfer never leaves a half track that looks playable.
+ *
+ * The cover and the record are written before that rename, because the rename
+ * is what publishes the track: by the time the library can see the file, it
+ * already has its title and its art. A long transfer therefore fills the
+ * library one finished song at a time rather than all at once at the end.
  */
 async function copyOne(
   deviceUrl: string,
@@ -241,13 +493,493 @@ async function copyOne(
   const target = path.join(deps.musicsDir, track.fileName);
   // Unique per attempt: a second writer on the same temporary name would
   // interleave bytes and then rename the result over the real file.
-  const temporary = `${target}.part-${process.pid}-${randomUUID()}`;
+  const temporary = `${target}${PART_SUFFIX}${process.pid}-${randomUUID()}`;
   try {
     await fs.writeFile(temporary, buffer);
+    const coverFile = track.coverFile
+      ? await pullCover(deviceUrl, token, track.coverFile, deps, signal)
+      : null;
+    await writeTransferMeta(track, coverFile, deps.musicsDir);
     await fs.rename(temporary, target);
   } catch (error) {
     await fs.unlink(temporary).catch(() => undefined);
     throw error;
+  }
+}
+
+/**
+ * Fetches covers for songs that are already here but arrived without one.
+ *
+ * The copy pass only touches files this device is missing, so a song that
+ * landed pictureless stays that way forever: it is on disk, so it is skipped,
+ * and its record says it has no art, so nothing asks again. Transfers before
+ * the cover handling was fixed left exactly that, and a plain re-run could
+ * not repair it.
+ *
+ * Only records that have no cover at all are touched, and only when the
+ * source says it has one, so this never overwrites art the user already has.
+ * It is repair work: a failure here leaves the library exactly as it was and
+ * is reported on the job rather than failing the transfer.
+ */
+async function healMissingCovers(
+  deviceUrl: string,
+  token: string | undefined,
+  remote: readonly RemoteTrack[],
+  deps: Required<Pick<TransferDeps, "musicsDir">> & { fetchImpl: typeof fetch },
+  signal: AbortSignal,
+): Promise<number> {
+  const meta = await readTrackMeta(deps.musicsDir);
+  let healed = 0;
+  for (const track of remote) {
+    if (signal.aborted) break;
+    if (!track.coverFile) continue;
+    const record = meta[track.fileName];
+    // No record means the copy pass owns this file; a record with a cover is
+    // already whole.
+    if (!record || record.coverFile) continue;
+    const coverFile = await pullCover(deviceUrl, token, track.coverFile, deps, signal);
+    if (!coverFile) continue;
+    await saveTrackMetaEntry(
+      track.fileName,
+      { ...record, coverFile, updatedAt: Date.now() },
+      deps.musicsDir,
+    );
+    healed += 1;
+  }
+  return healed;
+}
+
+/**
+ * Likes, playlists and settings, which used to stay behind entirely.
+ *
+ * The copy pass moves audio and records. Everything that makes a library a
+ * library - what you liked, the lists you built, the keys and the audio
+ * settings - lived only in the Android puller, so pulling from a phone to a
+ * computer produced songs and nothing else.
+ *
+ * The merge is a union, never a replacement: this device's own entries come
+ * first and survive, the source's join them. The one exception is removals,
+ * which the source owns for its own tracks, so a song it stopped hiding stops
+ * being hidden here too.
+ */
+
+const MERGE_MAX_LIKED_IDS = 5_000;
+const MERGE_MAX_REMOVED_IDS = 5_000;
+const MERGE_MAX_PLAYLISTS = 200;
+const MERGE_MAX_TRACK_IDS_PER_PLAYLIST = 2_000;
+const MERGE_MAX_ID_LENGTH = 200;
+
+/** Ids a mapping may rewrite; anything unmapped passes through unchanged. */
+export type TrackIdMapping = Readonly<Record<string, string>>;
+
+function appendIds(
+  out: string[],
+  seen: Set<string>,
+  source: readonly unknown[] | undefined,
+  mapping: TrackIdMapping | null,
+  cap: number,
+): void {
+  if (!source) return;
+  for (const raw of source) {
+    if (out.length >= cap) return;
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > MERGE_MAX_ID_LENGTH) continue;
+    const id = mapping ? mapping[trimmed] ?? trimmed : trimmed;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+}
+
+function mergeIdLists(
+  local: readonly unknown[] | undefined,
+  remote: readonly unknown[] | undefined,
+  mapping: TrackIdMapping | null,
+  cap: number,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  appendIds(out, seen, local, mapping, cap);
+  appendIds(out, seen, remote, null, cap);
+  return out;
+}
+
+/**
+ * Removals are the source's to decide for its own tracks.
+ *
+ * This device keeps the hides it made for anything the source does not track
+ * (catalog entries, external ids) and takes the source's current list for
+ * everything the source does. A stale entry - a removal for a song the source
+ * no longer hides - falls out here instead of hiding music for good.
+ */
+function mergeRemovals(
+  local: readonly unknown[] | undefined,
+  remote: readonly unknown[] | undefined,
+  mapping: TrackIdMapping | null,
+  sourceLibraryIds: ReadonlySet<string>,
+): string[] {
+  const keptLocal: string[] = [];
+  for (const raw of local ?? []) {
+    if (typeof raw !== "string") continue;
+    const id = raw.trim();
+    if (!id || id.length > MERGE_MAX_ID_LENGTH) continue;
+    if (id.startsWith("download-") && sourceLibraryIds.has(id.slice("download-".length))) {
+      continue;
+    }
+    keptLocal.push(id);
+  }
+  return mergeIdLists(keptLocal, remote, mapping, MERGE_MAX_REMOVED_IDS);
+}
+
+function isRecordLike(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isShapedPlaylist(value: unknown): value is Record<string, unknown> {
+  if (!isRecordLike(value)) return false;
+  return (
+    typeof value.id === "string" &&
+    value.id.trim().length > 0 &&
+    typeof value.name === "string" &&
+    Array.isArray(value.trackIds)
+  );
+}
+
+/**
+ * Playlists merge by id or by name: the same list on both sides keeps this
+ * device's order and gains the songs it was missing, a list only the source
+ * has is adopted whole.
+ */
+function mergePlaylists(
+  local: readonly unknown[] | undefined,
+  remote: readonly unknown[] | undefined,
+  mapping: TrackIdMapping | null,
+): Record<string, unknown>[] {
+  const merged: Record<string, unknown>[] = [];
+  for (const candidate of local ?? []) {
+    if (merged.length >= MERGE_MAX_PLAYLISTS) break;
+    if (!isShapedPlaylist(candidate)) continue;
+    const copy: Record<string, unknown> = { ...candidate };
+    const ids: string[] = [];
+    appendIds(ids, new Set<string>(), candidate.trackIds as unknown[], mapping, MERGE_MAX_TRACK_IDS_PER_PLAYLIST);
+    copy.trackIds = ids;
+    merged.push(copy);
+  }
+
+  for (const candidate of remote ?? []) {
+    if (merged.length >= MERGE_MAX_PLAYLISTS) break;
+    if (!isShapedPlaylist(candidate)) continue;
+    const target = merged.find(
+      (entry) => entry.id === candidate.id || entry.name === candidate.name,
+    );
+    if (!target) {
+      merged.push({ ...candidate });
+      continue;
+    }
+    const ids = Array.isArray(target.trackIds) ? (target.trackIds as string[]) : [];
+    appendIds(
+      ids,
+      new Set<string>(ids),
+      candidate.trackIds as unknown[],
+      null,
+      MERGE_MAX_TRACK_IDS_PER_PLAYLIST,
+    );
+    target.trackIds = ids;
+
+    // Imported entries carry their own metadata, so a stream the source added
+    // to this list stays playable here. Matched by id, this device's first.
+    const localImported = Array.isArray(target.importedTracks) ? [...(target.importedTracks as unknown[])] : [];
+    const remoteImported = Array.isArray(candidate.importedTracks) ? (candidate.importedTracks as unknown[]) : [];
+    if (remoteImported.length > 0) {
+      const seen = new Set<string>();
+      for (const item of localImported) {
+        if (isRecordLike(item) && typeof item.id === "string") seen.add(item.id);
+      }
+      for (const item of remoteImported) {
+        if (!isRecordLike(item) || typeof item.id !== "string" || seen.has(item.id)) continue;
+        seen.add(item.id);
+        localImported.push(item);
+      }
+      target.importedTracks = localImported;
+    }
+  }
+  return merged;
+}
+
+/**
+ * The union of two library states. Pure, so the rules above can be tested
+ * without a folder, a network or a running transfer.
+ */
+export function mergeLibraryStates(
+  local: unknown,
+  remote: unknown,
+  mapping: TrackIdMapping | null,
+  sourceLibraryIds: ReadonlySet<string>,
+): Record<string, unknown> {
+  const localState = isRecordLike(local) ? local : {};
+  const remoteState = isRecordLike(remote) ? remote : {};
+  return {
+    likedIds: mergeIdLists(
+      localState.likedIds as unknown[] | undefined,
+      remoteState.likedIds as unknown[] | undefined,
+      mapping,
+      MERGE_MAX_LIKED_IDS,
+    ),
+    playlists: mergePlaylists(
+      localState.playlists as unknown[] | undefined,
+      remoteState.playlists as unknown[] | undefined,
+      mapping,
+    ),
+    removedTrackIds: mergeRemovals(
+      localState.removedTrackIds as unknown[] | undefined,
+      remoteState.removedTrackIds as unknown[] | undefined,
+      mapping,
+      sourceLibraryIds,
+    ),
+    externalTracks: mergeExternalLists(
+      localState.externalTracks as unknown[] | undefined,
+      remoteState.externalTracks as unknown[] | undefined,
+    ),
+  };
+}
+
+function mergeExternalLists(
+  local: readonly unknown[] | undefined,
+  remote: readonly unknown[] | undefined,
+): unknown[] {
+  const out: unknown[] = [];
+  const seen = new Set<string>();
+  for (const source of [local ?? [], remote ?? []]) {
+    for (const item of source) {
+      if (!isRecordLike(item) || typeof item.id !== "string") continue;
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/** The permanent ids the source tracks, for deciding removal ownership. */
+export function sourceLibraryIdSet(remote: readonly RemoteTrack[]): Set<string> {
+  const ids = new Set<string>();
+  for (const track of remote) {
+    if (track.libraryId) ids.add(track.libraryId);
+  }
+  return ids;
+}
+
+/**
+ * Makes this device name a song the way the source names it.
+ *
+ * A like or a playlist entry points at an id derived from the track's
+ * permanent id, so the source's lists only mean anything here once the shared
+ * songs carry the source's id. Files copied in this run already do - the copy
+ * pass wrote it. This is for the ones that were here first: their record
+ * takes the source's id, and the old id is returned so the merge can move
+ * this device's own likes and lists onto it in the same write.
+ */
+export async function alignTrackIds(
+  remote: readonly RemoteTrack[],
+  musicsDir: string,
+): Promise<Record<string, string>> {
+  const meta = await readTrackMeta(musicsDir);
+  const mapping: Record<string, string> = {};
+  const localByExternal = new Map<string, string>();
+  for (const [fileName, record] of Object.entries(meta)) {
+    const ext = normalizeExternalIdForTransfer(
+      (record as { externalId?: unknown }).externalId,
+    );
+    if (ext && !localByExternal.has(ext)) localByExternal.set(ext, fileName);
+  }
+  const claimedLocal = new Set<string>();
+  for (const track of remote) {
+    if (!track.libraryId) continue;
+    const record = meta[track.fileName];
+    if (record) {
+      if (record.libraryId === track.libraryId) {
+        claimedLocal.add(track.fileName);
+        continue;
+      }
+      // Without a record id the library calls the file `disk-<name>`.
+      const previous = record.libraryId
+        ? stableDownloadTrackId(record.libraryId)
+        : `disk-${track.fileName}`;
+      const next = stableDownloadTrackId(track.libraryId);
+      if (previous === next) {
+        claimedLocal.add(track.fileName);
+        continue;
+      }
+      await saveTrackMetaEntry(
+        track.fileName,
+        { ...record, libraryId: track.libraryId, updatedAt: Date.now() },
+        musicsDir,
+      );
+      mapping[previous] = next;
+      claimedLocal.add(track.fileName);
+      continue;
+    }
+    // Cross-platform fallback: same song under another file name
+    // (Windows title-artist vs APK random hex). Claim it instead of duplicating.
+    const ext = normalizeExternalIdForTransfer(track.externalId);
+    if (!ext) continue;
+    const localFile = localByExternal.get(ext);
+    if (!localFile || claimedLocal.has(localFile)) continue;
+    const localRecord = meta[localFile];
+    if (!localRecord) continue;
+    if (localRecord.libraryId === track.libraryId) {
+      claimedLocal.add(localFile);
+      continue;
+    }
+    const previous = localRecord.libraryId
+      ? stableDownloadTrackId(localRecord.libraryId)
+      : `disk-${localFile}`;
+    const next = stableDownloadTrackId(track.libraryId);
+    if (previous === next) {
+      claimedLocal.add(localFile);
+      continue;
+    }
+    await saveTrackMetaEntry(
+      localFile,
+      { ...localRecord, libraryId: track.libraryId, updatedAt: Date.now() },
+      musicsDir,
+    );
+    mapping[previous] = next;
+    claimedLocal.add(localFile);
+  }
+  return mapping;
+}
+
+/** The source's library state, or null when it will not give one. */
+export async function fetchRemoteLibraryState(
+  deviceUrl: string,
+  token: string | undefined,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await fetchImpl(`${deviceUrl}/api/library`, {
+    headers: authHeaders(token),
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) throw new Error(`Listeler alinamadi (HTTP ${response.status}).`);
+  const body: unknown = await response.json();
+  if (!isRecordLike(body)) return null;
+  return body.state ?? null;
+}
+
+/** The source's staged keys and audio settings, or null when it staged none. */
+export async function fetchRemoteSettings(
+  deviceUrl: string,
+  token: string | undefined,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await fetchImpl(`${deviceUrl}/api/device-keys`, {
+    headers: authHeaders(token),
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) throw new Error(`Ayarlar alinamadi (HTTP ${response.status}).`);
+  const body: unknown = await response.json();
+  if (!isRecordLike(body)) return null;
+  return body.bundle ?? null;
+}
+
+/**
+ * Where a pulled settings bundle waits for the browser to adopt it.
+ *
+ * The keys and the audio settings live in the browser, not on the server, so
+ * a transfer has nowhere to put them but a file the page can read back. The
+ * same name the phone uses, so both sides of a transfer speak of one thing.
+ */
+export const SHARED_SETTINGS_FILE = ".turkify-shared-settings.json";
+
+export async function readSharedSettings(musicsDir: string): Promise<unknown> {
+  try {
+    const raw = await fs.readFile(path.join(musicsDir, SHARED_SETTINGS_FILE), "utf8");
+    const parsed: unknown = JSON.parse(raw.replace(/^﻿/, ""));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeSharedSettings(bundle: unknown, musicsDir: string): Promise<void> {
+  await fs.mkdir(musicsDir, { recursive: true });
+  const target = path.join(musicsDir, SHARED_SETTINGS_FILE);
+  const temporary = path.join(
+    musicsDir,
+    `${SHARED_SETTINGS_FILE}.tmp-${process.pid}-${randomUUID()}`,
+  );
+  try {
+    await fs.writeFile(temporary, JSON.stringify(bundle), "utf8");
+    await fs.rename(temporary, target);
+  } finally {
+    await fs.unlink(temporary).catch(() => undefined);
+  }
+}
+
+/**
+ * Everything that is not audio: the source's likes, lists and settings.
+ *
+ * Runs once the copying is done, because it has to see the files that
+ * arrived - a like only means something when the song it names is here. Each
+ * half is reported separately on the job and neither can fail the transfer:
+ * songs that arrived are the user's whatever happens to the bookkeeping.
+ */
+async function pullLibraryAndSettings(
+  job: TransferJob,
+  deviceUrl: string,
+  token: string | undefined,
+  remote: readonly RemoteTrack[],
+  deps: Required<Pick<TransferDeps, "musicsDir">> & { fetchImpl: typeof fetch },
+  signal: AbortSignal,
+): Promise<void> {
+  const timed = () => AbortSignal.any([signal, AbortSignal.timeout(BOOKKEEPING_TIMEOUT_MS)]);
+  try {
+    // The source's names for the songs we share, before its lists are read:
+    // the merge below moves this device's own likes onto those names.
+    const mapping = await alignTrackIds(remote, deps.musicsDir);
+    const remoteState = await fetchRemoteLibraryState(deviceUrl, token, deps.fetchImpl, timed());
+    if (remoteState) {
+      const localState = await readLibraryFile(deps.musicsDir);
+      const merged = mergeLibraryStates(
+        localState,
+        remoteState,
+        mapping,
+        sourceLibraryIdSet(remote),
+      );
+      await writeLibraryFile(merged, deps.musicsDir);
+      job.libraryMerged = true;
+    } else {
+      job.syncError = "Cihaz liste vermedi. Sarkilar duruyor.";
+    }
+  } catch (error) {
+    job.syncError = `Listeler birlestirilemedi (${
+      error instanceof Error ? error.message : String(error)
+    }). Sarkilar duruyor.`;
+  }
+
+  try {
+    const bundle = await fetchRemoteSettings(deviceUrl, token, deps.fetchImpl, timed());
+    if (bundle) {
+      // Spotify keys from an older device are dropped: search needs none now.
+      const settings = isRecordLike(bundle)
+        ? Object.fromEntries(Object.entries(bundle).filter(([key]) => key !== "spotify"))
+        : bundle;
+      await writeSharedSettings(settings, deps.musicsDir);
+      job.settingsState = "pulled";
+    } else {
+      // The source has nothing staged: its Turkify page has not run since it started.
+      job.settingsState = "not_staged";
+    }
+  } catch (error) {
+    job.settingsState = "error";
+    job.settingsError = `Ayarlar alinamadi (${
+      error instanceof Error ? error.message : String(error)
+    }).`;
   }
 }
 
@@ -286,10 +1018,26 @@ export function startTransfer(
   void (async () => {
     try {
       const remote = await fetchRemoteTracks(deviceUrl, token, fetchImpl, controller.signal);
+      // Whatever an interrupted run left half-written goes before a byte
+      // of this one is fetched.
+      await sweepPartials(deps.musicsDir);
       const local = await localFileNames(deps.musicsDir);
-      const pending = pendingTransfers(remote, local);
+      const localMeta = await readTrackMeta(deps.musicsDir);
+      const localExternalIds = new Set<string>();
+      for (const record of Object.values(localMeta)) {
+        const ext = normalizeExternalIdForTransfer(
+          (record as { externalId?: unknown }).externalId,
+        );
+        if (ext) localExternalIds.add(ext);
+      }
+      const pending = pendingTransfers(remote, local, localExternalIds);
       job.skipped = remote.length - pending.length;
       job.total = pending.length;
+      // Reset by every success: what matters is failures in a row, not the
+      // total, so a handful of bad files spread through a big run is fine.
+      let consecutiveFailures = 0;
+      // Set when the source stopped answering; nothing more can come from it.
+      let sourceGone = false;
       for (const track of pending) {
         if (controller.signal.aborted) {
           job.state = "cancelled";
@@ -299,15 +1047,68 @@ export function startTransfer(
         try {
           await copyOne(deviceUrl, token, track, { musicsDir: deps.musicsDir, fetchImpl }, controller.signal);
           job.copied += 1;
+          consecutiveFailures = 0;
         } catch (error) {
           if (controller.signal.aborted) {
             job.state = "cancelled";
             break;
           }
-          // One bad track must not end the whole transfer.
+          // One bad track must not end the whole transfer, but its reason is
+          // kept: "5 failed" alone never told a refused token from a file too big.
           job.failed += 1;
+          consecutiveFailures += 1;
+          job.lastError = error instanceof Error ? error.message : String(error);
+
+          // But a source that has gone must end it now. Without this the run
+          // worked through every remaining song against a device that was no
+          // longer there, showing "copying" the whole time and never saying
+          // what went wrong.
+          if (!(await stillReachable(deviceUrl, fetchImpl, controller.signal))) {
+            if (controller.signal.aborted) {
+              job.state = "cancelled";
+              break;
+            }
+            job.state = "error";
+            job.error = `Cihaz baglantisi koptu. ${job.copied} parca alindi, aktarim durduruldu.`;
+            sourceGone = true;
+            break;
+          }
+          if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+            job.state = "error";
+            job.error = `Ust uste ${consecutiveFailures} parca alinamadi (son hata: ${job.lastError}). ${job.copied} parca alindi, aktarim durduruldu.`;
+            break;
+          }
+        }
+      }
+      if (job.state === "running") {
+        // Repair before declaring success: songs that arrived pictureless in
+        // an earlier, interrupted run are only reachable from here, because
+        // the copy pass skips files that are already on disk.
+        try {
+          await healMissingCovers(
+            deviceUrl,
+            token,
+            remote,
+            { musicsDir: deps.musicsDir, fetchImpl },
+            controller.signal,
+          );
+        } catch (error) {
+          // Repair is a bonus; the songs that arrived are still good.
           void error;
         }
+      }
+      // Likes and lists come along even when the copy stopped early on bad
+      // files: the songs that did arrive are the user's, and so are their
+      // places in the lists. Only a source that is gone has nothing to give.
+      if (job.state === "running" || (job.state === "error" && !sourceGone)) {
+        await pullLibraryAndSettings(
+          job,
+          deviceUrl,
+          token,
+          remote,
+          { musicsDir: deps.musicsDir, fetchImpl },
+          controller.signal,
+        );
       }
       if (job.state === "running") job.state = "done";
     } catch (error) {

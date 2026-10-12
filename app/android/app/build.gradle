@@ -14,8 +14,8 @@ android {
         applicationId "com.cany38.turkify"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 78
-        versionName "1.1.33"
+        versionCode 110
+        versionName "1.1.65"
         ndk {
             abiFilters "arm64-v8a"
         }
@@ -71,6 +71,7 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+    testImplementation "org.json:json:20250517"
 }
 
 apply from: 'capacitor.build.gradle'

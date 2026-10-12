@@ -17,6 +17,7 @@ final class TurkifyStorage {
     private static final String LIBRARY_FILE = ".turkify-library.json";
     private static final String META_FILE = ".turkify-meta.json";
     private static final String SHARED_SETTINGS_FILE = ".turkify-shared-settings.json";
+    private static final String STAGED_SETTINGS_FILE = ".turkify-staged-settings.json";
     private static final int MAX_LIBRARY_BYTES = 60 * 1024 * 1024;
 
     private final File musicDirectory;
@@ -64,6 +65,31 @@ final class TurkifyStorage {
         return ext.equals(".m4a") || ext.equals(".opus") || ext.equals(".mp3") || ext.equals(".ogg")
                 || ext.equals(".oga") || ext.equals(".webm") || ext.equals(".wav")
                 || ext.equals(".flac") || ext.equals(".aac");
+    }
+
+    /**
+     * Finds a real audio file carrying the given provider identity. The
+     * metadata file can outlive a failed copy, so a stale record alone is not
+     * treated as a duplicate.
+     */
+    static String findExistingAudioFile(File directory, JSONObject metadata, String externalId) {
+        String wanted = normalizeExternalId(externalId);
+        if (wanted.isBlank() || metadata == null || directory == null) return null;
+        java.util.Iterator<String> keys = metadata.keys();
+        while (keys.hasNext()) {
+            String fileName = keys.next();
+            if (BridgeRequestValidator.safePulledAudioFileName(fileName) == null
+                    || !isAudioFile(fileName.toLowerCase(java.util.Locale.ROOT))) continue;
+            JSONObject entry = metadata.optJSONObject(fileName);
+            if (entry == null || !wanted.equals(normalizeExternalId(entry.optString("externalId", "")))) continue;
+            File file = new File(directory, fileName);
+            if (file.isFile()) return fileName;
+        }
+        return null;
+    }
+
+    synchronized String findExistingAudioFile(String externalId) {
+        return findExistingAudioFile(musicDirectory, readJsonObject(new File(musicDirectory, META_FILE)), externalId);
     }
 
     synchronized JSONArray listTracks() throws JSONException {
@@ -219,20 +245,43 @@ final class TurkifyStorage {
         return true;
     }
 
-    /** Settings bundle pulled from the main device (keys, format, eq); null when never pulled. */
+    /**
+     * Two settings bundles, kept apart on purpose.
+     *
+     * The pulled one is what another device handed this phone; the staged one
+     * is what this phone offers to others. They used to share a file, so the
+     * phone's own staging - which refreshes on its own every twenty minutes -
+     * quietly overwrote whatever it had just received, and the keys, per-song
+     * remixes and play counts that arrived in a transfer were gone before the
+     * page could adopt them.
+     */
     synchronized JSONObject readSharedSettings() {
-        File file = new File(musicDirectory, SHARED_SETTINGS_FILE);
+        return readBundle(SHARED_SETTINGS_FILE);
+    }
+
+    /** Stores a validated bundle received from another device. */
+    synchronized void writeSharedSettings(JSONObject bundle) throws IOException {
+        writeAtomically(new File(musicDirectory, SHARED_SETTINGS_FILE), bundle.toString());
+    }
+
+    /** What this phone offers to a device pulling from it; null when none. */
+    synchronized JSONObject readStagedSettings() {
+        return readBundle(STAGED_SETTINGS_FILE);
+    }
+
+    /** Stores what this phone offers; never touches what it received. */
+    synchronized void writeStagedSettings(JSONObject bundle) throws IOException {
+        writeAtomically(new File(musicDirectory, STAGED_SETTINGS_FILE), bundle.toString());
+    }
+
+    private JSONObject readBundle(String name) {
+        File file = new File(musicDirectory, name);
         if (!file.isFile()) return null;
         try {
             return new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
         } catch (IOException | JSONException error) {
             return null;
         }
-    }
-
-    /** Stores a validated settings bundle; the web layer decides what to adopt. */
-    synchronized void writeSharedSettings(JSONObject bundle) throws IOException {
-        writeAtomically(new File(musicDirectory, SHARED_SETTINGS_FILE), bundle.toString());
     }
 
     /**

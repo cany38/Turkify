@@ -74,6 +74,31 @@ public final class BridgeRequestValidator {
         return AUDIO_EXTENSIONS.contains(ext) ? trimmed : null;
     }
 
+    /**
+     * Whether a bridge request asks for the bundle another device gave this
+     * one, rather than the one this device offers.
+     *
+     * Parsed rather than matched as a substring: "?notpulled=1" contains
+     * "pulled=1", and handing this phone's own staged snapshot back to its own
+     * page is precisely the bug this flag exists to avoid.
+     */
+    public static boolean wantsPulledBundle(String value) {
+        if (value == null) return false;
+        int mark = value.indexOf('?');
+        if (mark < 0) return false;
+        String query = value.substring(mark + 1);
+        int hash = query.indexOf('#');
+        if (hash >= 0) query = query.substring(0, hash);
+        for (String pair : query.split("&")) {
+            int equals = pair.indexOf('=');
+            if (equals <= 0) continue;
+            if (pair.substring(0, equals).equals("pulled") && pair.substring(equals + 1).equals("1")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean containsTraversal(String path) {
         for (String segment : path.split("/")) {
             if (segment.equals(".") || segment.equals("..")) {

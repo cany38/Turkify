@@ -28,12 +28,21 @@ public class MainActivity extends BridgeActivity {
             String command = TurkifyPlaybackContract.cleanCommand(
                     intent == null ? null : intent.getStringExtra(TurkifyPlaybackContract.EXTRA_COMMAND));
             if (command == null) return;
+            long positionMs = intent == null
+                    ? -1L
+                    : intent.getLongExtra(TurkifyPlaybackService.EXTRA_POSITION_MS, -1L);
+            if (TurkifyPlaybackContract.COMMAND_SEEK.equals(command) && positionMs < 0L) return;
             runOnUiThread(() -> {
                 if (getBridge() == null || getBridge().getWebView() == null) {
                     return;
                 }
+                String detail = "{detail:{action:'" + command + "'";
+                if (TurkifyPlaybackContract.COMMAND_SEEK.equals(command)) {
+                    detail += ",seconds:" + (positionMs / 1000.0);
+                }
+                detail += "}}));";
                 String script = "window.dispatchEvent(new CustomEvent('turkify-native-media-action',"
-                        + "{detail:{action:'" + command + "'}}));";
+                        + detail;
                 getBridge().getWebView().evaluateJavascript(script, null);
             });
         }

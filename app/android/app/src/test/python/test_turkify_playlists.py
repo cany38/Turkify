@@ -8,59 +8,172 @@ PYTHON_SOURCE = Path(__file__).parents[2] / "main" / "python"
 sys.path.insert(0, str(PYTHON_SOURCE))
 
 import turkify_playlists
+import turkify_spotify
 
 
-def embed_page(track_list, name="My List"):
-    data = {
-        "props": {
-            "pageProps": {
-                "state": {
-                    "data": {
-                        "entity": {
-                            "name": name,
-                            "coverArt": {
-                                "sources": [
-                                    {"url": "https://img/small", "width": 300, "height": 300},
-                                    {"url": "https://img/big", "width": 640, "height": 640},
-                                ]
-                            },
-                            "trackList": track_list,
-                        }
-                    }
-                }
-            }
-        }
-    }
+HASH = "a" * 64
+PACK = "https://open.spotifycdn.com/cdn/build/web-player/web-player.abc123.js"
+
+
+def embed_page(token="anon-token", status=None):
+    page = {"state": {"settings": {"session": {"accessToken": token}}}} if status is None else {"status": status}
+    data = {"props": {"pageProps": page}}
     return '<html><script id="__NEXT_DATA__" type="application/json">%s</script></html>' % json.dumps(data)
 
 
-def embed_track(track_id, title="Song", subtitle="A,\xa0B", duration=157800):
-    return {
+def playlist_item(track_id, title="Song", artists=("A", "B"), album="Album", cover=True, duration=157800):
+    track = {
+        "__typename": "Track",
         "uri": f"spotify:track:{track_id}",
-        "title": title,
-        "subtitle": subtitle,
-        "duration": duration,
-        "entityType": "track",
+        "name": title,
+        "mediaType": "AUDIO",
+        "artists": {"items": [{"profile": {"name": name}} for name in artists]},
+        "albumOfTrack": {
+            "name": album,
+            "coverArt": {
+                "sources": [
+                    {"url": f"https://cover/{track_id}/small", "width": 64, "height": 64},
+                    {"url": f"https://cover/{track_id}", "width": 640, "height": 640},
+                ]
+                if cover
+                else []
+            },
+        },
+        "trackDuration": {"totalMilliseconds": duration},
     }
+    return {"itemV2": {"__typename": "TrackResponseWrapper", "data": track}}
+
+
+LOCAL_ITEM = {"itemV2": {"__typename": "LocalTrackResponseWrapper", "data": {"__typename": "LocalTrack", "uri": "spotify:local:x"}}}
 
 
 class FakeSpotify:
-    def __init__(self, page, track_status=200):
-        self.page = page
-        self.track_status = track_status
-        self.track_calls = []
+    def __init__(self, items, name="My List", embed=None, stale_hash_once=False, query_status=200, not_found=False):
+        self.items = items
+        self.name = name
+        self.embed = embed or (200, embed_page())
+        self.stale_hash_once = stale_hash_once
+        self.query_status = query_status
+        self.not_found = not_found
+        self.queries = []
+        self.hash_lookups = 0
 
     def __call__(self, url, headers, data):
         if "/embed/playlist/" in url:
-            return self.page
-        if url.endswith("/api/token"):
-            return 200, json.dumps({"access_token": "token"})
-        if "/v1/tracks/" in url:
-            self.track_calls.append(url)
-            track_id = url.rsplit("/", 1)[1]
-            body = {"album": {"name": f"Album {track_id}", "images": [{"url": f"https://cover/{track_id}", "width": 640, "height": 640}]}}
-            return self.track_status, json.dumps(body)
+            return self.embed
+        if url == "https://open.spotify.com/":
+            self.hash_lookups += 1
+            return 200, f'<script src="{PACK}"></script>'
+        if url == PACK:
+            return 200, 'x={"fetchPlaylist","query","%s"}' % HASH
+        if url == turkify_spotify.PATHFINDER_URL:
+            request = json.loads(data)
+            self.queries.append(request)
+            assert headers["Authorization"] == "Bearer anon-token"
+            if self.stale_hash_once:
+                self.stale_hash_once = False
+                return 412, '"Invalid query hash"'
+            if self.query_status != 200:
+                return self.query_status, "refused"
+            if self.not_found:
+                return 200, json.dumps({"data": {"playlistV2": {"__typename": "NotFound"}}})
+            offset = request["variables"]["offset"]
+            limit = request["variables"]["limit"]
+            playlist = {
+                "__typename": "Playlist",
+                "name": self.name,
+                "images": {"items": [{"sources": [{"url": "https://img/list", "width": 640, "height": 640}]}]},
+                "content": {"totalCount": len(self.items), "items": self.items[offset : offset + limit]},
+            }
+            return 200, json.dumps({"data": {"playlistV2": playlist}})
         raise AssertionError(url)
+
+
+class SpotifyPlaylistTest(unittest.TestCase):
+    def setUp(self):
+        turkify_spotify.reset_caches()
+
+    def test_extracts_id_from_share_links(self):
+        self.assertEqual("5DXg50BWczin", turkify_playlists.extract_spotify_playlist_id("https://open.spotify.com/playlist/5DXg50BWczin?si=abc"))
+        self.assertEqual("5DXg50BWczin", turkify_playlists.extract_spotify_playlist_id("spotify:playlist:5DXg50BWczin"))
+        self.assertIsNone(turkify_playlists.extract_spotify_playlist_id("https://open.spotify.com/track/abc"))
+
+    def test_returns_route_contract_with_album_and_cover_per_track(self):
+        fetch = FakeSpotify([playlist_item("t1"), playlist_item("t2", artists=("Solo",), cover=False)])
+        result = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=fetch)
+
+        self.assertEqual(200, result["status"])
+        body = result["body"]
+        self.assertEqual("abc123", body["id"])
+        self.assertEqual("My List", body["name"])
+        self.assertEqual("https://img/list", body["cover"])
+        self.assertEqual(0, body["skipped"])
+        self.assertNotIn("truncated", body)
+        first, second = body["tracks"]
+        self.assertEqual("spotify-t1", first["id"])
+        self.assertEqual("t1", first["spotifyId"])
+        self.assertEqual("A, B", first["artist"])
+        self.assertEqual(158, first["duration"])
+        self.assertEqual("Album", first["album"])
+        self.assertEqual("https://cover/t1", first["cover"])
+        self.assertEqual("Solo", second["artist"])
+        self.assertEqual("https://img/list", second["cover"])
+        self.assertEqual("spotify:playlist:abc123", fetch.queries[0]["variables"]["uri"])
+        self.assertEqual(HASH, fetch.queries[0]["extensions"]["persistedQuery"]["sha256Hash"])
+
+    def test_long_list_is_read_page_by_page(self):
+        fetch = FakeSpotify([playlist_item(f"t{i}") for i in range(1000)])
+        body = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=fetch)["body"]
+
+        self.assertEqual(1000, len(body["tracks"]))
+        self.assertEqual([0, 343, 686], [query["variables"]["offset"] for query in fetch.queries])
+        self.assertEqual(1, fetch.hash_lookups)
+
+    def test_stale_hash_is_looked_up_again_once(self):
+        turkify_spotify._hashes["fetchPlaylist"] = "b" * 64
+        fetch = FakeSpotify([playlist_item("t1")], stale_hash_once=True)
+        result = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=fetch)
+
+        self.assertEqual(200, result["status"])
+        self.assertEqual(1, fetch.hash_lookups)
+        self.assertEqual(HASH, fetch.queries[-1]["extensions"]["persistedQuery"]["sha256Hash"])
+
+    def test_local_files_and_removed_tracks_are_counted_as_skipped(self):
+        removed = {"itemV2": {"__typename": "TrackResponseWrapper", "data": {"__typename": "NotFound"}}}
+        fetch = FakeSpotify([playlist_item("t1"), LOCAL_ITEM, removed])
+        body = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=fetch)["body"]
+
+        self.assertEqual(1, len(body["tracks"]))
+        self.assertEqual(2, body["skipped"])
+
+    def test_refused_query_is_an_error_without_fallback(self):
+        fetch = FakeSpotify([playlist_item("t1")], query_status=429)
+        result = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=fetch)
+
+        self.assertEqual(502, result["status"])
+        self.assertIn("429", result["body"]["error"])
+        self.assertNotIn("tracks", result["body"])
+
+    def test_missing_token_is_an_error(self):
+        fetch = FakeSpotify([], embed=(200, "<html></html>"))
+        result = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=fetch)
+
+        self.assertEqual(502, result["status"])
+        self.assertIn("oturum", result["body"]["error"])
+
+    def test_missing_or_private_list_is_404_and_bad_link_is_400(self):
+        missing = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=FakeSpotify([], embed=(404, "")))
+        missing_page = turkify_playlists.spotify_playlist(
+            "https://open.spotify.com/playlist/abc123", fetch=FakeSpotify([], embed=(200, embed_page(status=404)))
+        )
+        not_found = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=FakeSpotify([], not_found=True))
+        bad = turkify_playlists.spotify_playlist("not a link", fetch=FakeSpotify([]))
+
+        self.assertEqual(404, missing["status"])
+        self.assertEqual(404, missing_page["status"])
+        self.assertEqual(404, not_found["status"])
+        self.assertEqual(400, bad["status"])
+        self.assertIn("error", bad["body"])
 
 
 class FakePlaylistYoutubeDL:
@@ -82,73 +195,6 @@ class FakePlaylistYoutubeDL:
         if FakePlaylistYoutubeDL.error:
             raise FakePlaylistYoutubeDL.error
         return FakePlaylistYoutubeDL.info
-
-
-class SpotifyPlaylistTest(unittest.TestCase):
-    def test_extracts_id_from_share_links(self):
-        self.assertEqual("5DXg50BWczin", turkify_playlists.extract_spotify_playlist_id("https://open.spotify.com/playlist/5DXg50BWczin?si=abc"))
-        self.assertEqual("5DXg50BWczin", turkify_playlists.extract_spotify_playlist_id("spotify:playlist:5DXg50BWczin"))
-        self.assertIsNone(turkify_playlists.extract_spotify_playlist_id("https://open.spotify.com/track/abc"))
-
-    def test_returns_route_contract_with_enriched_album_and_cover(self):
-        fetch = FakeSpotify((200, embed_page([embed_track("t1"), embed_track("t2", subtitle="Solo")])))
-        result = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", "id", "secret", fetch)
-
-        self.assertEqual(200, result["status"])
-        body = result["body"]
-        self.assertEqual("abc123", body["id"])
-        self.assertEqual("My List", body["name"])
-        self.assertEqual("https://img/big", body["cover"])
-        self.assertEqual(0, body["skipped"])
-        self.assertNotIn("truncated", body)
-        first = body["tracks"][0]
-        self.assertEqual("spotify-t1", first["id"])
-        self.assertEqual("t1", first["spotifyId"])
-        self.assertEqual("A, B", first["artist"])
-        self.assertEqual(158, first["duration"])
-        self.assertEqual("Album t1", first["album"])
-        self.assertEqual("https://cover/t1", first["cover"])
-
-    def test_without_keys_tracks_keep_playlist_cover(self):
-        fetch = FakeSpotify((200, embed_page([embed_track("t1")])))
-        body = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=fetch)["body"]
-
-        self.assertEqual([], fetch.track_calls)
-        self.assertEqual("Spotify", body["tracks"][0]["album"])
-        self.assertEqual("https://img/big", body["tracks"][0]["cover"])
-
-    def test_rate_limit_stops_enrichment_and_keeps_import(self):
-        fetch = FakeSpotify((200, embed_page([embed_track(f"t{i}") for i in range(40)])), track_status=429)
-        result = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", "id", "secret", fetch)
-
-        self.assertEqual(200, result["status"])
-        self.assertEqual(40, len(result["body"]["tracks"]))
-        self.assertLess(len(fetch.track_calls), 40)
-        self.assertTrue(all(track["cover"] == "https://img/big" for track in result["body"]["tracks"]))
-
-    def test_full_embed_page_is_flagged_as_truncated(self):
-        fetch = FakeSpotify((200, embed_page([embed_track(f"t{i}") for i in range(100)])))
-        body = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=fetch)["body"]
-
-        self.assertTrue(body["truncated"])
-
-    def test_non_track_entries_are_counted_as_skipped(self):
-        episode = {"uri": "spotify:episode:e1", "title": "Pod", "entityType": "episode"}
-        fetch = FakeSpotify((200, embed_page([embed_track("t1"), episode])))
-        body = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=fetch)["body"]
-
-        self.assertEqual(1, len(body["tracks"]))
-        self.assertEqual(1, body["skipped"])
-
-    def test_missing_or_private_list_is_404_and_bad_link_is_400(self):
-        missing = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=FakeSpotify((404, "")))
-        no_data = turkify_playlists.spotify_playlist("https://open.spotify.com/playlist/abc123", fetch=FakeSpotify((200, "<html></html>")))
-        bad = turkify_playlists.spotify_playlist("not a link", fetch=FakeSpotify((200, "")))
-
-        self.assertEqual(404, missing["status"])
-        self.assertEqual(404, no_data["status"])
-        self.assertEqual(400, bad["status"])
-        self.assertIn("error", bad["body"])
 
 
 class YoutubePlaylistTest(unittest.TestCase):

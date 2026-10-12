@@ -153,7 +153,16 @@ async function resolveDirectUrl(
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l.startsWith("http"));
-  return { url: line ?? null, error: result.stderr.slice(0, 400), aborted: false };
+  // Warnings come first and the ERROR line that explains the failure comes
+  // last, so a plain head slice showed only warnings.
+  const errorLines = result.stderr
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("ERROR:"));
+  const error = errorLines.length
+    ? errorLines.join(" ").slice(0, 400)
+    : result.stderr.trim().slice(-400);
+  return { url: line ?? null, error, aborted: false };
 }
 
 async function getDirectUrl(
@@ -175,7 +184,14 @@ async function getDirectUrl(
 
 /** Drops a resolved address from the cache; called when a stale address errors. */
 export function forgetStreamUrl(cacheKey: string): void {
+  const stale = urlCache.get(cacheKey)?.url;
   urlCache.delete(cacheKey);
+  if (!stale) return;
+  // A Spotify row shares its address with the matched video's own key. Left
+  // behind, that copy made the retry resolve straight back to the dead address.
+  for (const [key, entry] of urlCache) {
+    if (entry.url === stale) urlCache.delete(key);
+  }
 }
 
 /**

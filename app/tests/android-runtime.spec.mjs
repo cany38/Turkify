@@ -5,6 +5,7 @@ import {
   completedTransferAnnouncementKey,
   createProgressId,
   readNativeMediaAction,
+  readNativeMediaSeekSeconds,
   readSettingsAdoptionResult,
   shouldRestoreDirectPlayback,
 } from "../src/lib/android-runtime.ts";
@@ -25,8 +26,17 @@ test("fallback download progress ids stay unique in the same clock tick", () => 
 test("native media commands accept only player transport actions", () => {
   assert.equal(readNativeMediaAction({ action: "play" }), "play");
   assert.equal(readNativeMediaAction({ action: "next" }), "next");
+  assert.equal(readNativeMediaAction({ action: "like" }), "like");
+  assert.equal(readNativeMediaAction({ action: "seek", seconds: 32 }), "seek");
   assert.equal(readNativeMediaAction({ action: "delete" }), null);
   assert.equal(readNativeMediaAction(null), null);
+});
+
+test("native seek commands accept only finite non-negative seconds", () => {
+  assert.equal(readNativeMediaSeekSeconds({ action: "seek", seconds: 32 }), 32);
+  assert.equal(readNativeMediaSeekSeconds({ action: "seek", seconds: 0 }), 0);
+  assert.equal(readNativeMediaSeekSeconds({ action: "seek", seconds: -1 }), null);
+  assert.equal(readNativeMediaSeekSeconds({ action: "play", seconds: 32 }), null);
 });
 
 test("a completed transfer is announced once by its stable job id", () => {

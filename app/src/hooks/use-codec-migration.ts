@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AudioFormat } from "../lib/audio-format";
 import type { CodecMigrationFailure } from "../lib/codec-migration";
+import { useI18n } from "../components/locale-provider";
 
 export interface CodecMigrationStatus {
   id: string;
@@ -29,16 +30,21 @@ async function readResponse(response: Response): Promise<CodecMigrationStatus | 
 }
 
 export function useCodecMigration() {
+  const { t } = useI18n();
   const [status, setStatus] = useState<CodecMigrationStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async (): Promise<CodecMigrationStatus | null> => {
     const response = await fetch("/api/codec-migration", { cache: "no-store" });
-    const next = await readResponse(response);
+    const data = (await response.json()) as {
+      job?: CodecMigrationStatus | null;
+    };
+    if (!response.ok) throw new Error(t.settings.migrationStatusFailed);
+    const next = data.job ?? null;
     setStatus(next);
     return next;
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     let stopped = false;
@@ -48,9 +54,9 @@ export function useCodecMigration() {
       try {
         next = await refresh();
         if (!stopped) setError(null);
-      } catch (pollError) {
+      } catch {
         if (!stopped) {
-          setError(pollError instanceof Error ? pollError.message : "Durum alınamadı.");
+          setError(t.settings.migrationStatusFailed);
         }
       }
       if (!stopped) timer = setTimeout(poll, next?.state === "running" ? 900 : 4_000);
@@ -60,7 +66,7 @@ export function useCodecMigration() {
       stopped = true;
       if (timer) clearTimeout(timer);
     };
-  }, [refresh]);
+  }, [refresh, t]);
 
   const request = useCallback(
     async (body: Record<string, string>): Promise<boolean> => {
@@ -73,18 +79,20 @@ export function useCodecMigration() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         });
-        setStatus(await readResponse(response));
+        const data = (await response.json()) as {
+          job?: CodecMigrationStatus | null;
+        };
+        if (!response.ok) throw new Error(t.settings.migrationStartFailed);
+        setStatus(data.job ?? null);
         return true;
-      } catch (requestError) {
-        setError(
-          requestError instanceof Error ? requestError.message : "İşlem başlatılamadı.",
-        );
+      } catch {
+        setError(t.settings.migrationStartFailed);
         return false;
       } finally {
         setBusy(false);
       }
     },
-    [busy],
+    [busy, t],
   );
 
   const start = useCallback(

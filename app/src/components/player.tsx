@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { SmartNotice } from "../lib/smart-queue";
-import { SmartNoticeStack, useSmartNotices } from "./smart-notices";
+import { SmartNoticeStack, useSmartNotices, useSuggestionError, type SuggestionError } from "./smart-notices";
 import Image from "next/image";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
 import type { ShuffleMode } from "../lib/smart-queue";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import type { RemixSettings } from "../lib/audio-effects";
-import { DEFAULT_REMIX, isDefaultRemix, readTrackRemixForTrack } from "../lib/audio-effects";
+import { DEFAULT_REMIX, heardSeconds, isDefaultRemix, readTrackRemixForTrack } from "../lib/audio-effects";
 import { formatDuration, formatTotalDuration } from "../data/tracks";
 import {
   CheckIcon,
@@ -29,6 +29,8 @@ import {
   VolumeIcon,
 } from "./icons";
 import { useI18n } from "./locale-provider";
+import { YoutubeBlockHint } from "./youtube-block-hint";
+import { isYoutubeBlockError } from "../lib/youtube-block-hint";
 import { NowPlayingSheet } from "./now-playing";
 import type { CSSProperties } from "react";
 
@@ -100,6 +102,8 @@ interface PlayerProps {
   onCycleShuffle: () => SmartNotice[] | void;
   shuffleMode: ShuffleMode;
   isSmartSuggestion: boolean;
+  /** Why the last suggestion request failed; shown briefly with its real reason. */
+  suggestionError?: SuggestionError | null;
   /** Navigation key that closes the open menu on page change. */
   navKey: string;
   /** Context line for the full-screen now-playing header. */
@@ -119,6 +123,9 @@ interface PlayerProps {
   remix: RemixSettings;
   onRemix: (next: RemixSettings) => void;
   onSaveTrackRemix: () => boolean;
+  leveler: boolean;
+  onLeveler: (on: boolean) => void;
+  levelerFailed: boolean;
 }
 
 export function Player({
@@ -143,6 +150,7 @@ export function Player({
   onCycleShuffle,
   shuffleMode,
   isSmartSuggestion,
+  suggestionError,
   navKey,
   nowPlayingContext,
   isLiked,
@@ -160,9 +168,13 @@ export function Player({
   remix,
   onRemix,
   onSaveTrackRemix,
+  leveler,
+  onLeveler,
+  levelerFailed,
 }: PlayerProps) {
   const { locale, t } = useI18n();
   const { notices: smartNotices, push: pushNotices } = useSmartNotices();
+  const visibleSuggestionError = useSuggestionError(suggestionError);
   const max =
     duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
 
@@ -200,15 +212,13 @@ export function Player({
   const slidersRef = useRef<HTMLDivElement | null>(null);
   const volumeWrapRef = useRef<HTMLDivElement | null>(null);
   const remixActive = !isDefaultRemix(remix);
-  // The save button shows only on change: when the current setting differs
-  // from the track's stored default (factory default when unrecorded), shown;
-  // saving syncs and hides it.
-  const trackDefault = currentTrack
-    ? (readTrackRemixForTrack(currentTrack) ?? DEFAULT_REMIX)
-    : null;
+  // A song with no saved setting can always save the current one, normal
+  // speed included, so it stops following the general preset. A saved song
+  // shows the button only once the setting differs from what it saved.
+  const trackDefault = currentTrack ? readTrackRemixForTrack(currentTrack) : null;
   const showSaveDefault = currentTrack !== null &&
-    trackDefault !== null &&
-    (remix.speed !== trackDefault.speed ||
+    (trackDefault === null ||
+      remix.speed !== trackDefault.speed ||
       remix.reverb !== trackDefault.reverb ||
       remix.bass !== trackDefault.bass);
 
@@ -344,7 +354,10 @@ export function Player({
           role="alert"
           className="absolute inset-x-4 bottom-[calc(100%+0.5rem)] mx-auto flex max-w-3xl items-center gap-2 rounded-lg bg-[#282828] px-3 py-2 text-sm text-white shadow-xl"
         >
-          <p className="flex-1">{playerError}</p>
+          <div className="flex flex-1 flex-col gap-1.5">
+            {isYoutubeBlockError(playerError) && <YoutubeBlockHint />}
+            <p>{playerError}</p>
+          </div>
           <button
             type="button"
             onClick={onDismissError}
@@ -504,6 +517,44 @@ export function Player({
               {remixSaveResult.ok ? t.remix.trackDefaultSaved : t.remix.trackDefaultFailed}
             </p>
           )}
+          {/* Device-wide like the equalizer: below Reset, which leaves it alone. */}
+          <div className="mt-3 flex items-center justify-between gap-3 border-t border-[#3E3E3E] pt-3">
+            <div className="min-w-0">
+              <p id="remix-leveler-label" className="text-sm text-white">
+                {t.remix.levelerLabel}
+              </p>
+              <p id="remix-leveler-hint" className="mt-0.5 text-xs text-[#B3B3B3]">
+                {t.remix.levelerHint}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={leveler}
+              aria-labelledby="remix-leveler-label"
+              aria-describedby="remix-leveler-hint"
+              onClick={() => onLeveler(!leveler)}
+              className="flex min-h-[44px] shrink-0 items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+            >
+              <span
+                aria-hidden="true"
+                className={`relative h-6 w-11 rounded-full transition-colors ${
+                  leveler ? "bg-[#1DB954]" : "bg-[#535353]"
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                    leveler ? "translate-x-5" : ""
+                  }`}
+                />
+              </span>
+            </button>
+          </div>
+          {levelerFailed && (
+            <p role="alert" className="mt-1 text-xs text-[#FFB4BC]">
+              {t.remix.levelerUnavailable}
+            </p>
+          )}
         </div>
       )}
       <div className="mx-auto flex w-full max-w-6xl flex-col sm:h-16 sm:flex-row sm:items-center sm:gap-3 md:h-20 md:gap-4">
@@ -564,7 +615,7 @@ export function Player({
 
         <div className="flex flex-col md:flex-1">
           <div className="relative flex items-center justify-between px-3 sm:justify-center sm:gap-1 sm:px-0">
-            <SmartNoticeStack notices={smartNotices} />
+            <SmartNoticeStack notices={smartNotices} error={visibleSuggestionError} />
             <button
               ref={remixButtonRef}
               type="button"
@@ -693,137 +744,146 @@ export function Player({
                 <DotsIcon className="h-6 w-6 sm:h-5 sm:w-5" />
               </button>
               {menuVisible && currentTrack && (
+                /*
+                 * Anchored by its right edge, not centred on the button.
+                 *
+                 * The dots sit at the end of the control row, so a panel
+                 * centred on them (`left-1/2 -translate-x-1/2 w-max`) hung
+                 * half its width past the screen. On a phone the part that
+                 * got cut off held the playlist names, their in-list ticks
+                 * and the "removed from list" notice - which is why the
+                 * add/remove toggle looked like it was missing here, though
+                 * it has always been the same handler the rest of the app
+                 * uses. Growing leftwards from the button keeps every row on
+                 * screen, and the rows carry their labels like the
+                 * full-screen player's menu rather than being bare icons.
+                 */
                 <div
                   ref={menuPanelRef}
                   role="dialog"
                   aria-label={t.player.trackMenu}
-                  className="absolute bottom-[calc(100%+0.5rem)] left-1/2 z-40 w-max -translate-x-1/2 rounded-lg border border-[#282828] bg-[#282828] p-1 shadow-xl"
+                  className="plk-scroll absolute bottom-[calc(100%+0.5rem)] right-0 z-40 max-h-[calc(100dvh-9rem)] w-72 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-[#282828] bg-[#282828] p-1 shadow-xl"
                 >
-                  <div className="flex flex-col items-center gap-1">
-                    {menuDownloadable && !menuDownloaded ? (
-                      <button
-                        type="button"
-                        disabled={menuDownloading}
-                        onClick={onDownloadCurrent}
-                        aria-label={menuDownloading ? `${t.download.downloading}: ${currentTrack.title}` : `${t.download.action} ${currentTrack.title}`}
-                        title={menuDownloading ? t.download.downloading : menuDownloadError ?? t.download.action}
-                        className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
-                          menuDownloading
-                            ? "bg-[#181818] text-[#1DB954]"
-                            : menuDownloadError
-                              ? "text-[#FF0000] hover:text-[#FF6B6B]"
-                              : "text-[#B3B3B3] hover:text-white"
-                        }`}
-                      >
-                        <DownloadIcon className={`h-5 w-5 ${menuDownloading ? "animate-pulse" : ""}`} />
-                      </button>
-                    ) : menuDownloaded ? (
-                      <button
-                        type="button"
-                        disabled
-                        aria-label={`${t.download.done}: ${currentTrack.title}`}
-                        title={t.download.done}
-                        className="flex h-11 w-11 cursor-default items-center justify-center rounded-full text-[#1DB954]"
-                      >
-                        <CheckIcon className="h-6 w-6 sm:h-5 sm:w-5" />
-                      </button>
-                    ) : null}
+                  {menuDownloadable && !menuDownloaded ? (
                     <button
                       type="button"
-                      onClick={onToggleLike}
-                      aria-pressed={isLiked}
-                      aria-label={isLiked ? t.trackList.unlikeTrack({ title: currentTrack.title }) : t.trackList.likeTrack({ title: currentTrack.title })}
-                      title={isLiked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
-                      className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
-                        isLiked ? "text-[#FF6B81]" : "text-[#B3B3B3] hover:text-[#FF6B81]"
+                      disabled={menuDownloading}
+                      onClick={onDownloadCurrent}
+                      title={menuDownloading ? t.download.downloading : t.download.action}
+                      className={`flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
+                        menuDownloading
+                          ? "text-[#1DB954]"
+                          : menuDownloadError
+                            ? "text-[#FF6B6B]"
+                            : "text-white"
                       }`}
                     >
-                      <HeartIcon className="h-6 w-6 sm:h-5 sm:w-5" filled={isLiked} />
+                      <DownloadIcon className={`h-5 w-5 shrink-0 ${menuDownloading ? "animate-pulse" : ""}`} />
+                      <span className="truncate">
+                        {menuDownloading ? t.download.downloading : t.download.action}
+                      </span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPickerOpen((open) => !open);
-                        setPickerMessage(null);
-                      }}
-                      aria-expanded={pickerOpen}
-                      aria-label={t.trackList.addToList({ title: currentTrack.title })}
-                      title={t.trackList.addToListTitle}
-                      className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:bg-[#181818] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
-                    >
-                      <PlusIcon className="h-6 w-6 sm:h-5 sm:w-5" />
-                    </button>
-                    {pickerOpen && (
-                      menuPlaylists.length === 0 ? (
-                        <p className="w-64 rounded-lg bg-[#181818] px-3 py-2 text-center text-sm text-[#B3B3B3]">
-                          {t.trackList.createFirst}
-                        </p>
-                      ) : (
-                        <div className="w-64 rounded-lg bg-[#181818] p-2">
-                          <ul className="plk-scroll flex max-h-64 flex-col gap-1 overflow-y-auto">
-                            {menuPlaylists.map((p) => {
-                              const contains =
-                                p.trackIds.includes(currentTrack.id) ||
-                                (p.importedTracks ?? []).some((imp) => imp.id === currentTrack.id);
-                              const totalDuration = formatTotalDuration(playlistDurations.get(p.id) ?? 0, locale);
-                              return (
-                                <li key={p.id}>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPickerMessage(onAddToPlaylist(p.id, currentTrack.id))}
-                                    className="flex min-h-[56px] w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
-                                  >
-                                    <img
-                                      src={playlistArtwork(p)}
-                                      alt=""
-                                      loading="lazy"
-                                      className="h-10 w-10 shrink-0 rounded object-cover"
-                                    />
-                                    <span className="min-w-0 flex-1">
-                                      <span className="block truncate text-sm font-semibold text-white">
-                                        {p.name}
-                                      </span>
-                                      <span className="block text-xs text-[#B3B3B3]">
-                                        {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
-                                        {totalDuration && (
-                                          <>
-                                            <span aria-hidden="true"> • </span>
-                                            {totalDuration}
-                                          </>
-                                        )}
-                                      </span>
+                  ) : menuDownloaded ? (
+                    <div className="flex min-h-[44px] items-center gap-3 px-3 text-sm text-[#1DB954]">
+                      <CheckIcon className="h-5 w-5 shrink-0" />
+                      <span className="truncate">{t.download.done}</span>
+                    </div>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={onToggleLike}
+                    aria-pressed={isLiked}
+                    title={isLiked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
+                    className={`flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+                      isLiked ? "text-[#FF6B81]" : "text-white"
+                    }`}
+                  >
+                    <HeartIcon className="h-5 w-5 shrink-0" filled={isLiked} />
+                    <span className="truncate">
+                      {isLiked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerOpen((open) => !open);
+                      setPickerMessage(null);
+                    }}
+                    aria-expanded={pickerOpen}
+                    title={t.trackList.addToListTitle}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm text-white transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                  >
+                    <PlusIcon className="h-5 w-5 shrink-0" />
+                    <span className="truncate">{t.trackList.addToListTitle}</span>
+                  </button>
+                  {pickerOpen && (
+                    menuPlaylists.length === 0 ? (
+                      <p className="px-3 py-2 text-xs text-[#B3B3B3]">{t.trackList.createFirst}</p>
+                    ) : (
+                      <div className="rounded-md bg-[#181818] p-1">
+                        <ul className="plk-scroll flex max-h-52 flex-col gap-0.5 overflow-y-auto">
+                          {menuPlaylists.map((p) => {
+                            const contains =
+                              p.trackIds.includes(currentTrack.id) ||
+                              (p.importedTracks ?? []).some((imp) => imp.id === currentTrack.id);
+                            const totalDuration = formatTotalDuration(playlistDurations.get(p.id) ?? 0, locale);
+                            return (
+                              <li key={p.id}>
+                                <button
+                                  type="button"
+                                  onClick={() => setPickerMessage(onAddToPlaylist(p.id, currentTrack.id))}
+                                  className="flex min-h-[48px] w-full items-center gap-3 rounded-md px-2 py-1 text-left transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                                >
+                                  <img
+                                    src={playlistArtwork(p)}
+                                    alt=""
+                                    loading="lazy"
+                                    className="h-9 w-9 shrink-0 rounded object-cover"
+                                  />
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-sm font-semibold text-white">
+                                      {p.name}
                                     </span>
-                                    {contains ? (
-                                      <CheckIcon className="h-5 w-5 shrink-0 text-[#1DB954]" />
-                                    ) : (
-                                      <PlusIcon className="h-5 w-5 shrink-0 text-[#B3B3B3]" />
-                                    )}
-                                  </button>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                          {pickerMessage && (
-                            <p role="status" className="px-2 pt-1 text-sm text-[#B3B3B3]">
-                              {pickerMessage}
-                            </p>
-                          )}
-                        </div>
-                      )
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onRemoveCurrent();
-                        setMenuOpen(false);
-                      }}
-                      aria-label={t.trackList.removeFromLibrary({ title: currentTrack.title })}
-                      title={t.trackList.removeFromLibraryTitle}
-                      className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:bg-[#181818] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
-                    >
-                      <TrashIcon className="h-6 w-6 sm:h-5 sm:w-5" />
-                    </button>
-                  </div>
+                                    <span className="block truncate text-xs text-[#B3B3B3]">
+                                      {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
+                                      {totalDuration && (
+                                        <>
+                                          <span aria-hidden="true"> • </span>
+                                          {totalDuration}
+                                        </>
+                                      )}
+                                    </span>
+                                  </span>
+                                  {contains ? (
+                                    <CheckIcon className="h-5 w-5 shrink-0 text-[#1DB954]" />
+                                  ) : (
+                                    <PlusIcon className="h-5 w-5 shrink-0 text-[#B3B3B3]" />
+                                  )}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                        {pickerMessage && (
+                          <p role="status" className="px-2 pb-1 pt-1 text-xs text-[#B3B3B3]">
+                            {pickerMessage}
+                          </p>
+                        )}
+                      </div>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRemoveCurrent();
+                      setMenuOpen(false);
+                    }}
+                    title={t.trackList.removeFromLibraryTitle}
+                    className="flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm text-[#FF6B6B] transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                  >
+                    <TrashIcon className="h-5 w-5 shrink-0" />
+                    <span className="truncate">{t.trackList.removeFromLibraryTitle}</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -831,7 +891,7 @@ export function Player({
           {/* Mobile seek row sits under the controls, filling the bar's bottom. */}
           <div className="flex items-center gap-2 pb-0.5 sm:hidden">
             <span className="w-10 shrink-0 text-right text-xs text-[#B3B3B3] tabular-nums">
-              {formatDuration(currentTime)}
+              {formatDuration(heardSeconds(currentTime, remix.speed))}
             </span>
             <label htmlFor="seek-mobile" className="sr-only">
               {t.player.seekLabel}
@@ -848,12 +908,12 @@ export function Player({
               className="h-[22px] min-w-0 flex-1 accent-[#1DB954] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
             />
             <span className="w-10 shrink-0 text-xs text-[#B3B3B3] tabular-nums">
-              {formatDuration(max)}
+              {formatDuration(heardSeconds(max, remix.speed))}
             </span>
           </div>
           <div className="hidden w-full max-w-xl items-center gap-2 sm:flex">
             <span className="w-10 shrink-0 text-right text-xs text-[#B3B3B3] tabular-nums">
-              {formatDuration(currentTime)}
+              {formatDuration(heardSeconds(currentTime, remix.speed))}
             </span>
             <label htmlFor="seek" className="sr-only">
               {t.player.seekLabel}
@@ -870,7 +930,7 @@ export function Player({
               className="player-range h-[22px] min-w-0 flex-1 accent-[#1DB954] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
             />
             <span className="w-10 shrink-0 text-xs text-[#B3B3B3] tabular-nums">
-              {formatDuration(max)}
+              {formatDuration(heardSeconds(max, remix.speed))}
             </span>
           </div>
         </div>
@@ -918,6 +978,7 @@ export function Player({
         isPlaying={isPlaying}
         currentTime={currentTime}
         duration={duration}
+        playbackRate={remix.speed}
         isResolving={isResolving}
         canGoNext={canGoNext}
         canGoPrev={canGoPrev}
@@ -925,6 +986,7 @@ export function Player({
         shuffleMode={shuffleMode}
         isLiked={isLiked}
         isSmartSuggestion={isSmartSuggestion}
+        suggestionError={suggestionError}
         downloadable={menuDownloadable}
         downloaded={menuDownloaded}
         downloading={menuDownloading}

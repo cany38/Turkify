@@ -9,6 +9,7 @@ import { useI18n } from "./locale-provider";
 import { ConfirmDialog } from "./confirm-dialog";
 import { useFormatInfo } from "../hooks/use-format-info";
 import type { DownloadState } from "../hooks/use-download";
+import { YoutubeBlockHint } from "./youtube-block-hint";
 import { DEFAULT_AUDIO_FORMAT, type AudioFormat } from "../lib/audio-format";
 import { inferDownloadedFormatInfo } from "../lib/format-info-cache";
 import { TrackCover } from "./track-cover";
@@ -157,8 +158,7 @@ export function TrackList({
           downloadTrack &&
             (downloadedIds.has(downloadTrack.id) || downloadState?.stage === "done"),
         );
-        // Disk parçaları (Beğendiklerim dahil) uzantıdan senkron çözülür;
-        // indirme kuyruğundakiler kuyruğun bilgiyle zenginleşir.
+        // Disk tracks (including Liked) resolve from the file extension; download-queue tracks enrich from queue info.
         const diskFile = "fileName" in track ? track : undefined;
         const inferred = diskFile?.fileName
           ? inferDownloadedFormatInfo(diskFile.fileName, diskFile.fileSize, diskFile.duration)
@@ -212,8 +212,11 @@ export function TrackList({
                   {track.artist} • {track.album}
                 </span>
                 {isDownloadError && !isDownloaded && downloadState?.message && (
-                  <span role="alert" className="pointer-events-none relative z-10 mt-1 max-w-[24rem] truncate text-[11px] text-[#FFB4BC]">
-                    {t.download.failedPrefix} {downloadState.message}
+                  <span role="alert" className="pointer-events-none relative z-10 mt-1 flex max-w-[24rem] flex-col gap-1 text-[11px] text-[#FFB4BC]">
+                    {downloadState.youtubeBlocked && <YoutubeBlockHint />}
+                    <span className="truncate">
+                      {t.download.failedPrefix} {downloadState.message}
+                    </span>
                   </span>
                 )}
                 {/* Title and artist keep the full width; the buttons sit one line
@@ -225,7 +228,7 @@ export function TrackList({
                       {format === undefined ? (
                         <span className="text-[10px] text-[#8A8A8A]">…</span>
                       ) : codecLabel ? (
-                        <span className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[#8A8A8A]">
+                        <span className="rounded border border-[#3E3E3E] px-1.5 py-0.5 text-[10px] text-[#8A8A8A]">
                           {codecLabel}
                         </span>
                       ) : null}
