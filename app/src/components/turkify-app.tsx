@@ -12,6 +12,7 @@ import { useAudioPlayer, canPlayTrack } from "../hooks/use-audio-player";
 import { LocaleSwitcher, useI18n } from "./locale-provider";
 import { Navigation } from "./navigation";
 import { TrackList } from "./track-list";
+import { TrackQueueContext, type TrackQueueActions } from "./track-action-menu";
 import { ExternalResults } from "./external-results";
 import { YoutubeLinkSearch } from "./youtube-link-search";
 import { YoutubeKeyPanel } from "./youtube-key-panel";
@@ -966,6 +967,23 @@ export function TurkifyApp() {
    * resolves the direct audio address and pipes bytes; saving to the library
    * stays Download's job.
    */
+  // Long-press / right-click menus on every song list reach the queue here.
+  const addToQueue = player.addToQueue;
+  const trackQueue = useMemo<TrackQueueActions>(
+    () => ({
+      addTrack: (track) => addToQueue(toPlayerTrack(track)),
+      addExternal: (track) => {
+        const local = downloadedLocalByExternalId.get(track.id);
+        return addToQueue(
+          local
+            ? externalToDownloadedTrack(track, local)
+            : externalToStreamedTrack(track, codecPreference.audioFormat),
+        );
+      },
+    }),
+    [addToQueue, codecPreference.audioFormat, downloadedLocalByExternalId],
+  );
+
   const handlePlayExternal = useCallback(
     (track: ExternalTrack) => {
       rememberSearchTap(track);
@@ -1386,6 +1404,7 @@ export function TurkifyApp() {
     : !isStreamedSessionTrack(player.currentTrack);
 
   return (
+    <TrackQueueContext.Provider value={trackQueue}>
     <div className="flex min-h-dvh bg-[#121212] text-white">
       <Navigation
         view={view}
@@ -2484,5 +2503,6 @@ export function TurkifyApp() {
         levelerFailed={player.levelerFailed}
       />
     </div>
+    </TrackQueueContext.Provider>
   );
 }

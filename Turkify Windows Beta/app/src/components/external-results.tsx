@@ -13,6 +13,7 @@ import { useFormatInfo } from "../hooks/use-format-info";
 import { decodeHtmlEntities } from "../lib/html-entities";
 import type { AudioFormat } from "../lib/audio-format";
 import type { FormatInfo } from "../lib/format-info-cache";
+import { TrackActionMenu, useTrackActionMenu, useTrackQueue } from "./track-action-menu";
 
 interface ExternalResultsProps {
   tracks: ExternalTrack[];
@@ -105,6 +106,9 @@ function hoursUntilQuotaReset(now = new Date()): number {
 export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, audioFormat, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError, accent: accentMode = "default" }: ExternalResultsProps) {
   const { t } = useI18n();
   const [pickerFor, setPickerFor] = useState<string | null>(null);
+  // Long press (phones) or right click (computers) opens the song's menu.
+  const queue = useTrackQueue();
+  const trackMenu = useTrackActionMenu<ExternalTrack>();
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
   const downloadedIdSet = useMemo(() => new Set(downloadedIds ?? []), [downloadedIds]);
   const downloadedStemSet = useMemo(() => new Set(downloadedStems ?? []), [downloadedStems]);
@@ -248,8 +252,9 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           return (
             <li
               key={track.id}
-              className="flex flex-wrap"
+              className={queue ? "flex flex-wrap select-none [-webkit-touch-callout:none]" : "flex flex-wrap"}
               data-format-track-id={track.id}
+              {...(queue ? trackMenu.triggerProps(track) : {})}
             >
               <div className="relative flex min-h-[72px] min-w-0 basis-full items-center gap-3 rounded-lg px-2 py-2 sm:gap-4 sm:px-4">
               <button
@@ -485,6 +490,35 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           );
         })}
       </ul>
+      {trackMenu.menu && queue && (() => {
+        const track = trackMenu.menu.item;
+        const liked = likedIds.includes(track.id);
+        return (
+          <TrackActionMenu
+            x={trackMenu.menu.x}
+            y={trackMenu.menu.y}
+            title={decodeHtmlEntities(track.title)}
+            artist={decodeHtmlEntities(track.artist)}
+            cover={track.cover}
+            duration={track.duration}
+            liked={liked}
+            likeLabel={liked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
+            addLabel={t.trackList.addToListTitle}
+            onClose={trackMenu.close}
+            onQueue={() => {
+              const result = queue.addExternal(track);
+              if (result === "idle") onPlay?.(track);
+              return result;
+            }}
+            onToggleLike={() => onToggleLike(track)}
+            onAddToPlaylist={() => {
+              trackMenu.close();
+              setPickerFor(track.id);
+              setPickerMessage(null);
+            }}
+          />
+        );
+      })()}
       <div ref={sentinelRef} className="min-h-[4px]">
         {isLoadingMore ? (
           <p role="status" className="py-4 text-center text-[15px] text-[#B3B3B3]">

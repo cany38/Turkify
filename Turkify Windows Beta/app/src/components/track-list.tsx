@@ -13,6 +13,7 @@ import { YoutubeBlockHint } from "./youtube-block-hint";
 import { DEFAULT_AUDIO_FORMAT, type AudioFormat } from "../lib/audio-format";
 import { inferDownloadedFormatInfo } from "../lib/format-info-cache";
 import { TrackCover } from "./track-cover";
+import { TrackActionMenu, useTrackActionMenu, useTrackQueue } from "./track-action-menu";
 import type { FormatInfo } from "../lib/format-info-cache";
 import { resolveTrackLikeState } from "../lib/library-identity";
 
@@ -71,6 +72,9 @@ export function TrackList({
   const [pendingRemove, setPendingRemove] = useState<Track | null>(null);
   const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
+  // Long press (phones) or right click (computers) opens the song's menu.
+  const queue = useTrackQueue();
+  const trackMenu = useTrackActionMenu<Track>();
   const { t } = useI18n();
   const downloadTracks = useMemo(
     () => downloadTools?.tracks ?? [],
@@ -176,8 +180,9 @@ export function TrackList({
         return (
           <li
             key={track.id}
-            className="flex flex-wrap"
+            className={queue ? "flex flex-wrap select-none [-webkit-touch-callout:none]" : "flex flex-wrap"}
             {...(downloadTrack ? { "data-download-track-id": downloadTrack.id } : {})}
+            {...(queue ? trackMenu.triggerProps(track) : {})}
           >
             <div
               className={`relative flex min-h-[64px] min-w-0 basis-full items-center gap-1 rounded-lg px-2 py-2 sm:gap-4 sm:px-4 ${
@@ -439,6 +444,46 @@ export function TrackList({
         );
       })}
       </ul>
+      {trackMenu.menu && queue && (() => {
+        const track = trackMenu.menu.item;
+        const likeState = resolveTrackLikeState(likedIds, track);
+        return (
+          <TrackActionMenu
+            x={trackMenu.menu.x}
+            y={trackMenu.menu.y}
+            title={track.title}
+            artist={track.artist}
+            cover={track.cover}
+            fallbackCover={track.fallbackCover}
+            duration={track.duration}
+            liked={likeState.liked}
+            likeLabel={likeState.liked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
+            addLabel={t.trackList.addToListTitle}
+            removeLabel={showRemove ? t.trackList.removeFromListTitle : t.trackList.removeFromLibraryTitle}
+            onClose={trackMenu.close}
+            onQueue={() => {
+              const result = queue.addTrack(track);
+              if (result === "idle") onPlay(track);
+              return result;
+            }}
+            onToggleLike={() => onToggleLike(likeState.id)}
+            onAddToPlaylist={() => {
+              trackMenu.close();
+              setPickerFor(track.id);
+              setPickerMessage(null);
+            }}
+            {...(hideRemove
+              ? {}
+              : {
+                  onRemove: () => {
+                    trackMenu.close();
+                    if (showRemove && onRemoveFromPlaylist) onRemoveFromPlaylist(showRemove.playlistId, track.id);
+                    else setPendingRemove(track);
+                  },
+                })}
+          />
+        );
+      })()}
       {pendingRemove && (
         <ConfirmDialog
           title={t.trackList.removeConfirmTitle({ title: pendingRemove.title })}
