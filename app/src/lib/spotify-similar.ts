@@ -1,12 +1,20 @@
 import type { AudioFormat } from "./audio-format";
-import type { ExternalTrack, LocalTrack, SpotifyKeys, Track } from "./types";
+import type { ExternalTrack, LocalTrack, Track } from "./types";
 
 // Client side of `/api/spotify/similar`: fetches genre/artist-based similar
 // tracks for the playing song and converts them into playable session tracks.
 // Streaming needs no download: playback resolves through `/api/stream`.
 
 const SESSION_TTL_MS = 30 * 60 * 1000;
+/** An empty answer (artist unknown to Spotify) is asked again soon; errors are never kept. */
+const EMPTY_TTL_MS = 2 * 60 * 1000;
 const sessionCache = new Map<string, { expires: number; tracks: ExternalTrack[] }>();
+
+/** Similar tracks, or the real reason none came. Aborted requests carry neither. */
+export interface SimilarResult {
+  tracks: ExternalTrack[];
+  error?: string;
+}
 
 export function normalizeSimilarKey(value: string): string {
   return value.toLowerCase().replace(/\s+/g, " ").trim();
@@ -24,42 +32,43 @@ function isExternalTrack(value: unknown): value is ExternalTrack {
 }
 
 /**
- * Similar Spotify tracks for the given seed. Never throws: missing keys,
- * offline and aborted requests all resolve to an empty list so the player
- * can fall back to local scoring.
+ * Similar Spotify tracks for the given seed. Never throws: a failed request
+ * answers no tracks plus the reason, so the player can show what broke.
+ * Answers are cached per artist and title, since the server leaves the seed
+ * song and its versions out of each answer.
  */
 export async function fetchSimilarTracks(
   artist: string,
   title: string,
-  keys: SpotifyKeys | null | undefined,
   limit: number,
   signal?: AbortSignal,
-): Promise<ExternalTrack[]> {
+): Promise<SimilarResult> {
   const seedArtist = artist.trim();
-  if (!seedArtist || !keys?.clientId || !keys?.clientSecret) return [];
-  const cacheKey = normalizeSimilarKey(seedArtist);
+  if (!seedArtist) return { tracks: [] };
+  const cacheKey = `${normalizeSimilarKey(seedArtist)}\n${normalizeSimilarKey(title)}`;
   const cached = sessionCache.get(cacheKey);
-  if (cached && cached.expires > Date.now()) return cached.tracks.slice(0, limit);
+  if (cached && cached.expires > Date.now()) return { tracks: cached.tracks.slice(0, limit) };
   try {
     const params = new URLSearchParams({
       artist: seedArtist,
       title: title.trim(),
       limit: String(limit),
     });
-    const res = await fetch(`/api/spotify/similar?${params.toString()}`, {
-      signal,
-      headers: {
-        "x-spotify-client-id": keys.clientId,
-        "x-spotify-client-secret": keys.clientSecret,
-      },
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { results?: unknown };
+    const res = await fetch(`/api/spotify/similar?${params.toString()}`, { signal });
+    const data = (await res.json().catch(() => ({}))) as { results?: unknown; error?: unknown };
+    if (!res.ok) {
+      const reason = typeof data.error === "string" && data.error.trim() ? data.error.trim() : `HTTP ${res.status}`;
+      return { tracks: [], error: reason };
+    }
     const tracks = Array.isArray(data.results) ? data.results.filter(isExternalTrack) : [];
-    sessionCache.set(cacheKey, { expires: Date.now() + SESSION_TTL_MS, tracks });
-    return tracks.slice(0, limit);
-  } catch {
-    return [];
+    sessionCache.set(cacheKey, {
+      expires: Date.now() + (tracks.length > 0 ? SESSION_TTL_MS : EMPTY_TTL_MS),
+      tracks,
+    });
+    return { tracks: tracks.slice(0, limit) };
+  } catch (err) {
+    if (signal?.aborted) return { tracks: [] };
+    return { tracks: [], error: err instanceof Error && err.message ? err.message : String(err) };
   }
 }
 

@@ -22,6 +22,7 @@ import {
 } from "../../../lib/external-audio";
 import { downloadKills } from "../../../lib/download-jobs";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
+import { acquireServerDownloadSlot, isYoutubeEnforcementSignal, serverDownloadQueue } from "../../../lib/server-download-queue";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -273,6 +274,7 @@ export async function POST(request: NextRequest) {
     const value = typeof raw === "number" ? raw : Number.parseFloat(String(raw ?? ""));
     return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
   })();
+  const requestedPriority = record.priority === "codec" ? "codec" : "normal";
 
   let url: string | null = null;
   let useYtDlp = false;
@@ -363,6 +365,14 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  let releaseServerSlot: (() => void) | undefined;
+  try {
+    releaseServerSlot = await acquireServerDownloadSlot(requestedPriority, jobController.signal);
+  } catch {
+    releaseDownloadLock();
+    return NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
+  }
+
   const workId = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
   const workDir = path.join(os.tmpdir(), `turkify-${workId}`);
   const decodedTitle = title ? decodeHtmlEntities(title) : title;
@@ -373,6 +383,7 @@ export async function POST(request: NextRequest) {
   try {
     await fs.promises.mkdir(workDir, { recursive: true });
   } catch {
+    releaseServerSlot?.();
     releaseDownloadLock();
     return NextResponse.json({ error: "Gecici klasor olusturulamadi." }, { status: 500 });
   }
@@ -471,6 +482,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (result.code !== 0 && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
+      serverDownloadQueue.pauseFor(60_000);
+      return NextResponse.json(
+        { code: "YOUTUBE_RATE_LIMITED", error: "YouTube geçici olarak doğrulama istiyor; yeni indirme denenmedi." },
+        { status: 429 },
+      );
+    }
+
     // The match (spotdl) may point at a wrong or unusable video (like an age
     // gate). When the download blows up before starting, a title+artist
     // alternate is found and tried once more; only when no file came down.
@@ -494,6 +513,13 @@ export async function POST(request: NextRequest) {
 
     if (!result) {
       return NextResponse.json({ error: "Indirme baslatilamadi." }, { status: 500 });
+    }
+    if (result.code !== 0 && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
+      serverDownloadQueue.pauseFor(60_000);
+      return NextResponse.json(
+        { code: "YOUTUBE_RATE_LIMITED", error: "YouTube geçici olarak doğrulama istiyor; yeni indirme denenmedi." },
+        { status: 429 },
+      );
     }
     if (result.aborted || jobController.signal.aborted) {
       console.info(`[download] cancelled: ${displayBase}`);
@@ -554,6 +580,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Size is judged before the move: a rejected file must never reach the
+    // Musics folder, or it shows up in the library as a recordless track.
+    const downloadedSize = (await fs.promises.stat(audioPath)).size;
+    if (downloadedSize < 1024) {
+      return NextResponse.json({ error: "Indirilen dosya cok kucuk, bozuk olabilir." }, { status: 502 });
+    }
+    if (downloadedSize > 80 * 1024 * 1024) {
+      return NextResponse.json({ error: "Dosya cok buyuk." }, { status: 413 });
+    }
+
     // Every downloaded track lands permanently in the Musics folder at the project root.
     let storedPath = audioPath;
     let storedName = path.basename(audioPath);
@@ -578,14 +614,6 @@ export async function POST(request: NextRequest) {
         { error: "İndirilen dosya müzik klasörüne kaydedilemedi. Tekrar dene." },
         { status: 500 },
       );
-    }
-
-    const stat = await fs.promises.stat(storedPath);
-    if (stat.size < 1024) {
-      return NextResponse.json({ error: "Indirilen dosya cok kucuk, bozuk olabilir." }, { status: 502 });
-    }
-    if (stat.size > 80 * 1024 * 1024) {
-      return NextResponse.json({ error: "Dosya cok buyuk." }, { status: 413 });
     }
 
     const data = await fs.promises.readFile(storedPath);
@@ -636,6 +664,7 @@ export async function POST(request: NextRequest) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: `Bilinmeyen hata: ${msg.slice(0, 500)}` }, { status: 500 });
   } finally {
+    releaseServerSlot?.();
     releaseDownloadLock();
     request.signal.removeEventListener("abort", onRequestAbort);
     if (progressId) {

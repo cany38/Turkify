@@ -9,6 +9,7 @@ import { useI18n } from "./locale-provider";
 import { ConfirmDialog } from "./confirm-dialog";
 import { useFormatInfo } from "../hooks/use-format-info";
 import type { DownloadState } from "../hooks/use-download";
+import { YoutubeBlockHint } from "./youtube-block-hint";
 import { DEFAULT_AUDIO_FORMAT, type AudioFormat } from "../lib/audio-format";
 import { inferDownloadedFormatInfo } from "../lib/format-info-cache";
 import { TrackCover } from "./track-cover";
@@ -157,8 +158,7 @@ export function TrackList({
           downloadTrack &&
             (downloadedIds.has(downloadTrack.id) || downloadState?.stage === "done"),
         );
-        // Disk parçaları (Beğendiklerim dahil) uzantıdan senkron çözülür;
-        // indirme kuyruğundakiler kuyruğun bilgiyle zenginleşir.
+        // Disk tracks (including liked ones) resolve from the extension; queued ones enrich from the queue info.
         const diskFile = "fileName" in track ? track : undefined;
         const inferred = diskFile?.fileName
           ? inferDownloadedFormatInfo(diskFile.fileName, diskFile.fileSize, diskFile.duration)
@@ -235,8 +235,11 @@ export function TrackList({
                   </span>
                 )}
                 {isDownloadError && !isDownloaded && downloadState?.message && (
-                  <span role="alert" className="mt-1 max-w-[24rem] truncate text-[11px] text-[#FFB4BC]">
-                    {t.download.failedPrefix} {downloadState.message}
+                  <span role="alert" className="mt-1 flex max-w-[24rem] flex-col gap-1 text-[11px] text-[#FFB4BC]">
+                    {downloadState.youtubeBlocked && <YoutubeBlockHint />}
+                    <span className="truncate">
+                      {t.download.failedPrefix} {downloadState.message}
+                    </span>
                   </span>
                 )}
               </span>

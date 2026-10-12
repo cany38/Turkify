@@ -1,6 +1,6 @@
 # Turkify for Linux
 
-Turkify is a personal music app that runs in your browser. The Linux package follows the macOS one, same Next.js app and same local server with shell scripts in place of Finder launchers. It runs on 64-bit Intel/AMD and ARM machines.
+Turkify is a personal music app that opens in your browser. The Linux package follows the macOS one, same Next.js app and same local server with shell scripts in place of Finder launchers. It runs on 64-bit Intel/AMD and ARM machines.
 
 This package was put together on Windows. The layout copies the macOS beta, with the port moved to 3402 and the data folder moved to the XDG location, but no real Linux run has happened yet.
 
@@ -8,7 +8,7 @@ This package was put together on Windows. The layout copies the macOS beta, with
 
 Install Node.js 22 or newer, Python 3.12, FFmpeg and Deno before running setup. Use Python 3.12 specifically, with the venv module available. On Debian and Ubuntu that means the python3.12-venv package alongside it.
 
-A browser and xdg-open handle the auto-open step. Most desktops ship both already.
+A browser and xdg-open handle the auto-open step.
 
 ## Setup
 
@@ -16,8 +16,10 @@ A browser and xdg-open handle the auto-open step. Most desktops ship both alread
 2. Open a terminal there and run:
 
    ```sh
-   bash Setup.sh
+   bash install_requirements.sh
    ```
+
+   It installs whatever is missing and then runs `Setup.sh` for you. Node.js 22, Python 3.12 (through [uv](https://github.com/astral-sh/uv)) and Deno go under `~/.local` without sudo, and each download is a pinned version checked against its SHA-256 hash. FFmpeg comes from your distribution's package manager, so sudo may ask for your password. If `~/.local/bin` is not on your PATH yet, the script adds it to `~/.profile`; log out and back in once so the desktop shortcut sees it. If everything is already installed, `bash Setup.sh` alone does the same job.
 
    Setup creates a local `.venv`, installs the npm packages, downloads the Python tools and builds the app for production. Your system Python stays untouched.
 3. If a `vendor/` bundle ships with the folder, setup verifies its SHA-256 manifest and installs fully offline, and without the bundle it pulls from the network instead.
@@ -31,6 +33,10 @@ Run `./Launcher.sh` from the folder. Your browser opens at `http://127.0.0.1:340
 To stop the server, run `./Stop.sh`. Closing the browser tab leaves it running. If port 3402 is taken, the launcher errors out instead of touching the other process, so stop the older copy yourself first.
 
 Server output goes to `.runtime/server.log` in the folder. Read that file first when something fails silently.
+
+## Updating
+
+When you receive a newer Turkify package, unzip it anywhere and run `bash update.sh` from the NEW folder. It finds your existing install under your home folder or asks for its path. It then stops that copy, writes the new code over it in place and runs `install_requirements.sh`, which rebuilds the app. Your library in `~/.local/share/Turkify`, `.runtime` (pairing tokens), `.env` files and `.venv` are never written. The folder and port stay the same, so the desktop shortcut and browser storage keep working. Data files are checked before and after. If the rebuild fails, every changed code file is restored from `.runtime/update-backup`. Delete the new folder afterwards.
 
 ## Data and privacy
 

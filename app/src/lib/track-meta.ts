@@ -102,6 +102,25 @@ export async function readTrackMeta(dir: string = MUSICS_DIR): Promise<TrackMeta
   }
 }
 
+// Kept on globalThis: dev-server HMR reloads this module, and two copies of
+// the lock would let their passes interleave again.
+const metaLock = globalThis as typeof globalThis & { __turkifyTrackMetaLock?: Promise<void> };
+
+/**
+ * Runs one read-modify-write pass over the info file at a time. Without it a
+ * list read's cleanup could read, then write back over a record a download
+ * saved in between, and that song would lose its title and like/list ties.
+ */
+export function withTrackMetaLock<T>(run: () => Promise<T>): Promise<T> {
+  const previous = metaLock.__turkifyTrackMetaLock ?? Promise.resolve();
+  const result = previous.then(run, run);
+  metaLock.__turkifyTrackMetaLock = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
 export async function writeTrackMeta(
   map: Record<string, unknown>,
   dir: string = MUSICS_DIR,
@@ -162,13 +181,15 @@ export async function saveTrackMetaEntry(
   dir: string = MUSICS_DIR,
 ): Promise<void> {
   try {
-    const { ok, record } = await readTrackMetaRaw(dir);
-    if (!ok) {
-      console.error("Track info not written: info file unreadable, left untouched");
-      return;
-    }
-    record[fileName] = entry;
-    await writeTrackMeta(record, dir);
+    await withTrackMetaLock(async () => {
+      const { ok, record } = await readTrackMetaRaw(dir);
+      if (!ok) {
+        console.error("Track info not written: info file unreadable, left untouched");
+        return;
+      }
+      record[fileName] = entry;
+      await writeTrackMeta(record, dir);
+    });
   } catch (err) {
     console.error("Track info not written", err);
   }
@@ -179,14 +200,16 @@ export async function removeTrackMetaEntry(
   dir: string = MUSICS_DIR,
 ): Promise<void> {
   try {
-    const { ok, record } = await readTrackMetaRaw(dir);
-    if (!ok) {
-      console.error("Track info not deleted: info file unreadable, left untouched");
-      return;
-    }
-    if (!(fileName in record)) return;
-    delete record[fileName];
-    await writeTrackMeta(record, dir);
+    await withTrackMetaLock(async () => {
+      const { ok, record } = await readTrackMetaRaw(dir);
+      if (!ok) {
+        console.error("Track info not deleted: info file unreadable, left untouched");
+        return;
+      }
+      if (!(fileName in record)) return;
+      delete record[fileName];
+      await writeTrackMeta(record, dir);
+    });
   } catch (err) {
     console.error("Track info not deleted", err);
   }
@@ -196,17 +219,19 @@ export async function removeTrackMetaEntry(
 export async function ensureTrackLibraryIds(
   dir: string = MUSICS_DIR,
 ): Promise<TrackMetaMap> {
-  const { ok, record } = await readTrackMetaRaw(dir);
-  if (!ok) return {};
-  let changed = false;
-  for (const value of Object.values(record)) {
-    if (!isMetaEntry(value)) continue;
-    if (value.libraryId || !value.origin || !value.externalId) continue;
-    value.libraryId = randomUUID();
-    changed = true;
-  }
-  if (changed) await writeTrackMeta(record, dir);
-  return readTrackMeta(dir);
+  return withTrackMetaLock(async () => {
+    const { ok, record } = await readTrackMetaRaw(dir);
+    if (!ok) return {};
+    let changed = false;
+    for (const value of Object.values(record)) {
+      if (!isMetaEntry(value)) continue;
+      if (value.libraryId || !value.origin || !value.externalId) continue;
+      value.libraryId = randomUUID();
+      changed = true;
+    }
+    if (changed) await writeTrackMeta(record, dir);
+    return readTrackMeta(dir);
+  });
 }
 
 const PRUNE_COVER_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
@@ -235,8 +260,14 @@ async function isFileIn(dir: string, name: string): Promise<boolean> {
  * - Records slated for deletion are re-verified right before writing, so a
  *   concurrently downloading track's record never gets crushed.
  */
-export async function pruneOrphanedTrackData(
+export function pruneOrphanedTrackData(
   dir: string = MUSICS_DIR,
+): Promise<{ removedMeta: number; removedCovers: number }> {
+  return withTrackMetaLock(() => pruneOrphanedTrackDataUnlocked(dir));
+}
+
+async function pruneOrphanedTrackDataUnlocked(
+  dir: string,
 ): Promise<{ removedMeta: number; removedCovers: number }> {
   const empty = { removedMeta: 0, removedCovers: 0 };
   let entries: string[];

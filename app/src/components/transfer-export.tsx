@@ -6,7 +6,6 @@ import { useI18n } from "./locale-provider";
 import { readStoredAudioFormat } from "../lib/audio-format";
 import { readStoredEq, readStoredRemix, TRACK_REMIX_STORAGE_KEY } from "../lib/audio-effects";
 import { loadListeningHistory } from "../lib/listening-history";
-import { loadSpotifyKeys } from "../lib/spotify-keys";
 import { loadYoutubeKey } from "../lib/youtube-key";
 
 interface TransferSummary {
@@ -32,7 +31,6 @@ function readTrackRemixMap(): unknown {
 /** Everything the phone should adopt that the server never sees; it validates each field again. */
 function collectBrowserSettings() {
   return {
-    spotify: loadSpotifyKeys(),
     youtube: loadYoutubeKey(),
     audioFormat: readStoredAudioFormat(),
     eq: readStoredEq(),

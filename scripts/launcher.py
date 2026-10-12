@@ -16,6 +16,10 @@ PORT = 3402
 URL = f'http://127.0.0.1:{PORT}'
 
 
+def open_ui(root):
+    subprocess.run(['xdg-open', URL], check=False)
+
+
 def data_dir():
     base = os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local/share')
     return Path(base) / 'Turkify'
@@ -189,7 +193,7 @@ def control(action, lan=False):
         try:
             with opener.open(URL + '/api/server', timeout=1) as response:
                 if json.load(response).get('instance') == instance:
-                    subprocess.run(['xdg-open', URL], check=False)
+                    open_ui(root)
                     if lan:
                         print_pairing(PORT, lan_token(state))
                     return
@@ -221,7 +225,7 @@ def control(action, lan=False):
         try:
             with opener.open(URL + '/api/server', timeout=1) as response:
                 if json.load(response).get('instance') == instance:
-                    subprocess.run(['xdg-open', URL], check=False)
+                    open_ui(root)
                     if lan:
                         print_pairing(PORT, token)
                     return

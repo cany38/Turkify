@@ -14,13 +14,30 @@ import {
 } from "../../../lib/external-audio";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
+import {
+  acquireServerDownloadSlot,
+  isYoutubeEnforcementError,
+  serverDownloadQueue,
+} from "../../../lib/server-download-queue";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
+const queuedDownload: typeof downloadTrackedAudio = async (input) => {
+  const release = await acquireServerDownloadSlot("codec");
+  try {
+    return await downloadTrackedAudio(input);
+  } catch (error) {
+    if (isYoutubeEnforcementError(error)) serverDownloadQueue.pauseFor(60_000);
+    throw error;
+  } finally {
+    release();
+  }
+};
+
 const service = createCodecMigrationService({
   musicsDir: MUSICS_DIR,
-  download: downloadTrackedAudio,
+  download: queuedDownload,
   embedCover: embedCoverInM4a,
   inspect: inspectAudioFile,
 });
