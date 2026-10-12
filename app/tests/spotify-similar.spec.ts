@@ -170,6 +170,8 @@ test("standalone context repeat replays the current song instead of changing it"
 
   expect(contextRepeatTarget([current], current.id, true)?.id).toBe("selected");
   expect(contextRepeatTarget([current, other], current.id, false)?.id).toBe("other");
+  // A list of one song wraps onto that song under repeat-all.
+  expect(contextRepeatTarget([current], current.id, false)?.id).toBe("selected");
 });
 
 test("a streamed smart suggestion retains enough Spotify data to be downloaded", () => {

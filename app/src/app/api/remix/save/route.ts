@@ -73,7 +73,9 @@ function parseContainer(params: URLSearchParams, ext: string): RemixContainer | 
 /** ffmpeg binary: the bundled one first, PATH as fallback. */
 function ffmpegCommand(): string {
   try {
-    const bundled = path.join(os.homedir(), ".spotdl", "ffmpeg.exe");
+    // The launcher's tool folder, as the download and codec paths use; the
+    // Windows ".exe" name never exists here.
+    const bundled = path.join(process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl"), "ffmpeg");
     if (fs.existsSync(bundled)) return bundled;
   } catch {
     // Fall through to PATH.
