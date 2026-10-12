@@ -454,6 +454,22 @@ final class TurkifyTransfer {
         if let coverFile = coverFile {
             meta["coverFile"] = coverFile
         }
+        // Earlier names and ids stay on the record: the page maps them to this
+        // song, so remixes and play counts kept under an old id follow it.
+        if let previousNames = existing?["previousFileNames"] as? [Any], !previousNames.isEmpty {
+            meta["previousFileNames"] = previousNames
+        }
+        var previousIds = (existing?["previousLibraryIds"] as? [Any] ?? [])
+            .compactMap { $0 as? String }
+            .filter { validId($0) }
+        if let oldLibraryId = oldLibraryId, validId(oldLibraryId), oldLibraryId != libraryId {
+            previousIds.removeAll { $0 == oldLibraryId }
+            previousIds.append(oldLibraryId)
+        }
+        previousIds.removeAll { $0 == libraryId }
+        if !previousIds.isEmpty {
+            meta["previousLibraryIds"] = Array(previousIds.suffix(50))
+        }
 
         var unchanged = false
         if let existing = existing {

@@ -73,6 +73,9 @@ export function useDownload(audioFormat: AudioFormat) {
       onFailure?: (message: string) => void,
     ): Promise<boolean> => {
       const id = track.id;
+      // A new request starts clean: a cancel that landed as the previous
+      // attempt finished must not make this one's real error read "cancelled".
+      cancelledRef.current.delete(id);
       const requestedFormat = formatOverride ?? audioFormat;
       const progressId = createProgressId();
       const controller = new AbortController();

@@ -258,7 +258,9 @@ export function contextRepeatTarget(
   standalone: boolean,
 ): Track | undefined {
   if (standalone) return queue.find((track) => track.id === currentId);
-  return queue.find((track) => track.id !== currentId);
+  // A one-song list wraps onto itself: repeat-all keeps playing it.
+  return queue.find((track) => track.id !== currentId) ??
+    queue.find((track) => track.id === currentId);
 }
 
 function shuffleInPlace(ids: string[], rand: () => number): void {

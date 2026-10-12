@@ -127,6 +127,12 @@ final class TurkifyStorage {
                 if let previous = meta["previousFileNames"] as? [Any], !previous.isEmpty {
                     item["previousFileNames"] = previous
                 }
+                let previousIds = (meta["previousLibraryIds"] as? [Any] ?? [])
+                    .compactMap { $0 as? String }
+                    .filter { TurkifySupport.validId($0) }
+                if !previousIds.isEmpty {
+                    item["previousLibraryIds"] = previousIds
+                }
                 if let coverFile = meta["coverFile"] as? String, !coverFile.isEmpty,
                    let cover = safeChildLocked(coverFile),
                    FileManager.default.fileExists(atPath: cover.path) {
@@ -153,7 +159,7 @@ final class TurkifyStorage {
         }
         lock.lock()
         defer { lock.unlock() }
-        var metadata = readJSONLocked(metaURL())
+        var metadata = try readMetaForWriteLocked()
         var entry = meta
         entry["updatedAt"] = Int64(Date().timeIntervalSince1970 * 1000)
         metadata[fileName] = entry
@@ -166,7 +172,7 @@ final class TurkifyStorage {
         }
         lock.lock()
         defer { lock.unlock() }
-        var metadata = readJSONLocked(metaURL())
+        var metadata = try readMetaForWriteLocked()
         var entry: [String: Any] = [
             "title": payload["title"] as? String ?? fileName,
             "artist": payload["artist"] as? String ?? "Downloaded",
@@ -201,10 +207,21 @@ final class TurkifyStorage {
         }
         lock.lock()
         defer { lock.unlock() }
-        var metadata = readJSONLocked(metaURL())
+        guard var metadata = try? readMetaForWriteLocked() else {
+            // The song still goes; the unreadable record file is left as it is.
+            try FileManager.default.removeItem(at: audio)
+            return true
+        }
         let entry = metadata[safeName] as? [String: Any]
         try FileManager.default.removeItem(at: audio)
+        // A transfer can hand two songs the same picture; it goes with the last one.
         if let entry = entry, let coverFile = entry["coverFile"] as? String,
+           !metadata.contains(where: { element in
+               guard element.key != safeName,
+                     let other = element.value as? [String: Any],
+                     let otherCover = other["coverFile"] as? String else { return false }
+               return otherCover.caseInsensitiveCompare(coverFile) == .orderedSame
+           }),
            let cover = safeChildLocked(coverFile),
            FileManager.default.fileExists(atPath: cover.path) {
             try? FileManager.default.removeItem(at: cover)
@@ -283,10 +300,28 @@ final class TurkifyStorage {
         guard let url = url,
               FileManager.default.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url),
-              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+              let parsed = try? JSONSerialization.jsonObject(with: TurkifyStorage.withoutBom(data)) as? [String: Any] else {
             return [:]
         }
         return parsed
+    }
+
+    /// The metadata map for a read-modify-write pass. A file that is there but
+    /// will not parse is refused rather than read as empty: writing an empty
+    /// map plus one entry back wiped every other title, cover and library id.
+    private func readMetaForWriteLocked() throws -> [String: Any] {
+        guard let url = metaURL(), FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        let data = TurkifyStorage.withoutBom(try Data(contentsOf: url))
+        if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) { return [:] }
+        guard let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw TurkifyError.unreadableMetadata
+        }
+        return parsed
+    }
+
+    /// A file saved by a Windows editor may start with a UTF-8 byte-order mark.
+    private static func withoutBom(_ data: Data) -> Data {
+        return data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data
     }
 }
 
@@ -295,4 +330,16 @@ enum TurkifyError: Error {
     case invalidName
     case notFound
     case conflict
+    case unreadableMetadata
+}
+
+extension TurkifyError: LocalizedError {
+    var errorDescription: String? {
+        switch self {
+        case .unreadableMetadata:
+            return "Müzik kayıt dosyası okunamadı; üzerine yazılmadı."
+        default:
+            return nil
+        }
+    }
 }

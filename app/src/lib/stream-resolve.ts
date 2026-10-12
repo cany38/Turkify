@@ -181,6 +181,9 @@ async function getDirectUrl(
 export function forgetStreamUrl(cacheKey: string): void {
   const stale = urlCache.get(cacheKey)?.url;
   urlCache.delete(cacheKey);
+  // A fresh resolve means fresh: a remembered failure would answer it with
+  // the old error for up to a minute without trying again.
+  failCache.delete(cacheKey);
   if (!stale) return;
   // A Spotify row shares its address with the matched video's own key. Left
   // behind, that copy made the retry resolve straight back to the dead address.

@@ -468,7 +468,10 @@ export async function POST(request: NextRequest) {
     // alternate is found and tried once more; only when no file came down.
     if (result.code !== 0 && !result.timedOut && !result.aborted) {
       const hasAudio = await findFirstAudio(workDir);
-      if (!hasAudio && (decodedTitle || title)) {
+      // Only a Spotify match falls back: a YouTube row names one exact
+      // video, and quietly saving a different upload under its id was a
+      // substitute the user never chose.
+      if (!hasAudio && !useYtDlp && (decodedTitle || title)) {
         const fallbackId = await resolveYoutubeVideoId(
           decodedTitle || title,
           decodedArtist || artist,
