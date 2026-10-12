@@ -1549,7 +1549,7 @@ export function TurkifyApp() {
                   {(["local", "youtube", "spotify", "youtubeLink"] as const).map((source) => (
                     <label key={source} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
                       <input type="checkbox" checked={searchSources[source]} onChange={(event) => setSearchSources((previous) => ({ ...previous, [source]: event.target.checked }))} className={`h-4 w-4 ${source === "youtubeLink" ? "accent-[#A855F7]" : "accent-[#1DB954]"}`} />
-                      {source === "local" ? t.search.localSource : source === "youtube" ? "YouTube" : source === "spotify" ? "Spotify" : "YouTube linki"}
+                      {source === "local" ? t.search.localSource : source === "youtube" ? "YouTube" : source === "spotify" ? "Spotify" : t.externalSearch.youtubeLink}
                     </label>
                   ))}
                 </div>

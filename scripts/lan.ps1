@@ -142,7 +142,7 @@ $ts = $null
 try {
     $tsExe = Get-Command tailscale -ErrorAction SilentlyContinue
     if (-not $tsExe) {
-        $candidate = Join-Path $env:ProgramFiles 'Tailscale	ailscale.exe'
+        $candidate = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
         if (Test-Path $candidate) { $tsExe = $candidate }
     } else { $tsExe = $tsExe.Source }
     if ($tsExe) {

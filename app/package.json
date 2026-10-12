@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "playwright test --project=unit",
+    "test": "playwright test --project=unit --project=unit-isolated",
     "test:e2e": "playwright test --project=e2e",
     "test:all": "playwright test",
     "test:codec": "playwright test tests/audio-format.spec.ts tests/library-identity.spec.ts tests/codec-migration.spec.ts tests/download-persistence.spec.ts --workers=1",

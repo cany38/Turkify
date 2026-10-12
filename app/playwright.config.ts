@@ -20,7 +20,11 @@ export default defineConfig({
   workers: 1,
   reporter: "line",
   projects: [
-    { name: "unit", testMatch: /(?<!\.e2e)\.spec\.ts$/ },
+    // share-gateway.spec.ts points the data folder at a throwaway one, which
+    // only works in a worker that has not loaded the Musics path yet; in the
+    // shared unit worker an earlier spec had, so it failed depending on order.
+    { name: "unit", testMatch: /(?<!\.e2e)\.spec\.ts$/, testIgnore: /share-gateway\.spec\.ts$/ },
+    { name: "unit-isolated", testMatch: /share-gateway\.spec\.ts$/ },
     { name: "e2e", testMatch: /\.e2e\.spec\.ts$/ },
   ],
 });

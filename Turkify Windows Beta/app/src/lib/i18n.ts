@@ -422,6 +422,8 @@ export interface Messages {
     codecTitle: (p: { codec: string; ext: string; rate: string }) => string;
     badgeSpotify: string;
     badgeYoutube: string;
+    youtubeLink: string;
+    dismissError: string;
   };
   download: {
     action: string;
@@ -871,6 +873,8 @@ const TR: Messages = {
     codecTitle: (p) => `Ses kodeği: ${p.codec} • kap: ${p.ext} • örnekleme: ${p.rate}`,
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
+    youtubeLink: "YouTube bağlantısı",
+    dismissError: "Kapat",
   },
   download: {
     action: "İndir",
@@ -1335,6 +1339,8 @@ const EN: Messages = {
     codecTitle: (p) => `Audio codec: ${p.codec} • container: ${p.ext} • sample rate: ${p.rate}`,
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
+    youtubeLink: "YouTube link",
+    dismissError: "Dismiss",
   },
   download: {
     action: "Download",
@@ -1783,6 +1789,8 @@ const AZ: Messages = {
     codecTitle: (p) => `Audio kodek: ${p.codec} • konteyner: ${p.ext} • diskretləşdirmə tezliyi: ${p.rate}`,
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
+    youtubeLink: "YouTube keçidi",
+    dismissError: "Bağla",
   },
   download: {
     action: "Endir",

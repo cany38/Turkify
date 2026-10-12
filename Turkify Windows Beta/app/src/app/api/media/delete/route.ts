@@ -62,7 +62,14 @@ export async function POST(request: NextRequest) {
   try {
     const meta = await readTrackMeta();
     const coverFile = meta[fileName]?.coverFile;
-    if (coverFile) {
+    // A transfer can hand two songs the same picture; it goes with the last one.
+    const sharedCover = coverFile
+      ? Object.entries(meta).some(
+          ([name, entry]) =>
+            name !== fileName && entry.coverFile?.toLowerCase() === coverFile.toLowerCase(),
+        )
+      : false;
+    if (coverFile && !sharedCover) {
       await fs.promises.unlink(path.join(MUSICS_DIR, coverFile)).catch(() => undefined);
     }
   } catch {

@@ -60,6 +60,7 @@ export async function GET() {
     externalId?: string;
     libraryId?: string;
     previousFileNames?: string[];
+    previousLibraryIds?: string[];
     size: number;
     modifiedAt: number;
   }[] = [];
@@ -141,6 +142,9 @@ export async function GET() {
                 ]),
               ),
             }
+          : {}),
+        ...(entryMeta?.previousLibraryIds?.length
+          ? { previousLibraryIds: entryMeta.previousLibraryIds }
           : {}),
         size: stat.size,
         modifiedAt: stat.mtimeMs,

@@ -415,7 +415,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                     onClick={() => clearError(track.id)}
                     className="text-[11px] text-[#B3B3B3] underline hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                   >
-                    Kapat
+                    {t.externalSearch.dismissError}
                   </button>
                 )}
                 </span>}

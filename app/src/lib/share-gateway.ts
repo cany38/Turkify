@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { pipeline } from "node:stream";
 
 import { LAN_COOKIE } from "./host-access";
 import { readLibraryFile } from "./library-store";
@@ -63,12 +64,19 @@ const CONTENT_TYPES: Record<string, string> = {
  * aciliyor ve eslesme adresi kayiyordu.
  */
 const gatewayGlobal = globalThis as typeof globalThis & {
-  __turkifyShareGateway?: { server: http.Server | null; port: number; startedAt: number };
+  __turkifyShareGateway?: {
+    server: http.Server | null;
+    port: number;
+    startedAt: number;
+    /** Suren acilis: ayni anda gelen ikinci "Ac" ikinci bir soket acmasin. */
+    starting?: Promise<number> | null;
+  };
 };
 const gatewayState = (gatewayGlobal.__turkifyShareGateway ??= {
   server: null,
   port: 0,
   startedAt: Date.now(),
+  starting: null,
 });
 
 export function shareGatewayPort(): number {
@@ -336,14 +344,33 @@ async function serveFile(
         "Content-Range": `bytes ${start}-${end}/${size}`,
         "Content-Length": String(end - start + 1),
       });
-      if (response.req.method !== "HEAD") fs.createReadStream(filePath, { start, end }).pipe(response);
+      if (response.req.method !== "HEAD") streamFile(filePath, response, { start, end });
       else response.end();
       return;
     }
   }
   response.writeHead(200, { ...headers, "Content-Length": String(size) });
-  if (response.req.method !== "HEAD") fs.createReadStream(filePath).pipe(response);
+  if (response.req.method !== "HEAD") streamFile(filePath, response);
   else response.end();
+}
+
+/**
+ * Dosyayi cevaba akitir ve her iki durumda da kapatir.
+ *
+ * Duz `.pipe()` okuma hatasini dinlemiyordu (okunurken silinen dosya
+ * yakalanmamis hata firlatiyordu) ve karsi cihaz yarida kapatinca okuma
+ * akisini acik birakiyordu; Windows'ta o sarki silinemez, yeniden
+ * adlandirilamaz kaliyordu. `pipeline` hata ya da erken kapanista iki ucu da
+ * kapatir.
+ */
+function streamFile(
+  filePath: string,
+  response: http.ServerResponse,
+  range?: { start: number; end: number },
+): void {
+  pipeline(fs.createReadStream(filePath, range), response, () => {
+    // Basliklar gitti; yarim kalan cevaba yazilacak bir sey yok.
+  });
 }
 
 /**
@@ -351,8 +378,18 @@ async function serveFile(
  * dinlemeye baslar. Port doluysa 3408'e kadar dener; hicbiri bossa
  * hata verir, arayuz "acilamadi" der.
  */
-export async function startShareGateway(preferredPort = LAN_SHARE_PORT): Promise<number> {
-  if (gatewayState.server) return gatewayState.port;
+export function startShareGateway(preferredPort = LAN_SHARE_PORT): Promise<number> {
+  if (gatewayState.server) return Promise.resolve(gatewayState.port);
+  // Soket ancak dinleme basladiginda kaydediliyor; o ana kadar gelen ikinci
+  // istek ayni acilisi bekler. Yoksa ikisi de "kapali" gorup biri 3401'i,
+  // digeri 3402'yi aciyordu ve 3401 bir daha kapatilamiyordu.
+  gatewayState.starting ??= openShareGateway(preferredPort).finally(() => {
+    gatewayState.starting = null;
+  });
+  return gatewayState.starting;
+}
+
+async function openShareGateway(preferredPort: number): Promise<number> {
   await writeLanShareState(true);
   await ensureLanShareToken();
   const errors: unknown[] = [];
@@ -373,6 +410,8 @@ export async function startShareGateway(preferredPort = LAN_SHARE_PORT): Promise
 
 /** Paylasimi kapatir: soketi kapatir, bayragi dosyaya yazar. Anahtar ayni kalir. */
 export async function stopShareGateway(): Promise<void> {
+  // Acilis surerken gelen "Kapat", acilis bitince acilan soketi kapatir.
+  if (gatewayState.starting) await gatewayState.starting.catch(() => undefined);
   const current = gatewayState.server;
   gatewayState.server = null;
   gatewayState.port = 0;

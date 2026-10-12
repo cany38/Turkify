@@ -35,6 +35,17 @@ test("serializes server slots, waits five seconds and gives codec priority", asy
   secondRelease();
 });
 
+test("a download cancelled while it waits leaves the line at once", async () => {
+  const queue = new DownloadServerQueue({ sleep: async () => undefined });
+  const first = await queue.acquire("normal");
+  const controller = new AbortController();
+  const waiting = queue.acquire("normal", controller.signal);
+  controller.abort();
+  // Rejected now, not when the running download finishes.
+  await expect(waiting).rejects.toThrow("Download cancelled");
+  first();
+});
+
 test("recognizes provider enforcement without triggering a fallback search", async () => {
   expect(isYoutubeEnforcementSignal("ERROR: Sign in to confirm you're not a bot (HTTP 403)"))
     .toBe(true);

@@ -311,6 +311,9 @@ export function useDownload(audioFormat: AudioFormat) {
       formatOverride?: AudioFormat,
     ): Promise<boolean> => {
       const id = track.id;
+      // A new request starts clean: a cancel that landed as the previous
+      // attempt finished must not make this one's real error read "cancelled".
+      cancelledRef.current.delete(id);
       queueIdsRef.current.set(id, id);
       setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
       const queued = enqueueQueuedDownload({
@@ -332,7 +335,10 @@ export function useDownload(audioFormat: AudioFormat) {
       onSaved: (local: LocalTrack) => void,
       callbacks?: Pick<DownloadQueueBatch<boolean>, "onTaskStart" | "onTaskSettled">,
     ): Promise<boolean[]> => {
-      for (const track of tracks) queueIdsRef.current.set(track.id, track.id);
+      for (const track of tracks) {
+        cancelledRef.current.delete(track.id);
+        queueIdsRef.current.set(track.id, track.id);
+      }
       const queued = mediaDownloadQueue.enqueueBatch({
         id: batchId,
         priority: "normal",

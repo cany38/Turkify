@@ -30,6 +30,7 @@ interface DiskListItem {
   externalId?: string;
   libraryId?: string;
   previousFileNames?: string[];
+  previousLibraryIds?: string[];
   size: number;
   modifiedAt: number;
 }
@@ -106,6 +107,12 @@ export function useDiskLibrary(): UseDiskLibraryResult {
           nextMapping[`disk-${item.fileName}`] = id;
           for (const previousFileName of item.previousFileNames ?? []) {
             nextMapping[`disk-${previousFileName}`] = id;
+          }
+          // A transfer gave the song the source's id; remixes and play counts
+          // stored under the old one follow it here.
+          for (const previousLibraryId of item.previousLibraryIds ?? []) {
+            const previousId = stableDownloadTrackId(previousLibraryId);
+            if (previousId !== id) nextMapping[previousId] = id;
           }
         }
         return {

@@ -58,6 +58,14 @@ export class DownloadServerQueue {
       }
       const slot: WaitingSlot = { priority, signal, resolve, reject };
       this.pending.push(slot);
+      // A cancel while waiting leaves the line at once; it used to wait for
+      // its turn first, holding the request open all that time.
+      signal?.addEventListener("abort", () => {
+        const index = this.pending.indexOf(slot);
+        if (index < 0) return;
+        this.pending.splice(index, 1);
+        reject(new DOMException("Download cancelled", "AbortError"));
+      }, { once: true });
       this.pump();
     });
   }

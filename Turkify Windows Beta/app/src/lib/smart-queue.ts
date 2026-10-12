@@ -1,10 +1,11 @@
-import type { Playlist, Track } from "./types";
+import type { Playlist, RepeatMode, Track } from "./types";
 import { PLAYLIST_HISTORY_PREFIX, type ListeningHistory } from "./listening-history";
 
 /** The shuffle button cycles three states: off, in-list, smart. */
 export type ShuffleMode = "off" | "on" | "smart";
 
 export const SHUFFLE_KEY = "turkify:shuffle-mode:v1";
+export const REPEAT_KEY = "turkify:repeat-mode:v1";
 
 /** Two list songs play, then one suggestion. */
 export const SMART_EVERY = 2;
@@ -26,6 +27,16 @@ export function loadShuffleMode(): ShuffleMode {
 
 export function saveShuffleMode(mode: ShuffleMode): void {
   try { localStorage.setItem(SHUFFLE_KEY, mode); } catch { /* Keep session mode if storage is unavailable. */ }
+}
+export function loadRepeatMode(): RepeatMode {
+  try {
+    const value = localStorage.getItem(REPEAT_KEY);
+    if (value === "context" || value === "one" || value === "off") return value;
+    return "off";
+  } catch { return "off"; }
+}
+export function saveRepeatMode(mode: RepeatMode): void {
+  try { localStorage.setItem(REPEAT_KEY, mode); } catch { /* Keep session mode if storage is unavailable. */ }
 }
 
 /** Smart shuffle works only inside a playlist; every other context never gets suggestions. */
@@ -407,7 +418,9 @@ export function contextRepeatTarget(
   standalone: boolean,
 ): Track | undefined {
   if (standalone) return queue.find((track) => track.id === currentId);
-  return queue.find((track) => track.id !== currentId);
+  // A one-song list wraps onto itself: repeat-all keeps playing it.
+  return queue.find((track) => track.id !== currentId) ??
+    queue.find((track) => track.id === currentId);
 }
 
 function shuffleInPlace(ids: string[], rand: () => number): void {

@@ -330,11 +330,18 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // Registered before the wait in line, so a cancel reaches a download that
+  // is still queued behind another one, not only the one running.
+  if (progressId) downloadKills.set(progressId, () => jobController.abort());
   let releaseServerSlot: (() => void) | undefined;
   try {
     releaseServerSlot = await acquireServerDownloadSlot(requestedPriority, jobController.signal);
   } catch {
     releaseDownloadLock();
+    if (progressId) {
+      downloadKills.delete(progressId);
+      progress.delete(progressId);
+    }
     return NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
   }
 
@@ -350,9 +357,9 @@ export async function POST(request: NextRequest) {
   } catch {
     releaseServerSlot?.();
     releaseDownloadLock();
+    if (progressId) downloadKills.delete(progressId);
     return NextResponse.json({ error: "Gecici klasor olusturulamadi." }, { status: 500 });
   }
-  if (progressId) downloadKills.set(progressId, () => jobController.abort());
 
   let result: { code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean } | null = null;
   const abortError = () => NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
@@ -449,7 +456,10 @@ export async function POST(request: NextRequest) {
 
     if (result.code !== 0 && !result.timedOut && !result.aborted) {
       const hasAudio = await findFirstAudio(workDir);
-      if (!hasAudio && (decodedTitle || title)) {
+      // Only a Spotify match falls back: a YouTube row names one exact
+      // video, and quietly saving a different upload under its id was a
+      // substitute the user never chose.
+      if (!hasAudio && !useYtDlp && (decodedTitle || title)) {
         const fallbackId = await resolveYoutubeVideoId(
           decodedTitle || title,
           decodedArtist || artist,

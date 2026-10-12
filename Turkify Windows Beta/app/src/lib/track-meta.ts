@@ -19,6 +19,12 @@ export interface TrackMetaEntry {
   libraryId?: string;
   /** Pre-codec-migration file names; for old localStorage ids. */
   previousFileNames?: string[];
+  /**
+   * Library ids this record carried before a transfer gave it the source's.
+   * The page keeps song remixes and play counts under the old id, and likes
+   * and lists too when the merge never got to run; this is how they follow.
+   */
+  previousLibraryIds?: string[];
   updatedAt: number;
 }
 
@@ -62,6 +68,18 @@ export function isMetaEntry(value: unknown): value is TrackMetaEntry {
           !fileName ||
           fileName.startsWith(".") ||
           path.basename(fileName) !== fileName,
+      )
+    ) {
+      return false;
+    }
+  }
+  if (value.previousLibraryIds !== undefined) {
+    if (!Array.isArray(value.previousLibraryIds) || value.previousLibraryIds.length > 50) {
+      return false;
+    }
+    if (
+      value.previousLibraryIds.some(
+        (id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(id),
       )
     ) {
       return false;

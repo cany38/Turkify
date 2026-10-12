@@ -82,7 +82,9 @@ export async function writeLanShareState(enabled: boolean): Promise<LanShareStat
   const dir = runtimeDir();
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const target = path.join(dir, LAN_SHARE_STATE_FILE);
-  const temporary = `${target}.tmp-${process.pid}`;
+  // Yazim basina ayri gecici ad: ust uste gelen iki yazim ayni dosyaya
+  // yazip birinin yeniden adlandirmasi ENOENT ile dusmesin.
+  const temporary = `${target}.tmp-${process.pid}-${crypto.randomUUID()}`;
   try {
     await fs.writeFile(temporary, JSON.stringify(state), "utf8");
     await fs.rename(temporary, target);
@@ -91,6 +93,9 @@ export async function writeLanShareState(enabled: boolean): Promise<LanShareStat
   }
   return state;
 }
+
+/** Bilgisayarin icindeki sanal aglarin kart adlari; disaridan erisilemezler. */
+const VIRTUAL_ADAPTER = /vethernet|\bwsl\b|hyper-v|docker|virtualbox|vbox|vmware|virbr|^veth|^br-/i;
 
 /**
  * Bu bilgisayarın yerel agdaki adresi.
@@ -106,17 +111,20 @@ export function lanShareAddress(): string | null {
   } catch {
     return null;
   }
-  const candidates: string[] = [];
-  for (const entries of Object.values(interfaces)) {
+  const candidates: { address: string; rank: number }[] = [];
+  for (const [name, entries] of Object.entries(interfaces)) {
     for (const entry of entries ?? []) {
       if (!entry || entry.family !== "IPv4" || entry.internal) continue;
       const address = entry.address.trim();
-      if (isShareableAddress(address)) candidates.push(address);
+      if (!isShareableAddress(address)) continue;
+      // Gercek ag karti once, Tailscale sonra, sanal kartlar en son: WSL,
+      // Hyper-V ve Docker 172.x adresi alir ve telefon oraya hic ulasamaz.
+      const rank = VIRTUAL_ADAPTER.test(name) ? 2 : address.startsWith("100.") ? 1 : 0;
+      candidates.push({ address, rank });
     }
   }
-  // Ozel ag once, Tailscale sonra: evdeyken telefonun gorecegi adres ciksin.
-  candidates.sort((a, b) => (a.startsWith("100.") ? 1 : 0) - (b.startsWith("100.") ? 1 : 0));
-  return candidates[0] ?? null;
+  candidates.sort((a, b) => a.rank - b.rank);
+  return candidates[0]?.address ?? null;
 }
 
 export function isShareableAddress(address: string): boolean {

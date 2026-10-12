@@ -185,6 +185,24 @@ test("songs with different file names but same externalId take the source id", a
   expect(meta["9f3a.m4a"]?.libraryId).toBe("source-id");
 });
 
+test("a song that takes the source's id remembers the ids it had", async () => {
+  // The page keeps song remixes and play counts under the old id; with no
+  // trace of it on the record a transfer left them behind for good.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "turkify-align-prev-"));
+  await saveTrackMetaEntry(
+    "Song.m4a",
+    { title: "Song", artist: "A", album: "", libraryId: "first", updatedAt: 1 },
+    dir,
+  );
+
+  await alignTrackIds([{ fileName: "Song.m4a", libraryId: "second" }], dir);
+  await alignTrackIds([{ fileName: "Song.m4a", libraryId: "third" }], dir);
+
+  const meta = await readTrackMeta(dir);
+  expect(meta["Song.m4a"]?.libraryId).toBe("third");
+  expect(meta["Song.m4a"]?.previousLibraryIds).toEqual(["first", "second"]);
+});
+
 test("the source's tracked ids are what removal ownership is judged on", () => {
   const ids = sourceLibraryIdSet([
     { fileName: "a.webm", libraryId: "one" },

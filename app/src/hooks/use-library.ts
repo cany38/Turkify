@@ -12,6 +12,7 @@ import { loadLibrary, migrateLocalIdsToDisk, saveLibrary } from "../lib/storage"
 import { toTurkishLower } from "../data/tracks";
 import { useI18n } from "../components/locale-provider";
 import { remapLibraryState } from "../lib/library-identity";
+import { mergeLibraryChanges, sameLibraryState } from "../lib/library-merge";
 
 const initialState: LibraryState = { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [] };
 
@@ -32,6 +33,21 @@ function hasLibraryContent(state: LibraryState): boolean {
   );
 }
 
+/** `{ state, revision }` from a library answer; an older server has no revision. */
+async function readLibraryAnswer(
+  res: Response,
+): Promise<{ state: LibraryState | null; revision: number | null } | null> {
+  try {
+    const data = (await res.json()) as { state?: LibraryState | null; revision?: unknown };
+    return {
+      state: data.state ?? null,
+      revision: typeof data.revision === "number" ? data.revision : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function useLibrary() {
   const { t } = useI18n();
   const [likedIds, setLikedIds] = useState<string[]>(initialState.likedIds);
@@ -48,6 +64,25 @@ export function useLibrary() {
   // empty snapshot from overwriting the full one.
   // Written only in async callbacks, read in the effect body.
   const serverHasContentRef = useRef(false);
+  // Nothing goes to the server before it has answered once. A page that could
+  // not read it at startup runs on its local copy, which may be older than
+  // what another device or a transfer put there; pushing it used to overwrite
+  // those likes and lists on the first change.
+  const serverReadyRef = useRef(false);
+  // Bumped when the server answers late and is empty, so the save effect
+  // moves the local record up exactly as a first launch would.
+  const [serverSaveNudge, setServerSaveNudge] = useState(0);
+  // The server state this page last took over. Writing it straight back is an
+  // echo, not a save, and an echo that lands after a transfer's merge put the
+  // pre-merge library back over it.
+  const adoptedRef = useRef<LibraryState | null>(null);
+  // The server state and revision the next save builds on. A save names the
+  // revision; when another device saved in between, the server says so and
+  // this page folds its own changes into theirs instead of overwriting them.
+  const serverBaseRef = useRef<{ state: LibraryState | null; revision: number | null }>({
+    state: null,
+    revision: null,
+  });
   const likedIdsRef = useRef(likedIds);
   const playlistsRef = useRef(playlists);
   const removedTrackIdsRef = useRef(removedTrackIds);
@@ -59,6 +94,34 @@ export function useLibrary() {
     removedTrackIdsRef.current = removedTrackIds;
     externalTracksRef.current = externalTracks;
   }, [likedIds, playlists, removedTrackIds, externalTracks]);
+
+  const currentState = useCallback((): LibraryState => ({
+    likedIds: likedIdsRef.current,
+    playlists: playlistsRef.current,
+    removedTrackIds: removedTrackIdsRef.current,
+    externalTracks: externalTracksRef.current,
+  }), []);
+
+  /**
+   * Takes over a server record that has content; the server is the source.
+   * Changes this page made since its last sync are not dropped: they are
+   * folded into the newer state, and only then is there anything to save.
+   */
+  const adoptServerState = useCallback((server: LibraryState, revision: number | null = null) => {
+    const theirs: LibraryState = { ...server, externalTracks: server.externalTracks ?? [] };
+    const base = serverReadyRef.current ? serverBaseRef.current.state : null;
+    const local = currentState();
+    const next = base && !sameLibraryState(base, local) ? mergeLibraryChanges(base, local, theirs) : theirs;
+    serverHasContentRef.current = true;
+    serverReadyRef.current = true;
+    serverBaseRef.current = { state: theirs, revision };
+    adoptedRef.current = next === theirs ? theirs : null;
+    setLikedIds(next.likedIds);
+    setPlaylists(next.playlists);
+    setRemovedTrackIds(next.removedTrackIds);
+    setExternalTracks(next.externalTracks);
+    saveLibrary(next);
+  }, [currentState]);
 
   // Read once on the client; never write before the read commits. Cancellable
   // async init, so a StrictMode replay never lets empty state crush the record.
@@ -77,14 +140,19 @@ export function useLibrary() {
         // Only a read that answered may decide the server is empty; a failed
         // one (dev compile, a hiccup) is retried, never taken as "empty".
         let serverRead = false;
+        let serverRevision: number | null = null;
         for (let attempt = 0; attempt < 3 && !serverRead && !cancelled; attempt += 1) {
           if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
           try {
             // A request that never answers must not hold the library unhydrated.
             const res = await fetch("/api/library", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
             if (res.ok) {
-              server = ((await res.json()) as { state?: LibraryState | null }).state ?? null;
-              serverRead = true;
+              const answer = await readLibraryAnswer(res);
+              if (answer) {
+                server = answer.state;
+                serverRevision = answer.revision;
+                serverRead = true;
+              }
             }
           } catch {
             // No server contact means local continues; music keeps playing.
@@ -94,22 +162,25 @@ export function useLibrary() {
         const serverHas = server !== null && hasLibraryContent(server);
         const localHas = stored !== null && hasLibraryContent(stored);
         if (serverHas && server) {
-          serverHasContentRef.current = true;
-          setLikedIds(server.likedIds);
-          setPlaylists(server.playlists);
-          setRemovedTrackIds(server.removedTrackIds);
-          setExternalTracks(server.externalTracks ?? []);
-          saveLibrary(server);
+          adoptServerState(server, serverRevision);
         } else {
           if (localHas && serverRead) {
             // Migration starts: full content on the way, drop the empty guard.
             serverHasContentRef.current = true;
-            await fetch("/api/library", {
+            const migrated = await fetch("/api/library", {
               method: "PUT",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ state: stored }),
-            }).catch(() => undefined);
+              body: JSON.stringify({
+                state: stored,
+                ...(serverRevision !== null ? { baseRevision: serverRevision } : {}),
+              }),
+            }).catch(() => null);
+            const saved = migrated?.ok ? await readLibraryAnswer(migrated) : null;
+            if (saved) serverBaseRef.current = { state: stored, revision: saved.revision };
+          } else if (serverRead) {
+            serverBaseRef.current = { state: server, revision: serverRevision };
           }
+          serverReadyRef.current = serverRead;
           if (stored) {
             setLikedIds(stored.likedIds);
             setPlaylists(stored.playlists);
@@ -118,11 +189,34 @@ export function useLibrary() {
           }
         }
         setHydrated(true);
+        // The server never answered: keep asking, and decide exactly as above
+        // once it does. Until then changes stay in the local copy only.
+        while (!cancelled && !serverReadyRef.current) {
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          if (cancelled || serverReadyRef.current) return;
+          try {
+            const res = await fetch("/api/library", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+            if (!res.ok) continue;
+            const answer = await readLibraryAnswer(res);
+            if (!answer) continue;
+            const late = answer.state;
+            if (cancelled || serverReadyRef.current) return;
+            if (late && hasLibraryContent(late)) {
+              adoptServerState(late, answer.revision);
+            } else {
+              serverBaseRef.current = { state: late, revision: answer.revision };
+              serverReadyRef.current = true;
+              setServerSaveNudge((value) => value + 1);
+            }
+          } catch {
+            // Still unreachable; the next round asks again.
+          }
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [adoptServerState]);
 
   /**
    * Re-reads the library after a device transfer merged into it.
@@ -142,14 +236,10 @@ export function useLibrary() {
         try {
           const res = await fetch("/api/library", { cache: "no-store" });
           if (!res.ok) return;
-          const server = ((await res.json()) as { state?: LibraryState | null }).state ?? null;
+          const answer = await readLibraryAnswer(res);
+          const server = answer?.state ?? null;
           if (!server || !hasLibraryContent(server)) return;
-          serverHasContentRef.current = true;
-          setLikedIds(server.likedIds);
-          setPlaylists(server.playlists);
-          setRemovedTrackIds(server.removedTrackIds);
-          setExternalTracks(server.externalTracks ?? []);
-          saveLibrary(server);
+          adoptServerState(server, answer?.revision ?? null);
         } catch {
           // A failed read leaves the page as it was; the next one may work.
         }
@@ -157,7 +247,7 @@ export function useLibrary() {
     };
     window.addEventListener("turkify-library-updated", adopt);
     return () => window.removeEventListener("turkify-library-updated", adopt);
-  }, []);
+  }, [adoptServerState]);
 
   // Never save empty state before the read commits (so user data survives).
   // The local backup always writes; the server file queues up, last state wins.
@@ -167,18 +257,54 @@ export function useLibrary() {
     if (!hydrated) return;
     const snapshot: LibraryState = { likedIds, playlists, removedTrackIds, externalTracks };
     saveLibrary(snapshot);
+    if (!serverReadyRef.current) return;
+    const adopted = adoptedRef.current;
+    if (
+      adopted &&
+      adopted.likedIds === likedIds &&
+      adopted.playlists === playlists &&
+      adopted.removedTrackIds === removedTrackIds &&
+      adopted.externalTracks === externalTracks
+    ) {
+      return;
+    }
     if (!hasLibraryContent(snapshot) && !serverHasContentRef.current) return;
     serverSaveChainRef.current = serverSaveChainRef.current
       .then(async () => {
+        // The newest state goes, whichever change queued this save, and it
+        // names the revision it builds on.
+        const latest = currentState();
+        const base = serverBaseRef.current;
         const res = await fetch("/api/library", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ state: snapshot }),
+          body: JSON.stringify({
+            state: latest,
+            ...(base.revision !== null ? { baseRevision: base.revision } : {}),
+          }),
         });
+        if (res.status === 409) {
+          // Another device saved first: take its state with this page's
+          // changes folded in; the save that follows carries both.
+          const answer = await readLibraryAnswer(res);
+          if (answer?.state) adoptServerState(answer.state, answer.revision);
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const answer = await readLibraryAnswer(res);
+        if (answer) serverBaseRef.current = { state: latest, revision: answer.revision };
       })
       .catch(() => undefined);
-  }, [hydrated, likedIds, playlists, removedTrackIds, externalTracks]);
+  }, [
+    hydrated,
+    likedIds,
+    playlists,
+    removedTrackIds,
+    externalTracks,
+    serverSaveNudge,
+    currentState,
+    adoptServerState,
+  ]);
 
   const isLiked = useCallback(
     (id: string) => likedIds.includes(id),
