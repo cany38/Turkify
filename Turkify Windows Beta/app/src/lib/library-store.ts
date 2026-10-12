@@ -5,20 +5,12 @@ import { randomUUID } from "node:crypto";
 import type { ImportedPlaylistTrack, LibraryState, Playlist } from "./types";
 import { cleanExternalTracks } from "./library-identity";
 
-/**
- * Library state (likes, lists, removals) lives on the server:
- * `Musics/.turkify-library.json`. Even if browser data is wiped, lists come
- * back when the project starts. The client `localStorage` is only a fast
- * boot and offline backup; this file is the source.
- *
- * Server side only: uses `fs`/`path`, must not enter the client bundle.
- */
+/** Library state lives on the server in `Musics/.turkify-library.json`; `localStorage` is only a fast boot and backup. Server side only. */
 
 export const LIBRARY_STORE_FILE = ".turkify-library.json";
 const STORE_VERSION = 1;
 
-// Safety limits for a single-user local app; overflows are trimmed silently
-// (the record is salvaged instead of locking the client).
+// Safety limits for a single-user local app; overflows are trimmed silently.
 const MAX_LIKED_IDS = 5_000;
 const MAX_REMOVED_IDS = 5_000;
 const MAX_PLAYLISTS = 200;
@@ -121,8 +113,7 @@ export function sanitizeLibraryState(input: unknown): LibraryState | null {
   if (!isRecord(input)) return null;
   // A missing version counts as a fresh client record; when present it must be 1.
   if (input.version !== undefined && input.version !== STORE_VERSION) return null;
-  // Top-level fields must be arrays; on a type mismatch counting them empty
-  // would delete likes/lists, so the whole record is rejected (fail-closed).
+  // Top-level fields must be arrays; a mismatch rejects the whole record (fail-closed).
   if (
     !Array.isArray(input.likedIds) ||
     !Array.isArray(input.playlists) ||
@@ -137,7 +128,8 @@ export function sanitizeLibraryState(input: unknown): LibraryState | null {
     if (playlists.length >= MAX_PLAYLISTS) break;
   }
   return {
-    likedIds: cleanIdList(input.likedIds, MAX_LIKED_IDS),
+    // Likes are appended, so past the cap the oldest go, never the newest.
+    likedIds: cleanIdList(input.likedIds, Number.MAX_SAFE_INTEGER).slice(-MAX_LIKED_IDS),
     playlists,
     removedTrackIds: cleanIdList(input.removedTrackIds, MAX_REMOVED_IDS),
     externalTracks: cleanExternalTracks(input.externalTracks),

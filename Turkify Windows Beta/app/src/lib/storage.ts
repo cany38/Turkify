@@ -98,16 +98,7 @@ export function saveLibrary(state: LibraryState): boolean {
   }
 }
 
-/**
- * One-time move: converts old IndexedDB ids into disk names.
- *
- * Track identity changed from `local-<time>-<random>` to `disk-<filename>`.
- * Likes and lists still carried the old ids, so without a mapping the
- * user's likes and lists would have emptied. The mapping comes from the
- * `fileName` field of the old records sitting in IndexedDB.
- *
- * `useLibrary` awaits this BEFORE the `loadLibrary()` call; order matters.
- */
+/** One-time move of old IndexedDB ids to disk names, so likes and lists survive the identity change. */
 export async function migrateLocalIdsToDisk(): Promise<void> {
   try {
     if (typeof window === "undefined" || !("localStorage" in window)) return;

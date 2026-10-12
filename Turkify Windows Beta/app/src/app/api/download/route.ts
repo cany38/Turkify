@@ -22,6 +22,7 @@ import {
 } from "../../../lib/external-audio";
 import { downloadKills } from "../../../lib/download-jobs";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
+import { acquireServerDownloadSlot, isYoutubeEnforcementSignal, serverDownloadQueue } from "../../../lib/server-download-queue";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -32,7 +33,6 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(progress.get(id) ?? { percent: 0 }, { headers: { "Cache-Control": "no-store" } });
 }
 
-/** Percent values in yt-dlp progress lines; never faked. */
 export function parseProgressPercent(chunk: string): number[] {
   const out: number[] = [];
   for (const match of chunk.matchAll(/(\d+(?:\.\d+)?)%/g)) {
@@ -44,9 +44,7 @@ export function parseProgressPercent(chunk: string): number[] {
 
 export { extractMediaUrl } from "../../../lib/external-audio";
 
-// In-process lock so two simultaneous downloads of one track never clobber
-// each other / spawn duplicate files. Kept on globalThis because the module
-// can reload under dev-server HMR.
+// In-process lock; one track downloads once.
 const globalDownloadLocks = globalThis as typeof globalThis & {
   __turkifyActiveDownloads?: Set<string>;
 };
@@ -54,14 +52,7 @@ const activeDownloads =
   globalDownloadLocks.__turkifyActiveDownloads ??
   (globalDownloadLocks.__turkifyActiveDownloads = new Set<string>());
 
-/**
- * Downloads are passthrough: source audio lands as m4a with no re-encode.
- *
- * YouTube's best audio is ~130 kbps AAC / ~129 kbps Opus; converting to MP3
- * would grow the file and add a second lossy squeeze, so no conversion
- * anymore, the file is stored as is.
- */
-
+// Passthrough: source audio lands as m4a with no re-encode.
 function sanitizeForFile(value: string): string {
   const cleaned = value.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
   const sliced = cleaned.slice(0, 80).trim();
@@ -74,7 +65,6 @@ function runCommand(
   opts: { timeoutMs: number; onProgress?: (percent: number) => void; signal?: AbortSignal },
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }> {
   return new Promise((resolve) => {
-    // Never start the process on a late cancel.
     if (opts.signal?.aborted) {
       resolve({ code: null, stdout: "", stderr: "", timedOut: false, aborted: true });
       return;
@@ -88,14 +78,12 @@ function runCommand(
       try {
         child.kill();
       } catch {
-        // ignore
       }
     }, opts.timeoutMs);
     const onAbort = () => {
       try {
         child.kill();
       } catch {
-        // ignore
       }
     };
     opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -126,13 +114,11 @@ function runCommand(
   });
 }
 
-// Supported audio extensions; .m4a preferred first.
 const AUDIO_EXTS = [".m4a", ".mp3", ".opus", ".webm", ".ogg", ".oga", ".aac", ".flac"];
 
 async function findFirstAudio(dir: string): Promise<string | null> {
   try {
     const entries = await fs.promises.readdir(dir, { withFileTypes: true });
-    // Try .m4a first, then the other extensions.
     for (const ext of AUDIO_EXTS) {
       for (const e of entries) {
         if (e.isFile() && e.name.toLowerCase().endsWith(ext)) {
@@ -152,7 +138,6 @@ async function findFirstAudio(dir: string): Promise<string | null> {
   }
 }
 
-// Response Content-Type value by extension.
 function contentTypeForExt(ext: string): string {
   switch (ext.toLowerCase()) {
     case ".m4a":
@@ -174,9 +159,7 @@ function contentTypeForExt(ext: string): string {
   }
 }
 
-// Addresses a cover image may download from: CDNs the search endpoints gave.
-// The server never requests a random address, so the list stays closed; on a
-// mismatch the cover is skipped and the download continues as is (backup cover shows).
+// Cover allowlist; mismatch skips cover.
 const COVER_HOSTS = ["i.scdn.co", "scdn.co", "i.ytimg.com", "ytimg.com", "ggpht.com", "googleusercontent.com"];
 
 function isAllowedCoverHost(hostname: string): boolean {
@@ -191,11 +174,6 @@ function coverExtFor(contentType: string): string {
   return ".jpg";
 }
 
-/**
- * Downloads a remote cover image into memory. The same bytes embed into the
- * M4A and store as a separate file for the fast list view.
- * Trouble at any step returns undefined; the download is unaffected.
- */
 async function fetchCoverAsset(
   coverUrl: string,
 ): Promise<{ data: Buffer; extension: string } | undefined> {
@@ -244,9 +222,7 @@ export async function POST(request: NextRequest) {
     if (progressId) progress.set(progressId, { percent: progress.get(progressId)?.percent ?? 0, phase, updatedAt: Date.now() });
   };
   onProgress(0);
-  // Closing the client connection (tab closed / cancel) kills yt-dlp, half
-  // work is cleaned, no track lands in Musics. The queue died client side,
-  // so no new download starts server side.
+  // Client abort kills yt-dlp; no half file.
   const jobController = new AbortController();
   const onRequestAbort = () => {
     if (progressId) progress.delete(progressId);
@@ -267,17 +243,15 @@ export async function POST(request: NextRequest) {
   const artist = typeof record.artist === "string" ? record.artist.trim() : "";
   const album = typeof record.album === "string" ? record.album.trim() : "";
   const cover = typeof record.cover === "string" ? record.cover.trim() : "";
-  // Spotify's duration; for picking the right version among YouTube candidates.
   const expectedDuration = (() => {
     const raw = record.duration;
     const value = typeof raw === "number" ? raw : Number.parseFloat(String(raw ?? ""));
     return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
   })();
+  const requestedPriority = record.priority === "codec" ? "codec" : "normal";
 
   let url: string | null = null;
   let useYtDlp = false;
-  // Permanent id of the search record; written to the info file, the row
-  // button greys out from here. Query downloads carry no id, stays empty.
   let externalId: string | undefined;
 
   if (source === "youtube" && videoId) {
@@ -317,10 +291,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Indirilecek kaynak belirtilmedi." }, { status: 400 });
   }
 
-  // A fast double request for one track (double click / double request)
-  // rejects the second before it starts downloading. Without the lock both
-  // requests pass the dupe check below at once, both download and spawn a
-  // "(2)" copy.
+  // Lock rejects double-click duplicate.
   const downloadLockKey =
     externalId ?? (url ? `url:${source}:${url.trim().toLowerCase()}` : null);
   if (downloadLockKey) {
@@ -336,8 +307,6 @@ export async function POST(request: NextRequest) {
     if (downloadLockKey) activeDownloads.delete(downloadLockKey);
   };
 
-  // A registered id in the folder means no second download: even when the
-  // button sticks on an old bundle, the server creates no duplicate file.
   if (externalId) {
     try {
       const meta = await readTrackMeta();
@@ -354,13 +323,19 @@ export async function POST(request: NextRequest) {
             );
           }
         } catch {
-          // No audio file, dead record; clean up and keep downloading.
         }
         await removeTrackMetaEntry(dupeName);
       }
     } catch {
-      // Unreadable info means keep downloading, never keep the user waiting.
     }
+  }
+
+  let releaseServerSlot: (() => void) | undefined;
+  try {
+    releaseServerSlot = await acquireServerDownloadSlot(requestedPriority, jobController.signal);
+  } catch {
+    releaseDownloadLock();
+    return NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
   }
 
   const workId = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;
@@ -373,19 +348,16 @@ export async function POST(request: NextRequest) {
   try {
     await fs.promises.mkdir(workDir, { recursive: true });
   } catch {
+    releaseServerSlot?.();
     releaseDownloadLock();
     return NextResponse.json({ error: "Gecici klasor olusturulamadi." }, { status: 500 });
   }
-  // The job record drops ONLY when real work starts; on early rejects (400/409)
-  // a leftover dead record must not fool the cancel endpoint.
   if (progressId) downloadKills.set(progressId, () => jobController.abort());
 
   let result: { code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean } | null = null;
   const abortError = () => NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
 
   try {
-    // spotDL prints no download percent; the Spotify match first resolves to
-    // an audio address via `spotdl url`, bytes come down with yt-dlp so the bar fills for real.
     let downloadUrl: string | null = url;
     if (!useYtDlp && url) {
       onPhase("matching");
@@ -396,8 +368,6 @@ export async function POST(request: NextRequest) {
           decodedArtist || artist,
           expectedDuration,
         ),
-        // On cancel before the match lands, spotdl dies on its own timeout;
-        // this side drops immediately, nothing below moves to yt-dlp.
         new Promise<null>((resolve) => {
           if (jobController.signal.aborted) resolve(null);
           else jobController.signal.addEventListener("abort", () => resolve(null), { once: true });
@@ -436,14 +406,12 @@ export async function POST(request: NextRequest) {
           ytArgs.push("--ffmpeg-location", ffDir);
         }
       } catch {
-        // ignore
       }
       try {
         if (fs.existsSync(denoPath)) {
           ytArgs.push("--js-runtimes", `deno:${denoPath}`);
         }
       } catch {
-        // ignore
       }
       ytArgs.push(downloadUrl);
       return await runCommand("python", ytArgs, {
@@ -471,9 +439,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // The match (spotdl) may point at a wrong or unusable video (like an age
-    // gate). When the download blows up before starting, a title+artist
-    // alternate is found and tried once more; only when no file came down.
+    if (result.code !== 0 && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
+      serverDownloadQueue.pauseFor(60_000);
+      return NextResponse.json(
+        { code: "YOUTUBE_RATE_LIMITED", error: "YouTube geçici olarak doğrulama istiyor; yeni indirme denenmedi." },
+        { status: 429 },
+      );
+    }
+
     if (result.code !== 0 && !result.timedOut && !result.aborted) {
       const hasAudio = await findFirstAudio(workDir);
       if (!hasAudio && (decodedTitle || title)) {
@@ -495,6 +468,13 @@ export async function POST(request: NextRequest) {
     if (!result) {
       return NextResponse.json({ error: "Indirme baslatilamadi." }, { status: 500 });
     }
+    if (result.code !== 0 && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
+      serverDownloadQueue.pauseFor(60_000);
+      return NextResponse.json(
+        { code: "YOUTUBE_RATE_LIMITED", error: "YouTube geçici olarak doğrulama istiyor; yeni indirme denenmedi." },
+        { status: 429 },
+      );
+    }
     if (result.aborted || jobController.signal.aborted) {
       console.info(`[download] cancelled: ${displayBase}`);
       return abortError();
@@ -515,8 +495,6 @@ export async function POST(request: NextRequest) {
       }
       const combined = fullOutput.slice(-1200);
       const hint = combined.toLowerCase().includes("ffmpeg") ? " FFmpeg bulunamadi." : "";
-      // The real cause sits at the log tail (ERROR line); the head is usually
-      // harmless progress output, hence the tail shows.
       return NextResponse.json({ error: `Indirme basarisiz oldu.${hint} ${combined.slice(-600)}`.trim() }, { status: 502 });
     }
 
@@ -554,20 +532,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Every downloaded track lands permanently in the Musics folder at the project root.
+    // Size is judged before the move: a rejected file must never reach the
+    // Musics folder, or it shows up in the library as a recordless track.
+    const downloadedSize = (await fs.promises.stat(audioPath)).size;
+    if (downloadedSize < 1024) {
+      return NextResponse.json({ error: "Indirilen dosya cok kucuk, bozuk olabilir." }, { status: 502 });
+    }
+    if (downloadedSize > 80 * 1024 * 1024) {
+      return NextResponse.json({ error: "Dosya cok buyuk." }, { status: 413 });
+    }
+
     let storedPath = audioPath;
     let storedName = path.basename(audioPath);
     let savedToMusics = false;
     try {
       await fs.promises.mkdir(MUSICS_DIR, { recursive: true });
-      // The extension comes from the real file found, never hardcoded.
       const foundExt = path.extname(audioPath) || ".m4a";
       storedName = await uniqueTargetName(MUSICS_DIR, `${displayBase}${foundExt}`);
       const target = path.join(MUSICS_DIR, storedName);
       try {
         await fs.promises.rename(audioPath, target);
       } catch {
-        // May be another drive; copy and drop the temp file.
         await fs.promises.copyFile(audioPath, target);
       }
       storedPath = target;
@@ -580,19 +565,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const stat = await fs.promises.stat(storedPath);
-    if (stat.size < 1024) {
-      return NextResponse.json({ error: "Indirilen dosya cok kucuk, bozuk olabilir." }, { status: 502 });
-    }
-    if (stat.size > 80 * 1024 * 1024) {
-      return NextResponse.json({ error: "Dosya cok buyuk." }, { status: 413 });
-    }
-
     const data = await fs.promises.readFile(storedPath);
 
-    // Track info goes into the folder's info file: later list reads take
-    // title/artist/album/source and cover from here. When the folder write
-    // fails (temp file), no record is kept, nothing dangles.
+    // Track info stored in folder info file.
     const libraryId = savedToMusics ? randomUUID() : undefined;
     if (savedToMusics) {
       const origin = source === "spotify" || source === "youtube" ? source : undefined;
@@ -621,8 +596,7 @@ export async function POST(request: NextRequest) {
 
     const headers = new Headers();    headers.set("Content-Type", contentTypeForExt(path.extname(storedName)));
     headers.set("Content-Length", String(data.byteLength));
-    // File names may hold UTF-8 (’, s, g); the plain carrier blows up on
-    // non-Latin-1 characters, hence the RFC 5987 double carrier.
+    // RFC 5987 disposition for UTF-8 names.
     headers.set("Content-Disposition", buildContentDisposition(storedName));
     headers.set("X-Saved-File", encodeURIComponent(storedName));
     if (libraryId) headers.set("X-Library-Id", libraryId);
@@ -636,6 +610,7 @@ export async function POST(request: NextRequest) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: `Bilinmeyen hata: ${msg.slice(0, 500)}` }, { status: 500 });
   } finally {
+    releaseServerSlot?.();
     releaseDownloadLock();
     request.signal.removeEventListener("abort", onRequestAbort);
     if (progressId) {
@@ -643,7 +618,6 @@ export async function POST(request: NextRequest) {
       downloadKills.delete(progressId);
     }
     void fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => {
-      // ignore
     });
   }
 }

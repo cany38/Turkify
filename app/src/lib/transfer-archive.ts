@@ -7,9 +7,8 @@ import { parseAudioFormat } from "./audio-format";
 import { sanitizeEq, sanitizeRemix } from "./audio-effects";
 import { stableDownloadTrackId } from "./library-identity";
 import { readLibraryFile } from "./library-store";
-import { isValidSpotifyKeys } from "./spotify-keys";
 import { ensureTrackLibraryIds } from "./track-meta";
-import type { LibraryState, SpotifyKeys, Track, YoutubeKey } from "./types";
+import type { LibraryState, Track, YoutubeKey } from "./types";
 import { isValidYoutubeKey } from "./youtube-key";
 
 /**
@@ -51,7 +50,6 @@ const AUDIO_EXTENSIONS = new Set([".mp3", ".m4a", ".opus", ".ogg", ".oga", ".web
 const COVER_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 
 export interface TransferSettings {
-  spotify?: SpotifyKeys;
   youtube?: YoutubeKey;
   audioFormat?: "aac" | "opus";
   eq?: number[];
@@ -263,10 +261,6 @@ function cleanRemixValues(value: unknown): { speed: number; reverb: number; bass
 export function cleanTransferSettings(input: unknown): TransferSettings {
   if (!isRecord(input)) return {};
   const out: TransferSettings = {};
-  const spotify = input.spotify;
-  if (isValidSpotifyKeys(spotify)) {
-    out.spotify = { clientId: spotify.clientId.trim(), clientSecret: spotify.clientSecret.trim() };
-  }
   const youtube = input.youtube;
   if (isValidYoutubeKey(youtube)) out.youtube = { apiKey: youtube.apiKey.trim() };
   // parseAudioFormat answers a missing value with the default; only a format

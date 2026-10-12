@@ -3,15 +3,7 @@ import os from "os";
 import path from "path";
 import { resolveDataDir } from "./data-dir";
 
-/**
- * Folder where remix downloads are written.
- *
- * `Musics` is the app's own archive and stays untouched. Remix output is
- * the user's own file: they pick where it lands, the choice is stored here
- * and never asked again.
- *
- * Server side only: uses `fs`/`os`, must not enter the client bundle.
- */
+/** Folder where remix downloads are written; `Musics` is the app's own archive and stays untouched. Server side only. */
 const CONFIG_FILE = path.join(resolveDataDir(), ".turkify-download-dir.json");
 
 /** Used when nothing is chosen: the OS downloads folder. */
@@ -19,13 +11,7 @@ export function defaultDownloadDir(): string {
   return path.join(os.homedir(), "Downloads");
 }
 
-/**
- * Brings the user-typed path into acceptable shape.
- *
- * Non-absolute paths are rejected: a relative path resolves against the
- * server working directory and misses where the user expects. Null bytes
- * are undefined behavior in Windows/POSIX file APIs, also rejected.
- */
+/** Brings the user-typed path into acceptable shape; non-absolute paths and null bytes are rejected. */
 export function normalizeDownloadDirInput(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().replace(/^"(.*)"$/, "$1").trim();

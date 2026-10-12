@@ -41,8 +41,6 @@ export interface SearchApiResponse {
   results: ExternalTrack[];
   /** Provider-level error messages on partial failure */
   errors?: string[];
-  /** Spotify key missing or rejected; the UI shows the key entry panel */
-  needsSpotifyKeys?: boolean;
   needsYoutubeKey?: boolean;
   /** YouTube daily quota spent (429); a short warning replaces the raw error text */
   youtubeQuotaExceeded?: boolean;
@@ -50,12 +48,6 @@ export interface SearchApiResponse {
   nextSpotifyOffset?: number;
   /** Page token YouTube gave; undefined on the last page. */
   nextYoutubePageToken?: string;
-}
-
-/** Spotify API keys stored in the browser (for external search). */
-export interface SpotifyKeys {
-  clientId: string;
-  clientSecret: string;
 }
 
 export interface ImportedPlaylistTrack extends BaseTrack {
@@ -76,7 +68,7 @@ export interface YoutubeKey {
 /** Local library record: a full track under `public/audio`. */
 export interface LibraryTrack extends BaseTrack {
   source: "library";
-  /** Root-relative full track URL (e.g. `/audio/ben-boyleyim.mp3`). */
+  /** Root-relative full track URL (e.g. `/audio/song.mp3`). */
   url: string;
 }
 
@@ -89,10 +81,7 @@ export interface LocalTrack extends BaseTrack {
   fileName?: string;
   /** Local file size in bytes; for average bitrate math. */
   fileSize?: number;
-  /**
-   * Which service the track was downloaded from. Undefined on files the
-   * user uploaded themselves; the badge only shows when this is set.
-   */
+  /** Which service the track was downloaded from; the badge only shows when set. */
   origin?: "spotify" | "youtube";
   /** The external catalog record that started the download; for local playback mapping. */
   externalId?: string;
@@ -117,10 +106,7 @@ export interface LibraryState {
   playlists: Playlist[];
   /** Permanent ids of tracks the user removed from the app catalog. */
   removedTrackIds: string[];
-  /**
-   * Stored copy of undownloaded search hits so they can play in the
-   * Liked/list views (matched by id).
-   */
+  /** Stored copy of undownloaded search hits so they can play in the Liked/list views. */
   externalTracks: ExternalTrack[];
 }
 

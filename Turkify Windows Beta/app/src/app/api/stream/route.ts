@@ -9,26 +9,14 @@ import {
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-/**
- * Instant listening endpoint.
- *
- * `/api/download` pulls the track end to end and re-encodes, so the whole
- * job must finish before the first sound. No download here: the address
- * resolves and bytes pipe to the client. The Range header passes upward,
- * so seeking works too.
- *
- * Resolution shares a cache with `/api/stream/resolve`. The player calls
- * there first, so the address is ready on arrival and this request starts
- * streaming bytes instantly. The element never hangs on a half-open download.
- */
+// Resolves address then pipes bytes; Range passes through.
 export async function GET(request: NextRequest) {
   const spec = readStreamTarget(request.nextUrl.searchParams);
   if (!spec.ok) {
     return NextResponse.json({ error: spec.error }, { status: spec.status });
   }
 
-  // The user's rule: whatever runs gets dropped on tap. Badge probes share
-  // playback's yt-dlp, so they go first.
+  // Kill badge probes; tap drops running work.
   killByPurpose("badge");
 
   const outcome = await resolveStream(spec.value, request.signal);
@@ -42,7 +30,6 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  // Pass Range upward verbatim; seeking works because of it.
   const range = request.headers.get("range");
   let upstream: Response;
   try {
@@ -52,7 +39,6 @@ export async function GET(request: NextRequest) {
       signal: request.signal,
     });
   } catch (err) {
-    // The address may be stale; drop the cache so the next attempt re-resolves.
     forgetStreamUrl(spec.value.cacheKey);
     if (request.signal.aborted) return new NextResponse(null, { status: 499 });
     const msg = err instanceof Error ? err.message : String(err);

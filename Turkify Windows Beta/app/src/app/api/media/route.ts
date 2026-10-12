@@ -16,20 +16,13 @@ const CONTENT_TYPES: Record<string, string> = {
   ".wav": "audio/wav",
   ".flac": "audio/flac",
   ".aac": "audio/aac",
-  // Downloaded tracks' cover images sit in this folder too, same endpoint serves them.
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".webp": "image/webp",
 };
 
-/**
- * Serves files from the `Musics` folder.
- *
- * The folder sits at the project root outside `public/`, so Next never
- * serves it on its own. Range support included: seeking in long tracks
- * works because of it.
- */
+// Serves Musics folder with Range support.
 export async function GET(request: NextRequest) {
   const requested = request.nextUrl.searchParams.get("f")?.trim() ?? "";
   if (!requested) {
@@ -78,7 +71,6 @@ export async function GET(request: NextRequest) {
       let start = startRaw ? parseInt(startRaw, 10) : 0;
       let end = endRaw ? parseInt(endRaw, 10) : size - 1;
       if (!startRaw && endRaw) {
-        // "bytes=-500" means the last 500 bytes.
         start = Math.max(0, size - parseInt(endRaw, 10));
         end = size - 1;
       }

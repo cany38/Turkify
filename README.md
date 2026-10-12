@@ -6,6 +6,10 @@ Turkify is a personal music app for searching songs, managing likes and playlist
 
 Keep the application folder somewhere permanent where your account can write files.
 
+Quick setup: double-click `install_requirements.bat`. It checks Node.js 22+, Python 3.12+, the Python tools (yt-dlp, spotdl, spotapi), FFmpeg, Deno and the WebView2 Runtime, installs whatever is missing and offers to open Turkify when it finishes. The Node.js installer asks for administrator approval; everything else installs for your account only. FFmpeg and Deno go to `%USERPROFILE%\.spotdl`, where Turkify looks for them first. Every download is a pinned version checked against its SHA-256 hash. It is safe to run again: tools that are already present are left alone and only yt-dlp is updated.
+
+To set it up by hand instead:
+
 1. Install [Node.js](https://nodejs.org) 22 or newer.
 2. Install [Python](https://www.python.org/downloads/windows/) 3.12 or newer and select `Add python.exe to PATH` during installation.
 3. Install the Python tools:
@@ -24,6 +28,10 @@ The first launch downloads the npm packages and opens `http://localhost:3400` in
 Open Turkify with `Launcher.bat`. To stop the server, run `Durdur.bat` or use the Server section at the bottom of Settings, even if you've already closed the browser tab. To reach Turkify from a phone on the same Wi-Fi, start it with `Lan.bat` instead. It prints a pairing URL for the phone; the iPhone steps live in the `turkify ios` folder.
 
 Closing the tab leaves the server running. Chrome's install icon in the address bar lets you open Turkify in its own app window.
+
+## Updating
+
+When you receive a newer Turkify package, unzip it anywhere (Downloads is fine) and double-click `update.bat` inside the NEW folder. It finds your existing install through its desktop shortcut or the running app, or asks you to pick the old folder. It then stops that copy and writes the new code files over it in place. `Musics` (songs, likes, playlists, history), `.runtime` (the app window's saved settings and API keys, pairing tokens), `.env` files and device pairings are never written. Because the folder and port stay the same, your shortcut and everything in browser storage keep working. It checks those data files before and after and reports any difference. If installing packages fails, every changed code file is restored from `.runtime/update-backup`. Delete the new folder afterwards; Turkify keeps running from its old location. `turkify-version.json` shows which version a folder holds.
 
 ## Data and privacy
 

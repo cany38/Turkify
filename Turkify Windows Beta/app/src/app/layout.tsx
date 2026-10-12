@@ -5,8 +5,7 @@ import { LocaleProvider } from "../components/locale-provider";
 import { SwRegister } from "../components/sw-register";
 import "./globals.css";
 
-// The font files ship in the package (src/fonts). Fetching them from Google
-// at build time broke offline and network-restricted installs.
+// Fonts ship locally; remote fetch broke offline installs.
 const geistSans = localFont({
   src: "../fonts/geist-latin.woff2",
   variable: "--font-geist-sans",
@@ -39,6 +38,11 @@ export const viewport: Viewport = {
   themeColor: "#121212",
 };
 
+// Some browser extensions stamp bis_skin_checked / bis_register on every div
+// before React hydrates, and the mismatch shows up as a hydration error. Strip
+// them as they appear; stop watching a few seconds after load.
+const stripExtensionAttrs = `(function(){var n=["bis_skin_checked","bis_register"];var o=new MutationObserver(function(r){for(var i=0;i<r.length;i++)r[i].target.removeAttribute(r[i].attributeName)});o.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:n});addEventListener("load",function(){setTimeout(function(){o.disconnect()},5000)})})();`;
+
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
@@ -46,14 +50,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <head>
-        {/*
-          A manifest link is fetched without cookies by default. On the LAN the
-          manifest is behind the pairing cookie, so it has to be asked for with
-          credentials or the phone gets a 403 and loses the app identity.
-        */}
+        {/* Manifest needs credentials behind pairing cookie. */}
         <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
+        <script dangerouslySetInnerHTML={{ __html: stripExtensionAttrs }} />
       </head>
-      <body className="flex min-h-full flex-col bg-[#121212] text-white">
+      <body className="flex min-h-full flex-col bg-[#121212] text-white" suppressHydrationWarning>
         <SwRegister />
         <LocaleProvider>{children}</LocaleProvider>
       </body>

@@ -18,7 +18,6 @@ test("history and audio settings are staged even when API keys are absent", asyn
 
   await stageModule.stageTransferSnapshot(
     {
-      spotify: null,
       youtube: null,
       audioFormat: "aac",
       eq: [0, 0, 0, 0, 0, 0, 0, 0],
@@ -32,7 +31,6 @@ test("history and audio settings are staged even when API keys are absent", asyn
   expect(captured.request?.method).toBe("PUT");
   expect(JSON.parse(captured.request?.body ?? "{}")).toEqual({
     state: {
-      spotify: null,
       youtube: null,
       audioFormat: "aac",
       eq: [0, 0, 0, 0, 0, 0, 0, 0],
@@ -56,7 +54,6 @@ test("per-track remix entries ride along with the staged snapshot", async () => 
 
   await stageModule.stageTransferSnapshot(
     {
-      spotify: null,
       youtube: null,
       audioFormat: "opus",
       eq: [0, 0, 0, 0, 0, 0, 0, 0],
@@ -69,7 +66,6 @@ test("per-track remix entries ride along with the staged snapshot", async () => 
 
   expect(JSON.parse(captured.body ?? "{}")).toEqual({
     state: {
-      spotify: null,
       youtube: null,
       audioFormat: "opus",
       eq: [0, 0, 0, 0, 0, 0, 0, 0],

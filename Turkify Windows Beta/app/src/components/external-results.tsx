@@ -8,6 +8,7 @@ import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import { CheckIcon, HeartIcon, PlusIcon } from "./icons";
 import { useI18n } from "./locale-provider";
 import type { DownloadState } from "../hooks/use-download";
+import { YoutubeBlockHint } from "./youtube-block-hint";
 import { useFormatInfo } from "../hooks/use-format-info";
 import { decodeHtmlEntities } from "../lib/html-entities";
 import type { AudioFormat } from "../lib/audio-format";
@@ -42,16 +43,9 @@ interface ExternalResultsProps {
   onToggleLike: (track: ExternalTrack) => void;
   /** Adds to a list without downloading; the result message shows in the picker. */
   onAddToPlaylist: (playlistId: string, track: ExternalTrack) => string;
-  /**
-   * False on a LAN companion (the phone): the row keeps play, like and
-   * add-to-list, and drops every download control. The server refuses those
-   * calls anyway; this keeps the UI from offering what cannot happen.
-   */
+  /** False on LAN companion: hides download controls. */
   downloadsEnabled?: boolean;
-  /**
-   * Download state lives at app level; leaving the page never stops a
-   * download, and rows show the stayed status on return.
-   */
+  /** Download state lives at app level. */
   downloadStates: Record<string, DownloadState>;
   onDownloadTrack: (
     track: ExternalTrack,
@@ -59,6 +53,8 @@ interface ExternalResultsProps {
     formatOverride?: AudioFormat,
   ) => Promise<boolean>;
   onClearDownloadTrackError: (trackId: string) => void;
+  accent?: "default" | "purple";
+  notice?: string;
 }
 
 function SpotifyBadge({ label }: { label: string }) {
@@ -69,9 +65,9 @@ function SpotifyBadge({ label }: { label: string }) {
   );
 }
 
-function YoutubeBadge({ label }: { label: string }) {
+function YoutubeBadge({ label, purple = false }: { label: string; purple?: boolean }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-[#FF0000] px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-white">
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-white ${purple ? "bg-[#932FB1]" : "bg-[#FF0000]"}`}>
       <span aria-hidden>▶</span> {label}
     </span>
   );
@@ -79,11 +75,7 @@ function YoutubeBadge({ label }: { label: string }) {
 
 const PAGE_SIZE = 10;
 
-/**
- * File-name pattern a search-row download produces. Same transform as the
- * server's `displayBase`: "title - artist", 80 chars, file-name cleanup,
- * lowercase. Matches old downloads already in the folder.
- */
+/** File-name pattern for matching old downloads. */
 function candidateStem(track: ExternalTrack): string {
   const title = decodeHtmlEntities(track.title);
   const artist = decodeHtmlEntities(track.artist);
@@ -92,10 +84,7 @@ function candidateStem(track: ExternalTrack): string {
   return (cleaned || "parca").toLowerCase();
 }
 
-/**
- * The YouTube daily quota resets at Pacific midnight; rounds the remaining
- * time up into hours (at least 1, at most 24).
- */
+/** Hours until YouTube quota reset. */
 function hoursUntilQuotaReset(now = new Date()): number {
   try {
     const parts = new Intl.DateTimeFormat("en-US", {
@@ -113,17 +102,14 @@ function hoursUntilQuotaReset(now = new Date()): number {
   }
 }
 
-export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, audioFormat, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError }: ExternalResultsProps) {
+export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, audioFormat, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError, accent: accentMode = "default" }: ExternalResultsProps) {
   const { t } = useI18n();
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
-  // Arrays may change every render; the Set memorizes by id.
   const downloadedIdSet = useMemo(() => new Set(downloadedIds ?? []), [downloadedIds]);
   const downloadedStemSet = useMemo(() => new Set(downloadedStems ?? []), [downloadedStems]);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [prevQuery, setPrevQuery] = useState(query);
-  // A new query resets the counter; fix during render instead of an effect
-  // (no setState in the effect body, fits the current lint pattern).
   if (prevQuery !== query) {
     setPrevQuery(query);
     setVisibleCount(PAGE_SIZE);
@@ -131,7 +117,6 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
   const visibleTracks = useMemo(() => tracks.slice(0, visibleCount), [tracks, visibleCount]);
   const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
-  // Speed win: never start a yt-dlp probe for invisible rows.
   useEffect(() => {
     const root = listRef.current;
     if (!root) return;
@@ -179,7 +164,6 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
     if (typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver((entries) => {
       if (!entries[0]?.isIntersecting) return;
-        // Unshown pool tracks open reluctantly; a spent pool pulls a page.
       if (visibleCount < tracks.length) {
         setVisibleCount((c) => c + PAGE_SIZE);
       } else if (hasMore && !isLoadingMore) {
@@ -230,8 +214,6 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
     );
   }
 
-  const poolExhausted = visibleCount >= tracks.length;
-
   return (
     <div className="flex flex-col gap-2">
       {youtubeQuotaExceeded && (
@@ -245,22 +227,21 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
       <ul ref={listRef} className="flex flex-col" aria-label={t.trackList.listLabel}>
         {visibleTracks.map((track, index) => {
           const isSpotify = track.source === "spotify";
+          const isLinkYoutube = accentMode === "purple" && !isSpotify;
           const badgeLabel = isSpotify ? t.externalSearch.badgeSpotify : t.externalSearch.badgeYoutube;
-          // The Download button wears the badge color: green Spotify, red YouTube.
           const accent = isSpotify
             ? { fill: "bg-[#1DB954] text-black", ring: "focus-visible:outline-[#1DB954]" }
-            : { fill: "bg-[#FF0000] text-white", ring: "focus-visible:outline-[#FF0000]" };
+            : isLinkYoutube
+              ? { fill: "bg-[#932FB1] text-white", ring: "focus-visible:outline-[#932FB1]" }
+              : { fill: "bg-[#FF0000] text-white", ring: "focus-visible:outline-[#FF0000]" };
           const st = states[track.id];
           const isDownloading = st?.stage === "downloading";
           const isDone = st?.stage === "done";
           const isError = st?.stage === "error";
           const needsAacConfirmation = st?.stage === "needs-aac-confirmation";
           const canRetryAsAac = needsAacConfirmation || Boolean(isError && st?.aacRetryAvailable);
-          // A folder record means no re-download; the button greys out.
-          // No id (old download) means check the file-name pattern.
           const alreadyDownloaded = downloadedIdSet.has(track.id)
             || downloadedStemSet.has(candidateStem(track));
-          // A file on disk hides the old error message; downloadedness is the real state.
           const showError = isError && !alreadyDownloaded && !isDone;
           const liked = likedIds.includes(track.id);
           const pickerOpen = pickerFor === track.id;
@@ -271,7 +252,6 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
               data-format-track-id={track.id}
             >
               <div className="relative flex min-h-[72px] min-w-0 basis-full items-center gap-3 rounded-lg px-2 py-2 sm:gap-4 sm:px-4">
-              {/* Cover button: the whole row plays, no download waited for. */}
               <button
                 type="button"
                 onClick={() => onPlay?.(track)}
@@ -297,8 +277,11 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                   {track.artist} • {track.album}
                 </span>
                 {showError && st?.message && (
-                  <span role="alert" className="mt-1 max-w-[28rem] truncate text-xs text-white">
-                    {t.download.failedPrefix} {st.message.slice(0, 200)}
+                  <span role="alert" className="mt-1 flex max-w-[28rem] flex-col gap-1 text-xs text-white">
+                    {st.youtubeBlocked && <YoutubeBlockHint />}
+                    <span className="truncate">
+                      {t.download.failedPrefix} {st.message.slice(0, 200)}
+                    </span>
                   </span>
                 )}
                 {isDone && (
@@ -361,7 +344,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                 <PlusIcon className="h-5 w-5" />
               </button>
               <span className="relative z-10 flex shrink-0 flex-col items-end gap-2">
-                {isSpotify ? <SpotifyBadge label={badgeLabel} /> : <YoutubeBadge label={badgeLabel} />}
+                {isSpotify ? <SpotifyBadge label={badgeLabel} /> : <YoutubeBadge label={badgeLabel} purple={isLinkYoutube} />}
                 {downloadsEnabled && <span className="flex items-center gap-1">
                 {canRetryAsAac ? (
                   <div className="flex max-w-[25rem] items-center gap-2">
@@ -507,11 +490,8 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           <p role="status" className="py-4 text-center text-[15px] text-[#B3B3B3]">
             {t.externalSearch.loadingMore}
           </p>
-        ) : !hasMore && poolExhausted ? (
-          <p className="px-2 pb-2 text-center text-xs text-[#8A8A8A] sm:px-4">{t.externalSearch.noMoreResults}</p>
         ) : null}
       </div>
-      <p className="px-2 pb-2 text-xs text-[#8A8A8A] sm:px-4">{t.externalSearch.previewNotice}</p>
     </div>
   );
 }

@@ -41,7 +41,6 @@ export function Navigation({
   ];
   return (
     <>
-      {/* Desktop sidebar */}
       <nav
         aria-label={t.nav.mainNavLabel}
         className="hidden w-[240px] shrink-0 flex-col gap-6 bg-[#181818] p-6 md:sticky md:top-0 md:flex md:h-[calc(100dvh-5rem)] md:self-start md:overflow-hidden"
@@ -155,7 +154,6 @@ export function Navigation({
         </div>
       </nav>
 
-      {/* Mobile bottom navigation */}
       <nav
         aria-label={t.nav.mobileNavLabel}
         className="fixed inset-x-0 bottom-0 z-30 box-border h-[57px] border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"

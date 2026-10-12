@@ -74,13 +74,21 @@ export function useLibrary() {
         // must be full inside. Empty file + full local record = first
         // migration: local moves up, local is used.
         let server: LibraryState | null = null;
-        try {
-          const res = await fetch("/api/library", { cache: "no-store" });
-          if (!cancelled && res.ok) {
-            server = ((await res.json()) as { state?: LibraryState | null }).state ?? null;
+        // Only a read that answered may decide the server is empty; a failed
+        // one (dev compile, a hiccup) is retried, never taken as "empty".
+        let serverRead = false;
+        for (let attempt = 0; attempt < 3 && !serverRead && !cancelled; attempt += 1) {
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+          try {
+            // A request that never answers must not hold the library unhydrated.
+            const res = await fetch("/api/library", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+            if (res.ok) {
+              server = ((await res.json()) as { state?: LibraryState | null }).state ?? null;
+              serverRead = true;
+            }
+          } catch {
+            // No server contact means local continues; music keeps playing.
           }
-        } catch {
-          // No server contact means local continues; music keeps playing.
         }
         if (cancelled) return;
         const serverHas = server !== null && hasLibraryContent(server);
@@ -93,7 +101,7 @@ export function useLibrary() {
           setExternalTracks(server.externalTracks ?? []);
           saveLibrary(server);
         } else {
-          if (localHas) {
+          if (localHas && serverRead) {
             // Migration starts: full content on the way, drop the empty guard.
             serverHasContentRef.current = true;
             await fetch("/api/library", {
@@ -114,6 +122,41 @@ export function useLibrary() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  /**
+   * Re-reads the library after a device transfer merged into it.
+   *
+   * The merge happens on the server, behind this page's back. Without this
+   * the page would not only miss the likes and lists that arrived - its own
+   * save, which runs on the next change, would push the pre-merge state
+   * straight back over them. So this is as much about not losing the merge as
+   * it is about showing it.
+   *
+   * Only a server record with content replaces what is on screen; an empty
+   * read is ignored, exactly as at startup.
+   */
+  useEffect(() => {
+    const adopt = () => {
+      void (async () => {
+        try {
+          const res = await fetch("/api/library", { cache: "no-store" });
+          if (!res.ok) return;
+          const server = ((await res.json()) as { state?: LibraryState | null }).state ?? null;
+          if (!server || !hasLibraryContent(server)) return;
+          serverHasContentRef.current = true;
+          setLikedIds(server.likedIds);
+          setPlaylists(server.playlists);
+          setRemovedTrackIds(server.removedTrackIds);
+          setExternalTracks(server.externalTracks ?? []);
+          saveLibrary(server);
+        } catch {
+          // A failed read leaves the page as it was; the next one may work.
+        }
+      })();
+    };
+    window.addEventListener("turkify-library-updated", adopt);
+    return () => window.removeEventListener("turkify-library-updated", adopt);
   }, []);
 
   // Never save empty state before the read commits (so user data survives).
@@ -146,6 +189,12 @@ export function useLibrary() {
     setLikedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
+  }, []);
+
+  /** Drops these likes and the stream copies kept for them. */
+  const unlikeIds = useCallback((ids: string[]) => {
+    setLikedIds((prev) => prev.filter((id) => !ids.includes(id)));
+    setExternalTracks((prev) => prev.filter((t) => !ids.includes(t.id)));
   }, []);
 
   /**
@@ -429,6 +478,7 @@ export function useLibrary() {
     hydrated,
     isLiked,
     toggleLike,
+    unlikeIds,
     toggleExternalLike,
     createPlaylist,
     deletePlaylist,

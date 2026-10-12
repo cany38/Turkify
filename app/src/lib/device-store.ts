@@ -44,9 +44,27 @@ export async function readDevices(): Promise<DeviceFile> {
   }
 }
 
+/**
+ * Keeps the stored pairing token of every device the update names without one.
+ *
+ * The page never holds a token - `/api/devices` reports `hasToken` instead -
+ * so the list it sends back after adding or removing a device carries none.
+ * Taking that list as is wiped the tokens of every other device, and their
+ * Transfer buttons locked up the moment a second device was added. A token in
+ * the update (a freshly pasted pairing URL) still replaces the stored one.
+ */
+export function keepStoredTokens(next: DeviceRecord[], stored: DeviceRecord[]): DeviceRecord[] {
+  const tokens = new Map(stored.filter((d) => d.token).map((d) => [d.url, d.token as string]));
+  return next.map((device) => {
+    if (device.token) return device;
+    const token = tokens.get(device.url);
+    return token ? { ...device, token } : device;
+  });
+}
+
 export async function writeDevices(input: unknown): Promise<DeviceFile> {
   const source = (input ?? {}) as Record<string, unknown>;
-  const devices = sanitizeDeviceList(source.devices);
+  const devices = keepStoredTokens(sanitizeDeviceList(source.devices), (await readDevices()).devices);
   const mainUrl = normalizeDeviceUrl(source.mainUrl) ?? "";
   const payload: DeviceFile = {
     devices,

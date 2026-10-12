@@ -321,7 +321,7 @@ export function PlaylistPanel({
     setAddSongsFor((prev) => (prev === playlistId ? null : playlistId));
   };
 
-  // Opening the menu moves focus to the name input (read the ref, never assign).
+  // Opening the menu focuses the name input.
   useEffect(() => {
     if (menuOpen) {
       nameInputRef.current?.focus();
@@ -372,8 +372,7 @@ export function PlaylistPanel({
       setFeedback(message);
       return;
     }
-    // On successful creation close the menu, reset the inputs; the info
-    // message shows under the list header.
+    // Close the menu on success; the message shows under the header.
     setFeedback(message);
     setMenuOpen(false);
     setName("");

@@ -17,8 +17,6 @@ export async function POST(request: NextRequest) {
     );
   }
   try {
-    // The list reads via yt-dlp; no user key needed, and the script pages
-    // internally.
     const fetched = await fetchYoutubePlaylist(id);
     const tracks = mapFetchedYoutubeTracks(fetched.tracks, fetched.cover);
     const skipped = fetched.tracks.length - tracks.length;
@@ -31,7 +29,6 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "YouTube playlist okunamadı.";
-    // A yt-dlp "not found" means a private/wrong id; the body stays fixed.
     if (/bulunamad[ıi]|not found|404|gizli|private|unavailable/i.test(message)) {
       return NextResponse.json(
         { error: "Liste bulunamadı ya da gizli. Herkese açık olduğundan emin ol." },

@@ -300,6 +300,15 @@ try {
         Remove-Item -LiteralPath (Join-Path $TargetRoot $rel) -Force
         $Removed.Add($rel)
     }
+
+    # Kaldirilan WebView2 kabugu: exe durdukca Launcher onu acmayi dener ve hata verir.
+    # Yalnizca exe kaldirilir (yedekli); Launcher o zaman dogrudan tarayiciyi acar.
+    $obsoleteHost = 'native\publish\TurkifyHost.exe'
+    if (-not $sourceSet.Contains($obsoleteHost) -and (Test-Path -LiteralPath (Join-Path $TargetRoot $obsoleteHost))) {
+        Copy-WithRetry (Join-Path $TargetRoot $obsoleteHost) (Join-Path $Backup $obsoleteHost)
+        Remove-Item -LiteralPath (Join-Path $TargetRoot $obsoleteHost) -Force
+        $Removed.Add($obsoleteHost)
+    }
     Say "$($Changed.Count) dosya guncellendi, $($Added.Count) dosya eklendi, $($Removed.Count) eski dosya kaldirildi."
 
     # 7. Kur ve derle

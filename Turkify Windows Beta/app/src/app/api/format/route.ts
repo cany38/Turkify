@@ -13,21 +13,7 @@ import type { AudioFormat } from "../../../lib/audio-format";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-/**
- * Tells which audio codec a track really arrives with.
- *
- * Neither the Spotify nor the YouTube search API reports codec info; the
- * only way is probing the source with yt-dlp (~2-3s). Playable audio on
- * Spotify rows already comes from the YouTube match, so that format is
- * reported. What you see is what you actually get on listen.
- *
- * The probe registers as "badge" purpose: the moment the user taps a track,
- * the playback end kills all these processes. It used to run via spotDL
- * (~7 python processes per call, 45s timeout, uncancellable), hogging the
- * machine and stalling sound; now it uses playback's own `ytsearch1:` path,
- * one process and the same match.
- */
-
+// Probe real codec via yt-dlp; badge purpose killed on tap.
 const PROBE_TIMEOUT_MS = 20_000;
 const CACHE_TTL_MS = 30 * 60 * 1000;
 
@@ -58,7 +44,6 @@ async function probe(
     const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
     if (fs.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
   } catch {
-    // ignore
   }
   args.push(target);
 
@@ -84,7 +69,6 @@ async function probe(
   };
 }
 
-/** Format of the video found by falling back to the title when the full query comes back empty. */
 async function probeFallback(
   query: string,
   title: string,
@@ -141,7 +125,6 @@ export async function GET(request: NextRequest) {
     (await probe(target, format, signal)) ??
     (await probeFallback(query, title, artist, format, signal));
   if (signal.aborted) {
-    // The user moved to another track; response and result are both moot.
     return new NextResponse(null, { status: 499 });
   }
   if (!info) {

@@ -11,12 +11,7 @@ interface ConfirmDialogProps {
   onCancel: () => void;
 }
 
-/**
- * Confirm dialog for irreversible actions.
- *
- * Focus lands on the Cancel button at open and Escape closes; even an
- * accidental touch hitting Enter cannot trigger deletion.
- */
+/** Confirm dialog for irreversible actions. */
 export function ConfirmDialog({
   title,
   message,

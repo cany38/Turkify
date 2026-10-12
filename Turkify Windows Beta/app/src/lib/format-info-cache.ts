@@ -17,11 +17,7 @@ const DOWNLOADED_CODEC_BY_EXTENSION: Record<string, string> = {
   webm: "opus",
 };
 
-/**
- * In a file the app downloaded, the codec is known from the extension.
- * Average bitrate is computed from the local file size and real duration;
- * no remote provider probe is needed.
- */
+/** In a file the app downloaded, the codec is known from the extension; no remote probe is needed. */
 export function inferDownloadedFormatInfo(
   fileName: string,
   fileSize: number | undefined,

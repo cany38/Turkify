@@ -1,11 +1,4 @@
-/**
- * File name carrier for the `Content-Disposition` header.
- *
- * Header values must be Latin-1 (ByteString); French apostrophes (’), s, g
- * and similar characters blow up inside `Headers.set` and return 500 to the
- * client even when the download SUCCEEDED. Hence RFC 5987: plain `filename`
- * carries ASCII only, the real name comes via `filename*` in UTF-8.
- */
+/** File name carrier for `Content-Disposition`: plain `filename` is ASCII, the real name rides in RFC 5987 `filename*`. */
 
 function encodeRfc5987(value: string): string {
   return encodeURIComponent(value).replace(/['()*!]/g, (c) =>

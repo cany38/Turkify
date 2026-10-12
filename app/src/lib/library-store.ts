@@ -137,7 +137,8 @@ export function sanitizeLibraryState(input: unknown): LibraryState | null {
     if (playlists.length >= MAX_PLAYLISTS) break;
   }
   return {
-    likedIds: cleanIdList(input.likedIds, MAX_LIKED_IDS),
+    // Likes are appended, so past the cap the oldest go, never the newest.
+    likedIds: cleanIdList(input.likedIds, Number.MAX_SAFE_INTEGER).slice(-MAX_LIKED_IDS),
     playlists,
     removedTrackIds: cleanIdList(input.removedTrackIds, MAX_REMOVED_IDS),
     externalTracks: cleanExternalTracks(input.externalTracks),

@@ -96,8 +96,7 @@ export function buildPlaybackSession(
       })
     : undefined;
 
-  // Without a persistent file id or a re-resolvable stream, a blob session
-  // cannot reopen; the temporary address is never recorded.
+  // Without a persistent file id or a re-resolvable stream, a blob session cannot reopen.
   if (track.source === "local" && track.objectUrl?.startsWith("blob:") && !fileName) {
     return null;
   }

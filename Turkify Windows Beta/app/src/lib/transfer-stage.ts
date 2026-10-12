@@ -1,9 +1,8 @@
 import type { AudioFormat } from "./audio-format";
 import type { EqSettings, RemixSettings, TrackRemixMap } from "./audio-effects";
-import type { SpotifyKeys, YoutubeKey } from "./types";
+import type { YoutubeKey } from "./types";
 
 export interface TransferStageSnapshot {
-  spotify: SpotifyKeys | null;
   youtube: YoutubeKey | null;
   audioFormat: AudioFormat;
   eq: EqSettings;
@@ -24,7 +23,9 @@ export async function stageTransferSnapshot(
     body: JSON.stringify({ state: { ...snapshot, history } }),
   });
   const data = (await response.json()) as { staged?: boolean; error?: string };
-  if (!response.ok || !data.staged) {
+  // `staged: false` is a valid answer: nothing on this device differs from the
+  // defaults, so there is nothing to hand over.
+  if (!response.ok) {
     throw new Error(data.error || "Transfer settings could not be staged.");
   }
 }

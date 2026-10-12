@@ -12,6 +12,7 @@ import {
   getYtDlpSelector,
   type AudioFormat,
 } from "./audio-format";
+import { isYoutubeEnforcementSignal, YoutubeEnforcementError } from "./server-download-queue";
 
 const AUDIO_EXTENSIONS = [".m4a", ".opus", ".webm", ".ogg", ".oga", ".aac", ".mp3", ".flac"];
 const SPOTIFY_RESOLUTION_TTL_MS = 10 * 60 * 1000;
@@ -133,11 +134,7 @@ export function extractMediaUrl(output: string): string | null {
   return media.length > 0 ? (media[media.length - 1] ?? null) : null;
 }
 
-/**
- * Resolves a Spotify metadata record to the same YouTube media address both
- * the format probe and the download use. The short cache keeps both requests
- * on one match; expired signed addresses are never kept long.
- */
+/** Resolves a Spotify record to the YouTube address both the format probe and the download use. */
 export async function resolveSpotifyMediaUrl(
   spotifyUrl: string,
   title: string,
@@ -181,6 +178,12 @@ export async function resolveSpotifyMediaUrl(
     });
   }
   return mediaUrl;
+}
+
+export function providerDownloadFailure(output: string): Error {
+  return isYoutubeEnforcementSignal(output)
+    ? new YoutubeEnforcementError()
+    : new Error("provider download failed");
 }
 
 export async function downloadTrackedAudio(input: {
@@ -231,17 +234,15 @@ export async function downloadTrackedAudio(input: {
     );
   }
 
-  if (result.timedOut || result.code !== 0) throw new Error("provider download failed");
+  if (result.timedOut || result.code !== 0) {
+    throw providerDownloadFailure(`${result.stdout}\n${result.stderr}`);
+  }
   const audioPath = await findAudio(input.outputDir);
   if (!audioPath) throw new Error("provider returned no audio");
   return audioPath;
 }
 
-/**
- * Embeds the cover into an M4A file as a single-frame `attached_pic` stream.
- * The audio stream is `copy`ied; no second lossy encode runs. The source
- * file is never modified, the caller owns only the successful output.
- */
+/** Embeds the cover into an M4A as `attached_pic`; the audio stream is copied, no second lossy encode. */
 export async function embedCoverInM4a(
   audioPath: string,
   coverPath: string,
@@ -329,11 +330,7 @@ export function extractFirstVideoId(output: string): string | null {
   return null;
 }
 
-/**
- * Resolves a video id via YouTube search: "title artist" first, bare
- * "title" when that comes back empty. Long-tail queries (parens, exclusion
- * marks, many terms) sometimes return zero; the title alone usually matches.
- */
+/** Resolves a video id via YouTube search: the full query first, the bare title when that is empty. */
 export interface YoutubeCandidate {
   id: string;
   /** Seconds; null when yt-dlp returned "NA". */
@@ -359,14 +356,7 @@ export function parseYoutubeCandidates(output: string): YoutubeCandidate[] {
   return candidates;
 }
 
-/**
- * Picks the right version among candidates.
- *
- * One song has many YouTube uploads: remixes, live recordings, extended
- * edits. Titles look alike across all of them, so grabbing the first result
- * can download the wrong version. Spotify gives us the duration, so we pick
- * the closest candidate. Duration unknown keeps the old behavior: first one.
- */
+/** Picks the right version among candidates: one song has many uploads, the duration picks the closest. */
 export function pickBestCandidate(
   candidates: YoutubeCandidate[],
   expectedDuration?: number,
@@ -404,12 +394,10 @@ export async function resolveYoutubeVideoId(
   purpose: ChildPurpose = "download",
 ): Promise<string | null> {
   const queries = [`${title} ${artist}`.trim(), title.trim()].filter((q, i, all) => q.length >= 2 && all.indexOf(q) === i);
-  // Duration unknown: one result is enough. Known: pull a few candidates
-  // to choose from.
+  // Duration unknown: one result is enough. Known: pull a few candidates to choose from.
   const useDuration = typeof expectedDuration === "number" && expectedDuration > 0;
   for (const query of queries) {
-    // --flat-playlist reads the result list without opening every video:
-    // five candidates in ~1.5 s instead of ~8 s, durations included.
+    // --flat-playlist reads the result list without opening every video.
     const args = ["-m", "yt_dlp", "--no-playlist", "--flat-playlist", "--no-warnings", "--print"];
     args.push(useDuration ? "%(id)s|%(duration)s" : "id");
     const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");

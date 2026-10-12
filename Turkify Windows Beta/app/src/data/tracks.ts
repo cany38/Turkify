@@ -3,115 +3,21 @@ import { localeTag } from "../lib/i18n";
 import type { Locale } from "../lib/i18n";
 
 /**
- * The user's own local music files (under `public/audio`). Audio files stay
- * out of the repo via `.gitignore`; this file holds only metadata
- * (title/artist/album/duration/cover) plus the root-relative `url`. All play
- * as full tracks. Covers are local geometric SVGs.
+ * No catalog ships with the app: a fresh install opens on an empty library.
+ *
+ * There used to be ten metadata-only entries here pointing at audio under
+ * `public/audio`, which `.gitignore` keeps out of the repo - so the files
+ * themselves never shipped. They rendered as ten rows with cover art that
+ * could not play unless that install happened to hold those exact file names,
+ * which no install did. Matching the mac/linux/iOS copies, the catalog is now
+ * empty and the library is whatever the Musics folder actually holds.
+ *
+ * The export stays so the plumbing that reads it - disk-scan de-duplication
+ * and the transfer archive's id mapping - keeps its shape.
  */
-export const LIBRARY_TRACKS: Track[] = [
-  {
-    id: "ben-boyleyim",
-    title: "Ben Böyleyim",
-    artist: "Ayten Alpman",
-    album: "Türkçe Klasikler",
-    duration: 202,
-    cover: "/covers/demo-01.svg",
-    source: "library",
-    url: "/api/media?f=ben-boyleyim.mp3",
-  },
-  {
-    id: "bu-partide-yalnizsin",
-    title: "Bu Partide Yalnızsın (Orkestral)",
-    artist: "lin pesto",
-    album: "Orkestral Yorumlar",
-    duration: 280,
-    cover: "/covers/demo-02.svg",
-    source: "library",
-    url: "/api/media?f=bu-partide-yalnizsin.mp3",
-  },
-  {
-    id: "rondo-alla-turca",
-    title: "Rondo Alla Turca",
-    artist: "Mozart",
-    album: "Türk Marşı",
-    duration: 243,
-    cover: "/covers/demo-03.svg",
-    source: "library",
-    url: "/api/media?f=rondo-alla-turca.mp3",
-  },
-  {
-    id: "clair-de-lune",
-    title: "Clair de Lune",
-    artist: "Debussy",
-    album: "Suite bergamasque",
-    duration: 314,
-    cover: "/covers/demo-04.svg",
-    source: "library",
-    url: "/api/media?f=clair-de-lune.mp3",
-  },
-  {
-    id: "vivaldi-winter",
-    title: "Winter",
-    artist: "Vivaldi",
-    album: "The Four Seasons",
-    duration: 240,
-    cover: "/covers/demo-05.svg",
-    source: "library",
-    url: "/api/media?f=vivaldi-winter.mp3",
-  },
-  {
-    id: "aria-math",
-    title: "Aria Math",
-    artist: "C418",
-    album: "Minecraft Volume Beta",
-    duration: 173,
-    cover: "/covers/demo-06.svg",
-    source: "library",
-    url: "/api/media?f=aria-math.mp3",
-  },
-  {
-    id: "megalovania-piano",
-    title: "MEGALOVANIA (Piyano)",
-    artist: "Undertale OST",
-    album: "Piyano Yorumlar",
-    duration: 247,
-    cover: "/covers/demo-07.svg",
-    source: "library",
-    url: "/api/media?f=megalovania-piano.mp3",
-  },
-  {
-    id: "can-you-feel-my-heart",
-    title: "Can You Feel My Heart",
-    artist: "Bring Me The Horizon",
-    album: "Sempiternal",
-    duration: 228,
-    cover: "/covers/demo-08.svg",
-    source: "library",
-    url: "/api/media?f=can-you-feel-my-heart.mp3",
-  },
-  {
-    id: "winner-takes-it-all-piano",
-    title: "The Winner Takes It All (Piyano)",
-    artist: "ABBA",
-    album: "Piyano Yorumlar",
-    duration: 356,
-    cover: "/covers/demo-09.svg",
-    source: "library",
-    url: "/api/media?f=winner-takes-it-all-piano.mp3",
-  },
-  {
-    id: "exit-music-orchestra",
-    title: "Exit Music (For a Film)",
-    artist: "Radiohead",
-    album: "Orkestral Yorumlar",
-    duration: 295,
-    cover: "/covers/demo-10.svg",
-    source: "library",
-    url: "/api/media?f=exit-music-orchestra.mp3",
-  },
-];
+export const LIBRARY_TRACKS: Track[] = [];
 
-/** Turkish-aware lowercase (İ/I/ı/i, Ş/ş, Ğ/ğ, Ü/ü, Ö/ö, Ç/ç). */
+/** Turkish-aware lowercase. */
 export function toTurkishLower(value: string): string {
   return value.toLocaleLowerCase("tr-TR");
 }
@@ -145,10 +51,7 @@ export function formatTotalDuration(totalSeconds: number, locale: Locale): strin
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
-/**
- * Search folding: ignores accents and the Turkish dotted/dotless I split.
- * "isabel" matches "Isabel", "isik" matches "IŞIK", "cay" matches "ÇAY".
- */
+/** Search folding: ignores accents and the Turkish dotted/dotless I split. */
 function foldSearchText(value: string): string {
   return value
     .toLocaleLowerCase("en-US")

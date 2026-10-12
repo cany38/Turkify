@@ -3,7 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RemixSettings } from "../lib/audio-effects";
 import type { Track } from "../lib/types";
-import { buildRemixFileName, renderRemix } from "../lib/remix-export";
+import {
+  REMIX_SINGLE_SHOT_MAX_BYTES,
+  chunkPlan,
+  remixFileName,
+  renderRemix,
+} from "../lib/remix-export";
+import type { RemixExportFormat } from "../lib/remix-export";
 import { getPlayableUrl } from "./use-audio-player";
 
 export type RemixExportStatus =
@@ -40,6 +46,131 @@ async function readError(response: Response): Promise<string> {
  * The target folder lives on the server; here it is only read and shown,
  * so the user never re-picks a location per download.
  */
+
+interface SavedBlob {
+  name: string;
+  dir: string;
+}
+
+function readSavedRecord(data: unknown, fallbackName: string, fallbackDir: string): SavedBlob {
+  const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
+  return {
+    name: typeof record.name === "string" ? record.name : fallbackName,
+    dir: typeof record.dir === "string" ? record.dir : fallbackDir,
+  };
+}
+
+function randomUploadId(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // Fall through to the Math.random fallback below.
+  }
+  return `zz-${Date.now().toString(36)}-${Math.floor(Math.random() * 0xffff_ffff)
+    .toString(36)
+    .padStart(7, "0")}`;
+}
+
+/** Small files ride one request, as before. */
+async function saveSingleBlob(
+  name: string,
+  blob: Blob,
+  format: RemixExportFormat,
+  fallbackDir: string,
+): Promise<SavedBlob> {
+  const saved = await fetch(
+    `/api/remix/save?name=${encodeURIComponent(name)}&format=${format}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "audio/wav" },
+      body: blob,
+    },
+  );
+  if (!saved.ok) throw new Error(await readError(saved));
+  const data: unknown = await saved.json();
+  const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
+  // WAV answers carry the exact byte count; converted answers carry the
+  // converted size, which only has to be a plausible file.
+  if (format === "wav") {
+    if (record.bytes !== blob.size) {
+      throw new Error(
+        `Dosya eksik yazıldı (${typeof record.bytes === "number" ? record.bytes : "?"}/${blob.size} bayt), tekrar dene.`,
+      );
+    }
+  } else if (typeof record.bytes !== "number" || record.bytes < 1024) {
+    throw new Error(`${format.toUpperCase()} oluşturulamadı, tekrar dene.`);
+  }
+  return readSavedRecord(data, name, fallbackDir);
+}
+
+/**
+ * Large files ride sequential chunks the server appends.
+ *
+ * One request body is cut at ~10 MiB by the platform, which used to save
+ * every full-length remix as a ~50 second stub. Chunks stay at 4 MiB; the
+ * last answer carries the total, which must equal the blob or the save
+ * counts as failed. Any failure aborts the upload server side so no half
+ * file lingers.
+ *
+ * Every chunk echoes the original display name: the server matches its stem
+ * against the registered upload, while the working file on disk keeps the
+ * claimed (possibly uniquified) name.
+ */
+async function saveChunkedBlob(
+  name: string,
+  blob: Blob,
+  format: RemixExportFormat,
+  fallbackDir: string,
+): Promise<SavedBlob> {
+  const chunks = chunkPlan(blob.size);
+  if (chunks.length === 0) throw new Error("Kaydedilecek ses üretilemedi.");
+  const uploadId = randomUploadId();
+  const abort = () => {
+    void fetch(`/api/remix/save?uploadId=${encodeURIComponent(uploadId)}`, {
+      method: "DELETE",
+    }).catch(() => undefined);
+  };
+  try {
+    for (const chunk of chunks) {
+      const part = blob.slice(chunk.start, chunk.end);
+      const saved = await fetch(
+        `/api/remix/save?name=${encodeURIComponent(name)}` +
+          `&format=${format}` +
+          `&uploadId=${encodeURIComponent(uploadId)}` +
+          `&index=${chunk.index}&count=${chunks.length}&total=${blob.size}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "audio/wav" },
+          body: part,
+        },
+      );
+      if (!saved.ok) throw new Error(await readError(saved));
+      const data: unknown = await saved.json();
+      const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
+      const last = chunk.index === chunks.length - 1;
+      if (last) {
+        if (record.saved !== true) throw new Error("Dosya tamamlanamadı, tekrar dene.");
+        if (format === "wav") {
+          if (record.bytes !== blob.size) {
+            throw new Error(
+              `Dosya eksik yazıldı (${typeof record.bytes === "number" ? record.bytes : "?"}/ ${blob.size} bayt), tekrar dene.`,
+            );
+          }
+        } else if (typeof record.bytes !== "number" || record.bytes < 1024) {
+          throw new Error(`${format.toUpperCase()} oluşturulamadı, tekrar dene.`);
+        }
+        return readSavedRecord(data, name, fallbackDir);
+      }
+      if (record.saved === true) throw new Error("Sunucu erken bitirdi, tekrar dene.");
+    }
+    throw new Error("Dosya tamamlanamadı, tekrar dene.");
+  } catch (err) {
+    abort();
+    throw err;
+  }
+}
 export function useRemixExport() {
   const [dirInfo, setDirInfo] = useState<RemixDirInfo | null>(null);
   const [status, setStatus] = useState<RemixExportStatus>({ phase: "idle" });
@@ -88,7 +219,11 @@ export function useRemixExport() {
   }, []);
 
   const exportRemix = useCallback(
-    async (track: Track, settings: RemixSettings): Promise<void> => {
+    async (
+      track: Track,
+      settings: RemixSettings,
+      format: RemixExportFormat = "wav",
+    ): Promise<void> => {
       if (runningRef.current) return;
       const url = getPlayableUrl(track);
       if (!url) {
@@ -104,18 +239,13 @@ export function useRemixExport() {
         const blob = await renderRemix(audioData, settings);
 
         setStatus({ phase: "saving" });
-        const name = buildRemixFileName(track.title, track.artist, settings);
-        const saved = await fetch(`/api/remix/save?name=${encodeURIComponent(name)}`, {
-          method: "POST",
-          headers: { "Content-Type": "audio/wav" },
-          body: blob,
-        });
-        if (!saved.ok) throw new Error(await readError(saved));
-        const data: unknown = await saved.json();
-        const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
-        const savedName = typeof record.name === "string" ? record.name : name;
-        const savedDir = typeof record.dir === "string" ? record.dir : (dirInfo?.dir ?? "");
-        setStatus({ phase: "done", name: savedName, dir: savedDir });
+        const name = remixFileName(track.title, track.artist, settings, format);
+        const fallbackDir = dirInfo?.dir ?? "";
+        const result =
+          blob.size <= REMIX_SINGLE_SHOT_MAX_BYTES
+            ? await saveSingleBlob(name, blob, format, fallbackDir)
+            : await saveChunkedBlob(name, blob, format, fallbackDir);
+        setStatus({ phase: "done", name: result.name, dir: result.dir });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setStatus({ phase: "error", message: message.slice(0, 280) });

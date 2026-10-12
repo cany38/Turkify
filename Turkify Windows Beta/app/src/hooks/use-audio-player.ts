@@ -11,10 +11,12 @@ import {
   createRemixChain,
   needsAudioGraph,
   readStoredEq,
+  readStoredLeveler,
   readStoredRemix,
   sanitizeEq,
   sanitizeRemix,
   writeStoredEq,
+  writeStoredLeveler,
   writeStoredRemix,
   readTrackRemixForTrack,
   writeTrackRemixForTrack,
@@ -22,7 +24,7 @@ import {
 import type { EqSettings, RemixChain, RemixSettings } from "../lib/audio-effects";
 import { beginPlaybackResolve } from "../lib/playback-priority";
 import { cancelAllFormatWork } from "../lib/format-queue";
-import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, type ListeningHistory } from "../lib/listening-history";
+import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, remapListeningHistoryKeys, type ListeningHistory } from "../lib/listening-history";
 import {
   clearPlaybackSession,
   loadPlaybackSession,
@@ -32,8 +34,8 @@ import {
 import {
   SMART_MAX,
   buildStandaloneContext,
+  buildShuffledContext,
   buildShuffleOrder,
-  canAppendSmartSuggestion,
   contextRepeatTarget,
   effectiveShuffleForContext,
   smartShuffleNotices,
@@ -44,14 +46,19 @@ import {
   mergeSimilarPools,
   upcomingOtherArtists,
   isListContextKey,
+  restoreQueueForContext,
   loadShuffleMode,
   saveShuffleMode,
   takeFreshSimilar,
+  EMPTY_SIMILAR_POOL,
+  poolForContext,
+  refillSuggestion,
+  withoutSuggestions,
   type ShuffleMode,
+  type SimilarPool,
 } from "../lib/smart-queue";
 import { fetchSimilarTracks, toStreamedTrack } from "../lib/spotify-similar";
 import type { AudioFormat } from "../lib/audio-format";
-import type { SpotifyKeys } from "../lib/types";
 import { markPlaybackAudioSession } from "../lib/audio-session";
 
 /** How long a paused Web Audio graph idles before its output stream is closed. */
@@ -89,12 +96,7 @@ function cancelPendingPause(pending: { current: PendingPause | null }): void {
   if (current.volume !== null) current.el.volume = current.volume;
 }
 
-/**
- * Pauses after a short fade instead of a hard cut. Through the effect graph
- * the ramp runs on the audio thread and the fade gain stays at zero until the
- * next play ramps it back; on the direct path the element volume steps down
- * and is restored once the element is paused.
- */
+/** Pauses after a short fade instead of a hard cut. */
 function pauseWithFade(
   el: HTMLAudioElement,
   ctx: AudioContext | null,
@@ -140,10 +142,17 @@ export function canPlayTrack(track: Track | null | undefined): boolean {
   return typeof url === "string" && url.length > 0;
 }
 
+/** Tracks played through `/api/stream` (suggestions, catalog rows): no file of ours. */
+function isStreamTrack(track: Track | null | undefined): boolean {
+  return (getPlayableUrl(track) ?? "").startsWith("/api/stream");
+}
+
 function getUnplayableMessage(
   track: Track | null,
   errors: Messages["playerErrors"],
 ): string {
+  // A streamed suggestion is not a damaged file; its source was unreachable.
+  if (isStreamTrack(track)) return errors.streamFailed;
   return track?.source === "local" ? errors.corruptFile : errors.noAudio;
 }
 
@@ -185,12 +194,12 @@ interface Options {
   playlists?: Playlist[];
   /** Suggestion pool: playable local library (out-of-context picks come from here). */
   pool?: Track[];
-  /** Spotify keys for genre-based similar suggestions; without them only local scoring applies. */
-  spotifyKeys?: SpotifyKeys | null;
   /** Audio format used when turning similar records into streamable tracks. */
   similarFormat?: AudioFormat;
   /** The last track must not count as "gone" before disk and library hydration finish. */
   restoreReady?: boolean;
+  /** `disk-<file>` -> `download-<id>` renames; listening counts follow the song. */
+  idMapping?: Record<string, string>;
 }
 
 export function useAudioPlayer(options: Options = {}) {
@@ -202,16 +211,21 @@ export function useAudioPlayer(options: Options = {}) {
   const shuffleModeRef = useRef<ShuffleMode>("off");
   const [smartIds, setSmartIds] = useState<string[]>([]);
   const smartIdsRef = useRef<string[]>([]);
-  /** Server-side similar tracks for the playing song (Spotify genre/artist based). */
-  const [similarTracks, setSimilarTracks] = useState<Track[]>([]);
+  /**
+   * Server-side similar tracks for the playing song (Spotify artist based),
+   * tagged with the playlist they were fetched for: another playlist's pool
+   * is never used.
+   */
+  const [similarPool, setSimilarPool] = useState<SimilarPool>(EMPTY_SIMILAR_POOL);
   const similarRequestRef = useRef(0);
-  /** Playlist the candidate pool belongs to; a new playlist starts empty. */
-  const similarContextRef = useRef("");
-  // Ids already suggested in this context. Survives queue rebuilds and row
-  // removals, so later batches never repeat an earlier suggestion.
+  /** Why the last similar request failed; a new id per failure shows a repeated message again. */
+  const [similarError, setSimilarError] = useState<{ id: number; message: string } | null>(null);
+  const similarErrorSeqRef = useRef(0);
+  /** Render-time copy of the suggestion memory, for the Next button. */
+  const [suggestedSnapshot, setSuggestedSnapshot] = useState<string[]>([]);
+  // Ids already suggested in this context; survives rebuilds, never repeats.
   const suggestedMemoryRef = useRef<{ key: string; ids: Set<string> }>({ key: "", ids: new Set() });
-  // Shuffled run: null means natural order. An id list is kept so deleting a
-  // track filters without breaking the order.
+  // Shuffled order as an id list; null means natural order.
   const [orderIds, setOrderIds] = useState<string[] | null>(null);
   const orderIdsRef = useRef<string[] | null>(null);
   const [orderPos, setOrderPos] = useState(0);
@@ -219,11 +233,11 @@ export function useAudioPlayer(options: Options = {}) {
   /** Raw context without suggestions; the queue rebuilds from here on mode change. */
   const contextTracksRef = useRef<Track[]>([]);
   /** Similarity inputs; read via ref in non-render events. */
-  const similarityRef = useRef<{ likedIds: string[]; playlists: Playlist[]; pool: Track[]; similar: Track[] }>({
+  const similarityRef = useRef<{ likedIds: string[]; playlists: Playlist[]; pool: Track[]; similar: SimilarPool }>({
     likedIds: [],
     playlists: [],
     pool: [],
-    similar: [],
+    similar: EMPTY_SIMILAR_POOL,
   });
 
   useEffect(() => {
@@ -249,6 +263,63 @@ export function useAudioPlayer(options: Options = {}) {
     setListeningHistory(next);
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
   }, []);
+
+  /** Folds another device's play counts into this one's; idempotent. */
+  const mergeListeningHistory = useCallback((incoming: Record<string, unknown>) => {
+    const merged: ListeningHistory = { ...listeningHistoryRef.current };
+    for (const [id, raw] of Object.entries(incoming)) {
+      if (!id || id.length > 200 || id.startsWith("blob:")) continue;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const record = raw as Record<string, unknown>;
+      const count =
+        typeof record.count === "number" && Number.isInteger(record.count) && record.count >= 0
+          ? record.count
+          : null;
+      const lastPlayed =
+        typeof record.lastPlayed === "number" && Number.isFinite(record.lastPlayed)
+          ? record.lastPlayed
+          : null;
+      if (count === null || lastPlayed === null) continue;
+      const previous = merged[id];
+      merged[id] = {
+        count: Math.max(previous?.count ?? 0, count),
+        lastPlayed: Math.max(previous?.lastPlayed ?? 0, lastPlayed),
+      };
+    }
+    const trimmed = Object.fromEntries(
+      Object.entries(merged)
+        .sort(([, a], [, b]) => b.count - a.count || b.lastPlayed - a.lastPlayed)
+        .slice(0, 500),
+    );
+    listeningHistoryRef.current = trimmed;
+    setListeningHistory(trimmed);
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(trimmed));
+    } catch {
+      /* Keep session history if storage is unavailable. */
+    }
+  }, []);
+
+  // Listening counts must follow a track id rename, like likes and lists do.
+  const appliedHistoryMappingRef = useRef("");
+  const historyMapping = options.idMapping;
+  useEffect(() => {
+    if (!historyMapping) return;
+    const entries = Object.entries(historyMapping)
+      .filter(([from, to]) => from !== to)
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (entries.length === 0) return;
+    const signature = JSON.stringify(entries);
+    if (appliedHistoryMappingRef.current === signature) return;
+    appliedHistoryMappingRef.current = signature;
+    // Storage is the source of truth; the ref is still empty before hydration.
+    const base = { ...loadListeningHistory(), ...listeningHistoryRef.current };
+    const next = remapListeningHistoryKeys(base, historyMapping);
+    if (!next) return;
+    listeningHistoryRef.current = next;
+    setListeningHistory(next);
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
+  }, [historyMapping]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const queueRef = useRef<Track[]>([]);
   const fallbackQueueRef = useRef<Track[]>([]);
@@ -262,11 +333,7 @@ export function useAudioPlayer(options: Options = {}) {
   const loadedTrackIdRef = useRef<string | null>(null);
   const persistedTimeBucketRef = useRef(-1);
   const restoredSessionRef = useRef(false);
-  /**
-   * Listening inside a playlist context: every track listened 30s from a
-   * `playlist:<id>` queue also writes to the list on the same scale as the
-   * track. So Most Listened ranks songs and lists mixed by count.
-   */
+  /** Listening in a playlist context also counts the list itself. */
   const recordPlaylistFromContext = useCallback((counted: boolean) => {
     const contextKey = contextKeyRef.current;
     if (!contextKey.startsWith(PLAYLIST_HISTORY_PREFIX)) return;
@@ -289,10 +356,26 @@ export function useAudioPlayer(options: Options = {}) {
       likedIds: options.likedIds ?? [],
       playlists: options.playlists ?? [],
       pool: options.pool ?? [],
-      similar: similarTracks,
+      similar: similarPool,
     };
-  }, [options.likedIds, options.playlists, options.pool, similarTracks]);
+  }, [options.likedIds, options.playlists, options.pool, similarPool]);
   const startPlaybackRef = useRef<(track: Track, nextQueue: Track[], startAt?: number) => void>(() => {});
+  /**
+   * Stream track already given its one silent retry. A failed stream makes the
+   * server drop the cached address, so a second resolve usually plays; the
+   * flag clears once a load succeeds, so a broken source cannot loop.
+   */
+  const streamRetryRef = useRef<string | null>(null);
+  /** Track whose next resolve must bypass the server's cached address. */
+  const freshResolveRef = useRef<string | null>(null);
+  /** Gives a failed stream track its one silent re-resolve; false once used. */
+  const retryStreamOnceRef = useRef((track: Track): boolean => {
+    if (!isStreamTrack(track) || streamRetryRef.current === track.id) return false;
+    streamRetryRef.current = track.id;
+    freshResolveRef.current = track.id;
+    startPlaybackRef.current(track, queueRef.current, currentTimeRef.current);
+    return true;
+  });
 
   const [queue, setQueue] = useState<Track[]>([]);
   const [fallbackQueue, setFallbackQueue] = useState<Track[]>([]);
@@ -306,8 +389,7 @@ export function useAudioPlayer(options: Options = {}) {
   /** Remote source address resolving: audio has not started but there is no error either. */
   const [isResolving, setIsResolving] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
-  // First render is always DEFAULT_REMIX (hydration safety); the stored value
-  // is read async after mount and applied.
+  // First render is DEFAULT_REMIX (hydration safety); the stored value loads after mount.
   const [remix, setRemixState] = useState<RemixSettings>(DEFAULT_REMIX);
   const remixRef = useRef<RemixSettings>(DEFAULT_REMIX);
   const generalRemixRef = useRef<RemixSettings>(DEFAULT_REMIX);
@@ -315,6 +397,10 @@ export function useAudioPlayer(options: Options = {}) {
   // The equalizer is not per-track, it is a device-wide setting.
   const [eq, setEqState] = useState<EqSettings>(DEFAULT_EQ);
   const eqRef = useRef<EqSettings>(DEFAULT_EQ);
+  // Volume leveler: device-wide like the equalizer, remembered across restarts.
+  const [leveler, setLevelerState] = useState(false);
+  const levelerRef = useRef(false);
+  const [levelerFailed, setLevelerFailed] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const graphSuspendTimerRef = useRef<number | undefined>(undefined);
   // Last node before the speakers; user pauses fade it instead of cutting.
@@ -339,23 +425,12 @@ export function useAudioPlayer(options: Options = {}) {
 
   // Similar suggestions follow the playing song: a fetch starts on track
   // change in smart mode. Stale answers are dropped by request id, so a slow
-  // response never suggests for the wrong song. Offline, keyless or aborted
-  // runs resolve to an empty list and local scoring applies.
+  // response never suggests for the wrong song. A failed request shows its
+  // real reason and leaves the playlist's candidates as they were. Outside
+  // smart mode the pool simply rests: it is tagged with its playlist, so it
+  // can never feed another context.
   useEffect(() => {
-    if (shuffleMode !== "smart" || !currentTrack || !isListContextKey(contextKey)) {
-      similarContextRef.current = "";
-      setSimilarTracks([]);
-      return;
-    }
-    const keys = options.spotifyKeys;
-    if (!keys?.clientId || !keys?.clientSecret) {
-      setSimilarTracks([]);
-      return;
-    }
-    // Candidates from earlier songs of the same playlist stay as a reserve,
-    // so the 2+1 rhythm does not run dry when one artist has nothing new.
-    const sameContext = similarContextRef.current === contextKey;
-    similarContextRef.current = contextKey;
+    if (shuffleMode !== "smart" || !currentTrack || !isListContextKey(contextKey)) return;
     const seed = currentTrack;
     const format = options.similarFormat ?? "aac";
     const requestId = ++similarRequestRef.current;
@@ -369,35 +444,51 @@ export function useAudioPlayer(options: Options = {}) {
         [...similarityRef.current.pool, ...queueRef.current],
       ).filter((track) => !memory.has(track.id) && !queued.has(track.id)).length;
     };
+    const reportError = (message: string) => {
+      similarErrorSeqRef.current += 1;
+      setSimilarError({ id: similarErrorSeqRef.current, message });
+    };
     void (async () => {
-      const own = await fetchSimilarTracks(seed.artist, seed.title, keys, SMART_MAX, controller.signal);
+      const own = await fetchSimilarTracks(seed.artist, seed.title, SMART_MAX, controller.signal);
       if (stale()) return;
-      let fresh = own.map((track) => toStreamedTrack(track, format));
+      if (own.error) {
+        reportError(own.error);
+        return;
+      }
+      let fresh = own.tracks.map((track) => toStreamedTrack(track, format));
       if (usableCount(fresh) === 0) {
         // Nothing new around this artist: borrow from the next artists of the
         // playlist, so suggestions keep the list's mood.
         for (const artist of upcomingOtherArtists(contextTracksRef.current, seed.id, seed.artist, 2)) {
-          const borrowed = await fetchSimilarTracks(artist, "", keys, SMART_MAX, controller.signal);
+          const borrowed = await fetchSimilarTracks(artist, "", SMART_MAX, controller.signal);
           if (stale()) return;
-          fresh = [...fresh, ...borrowed.map((track) => toStreamedTrack(track, format))];
+          if (borrowed.error) {
+            reportError(borrowed.error);
+            return;
+          }
+          fresh = [...fresh, ...borrowed.tracks.map((track) => toStreamedTrack(track, format))];
           if (usableCount(fresh) > 0) break;
         }
       }
-      setSimilarTracks((previous) => mergeSimilarPools(fresh, sameContext ? previous : []));
+      // Candidates from earlier songs of the same playlist stay as a reserve,
+      // so the 2+1 rhythm does not run dry when one artist has nothing new.
+      setSimilarPool((previous) => ({
+        contextKey,
+        tracks: mergeSimilarPools(fresh, previous.contextKey === contextKey ? previous.tracks : []),
+      }));
     })();
     return () => controller.abort();
-  }, [currentTrack, shuffleMode, contextKey, options.spotifyKeys, options.similarFormat]);
+  }, [currentTrack, shuffleMode, contextKey, options.similarFormat]);
 
-  /**
-   * Lazy Web Audio setup: only at a user-initiated play, and only once the
-   * sound actually needs effects.
-   *
-   * Plain playback deliberately stays on the native <audio> path. Feeding the
-   * element to `createMediaElementSource` cannot be undone, and on iOS the
-   * AudioContext is suspended the moment the app is backgrounded or the screen
-   * locks - which silences the music. Keeping untouched playback off the graph
-   * is what lets a track keep playing with the phone in a pocket.
-   */
+  /** Lazy Web Audio setup: only at a user play, and only when effects are needed. */
+  /** The device cannot run the leveler: the switch goes off and says why. */
+  const failLeveler = useCallback(() => {
+    levelerRef.current = false;
+    setLevelerState(false);
+    setLevelerFailed(true);
+    writeStoredLeveler(false);
+  }, []);
+
   const ensureAudioGraph = useCallback(() => {
     try {
       if (typeof window === "undefined") return;
@@ -405,18 +496,14 @@ export function useAudioPlayer(options: Options = {}) {
       if (!el) return;
       // Speed is not graph-bound; applies even without Web Audio support.
       applySpeedToElement(el, remixRef.current.speed);
-      // Nothing to colour the sound with, and no graph built yet: stay native.
-      // Once a graph exists the element is already routed through it, so there
-      // is no going back and the settings still have to be applied below.
-      if (!chainRef.current && !needsAudioGraph(remixRef.current, eqRef.current)) return;
+      // No effects and no graph yet: stay native; a built graph has no way back.
+      if (!chainRef.current && !needsAudioGraph(remixRef.current, eqRef.current, levelerRef.current)) return;
       const Ctor = window.AudioContext;
       if (typeof Ctor !== "function") return;
       let ctx = audioCtxRef.current;
       if (!ctx) {
         try {
-          // "playback" asks for a large output buffer: the default interactive
-          // one underruns (crackles) once the tab is backgrounded or the device
-          // is busy.
+          // "playback" latencyHint avoids underruns (crackles) when backgrounded.
           ctx = new Ctor({ latencyHint: "playback" });
         } catch {
           // ignore: plain playback without effects continues
@@ -425,8 +512,7 @@ export function useAudioPlayer(options: Options = {}) {
         audioCtxRef.current = ctx;
       }
       window.clearTimeout(graphSuspendTimerRef.current);
-      // Not only "suspended": a suspend() issued at pause may still be pending
-      // while state reads "running". resume() is queued after it either way.
+      // A suspend() may be pending while state reads "running"; resume() either way.
       if (ctx.state !== "closed") {
         try {
           const resumed = ctx.resume();
@@ -461,6 +547,8 @@ export function useAudioPlayer(options: Options = {}) {
       {
         const activeChain = chainRef.current;
         if (activeChain) {
+          // Before apply, so a fresh chain starts with the leveler flag set.
+          activeChain.setLeveler(levelerRef.current).catch(failLeveler);
           try {
             activeChain.apply(remixRef.current);
           } catch {
@@ -490,7 +578,7 @@ export function useAudioPlayer(options: Options = {}) {
     } catch {
       // Without Web Audio the app does not crash, plain playback continues.
     }
-  }, []);
+  }, [failLeveler]);
 
   const applyOrder = useCallback((ids: string[] | null, pos: number) => {
     orderIdsRef.current = ids;
@@ -499,9 +587,11 @@ export function useAudioPlayer(options: Options = {}) {
     setOrderPos(pos);
   }, []);
 
+  /** Call after the suggestion memory changed: the snapshot follows it. */
   const applySmartIds = useCallback((ids: string[]) => {
     smartIdsRef.current = ids;
     setSmartIds(ids);
+    setSuggestedSnapshot([...suggestedMemoryRef.current.ids]);
   }, []);
 
   /** Builds the effective queue from the context; similar suggestions sprinkle in smart mode. */
@@ -509,11 +599,11 @@ export function useAudioPlayer(options: Options = {}) {
     if (mode !== "smart") return { queue: context, smartIds: [] };
     const sim = similarityRef.current;
     const memory = suggestedMemoryRef.current.ids;
-    // Suggestions come only from outside the library (discovery). Earlier
-    // suggestions stay excluded, so rebuilds pick different songs.
+    // Suggestions come only from outside the library; earlier ones stay excluded.
     const exclude = new Set([...context.map((track) => track.id), ...memory]);
     // Neither a library song nor another version of a song in this list.
-    const outside = excludeLibrarySongs(sim.similar.filter(canPlayTrack), [...sim.pool, ...context]);
+    const candidates = poolForContext(sim.similar, contextKeyRef.current);
+    const outside = excludeLibrarySongs(candidates.filter(canPlayTrack), [...sim.pool, ...context]);
     // Only the next slot is filled here; later slots fill as songs change, so
     // every suggestion follows the song that is actually playing.
     const suggestions = takeFreshSimilar(outside, exclude, 1);
@@ -522,33 +612,43 @@ export function useAudioPlayer(options: Options = {}) {
     return built;
   }, []);
 
-  // Late similar arrivals land on the first rhythm slot after the playing
-  // song, never beside another suggestion. Build-time and late suggestions
-  // share the same 2+1 rule, so the pattern stays consistent.
+  // Each answer for the playing song refreshes the next unplayed suggestion,
+  // so a suggestion follows the song right before it rather than one played
+  // long ago; with none queued ahead it lands on the first rhythm slot after
+  // the playing song. Build-time and late suggestions share the same 2+1
+  // rule, so the pattern stays consistent.
   useEffect(() => {
-    if (shuffleModeRef.current !== "smart" || similarTracks.length === 0) return;
+    if (shuffleModeRef.current !== "smart" || similarPool.tracks.length === 0) return;
     if (standaloneContextRef.current || !isListContextKey(contextKeyRef.current)) return;
-    const effective = queueRef.current;
+    if (similarPool.contextKey !== contextKeyRef.current) return;
+    const queued = queueRef.current;
     const cur = currentRef.current;
-    if (!cur || effective.length === 0) return;
-    const smart = new Set([...smartIdsRef.current, ...suggestedMemoryRef.current.ids]);
-    const at = effective.findIndex((track) => track.id === cur.id);
-    const slot = findRhythmSlot(effective, smart, at >= 0 ? at + 1 : effective.length);
-    if (slot < 0) return;
+    const at = cur ? queued.findIndex((track) => track.id === cur.id) : -1;
+    if (at < 0) return;
     const memory = suggestedMemoryRef.current.ids;
-    const fresh = takeFreshSimilar(
-      excludeLibrarySongs(similarTracks.filter(canPlayTrack), [...similarityRef.current.pool, ...effective]),
-      new Set([...effective.map((track) => track.id), ...memory]),
+    const smartNow = new Set(smartIdsRef.current);
+    const upcomingIndex = queued.findIndex((track, index) => index > at && smartNow.has(track.id));
+    const upcoming = upcomingIndex >= 0 ? queued[upcomingIndex] : undefined;
+    // The replaced suggestion never played, so it may come back later.
+    const effective = upcoming ? queued.filter((_, index) => index !== upcomingIndex) : queued;
+    const remembered = new Set([...memory].filter((id) => id !== upcoming?.id));
+    const smart = new Set([...smartNow, ...remembered].filter((id) => id !== upcoming?.id));
+    const slot = findRhythmSlot(effective, smart, at + 1);
+    if (slot < 0) return;
+    const pick = takeFreshSimilar(
+      excludeLibrarySongs(similarPool.tracks.filter(canPlayTrack), [...similarityRef.current.pool, ...effective]),
+      new Set([...effective.map((track) => track.id), ...remembered]),
       1,
-    );
-    if (fresh.length === 0) return;
-    const nextEffective = [...effective.slice(0, slot), ...fresh, ...effective.slice(slot)];
+    )[0];
+    if (!pick || (upcoming?.id === pick.id && slot === upcomingIndex)) return;
+    if (upcoming) memory.delete(upcoming.id);
+    memory.add(pick.id);
+    const nextEffective = [...effective.slice(0, slot), pick, ...effective.slice(slot)];
     queueRef.current = nextEffective;
     setQueue(nextEffective);
-    applySmartIds([...smartIdsRef.current, ...fresh.map((track) => track.id)]);
-    for (const track of fresh) memory.add(track.id);
+    applySmartIds([...smartIdsRef.current.filter((id) => id !== upcoming?.id), pick.id]);
     // Smart mode keeps natural queue order, so no order array is maintained.
-  }, [similarTracks, applySmartIds]);
+  }, [similarPool, applySmartIds]);
 
   const startPlayback = useCallback((track: Track, nextQueue: Track[], startAt = 0) => {
     // A fade-out in flight must not pause the track that starts now.
@@ -563,8 +663,7 @@ export function useAudioPlayer(options: Options = {}) {
     ensureAudioGraph();
     const el = audioRef.current;
     const myRequest = ++requestRef.current;
-    // Cancel a previous resolve immediately: it kills the server's yt-dlp
-    // too, and the new track never queues behind it.
+    // Cancel a previous resolve immediately; the new track never queues behind it.
     resolveAbortRef.current?.abort();
     resolveAbortRef.current = null;
     setIsResolving(false);
@@ -606,9 +705,7 @@ export function useAudioPlayer(options: Options = {}) {
 
     const attachAndPlay = () => {
     try {
-      // Before switching sources the pipeline resets fully: when the old load
-      // hangs half-done/stalled, the browser can silently reject the new src
-      // (stuck at readyState 0). Empty src + load() drops the old state for sure.
+      // Reset the pipeline first: a stalled old load can reject the new src.
       try {
         el.pause();
       } catch {
@@ -618,8 +715,7 @@ export function useAudioPlayer(options: Options = {}) {
       el.load();
       el.src = url;
       loadedTrackIdRef.current = track.id;
-      // A source switch can reset speed; reapply the current setting after the
-      // source so it survives track changes.
+      // A source switch can reset speed; reapply it.
       applySpeedToElement(el, remixRef.current.speed);
       const activeChain = chainRef.current;
       if (activeChain) {
@@ -643,12 +739,12 @@ export function useAudioPlayer(options: Options = {}) {
           const name = getPlayErrorName(err);
           if (name === "AbortError") return;
           if (name === "NotSupportedError") {
+            if (retryStreamOnceRef.current(track)) return;
             setIsPlaying(false);
             setPlayerError(getUnplayableMessage(track, errorsRef.current));
             return;
           }
-          // A source error (handleError) already present must not be
-          // overwritten with the generic message.
+          // A source error already present must not be overwritten.
           try {
             if (el.error) return;
           } catch {
@@ -669,12 +765,6 @@ export function useAudioPlayer(options: Options = {}) {
     };
 
     // Remote source: never touch the element until the address resolves.
-    //
-    // `el.src` used to point straight at `/api/stream`, and the element hung
-    // on a half-open download until yt-dlp finished (2-25s). Switching to a
-    // ready track mid-wait forced the browser to tear that download down
-    // first; the delay came from there. Now the only waiter is a `fetch`;
-    // cancelling is instant and never touches the element.
     if (url.startsWith("/api/stream")) {
       loadedTrackIdRef.current = null;
       try {
@@ -685,12 +775,13 @@ export function useAudioPlayer(options: Options = {}) {
       const controller = new AbortController();
       resolveAbortRef.current = controller;
       setIsResolving(true);
-      // Badge probes must not start new yt-dlp runs meanwhile; the user is
-      // waiting for sound, not a codec label.
+      // Badge probes must not start new yt-dlp runs while the user waits for sound.
       const releasePriority = beginPlaybackResolve();
       const queryIndex = url.indexOf("?");
       const search = queryIndex >= 0 ? url.slice(queryIndex + 1) : "";
-      void fetch(`/api/stream/resolve?${search}`, {
+      const fresh = freshResolveRef.current === track.id;
+      freshResolveRef.current = null;
+      void fetch(`/api/stream/resolve?${search}${fresh ? "&fresh=1" : ""}`, {
         signal: controller.signal,
         cache: "no-store",
       })
@@ -732,8 +823,7 @@ export function useAudioPlayer(options: Options = {}) {
     startPlaybackRef.current = startPlayback;
   }, [startPlayback]);
 
-  // No ongoing resolve may dangle when the page/component unmounts: the
-  // cancel reaches the server and no yt-dlp keeps running behind.
+  // No resolve may dangle on unmount; the cancel reaches the server.
   useEffect(() => {
     const ref = resolveAbortRef;
     return () => {
@@ -742,29 +832,27 @@ export function useAudioPlayer(options: Options = {}) {
     };
   }, []);
 
-  /**
-   * In purple mode the queue continues with similar pool tracks instead of
-   * stopping at the end. Fresh suggestions join the line and the first one
-   * plays immediately.
-   */
+  /** In smart mode the queue continues with pool tracks instead of stopping. */
   const tryRefill = useCallback((): boolean => {
     if (shuffleModeRef.current !== "smart") return false;
     if (standaloneContextRef.current || !isListContextKey(contextKeyRef.current)) return false;
     const sim = similarityRef.current;
     const effective = queueRef.current;
     const memory = suggestedMemoryRef.current.ids;
-    const smart = new Set(smartIdsRef.current);
-    // Refill only after two normal songs; an incomplete 2+1 group ends cleanly.
-    if (!canAppendSmartSuggestion(effective, smart)) return false;
-    const effectiveIds = new Set(effective.map((t) => t.id));
-    // At most one trailing suggestion from outside the library, never a
-    // repeat of an earlier batch. No local fallback: without a server answer
-    // (offline, keyless) the queue ends instead of suggesting owned songs.
-    const exclude = new Set([...effectiveIds, ...memory]);
-    const outside = excludeLibrarySongs(sim.similar.filter(canPlayTrack), [...sim.pool, ...effective]);
-    const suggestions = takeFreshSimilar(outside, exclude, 1);
-    if (suggestions.length === 0) return false;
-    for (const track of suggestions) memory.add(track.id);
+    // At most one trailing suggestion from outside the library, only after
+    // two normal songs, never a repeat of an earlier batch. No local
+    // fallback: without a server answer the queue ends instead of
+    // suggesting owned songs.
+    const suggestion = refillSuggestion(
+      effective,
+      new Set(smartIdsRef.current),
+      poolForContext(sim.similar, contextKeyRef.current).filter(canPlayTrack),
+      sim.pool,
+      memory,
+    );
+    if (!suggestion) return false;
+    const suggestions = [suggestion];
+    memory.add(suggestion.id);
     const nextEffective = [...effective, ...suggestions];
     queueRef.current = nextEffective;
     setQueue(nextEffective);
@@ -812,17 +900,40 @@ export function useAudioPlayer(options: Options = {}) {
     tryRefillRef.current = tryRefill;
   }, [tryRefill]);
 
+  /**
+   * Repeat-all inside a smart playlist: the list starts over without the
+   * suggestions of the round that just ended, and fresh ones are woven in,
+   * so a second round never replays the first round's suggestions.
+   */
+  const restartSmartList = useCallback((): boolean => {
+    if (shuffleModeRef.current !== "smart") return false;
+    if (standaloneContextRef.current || !isListContextKey(contextKeyRef.current)) return false;
+    const cur = currentRef.current;
+    if (!cur) return false;
+    const base = withoutSuggestions(queueRef.current, new Set(smartIdsRef.current));
+    const first = contextRepeatTarget(base, cur.id, false);
+    if (!first || !canPlayTrack(first)) return false;
+    const built = buildEffectiveQueue(base, "smart");
+    applySmartIds(built.smartIds);
+    applyOrder(null, built.queue.findIndex((track) => track.id === first.id));
+    startPlayback(first, built.queue);
+    return true;
+  }, [applyOrder, applySmartIds, buildEffectiveQueue, startPlayback]);
+
+  const restartSmartListRef = useRef<() => boolean>(() => false);
+
+  useEffect(() => {
+    restartSmartListRef.current = restartSmartList;
+  }, [restartSmartList]);
+
     // One HTMLAudioElement + real media events.
   useEffect(() => {
-    // Tell iOS this page is a music player before the element exists, so the
-    // first play already runs under a playback session (keeps going at screen
-    // lock instead of being treated as ambient audio).
+    // Tell iOS this is a music player so the first play survives screen lock.
     markPlaybackAudioSession();
     const el = new Audio();
     el.preload = "metadata";
     el.volume = 0.9;
-    // The new element starts at the current speed; the lazily built chain
-    // starts with current settings too (ensureAudioGraph).
+    // The new element starts at the current speed.
     applySpeedToElement(el, remixRef.current.speed);
     audioRef.current = el;
 
@@ -863,6 +974,7 @@ export function useAudioPlayer(options: Options = {}) {
     const handleLoadedMetadata = () => {
       const track = currentRef.current;
       if (!track) return;
+      streamRetryRef.current = null;
       const d = Number.isFinite(el.duration) ? el.duration : 0;
       setDuration(d);
       const pending = pendingSeekRef.current;
@@ -883,8 +995,7 @@ export function useAudioPlayer(options: Options = {}) {
     };
 
     const handlePlay = () => {
-      // Every play lands here, including track switches that never pass
-      // ensureAudioGraph: undo a suspend or a faded pause left by the last pause.
+      // Every play lands here: undo a suspend or faded pause left by the last pause.
       window.clearTimeout(graphSuspendTimerRef.current);
       cancelPendingPause(pendingPauseRef);
       const ctx = audioCtxRef.current;
@@ -904,9 +1015,7 @@ export function useAudioPlayer(options: Options = {}) {
     };
     const handlePause = () => {
       setIsPlaying(false);
-      // A paused element still feeds a running AudioContext, which keeps an
-      // output stream open and burning CPU. Suspending closes the stream;
-      // ensureAudioGraph and handlePlay resume it on the next play.
+      // A paused element keeps an output stream open; suspend closes it.
       window.clearTimeout(graphSuspendTimerRef.current);
       graphSuspendTimerRef.current = window.setTimeout(() => {
         const ctx = audioCtxRef.current;
@@ -951,6 +1060,7 @@ export function useAudioPlayer(options: Options = {}) {
       }
 
       if (repeatModeRef.current === "context") {
+        if (restartSmartListRef.current()) return;
         const first = contextRepeatTarget(q, cur.id, standaloneContextRef.current);
         if (first) {
           startPlaybackRef.current(first, q);
@@ -962,8 +1072,6 @@ export function useAudioPlayer(options: Options = {}) {
         isListContextKey(contextKeyRef.current)
       ) {
         // Queue end in smart mode: one trailing suggestion, then a real stop.
-        // Falling back to a random library song would break the 2+1 rhythm
-        // and seed irrelevant suggestions, so repeat-off ends here.
         if (tryRefillRef.current()) return;
       } else {
         const fallback = fallbackQueueRef.current;
@@ -985,8 +1093,7 @@ export function useAudioPlayer(options: Options = {}) {
     };
 
     const handleError = () => {
-      // After source cleanup (active track removed / emptied), an empty-source
-      // error event is never shown to the user as an error.
+      // After source cleanup, an empty-source error is never shown.
       try {
         if (!el.currentSrc && !el.getAttribute("src")) return;
       } catch {
@@ -994,6 +1101,10 @@ export function useAudioPlayer(options: Options = {}) {
       }
       const track = currentRef.current;
       if (!track) return;
+      // A late error from the previous source, while this track is still
+      // resolving, belongs to no current load and must not spend its retry.
+      if (loadedTrackIdRef.current !== track.id) return;
+      if (retryStreamOnceRef.current(track)) return;
       setIsPlaying(false);
       setPlayerError(getUnplayableMessage(track, errorsRef.current));
     };
@@ -1040,8 +1151,7 @@ export function useAudioPlayer(options: Options = {}) {
     };
   }, [recordListening, recordPlaylistFromContext]);
 
-    // Hydration safety: the stored remix is read async after mount
-    // (same cancellable pattern as locale-provider).
+    // Hydration safety: the stored remix is read async after mount.
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve()
@@ -1069,9 +1179,7 @@ export function useAudioPlayer(options: Options = {}) {
     };
   }, []);
 
-  // On every active-setting change (stored setting from hydration included)
-  // apply to sound: even when a state change misses the imperative timing,
-  // sound stays in sync. No state writes, only the live element/chain.
+  // Apply every setting change to sound; no state writes, only the live chain.
   useEffect(() => {
     const el = audioRef.current;
     if (el) applySpeedToElement(el, remix.speed);
@@ -1085,8 +1193,7 @@ export function useAudioPlayer(options: Options = {}) {
     }
   }, [remix]);
 
-  // Same pattern for the equalizer: read from storage after mount, applied
-  // to the live chain on every change.
+  // Same pattern for the equalizer.
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve()
@@ -1120,6 +1227,23 @@ export function useAudioPlayer(options: Options = {}) {
     }
   }, [eq]);
 
+  // The leveler comes back the way it was left. With no graph yet, the next
+  // play builds one (needsAudioGraph counts the leveler).
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => readStoredLeveler())
+      .then((stored) => {
+        if (cancelled || stored === null) return;
+        levelerRef.current = stored;
+        setLevelerState(stored);
+        chainRef.current?.setLeveler(stored).catch(failLeveler);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [failLeveler]);
+
   /** Expands a standalone Search song only while repeat is off. */
   const buildPlaybackContext = useCallback((
     context: Track[],
@@ -1134,8 +1258,7 @@ export function useAudioPlayer(options: Options = {}) {
       current,
       fallbackQueueRef.current.filter(canPlayTrack),
     );
-    // Search never takes the smart path: shuffle means plain green shuffle
-    // through every song, sequential means library order.
+    // Search never takes the smart path.
     const effective = effectiveShuffleForContext(shuffle, contextKeyRef.current, true);
     if (effective !== "smart") return expanded;
     const ids = buildShuffleOrder(
@@ -1150,8 +1273,7 @@ export function useAudioPlayer(options: Options = {}) {
   /** A queue + order is built in the new context; the playing track starts separately. */
   const setupContext = useCallback((context: Track[], startId: string) => {
     contextTracksRef.current = context;
-    // A new context starts with a clean suggestion memory; rebuilds of the
-    // same context keep it so fresh batches differ from earlier ones.
+    // A new context starts with a clean suggestion memory.
     if (suggestedMemoryRef.current.key !== contextKeyRef.current) {
       suggestedMemoryRef.current = { key: contextKeyRef.current, ids: new Set() };
     }
@@ -1166,14 +1288,15 @@ export function useAudioPlayer(options: Options = {}) {
       effectiveMode,
       repeatModeRef.current,
     );
-    const { queue: effective, smartIds: ids } = buildEffectiveQueue(playbackContext, effectiveMode);
+    const smartContext = effectiveMode === "smart" && isListContextKey(contextKeyRef.current)
+      ? buildShuffledContext(playbackContext, startId, listeningHistoryRef.current)
+      : playbackContext;
+    const { queue: effective, smartIds: ids } = buildEffectiveQueue(smartContext, effectiveMode);
     applySmartIds(ids);
     queueRef.current = effective;
     setQueue(effective);
     if (effectiveMode !== "on") {
-      // Sequential modes (off and smart) follow the queue in order. Smart
-      // relies on queue positions for its 2+1 suggestion rhythm, which any
-      // shuffle would destroy.
+      // Sequential playback follows the prepared queue; smart shuffles first.
       applyOrder(null, effective.findIndex((t) => t.id === startId));
       return;
     }
@@ -1197,8 +1320,7 @@ export function useAudioPlayer(options: Options = {}) {
       standaloneContextRef.current = standalone;
       contextKeyRef.current = contextKey;
       setContextKey(contextKey);
-      // Purple stays selected outside a playlist; setupContext plays it as
-      // plain shuffle there and suggestions return in the next playlist.
+      // Purple stays selected outside a playlist; it plays as plain shuffle there.
       if (!canPlayTrack(start)) {
         requestRef.current += 1;
         loadedTrackIdRef.current = null;
@@ -1237,11 +1359,7 @@ export function useAudioPlayer(options: Options = {}) {
     [applyOrder, applySmartIds, startPlayback, setupContext],
   );
 
-  /**
-   * Puts the last track back into the UI and the OS media session, but never
-   * starts sound by itself on page load. A later Play on the headphones opens
-   * the same source.
-   */
+  /** Restores the last track into the UI and OS media session without starting sound. */
   const preparePlayback = useCallback(
     (track: Track, position: number, storedContextKey: string, pool: Track[]) => {
       resolveAbortRef.current?.abort();
@@ -1250,7 +1368,13 @@ export function useAudioPlayer(options: Options = {}) {
       const resumeAt = track.duration > 0 && position >= track.duration - 2
         ? 0
         : Math.max(0, position);
-      const nextQueue = [track];
+      // Rebuild the list's queue so the restored session stays inside its context.
+      const nextQueue = restoreQueueForContext(
+        track,
+        storedContextKey,
+        pool,
+        similarityRef.current.playlists,
+      );
       queueRef.current = nextQueue;
       fallbackQueueRef.current = pool;
       contextTracksRef.current = nextQueue;
@@ -1283,8 +1407,7 @@ export function useAudioPlayer(options: Options = {}) {
         el.removeAttribute("src");
         el.load();
         loadedTrackIdRef.current = null;
-        // Do not start stream resolution on page load. When a physical Play
-        // command arrives, startPlayback takes the cancellable resolve path.
+        // Do not resolve the stream on page load; a Play command does it.
         if (url.startsWith("/api/stream")) return;
         el.src = url;
         loadedTrackIdRef.current = track.id;
@@ -1300,6 +1423,9 @@ export function useAudioPlayer(options: Options = {}) {
   useEffect(() => {
     if (restoredSessionRef.current || options.restoreReady === false) return;
     restoredSessionRef.current = true;
+    // Something already started while the library was still loading: the
+    // restore would pause it and load the old session in its place.
+    if (currentRef.current) return;
     const stored = loadPlaybackSession();
     if (!stored) return;
     const pool = options.pool ?? [];
@@ -1310,7 +1436,7 @@ export function useAudioPlayer(options: Options = {}) {
     }
     let cancelled = false;
     void Promise.resolve().then(() => {
-      if (!cancelled) preparePlayback(track, stored.position, stored.contextKey, pool);
+      if (!cancelled && !currentRef.current) preparePlayback(track, stored.position, stored.contextKey, pool);
     });
     return () => {
       cancelled = true;
@@ -1338,12 +1464,12 @@ export function useAudioPlayer(options: Options = {}) {
           const name = getPlayErrorName(err);
           if (name === "AbortError") return;
           if (name === "NotSupportedError") {
+            if (retryStreamOnceRef.current(track)) return;
             setIsPlaying(false);
             setPlayerError(getUnplayableMessage(track, errorsRef.current));
             return;
           }
-          // A source error (handleError) already present must not be
-          // overwritten with the generic message.
+          // A source error already present must not be overwritten.
           try {
             if (el.error) return;
           } catch {
@@ -1427,14 +1553,17 @@ export function useAudioPlayer(options: Options = {}) {
   const smartMayRefill = useMemo(() => {
     if (shuffleMode !== "smart" || queue.length === 0) return false;
     if (!isListContextKey(contextKey)) return false;
-    if (!canAppendSmartSuggestion(queue, new Set(smartIds))) return false;
-    const exclude = new Set([...queue.map((t) => t.id), ...smartIds]);
-    const outside = excludeLibrarySongs(similarTracks.filter(canPlayTrack), [...(options.pool ?? []), ...queue]);
-    return outside.some((t) => !exclude.has(t.id));
-  }, [shuffleMode, contextKey, options.pool, queue, smartIds, similarTracks]);
+    // Same question the refill asks, with the same suggestion memory.
+    return refillSuggestion(
+      queue,
+      new Set(smartIds),
+      poolForContext(similarPool, contextKey).filter(canPlayTrack),
+      options.pool ?? [],
+      new Set(suggestedSnapshot),
+    ) !== undefined;
+  }, [shuffleMode, contextKey, options.pool, queue, smartIds, similarPool, suggestedSnapshot]);
   const orderedActive = orderIds !== null;
-  // Purple outside a playlist plays as plain shuffle, so only a playlist
-  // counts as "smart" for the buttons below.
+  // Only a playlist counts as "smart" for the buttons below.
   const smartInPlaylist = shuffleMode === "smart" && isListContextKey(contextKey);
   // Repeat-one restarts the same song on next/previous, so both stay enabled.
   const repeatOneActive = repeatMode === "one" && currentTrack !== null;
@@ -1471,13 +1600,12 @@ export function useAudioPlayer(options: Options = {}) {
       return;
     }
     if (repeatModeRef.current !== "off") {
+      if (restartSmartList()) return;
       const first = playableQueue.find((t) => t.id !== currentRef.current?.id);
       if (first) startPlayback(first, queueRef.current);
       return;
     }
     // Queue end in smart mode: one trailing suggestion, then a real stop.
-    // Falling back to a random library song would break the 2+1 rhythm
-    // and seed irrelevant suggestions, so repeat-off ends here.
     if (
       shuffleModeRef.current === "smart" &&
       !standaloneContextRef.current &&
@@ -1506,6 +1634,7 @@ export function useAudioPlayer(options: Options = {}) {
     startPlayback,
     stepOrdered,
     tryRefill,
+    restartSmartList,
   ]);
 
   const playPrev = useCallback(() => {
@@ -1598,8 +1727,7 @@ export function useAudioPlayer(options: Options = {}) {
     };
   }, [playNext, playPrev, seekTo, toggle]);
 
-  // Wire physical headphone/keyboard keys to player actions. Handlers stay
-  // fresh via ref; no global listener is installed per queue change.
+  // Wire physical keys to player actions; handlers stay fresh via ref.
   useEffect(() => {
     if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
     const session = navigator.mediaSession;
@@ -1672,10 +1800,7 @@ export function useAudioPlayer(options: Options = {}) {
       try { session.metadata = null; } catch { /* ignore */ }
       return;
     }
-    // The cover may be a relative path ("/covers/demo-06.svg"); the OS media
-    // notice (Windows SMTC / Android) expects an absolute address, otherwise
-    // the session counts as "no playing media" and hardware keys may go to
-    // another stream.
+    // The OS media notice needs an absolute artwork URL.
     const artwork = (() => {
       if (!currentTrack.cover) return undefined;
       try {
@@ -1734,11 +1859,7 @@ export function useAudioPlayer(options: Options = {}) {
     return () => window.removeEventListener("pagehide", persist);
   }, []);
 
-  /**
-   * Cycles gray -> green -> purple -> gray everywhere. Purple outside a
-   * playlist plays as green shuffle; the returned notices tell the player bar
-   * why no suggestions come (not a playlist, or repeat-one is on).
-   */
+  /** Cycles gray -> green -> purple -> gray; notices explain missing suggestions. */
   const cycleShuffle = useCallback((): SmartNotice[] => {
     const previous = shuffleModeRef.current;
     const next: ShuffleMode = previous === "off"
@@ -1769,11 +1890,13 @@ export function useAudioPlayer(options: Options = {}) {
       effective,
       repeatModeRef.current,
     );
-    const built = buildEffectiveQueue(playbackContext, effective);
+    const smartContext = effective === "smart" && isListContextKey(contextKeyRef.current)
+      ? buildShuffledContext(playbackContext, cur.id, listeningHistoryRef.current)
+      : playbackContext;
+    const built = buildEffectiveQueue(smartContext, effective);
     let nextEffective = built.queue;
     let nextIds = built.smartIds;
-    // When stepping the mode down, a playing suggestion dropped from the queue
-    // is kept so the sound never cuts.
+    // A playing suggestion dropped by a mode change is kept so sound never cuts.
     if (!nextEffective.some((t) => t.id === cur.id)) {
       nextEffective = [...nextEffective, cur];
       if (smartIdsRef.current.includes(cur.id)) nextIds = [...nextIds, cur.id];
@@ -1782,9 +1905,7 @@ export function useAudioPlayer(options: Options = {}) {
     setQueue(nextEffective);
     applySmartIds(nextIds);
     if (effective !== "on") {
-      // Sequential modes (off and smart) follow the queue in order. Smart
-      // relies on queue positions for its 2+1 suggestion rhythm, which any
-      // shuffle would destroy.
+      // Sequential playback follows the prepared queue; smart shuffles first.
       applyOrder(null, nextEffective.findIndex((t) => t.id === cur.id));
       return notices;
     }
@@ -1847,7 +1968,7 @@ export function useAudioPlayer(options: Options = {}) {
     const el = audioRef.current;
     if (el) applySpeedToElement(el, sanitized.speed);
     // Turning an effect on is the moment the graph has to exist.
-    if (needsAudioGraph(sanitized, eqRef.current)) ensureAudioGraph();
+    if (needsAudioGraph(sanitized, eqRef.current, levelerRef.current)) ensureAudioGraph();
     const chain = chainRef.current;
     if (chain) {
       try {
@@ -1858,12 +1979,29 @@ export function useAudioPlayer(options: Options = {}) {
     }
   }, [ensureAudioGraph]);
 
+  /**
+   * A general remix preset another device handed over. It becomes this
+   * device's preset; the song playing now changes with it only when it has no
+   * remix of its own, exactly as a preset picked here would.
+   */
+  const adoptGeneralRemix = useCallback((next: RemixSettings) => {
+    const sanitized = sanitizeRemix(next);
+    const current = currentRef.current;
+    if (current && readTrackRemixForTrack(current)) {
+      generalRemixRef.current = sanitized;
+      writeStoredRemix(sanitized);
+      return;
+    }
+    entryRemixRef.current = sanitized;
+    setRemix(sanitized);
+  }, [setRemix]);
+
   const setEq = useCallback((next: EqSettings) => {
     const sanitized = sanitizeEq(next);
     eqRef.current = sanitized;
     setEqState(sanitized);
     writeStoredEq(sanitized);
-    if (needsAudioGraph(remixRef.current, sanitized)) ensureAudioGraph();
+    if (needsAudioGraph(remixRef.current, sanitized, levelerRef.current)) ensureAudioGraph();
     const chain = chainRef.current;
     if (chain) {
       try {
@@ -1873,6 +2011,16 @@ export function useAudioPlayer(options: Options = {}) {
       }
     }
   }, [ensureAudioGraph]);
+
+  const setLeveler = useCallback((on: boolean) => {
+    levelerRef.current = on;
+    setLevelerState(on);
+    setLevelerFailed(false);
+    writeStoredLeveler(on);
+    // ensureAudioGraph builds the graph if needed and hands it the flag.
+    if (on) ensureAudioGraph();
+    else chainRef.current?.setLeveler(false).catch(failLeveler);
+  }, [ensureAudioGraph, failLeveler]);
 
   const saveTrackRemix = useCallback((): boolean => {
     const track = currentRef.current;
@@ -1903,8 +2051,7 @@ export function useAudioPlayer(options: Options = {}) {
     fallbackQueueRef.current = nextFallback;
     setFallbackQueue(nextFallback);
     if (currentRef.current?.id === trackId) {
-      // Clear the reference first to suppress the error: the empty-source
-      // load() error must not land on the old track.
+      // Clear the reference first so the empty-source error misses the old track.
       currentRef.current = null;
       currentTimeRef.current = 0;
       pendingSeekRef.current = null;
@@ -1951,6 +2098,7 @@ export function useAudioPlayer(options: Options = {}) {
 
   return {
     listeningHistory,
+    mergeListeningHistory,
     queue,
     currentTrack,
     currentTrackId: currentTrack?.id ?? null,
@@ -1964,11 +2112,16 @@ export function useAudioPlayer(options: Options = {}) {
     repeatMode,
     shuffleMode,
     smartIds,
+    similarError,
     contextKey,
     remix,
     setRemix,
+    adoptGeneralRemix,
     eq,
     setEq,
+    leveler,
+    setLeveler,
+    levelerFailed,
     saveTrackRemix,
     canGoNext,
     canGoPrev,

@@ -5,7 +5,6 @@ export const dynamic = "force-dynamic";
 
 const VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
 
-/** A fixed, ever-present video id to keep the quota cheap. */
 const PROBE_VIDEO_ID = "dQw4w9WgXcQ";
 
 interface GoogleApiError {
@@ -15,7 +14,6 @@ interface GoogleApiError {
   };
 }
 
-/** Google's raw error helps nobody; say what to do instead. */
 function describeKeyError(status: number, body: string): string {
   let reason = "";
   let apiMessage = "";
@@ -24,7 +22,6 @@ function describeKeyError(status: number, body: string): string {
     reason = parsed.error?.errors?.[0]?.reason ?? "";
     apiMessage = parsed.error?.message ?? "";
   } catch {
-    // A non-JSON body falls to the generic message below.
   }
 
   if (reason === "accessNotConfigured" || apiMessage.includes("has not been used in project")) {
@@ -48,7 +45,6 @@ export async function POST(request: NextRequest) {
     const body = (await request.json()) as { apiKey?: unknown };
     if (typeof body.apiKey === "string") apiKey = body.apiKey.trim();
   } catch {
-    // A broken body trips the empty check below.
   }
 
   const encoder = new TextEncoder();
@@ -64,7 +60,7 @@ export async function POST(request: NextRequest) {
         return;
       }
 
-      // One server step: a 1-unit videos.list. Passing means key + API + quota all good.
+      // One server step: 1-unit videos.list probe.
       send({ step: "key", status: "running" });
       try {
         const url = new URL(VIDEOS_URL);

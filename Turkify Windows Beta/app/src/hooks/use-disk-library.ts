@@ -49,21 +49,14 @@ interface UseDiskLibraryResult {
   reloadUntilVisible: (fileName: string) => Promise<boolean>;
 }
 
-/**
- * The fallback cover derives from the file name, not the list order. Even
- * when a fresh download reshuffles the order, everyone's cover stays put.
- */
-/**
- * Download pattern from the file name: extension and " (2)"-style copy
- * suffixes dropped, lowercased. Passes through exactly the same transform
- * as the search-row candidate, so old recordless downloads match too.
- */
+/** Stem: extension and " (2)" copy suffixes dropped, lowercased. */
 function diskStem(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
   const base = dot > 0 ? fileName.slice(0, dot) : fileName;
   return base.replace(/ \(\d+\)$/, "").toLowerCase();
 }
 
+/** Fallback cover comes from the file name, not the list order. */
 function stableCoverFor(fileName: string): string {
   let hash = 5381;
   for (let i = 0; i < fileName.length; i++) {
@@ -73,19 +66,7 @@ function stableCoverFor(fileName: string): string {
   return LOCAL_COVERS[index] ?? "/covers/demo-01.svg";
 }
 
-/**
- * Single source is the `Musics` folder: `/api/media/list` is read and lined
- * up as `LocalTrack`.
- *
- * The id derives from the file name (`disk-...`), keeping like/list records
- * stable. Duration is unknown (0); `onLocalDuration` fills it while playing.
- */
-/**
- * File names of the catalog tracks. They sit in the `Musics` folder too;
- * adding the disk-read list would show them twice next to the catalog. The
- * catalog's own record is better (proper title, artist, duration), so disk
- * scanning skips them.
- */
+/** Catalog file names are skipped here; their own records are better. */
 const CATALOG_FILE_NAMES = new Set(
   LIBRARY_TRACKS.map((track) => {
     const url = track.source === "library" ? track.url : "";
@@ -94,6 +75,7 @@ const CATALOG_FILE_NAMES = new Set(
   }).filter(Boolean),
 );
 
+/** The Musics folder is the single source, lined up as LocalTrack. */
 export function useDiskLibrary(): UseDiskLibraryResult {
   const { t } = useI18n();
   const [tracks, setTracks] = useState<LocalTrack[]>([]);
@@ -115,8 +97,7 @@ export function useDiskLibrary(): UseDiskLibraryResult {
       const album = t.files.localAlbum;
       const fresh = data.filter((item) => !CATALOG_FILE_NAMES.has(item.fileName));
       const nextMapping: Record<string, string> = {};
-      // With an info record the real title/artist/album/source and cover come
-      // from there; without one they derive from the file name (hand-dropped files).
+      // With an info record the metadata comes from there; else it derives from the file name.
       const mapped: LocalTrack[] = fresh.map((item) => {
         const id = item.libraryId
           ? stableDownloadTrackId(item.libraryId)
@@ -151,19 +132,14 @@ export function useDiskLibrary(): UseDiskLibraryResult {
       );
       setDownloadedStems(data.map((item) => diskStem(item.fileName)));
     } catch (err) {
+      // A failed read must not erase the list on screen; only the error message changes.
       setError(err instanceof Error ? err.message : "Liste alınamadı.");
-      setTracks([]);
-      tracksRef.current = [];
-      setDownloadedExternalIds([]);
-      setDownloadedStems([]);
-      setLegacyIdMapping({});
     } finally {
       setIsLoading(false);
     }
   }, [t]);
 
-  // One read after download/upload is not always enough (the server write may
-  // lag); watch briefly so the user never has to refresh. Bounded attempts.
+  // The server write may lag; reread briefly so the user never has to refresh.
   const reloadUntilVisible = useCallback(async (fileName: string): Promise<boolean> => {
     for (let attempt = 0; attempt < 4; attempt++) {
       await reload();
@@ -173,13 +149,20 @@ export function useDiskLibrary(): UseDiskLibraryResult {
     return tracksRef.current.some((track) => track.fileName === fileName);
   }, [reload]);
 
-  // Read once at startup and on language change. The call goes through a timer:
-  // direct setState in the effect body breaks the React Compiler lint.
+  // Read at startup and on language change; the timer avoids React Compiler lint.
   useEffect(() => {
     const timer = setTimeout(() => {
       void reload();
     }, 0);
-    return () => clearTimeout(timer);
+    // A device transfer writes files behind this list's back; reload on its events.
+    const adopt = () => {
+      void reload();
+    };
+    window.addEventListener("turkify-library-updated", adopt);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("turkify-library-updated", adopt);
+    };
   }, [reload]);
 
   return {

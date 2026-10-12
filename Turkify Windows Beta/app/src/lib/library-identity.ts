@@ -42,11 +42,7 @@ function isExternalRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/**
- * A stored copy of an undownloaded search hit; broken records are dropped,
- * non-arrays count as empty (old records). The client backup and the server
- * file share it.
- */
+/** A stored copy of an undownloaded search hit; broken records are dropped. */
 export function cleanExternalTracks(value: unknown): ExternalTrack[] {
   if (!Array.isArray(value)) return [];
   const out: ExternalTrack[] = [];
@@ -79,7 +75,8 @@ export function cleanExternalTracks(value: unknown): ExternalTrack[] {
         previewUrl: typeof item.previewUrl === "string" ? item.previewUrl : null,
       });
     }
-    if (out.length >= MAX_EXTERNAL_TRACKS) break;
   }
-  return out;
+  // Copies are appended as songs get liked: past the cap the oldest go, so a
+  // fresh like never loses its copy.
+  return out.slice(-MAX_EXTERNAL_TRACKS);
 }

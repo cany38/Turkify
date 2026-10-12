@@ -72,13 +72,7 @@ function isFetchedTrack(value: unknown): value is FetchedPlaylistTrack {
   );
 }
 
-/**
- * Converts script output into the track the UI uses; a pure function.
- *
- * Raw SpotAPI data normally carries album and cover. In old/incomplete
- * client output an empty album falls to "Spotify", an empty cover to the
- * playlist cover (or the default when that is missing too).
- */
+/** Converts script output into the track the UI uses; a pure function. */
 export function mapFetchedTracks(
   tracks: FetchedPlaylistTrack[],
   playlistCover: string,

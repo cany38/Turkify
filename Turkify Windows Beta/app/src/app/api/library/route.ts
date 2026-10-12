@@ -7,10 +7,7 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
-/**
- * Library state (likes, lists) is stored on the server; even when browser
- * data is wiped, it comes back when the project starts.
- */
+// Library state stored on server; survives wiped browser data.
 export async function GET() {
   const state = await readLibraryFile(MUSICS_DIR);
   return NextResponse.json({ state }, { headers: NO_STORE });

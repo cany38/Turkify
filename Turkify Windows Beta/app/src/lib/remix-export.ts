@@ -7,23 +7,47 @@ import {
 import type { RemixSettings } from "./audio-effects";
 import { encodeWav } from "./wav";
 
-/**
- * The layer that pours a remix into a file.
- *
- * While playing, effects apply in realtime; here the same chain is built
- * inside an `OfflineAudioContext`, so the downloaded file is exactly what
- * the user heard. Not a second effect pass.
- *
- * Speed applies via resampling just like during playback: the player uses
- * `preservesPitch = false`, and `playbackRate` shifts pitch the same way.
- * So slowed/sped up results match one to one.
- */
+/** The layer that pours a remix into a file: the same chain as playback, rendered inside an `OfflineAudioContext`. */
 
 /** Extra render time (s) so the reverb tail is not cut mid-air. */
 export const REVERB_TAIL_SECONDS = 2;
 
-/** Fixed labels used in file names; not translated so names survive a language
- * switch. Values match the presets in `player.tsx` one to one. */
+/** Upload chunk size (bytes): the save endpoint cuts a single body at ~10 MiB, so larger blobs go up in chunks. */
+export const REMIX_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/** Blobs at or below this size upload in one request. */
+export const REMIX_SINGLE_SHOT_MAX_BYTES = 6 * 1024 * 1024;
+
+export interface RemixUploadChunk {
+  index: number;
+  start: number;
+  end: number;
+}
+
+/** Splits a byte range into sequential contiguous chunks; empty for empty/invalid input. */
+export function chunkPlan(
+  totalBytes: number,
+  chunkBytes: number = REMIX_UPLOAD_CHUNK_BYTES,
+): RemixUploadChunk[] {
+  const total = Number.isFinite(totalBytes) ? Math.max(0, Math.floor(totalBytes)) : 0;
+  const size =
+    Number.isFinite(chunkBytes) && chunkBytes > 0
+      ? Math.floor(chunkBytes)
+      : REMIX_UPLOAD_CHUNK_BYTES;
+  if (total === 0) return [];
+  const out: RemixUploadChunk[] = [];
+  let start = 0;
+  let index = 0;
+  while (start < total) {
+    const end = Math.min(total, start + size);
+    out.push({ index, start, end });
+    start = end;
+    index += 1;
+  }
+  return out;
+}
+
+/** Fixed labels used in file names; not translated, they match the presets in `player.tsx` one to one. */
 const PRESET_LABELS: { value: RemixSettings; label: string }[] = [
   { value: { speed: 0.8, reverb: 0.2, bass: 0.1 }, label: "Slowed + Reverb" },
   { value: { speed: 1.15, reverb: 0.1, bass: 0 }, label: "Sped Up" },
@@ -33,12 +57,7 @@ function sameSettings(a: RemixSettings, b: RemixSettings): boolean {
   return a.speed === b.speed && a.reverb === b.reverb && a.bass === b.bass;
 }
 
-/**
- * Human-readable label for the settings.
- *
- * A preset gets its name; otherwise the changed parameters are written out,
- * so two different remixes never land on the same file name.
- */
+/** Human-readable label for the settings; two different remixes never share a file name. */
 export function remixLabel(settings: RemixSettings): string {
   const config = sanitizeRemix(settings);
   if (isDefaultRemix(config)) return "Normal";
@@ -53,10 +72,7 @@ export function remixLabel(settings: RemixSettings): string {
   return parts.length > 0 ? parts.join(" ") : "Remix";
 }
 
-/**
- * Suggested file name. The server does its own cleanup too; the trimming
- * here only keeps obvious characters like path separators out.
- */
+/** Suggested file name; the server does its own cleanup too. */
 export function buildRemixFileName(
   title: string,
   artist: string,
@@ -69,12 +85,31 @@ export function buildRemixFileName(
   return `${stem} (${remixLabel(settings)}).wav`;
 }
 
-/**
- * Frame count to render.
- *
- * Speed shortens or stretches the source; with reverb on, a fixed tail
- * margin lets the tail fit, or the last chord cuts off abruptly.
- */
+/** Remix download container: lossless WAV, compact MP3, or compact AAC (.m4a). */
+export type RemixExportFormat = "wav" | "mp3" | "aac";
+
+/** File extension (with dot) for an export format. */
+export function remixExtension(format: RemixExportFormat): ".wav" | ".mp3" | ".m4a" {
+  if (format === "mp3") return ".mp3";
+  if (format === "aac") return ".m4a";
+  return ".wav";
+}
+
+/** Suggested file name in the chosen container; same stem, only the extension changes. */
+export function remixFileName(
+  title: string,
+  artist: string,
+  settings: RemixSettings,
+  format: RemixExportFormat,
+): string {
+  const wav = buildRemixFileName(title, artist, settings);
+  const stem = wav.slice(0, wav.length - 4);
+  if (format === "mp3") return `${stem}.mp3`;
+  if (format === "aac") return `${stem}.m4a`;
+  return wav;
+}
+
+/** Frame count to render; the tail margin lets the reverb fit instead of cutting off. */
 export function remixFrameCount(
   sourceFrames: number,
   speed: number,
@@ -87,10 +122,7 @@ export function remixFrameCount(
   return Math.max(1, base + tail);
 }
 
-/**
- * Renders audio bytes into a WAV with the remix settings. Browser only;
- * needs an `OfflineAudioContext`.
- */
+/** Renders audio bytes into a WAV with the remix settings; browser only. */
 export async function renderRemix(
   audioData: ArrayBuffer,
   settings: RemixSettings,
@@ -102,9 +134,7 @@ export async function renderRemix(
     throw new Error("Bu tarayici ses islemeyi desteklemiyor.");
   }
 
-  // Decoding runs at the same sample rate as the playback context, so what
-  // lands in the file never passes through a different resampling than what
-  // the player produced.
+  // Decode at the playback context's sample rate so the file matches what the player produced.
   const decodeCtx = new AudioCtor();
   let decoded: AudioBuffer;
   try {

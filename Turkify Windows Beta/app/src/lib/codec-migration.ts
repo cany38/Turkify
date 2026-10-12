@@ -10,6 +10,7 @@ import {
   ensureTrackLibraryIds,
   isMetaEntry,
   readTrackMetaRaw,
+  withTrackMetaLock,
   writeTrackMeta,
 } from "./track-meta";
 
@@ -394,48 +395,45 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       return failTrack(job, track, "invalid_replacement");
     }
 
-    const { ok, record: meta } = await readTrackMetaRaw(deps.musicsDir);
-    if (!ok) {
-      await fs.unlink(replacementPath).catch(() => undefined);
-      track.replacementFileName = undefined;
-      return failTrack(job, track, "metadata_failed");
-    }
-    const replacementRaw = meta[track.replacementFileName];
-    const replacementEntry = isMetaEntry(replacementRaw) ? replacementRaw : undefined;
-    if (replacementEntry?.libraryId === track.libraryId) {
-      track.state = "metadata_committed";
-      return save(job);
-    }
+    const replacementFileName = track.replacementFileName;
+    // One locked pass: a list read's cleanup must not write between this
+    // read and the write below, or the renamed record would be lost.
+    const committed = await withTrackMetaLock(async (): Promise<boolean> => {
+      const { ok, record: meta } = await readTrackMetaRaw(deps.musicsDir);
+      if (!ok) return false;
+      const replacementRaw = meta[replacementFileName];
+      const replacementEntry = isMetaEntry(replacementRaw) ? replacementRaw : undefined;
+      if (replacementEntry?.libraryId === track.libraryId) return true;
 
-    const oldRaw: unknown = meta[track.oldFileName];
-    const oldEntry = isMetaEntry(oldRaw) ? oldRaw : undefined;
-    if (!oldEntry || oldEntry.libraryId !== track.libraryId) {
-      await fs.unlink(replacementPath).catch(() => undefined);
-      track.replacementFileName = undefined;
-      return failTrack(job, track, "metadata_failed");
-    }
+      const oldRaw: unknown = meta[track.oldFileName];
+      const oldEntry = isMetaEntry(oldRaw) ? oldRaw : undefined;
+      if (!oldEntry || oldEntry.libraryId !== track.libraryId) return false;
 
-    const updatedMeta = {
-      ...meta,
-      [track.replacementFileName]: {
-        ...oldEntry,
-        previousFileNames: Array.from(
-          new Set([...(oldEntry.previousFileNames ?? []), track.oldFileName]),
-        ),
-        updatedAt: now(),
-      },
-    };
-    delete updatedMeta[track.oldFileName];
-    try {
-      await writeTrackMeta(updatedMeta, deps.musicsDir);
-    } catch {
+      const updatedMeta = {
+        ...meta,
+        [replacementFileName]: {
+          ...oldEntry,
+          previousFileNames: Array.from(
+            new Set([...(oldEntry.previousFileNames ?? []), track.oldFileName]),
+          ),
+          updatedAt: now(),
+        },
+      };
+      delete updatedMeta[track.oldFileName];
+      try {
+        await writeTrackMeta(updatedMeta, deps.musicsDir);
+      } catch {
+        return false;
+      }
+      return true;
+    });
+    if (!committed) {
       await fs.unlink(replacementPath).catch(() => undefined);
       track.replacementFileName = undefined;
       return failTrack(job, track, "metadata_failed");
     }
 
-    // Once metadata commits, the replacement is the master copy. If a later
-    // state write blows up, restart recognizes this stage from metadata.
+    // Once metadata commits, the replacement is the master copy.
     track.state = "metadata_committed";
     return save(job);
   }
@@ -474,11 +472,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       track.libraryId,
     );
 
-    // Crash recovery: a previous attempt may have moved the replacement into
-    // the main folder but died before `replacement_ready` was written. When
-    // the name is on the job, verify the file; continue without re-downloading
-    // when valid. An invalid or missing file is safely ignored (never deleted,
-    // it might be the user's) and a fresh download runs.
+    // Crash recovery: a previous attempt may have moved the replacement in but died before finishing.
     if (track.replacementFileName) {
       const orphanPath = path.join(deps.musicsDir, track.replacementFileName);
       let recovered = false;
@@ -511,8 +505,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
 
     let downloadedPath: string;
     try {
-      // Start staging clean: a leftover file from a half-done attempt must not
-      // mismatch the post-download search (findAudio).
+      // Start staging clean so a leftover file cannot mismatch the post-download search.
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
       await fs.mkdir(stagingDir, { recursive: true });
       downloadedPath = await deps.download({
@@ -562,9 +555,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
         info.ext,
       );
       replacementPath = path.join(deps.musicsDir, replacementName);
-      // Intent hits disk first: on a crash between rename and
-      // `replacement_ready`, restart claims the file via this name on the job
-      // (recovery above). State deliberately stays `downloading` for now.
+      // Intent hits disk first: on a crash between rename and `replacement_ready`, recovery claims the file.
       track.replacementFileName = replacementName;
       job = await save(job);
       await fs.rename(downloadedPath, replacementPath);
@@ -572,9 +563,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       track.state = "replacement_ready";
       job = await save(job);
     } catch {
-      // When rename never finished, no file leaked into the main folder; when
-      // rename finished but save blew up, the file stays deliberately untouched
-      // for recovery to find.
+      // Nothing leaked when rename never finished; when it did, the file stays for recovery.
       if (!moved) track.replacementFileName = undefined;
       if (!moved && replacementPath) await fs.unlink(replacementPath).catch(() => undefined);
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
@@ -599,8 +588,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     job.state = "completed";
     job.currentTitle = undefined;
     job = await save(job);
-    // Drop the finished job's staging leftovers (failed download shards must
-    // not pile up). User files untouched, only the job's own folder.
+    // Drop the finished job's staging leftovers; user files untouched.
     await fs
       .rm(path.join(deps.musicsDir, ".turkify-codec-staging", job.id), {
         recursive: true,
@@ -613,9 +601,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
   async function retry(id: string): Promise<CodecMigrationJob> {
     let job = await getStatus();
     if (!job || job.id !== id) throw new InvalidMigrationStateError();
-    // Retry on a running job is rejected at service level so it never races
-    // the active run loop. The UI already blocks it; this is the second gate.
-    // A finished job (state completed) is always retryable.
+    // Retry on a running job is rejected so it never races the active run loop.
     if (job.state === "running") throw new MigrationConflictError();
     for (const track of job.tracks) {
       if (track.state !== "failed") continue;
@@ -631,11 +617,9 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
   async function dismiss(id: string): Promise<null> {
     const job = await getStatus();
     if (!job || job.id !== id) throw new InvalidMigrationStateError();
-    // Dismiss is rejected so a running job never dangles; half-done files stay
-    // the active run loop's responsibility.
+    // Dismiss is rejected so a running job never dangles.
     if (job.state === "running") throw new MigrationConflictError();
-    // Closing a finished summary: only the job's own staging folder is
-    // cleaned, user files untouched.
+    // Only the job's own staging folder is cleaned; user files untouched.
     await fs
       .rm(path.join(deps.musicsDir, ".turkify-codec-staging", job.id), {
         recursive: true,

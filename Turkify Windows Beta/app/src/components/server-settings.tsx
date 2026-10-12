@@ -18,10 +18,7 @@ function formatUptime(totalSeconds: number | undefined, t: Messages["settings"])
   return t.serverUptimeHours({ count: Math.max(0, Math.floor(seconds / 3600)) });
 }
 
-/**
- * Bottom of Settings: server status. The Launcher starts windowless; the
- * user sees here whether it runs and can stop it.
- */
+/** Server status at the bottom of Settings. */
 export function ServerSettings() {
   const { t } = useI18n();
   const [info, setInfo] = useState<ServerInfo | null>(null);
@@ -39,7 +36,6 @@ export function ServerSettings() {
         setStopped(false);
       }
     } catch {
-      // Unreachable means pass silently: an open page implies the server is up.
     }
   }, []);
 
@@ -55,7 +51,6 @@ export function ServerSettings() {
     try {
       await fetch("/api/server/stop", { method: "POST" });
     } catch {
-      // No answer may still mean a dead server; the section below shows it.
     }
     setInfo(null);
     setStopped(true);

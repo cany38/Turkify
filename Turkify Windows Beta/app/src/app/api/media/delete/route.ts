@@ -18,11 +18,7 @@ const ALLOWED_EXT = new Set([
   ".aac",
 ]);
 
-/**
- * Deletes one file from the `Musics` folder.
- *
- * Body `{ fileName }`; plain file names only, no path traversal.
- */
+// Deletes one file from Musics folder.
 export async function POST(request: NextRequest) {
   let body: unknown;
   try {
@@ -63,8 +59,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: `Silinemedi: ${msg.slice(0, 200)}` }, { status: 500 });
   }
 
-  // The cover image and info record go with the audio file; no orphan files
-  // or dead records pile up in the folder. Both delete best-effort.
   try {
     const meta = await readTrackMeta();
     const coverFile = meta[fileName]?.coverFile;
@@ -72,7 +66,6 @@ export async function POST(request: NextRequest) {
       await fs.promises.unlink(path.join(MUSICS_DIR, coverFile)).catch(() => undefined);
     }
   } catch {
-    // ignore
   }
   await removeTrackMetaEntry(fileName);
 

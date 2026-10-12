@@ -9,13 +9,7 @@ export const maxDuration = 120;
 const MAX_BYTES = 100 * 1024 * 1024;
 const ALLOWED_EXT = new Set([".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac"]);
 
-/**
- * Writes a track sitting in the browser into the `Musics` folder.
- *
- * Before the folder rule arrived, downloaded tracks lived only in IndexedDB;
- * this endpoint moves them to disk. A same-name same-size file already there
- * is never rewritten, reports "skipped".
- */
+// Writes browser track into Musics folder.
 export async function POST(request: NextRequest) {
   const rawName = request.nextUrl.searchParams.get("name")?.trim() ?? "";
   if (!rawName) {
@@ -48,14 +42,12 @@ export async function POST(request: NextRequest) {
   try {
     await fs.promises.mkdir(MUSICS_DIR, { recursive: true });
 
-    // Same name + same size means the track is already on disk; no copy.
     try {
       const existing = await fs.promises.stat(path.join(MUSICS_DIR, desired));
       if (existing.isFile() && existing.size === bytes.byteLength) {
         return NextResponse.json({ saved: false, skipped: true, name: desired });
       }
     } catch {
-      // missing, keep writing
     }
 
     const name = await uniqueTargetName(MUSICS_DIR, desired);

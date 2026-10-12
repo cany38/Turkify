@@ -4,14 +4,7 @@ import { useEffect, useState } from "react";
 
 import { hostAccessMode, type AccessMode } from "../lib/access-mode";
 
-/**
- * Whether this browser is the host's own or a companion on the network.
- *
- * The first value comes from `location.hostname`, so the very first render is
- * already right and the download buttons never flash on the phone before
- * disappearing. The server confirms it afterwards, which also covers a proxy
- * or a hostname the client cannot judge on its own.
- */
+/** Whether this browser is the host's own or a companion on the network. */
 export function useAccessMode(): { accessMode: AccessMode; downloadsEnabled: boolean; confirmed: boolean } {
   const [accessMode, setAccessMode] = useState<AccessMode>(() => {
     if (typeof window === "undefined") return "local";

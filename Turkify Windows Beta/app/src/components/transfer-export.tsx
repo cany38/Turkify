@@ -6,7 +6,6 @@ import { useI18n } from "./locale-provider";
 import { readStoredAudioFormat } from "../lib/audio-format";
 import { readStoredEq, readStoredRemix, TRACK_REMIX_STORAGE_KEY } from "../lib/audio-effects";
 import { loadListeningHistory } from "../lib/listening-history";
-import { loadSpotifyKeys } from "../lib/spotify-keys";
 import { loadYoutubeKey } from "../lib/youtube-key";
 
 interface TransferSummary {
@@ -32,7 +31,6 @@ function readTrackRemixMap(): unknown {
 /** Everything the phone should adopt that the server never sees; it validates each field again. */
 function collectBrowserSettings() {
   return {
-    spotify: loadSpotifyKeys(),
     youtube: loadYoutubeKey(),
     audioFormat: readStoredAudioFormat(),
     eq: readStoredEq(),
@@ -42,11 +40,7 @@ function collectBrowserSettings() {
   };
 }
 
-/**
- * Settings → Devices → "Send to iPhone". The iPhone app is a Safari PWA and
- * cannot reach this computer over plain http, so the library travels as one
- * file instead: songs, covers, likes, playlists, API keys, EQ and history.
- */
+/** Settings → Devices → "Send to iPhone": the library travels as one file the Safari PWA can fetch. */
 export function TransferExport() {
   const { t } = useI18n();
   const [summary, setSummary] = useState<TransferSummary | null>(null);
@@ -80,8 +74,7 @@ export function TransferExport() {
   }, [load]);
 
   const download = useCallback(() => {
-    // A form post, not fetch: the browser streams the archive to disk instead
-    // of holding the whole library in page memory first.
+    // A form post, not fetch: the browser streams the archive to disk.
     const form = document.createElement("form");
     form.method = "POST";
     form.action = "/api/transfer-export";

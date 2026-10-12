@@ -64,11 +64,7 @@ function isFetchedYoutubeTrack(value: unknown): value is FetchedPlaylistTrack {
   );
 }
 
-/**
- * Converts script output into the track the UI uses; a pure function.
- * A missing cover falls to the playlist cover (or the default when that is
- * missing too).
- */
+/** Converts script output into the track the UI uses; falls back to the playlist cover. */
 export function mapFetchedYoutubeTracks(
   tracks: FetchedPlaylistTrack[],
   playlistCover: string,
@@ -115,7 +111,7 @@ export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylis
         try {
           child.kill();
         } catch {
-          // yok say
+          // ignore
         }
       }
     });

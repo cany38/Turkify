@@ -1,12 +1,4 @@
-/**
- * 16-bit PCM WAV writer.
- *
- * Remix output is produced in the browser and browsers have no mp3/m4a
- * encoder; WAV is the only lossless, dependency-free option. Files get big,
- * but what comes out is exactly what the user heard.
- *
- * Pure functions: no browser APIs, testable in Node.
- */
+/** 16-bit PCM WAV writer: browsers have no mp3 encoder, so WAV is the only dependency-free option. */
 
 export const WAV_HEADER_BYTES = 44;
 
@@ -15,13 +7,7 @@ export function wavByteLength(frames: number, channelCount: number): number {
   return WAV_HEADER_BYTES + frames * channelCount * 2;
 }
 
-/**
- * Shrink factor applied to all samples when the peak passes 1.0.
- *
- * Bass boost plus reverb can push output past 1.0. Hard clipping leaves
- * audible damage; shrinking with one factor only quiets the sound a little,
- * the waveform stays intact. Signals under 1.0 are never touched (factor 1).
- */
+/** Shrink factor applied to all samples when the peak passes 1.0, keeping the waveform intact. */
 export function peakScale(channels: Float32Array[]): number {
   let peak = 0;
   for (const channel of channels) {

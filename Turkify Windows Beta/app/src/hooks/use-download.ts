@@ -7,6 +7,7 @@ import { createProgressId } from "../lib/access-mode";
 import { audioFormatExtension } from "../lib/audio-format";
 import { parseDispositionFileName } from "../lib/download-headers";
 import type { AudioFormat } from "../lib/audio-format";
+import { mediaDownloadQueue, type DownloadPriority, type DownloadQueueBatch } from "../lib/download-queue";
 
 export interface DownloadState {
   trackId: string;
@@ -16,10 +17,11 @@ export interface DownloadState {
   phase?: "matching" | "downloading";
   /** When the Opus request fails for another reason too, the user may try AAC. */
   aacRetryAvailable?: boolean;
+  /** YouTube's bot check refused the download; the row shows how to get a new IP. */
+  youtubeBlocked?: boolean;
 }
 
 // Server counterpart of ongoing requests: track -> progress id.
-// A closing tab cancels them in bulk via beacon.
 const activeProgressIds = new Map<string, string>();
 
 function sendCancel(progressIds: string[]): void {
@@ -49,11 +51,21 @@ if (typeof window !== "undefined" && !pagehideWired) {
   });
 }
 
+export function enqueueQueuedDownload<T>(input: {
+  id: string;
+  formatOverride?: AudioFormat;
+  run: (signal: AbortSignal) => Promise<T>;
+}): Promise<T | undefined> {
+  const priority: DownloadPriority = input.formatOverride ? "codec" : "normal";
+  return mediaDownloadQueue.enqueue({ id: input.id, priority, run: input.run });
+}
+
 export function useDownload(audioFormat: AudioFormat) {
   const [states, setStates] = useState<Record<string, DownloadState>>({});
   // Downloads continue across page changes; finished/cancelled info lives here.
   const controllersRef = useRef(new Map<string, AbortController>());
   const cancelledRef = useRef(new Set<string>());
+  const queueIdsRef = useRef(new Map<string, string>());
 
   const clearStateEntry = useCallback((id: string) => {
     setStates((prev) => {
@@ -64,16 +76,19 @@ export function useDownload(audioFormat: AudioFormat) {
     });
   }, []);
 
-  const download = useCallback(
-    async (
+  const performDownload = useCallback(async (
       track: ExternalTrack,
       onSaved: (local: LocalTrack) => void,
       formatOverride?: AudioFormat,
+      queueSignal?: AbortSignal,
     ): Promise<boolean> => {
       const id = track.id;
       const requestedFormat = formatOverride ?? audioFormat;
       const progressId = createProgressId();
       const controller = new AbortController();
+      const abortFromQueue = () => controller.abort();
+      if (queueSignal?.aborted) controller.abort();
+      queueSignal?.addEventListener("abort", abortFromQueue, { once: true });
       controllersRef.current.set(id, controller);
       activeProgressIds.set(id, progressId);
       let stopped = false;
@@ -98,6 +113,7 @@ export function useDownload(audioFormat: AudioFormat) {
         album: track.album,
         cover: track.cover,
         format: requestedFormat,
+        ...(formatOverride ? { priority: "codec" } : {}),
       };
       // Expected duration weeds out the wrong version at match time.
       if (track.duration > 0) {
@@ -122,10 +138,15 @@ export function useDownload(audioFormat: AudioFormat) {
         });
 
         if (!res.ok) {
+          let youtubeBlocked = false;
           let msg = `HTTP ${res.status}`;
           try {
             const data = (await res.json()) as { code?: string; error?: string };
             if (data.error) msg = data.error;
+            if (data.code === "YOUTUBE_RATE_LIMITED") {
+              youtubeBlocked = true;
+              mediaDownloadQueue.pauseFor(60_000);
+            }
             if (data.code === "OPUS_UNAVAILABLE" && requestedFormat === "opus") {
               setStates((prev) => ({
                 ...prev,
@@ -147,6 +168,7 @@ export function useDownload(audioFormat: AudioFormat) {
             [id]: {
               trackId: id,
               stage: "error",
+              youtubeBlocked,
               message: msg,
               ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}),
             },
@@ -168,8 +190,7 @@ export function useDownload(audioFormat: AudioFormat) {
           }));
           return false;
         }
-        // The file already sits in Musics on the server; hauling the same
-        // bytes to the browser again would stall the tick for nothing.
+        // The file already sits in Musics on the server; pulling the bytes here would stall.
         void res.body?.cancel().catch(() => undefined);
 
         const disposition = res.headers.get("Content-Disposition") ?? "";
@@ -221,7 +242,7 @@ export function useDownload(audioFormat: AudioFormat) {
           if (parsed) fileName = parsed;
         }
         if (!fileName) fileName = `${safeBase}${audioFormatExtension(requestedFormat)}`;
-        // The server already wrote the file into the Musics folder; id and address derive from disk, no blob kept.
+        // The server wrote the file; id and url derive from disk, no blob kept.
         const localId = libraryId
           ? stableDownloadTrackId(libraryId)
           : `disk-${fileName}`;
@@ -279,9 +300,53 @@ export function useDownload(audioFormat: AudioFormat) {
         controllersRef.current.delete(id);
         activeProgressIds.delete(id);
         if (timer) clearTimeout(timer);
+        queueSignal?.removeEventListener("abort", abortFromQueue);
       }
+    }, [audioFormat, clearStateEntry]);
+
+  const download = useCallback(
+    async (
+      track: ExternalTrack,
+      onSaved: (local: LocalTrack) => void,
+      formatOverride?: AudioFormat,
+    ): Promise<boolean> => {
+      const id = track.id;
+      queueIdsRef.current.set(id, id);
+      setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
+      const queued = enqueueQueuedDownload({
+        id,
+        formatOverride,
+        run: (signal) => performDownload(track, onSaved, formatOverride, signal),
+      });
+      const result = await queued;
+      queueIdsRef.current.delete(id);
+      return result === true;
     },
-    [audioFormat, clearStateEntry],
+    [performDownload],
+  );
+
+  const downloadBatch = useCallback(
+    async (
+      batchId: string,
+      tracks: ExternalTrack[],
+      onSaved: (local: LocalTrack) => void,
+      callbacks?: Pick<DownloadQueueBatch<boolean>, "onTaskStart" | "onTaskSettled">,
+    ): Promise<boolean[]> => {
+      for (const track of tracks) queueIdsRef.current.set(track.id, track.id);
+      const queued = mediaDownloadQueue.enqueueBatch({
+        id: batchId,
+        priority: "normal",
+        tasks: tracks.map((track) => ({
+          id: track.id,
+          run: (signal) => performDownload(track, onSaved, undefined, signal),
+        })),
+        ...callbacks,
+      });
+      const results = await queued;
+      for (const track of tracks) queueIdsRef.current.delete(track.id);
+      return results.map((result) => result === true);
+    },
+    [performDownload],
   );
 
   const clearError = useCallback((trackId: string) => {
@@ -294,13 +359,11 @@ export function useDownload(audioFormat: AudioFormat) {
     });
   }, []);
 
-  /**
-   * Stops the currently downloading request: the server kills yt-dlp, no
-   * half file lands in Musics, downloads halt. A closing tab cuts the
-   * request itself from the browser, same path runs.
-   */
+  /** Stops the download: the server kills yt-dlp, no half file lands in Musics. */
   const cancelDownload = useCallback((trackId: string) => {
     cancelledRef.current.add(trackId);
+    const queueId = queueIdsRef.current.get(trackId);
+    if (queueId) mediaDownloadQueue.cancel(queueId);
     controllersRef.current.get(trackId)?.abort();
     const progressId = activeProgressIds.get(trackId);
     if (progressId) {
@@ -310,6 +373,10 @@ export function useDownload(audioFormat: AudioFormat) {
     clearStateEntry(trackId);
   }, [clearStateEntry]);
 
+  const stopBatch = useCallback((batchId: string) => {
+    mediaDownloadQueue.stopBatch(batchId);
+  }, []);
+
   /** Read once so a bulk queue never mistakes a cancelled track for failed. */
   const isCancelled = useCallback((trackId: string) => {
     if (!cancelledRef.current.has(trackId)) return false;
@@ -317,7 +384,7 @@ export function useDownload(audioFormat: AudioFormat) {
     return true;
   }, []);
 
-  return { states, download, clearError, cancelDownload, isCancelled };
+  return { states, download, downloadBatch, clearError, cancelDownload, stopBatch, isCancelled };
 }
 
 function sanitizeFileStem(value: string): string {

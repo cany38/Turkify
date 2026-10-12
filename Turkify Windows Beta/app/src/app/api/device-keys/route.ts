@@ -3,7 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { parseAudioFormat } from "../../../lib/audio-format";
 import { cleanTrackRemixMap, sanitizeEq, sanitizeRemix, isDefaultEq, isDefaultRemix } from "../../../lib/audio-effects";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
-import { isValidSpotifyKeys } from "../../../lib/spotify-keys";
+import { MUSICS_DIR } from "../../../lib/musics-dir";
+import { clearStagedSettings, stageSettings, stagedSettings, type StagedBundle } from "../../../lib/staged-settings";
+import { readSharedSettings } from "../../../lib/transfer";
 import { isValidYoutubeKey } from "../../../lib/youtube-key";
 
 export const dynamic = "force-dynamic";
@@ -11,38 +13,13 @@ export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" };
 
 /**
- * Settings staging for device transfer ("komple kullanıma hazır" telefon).
- *
- * API anahtarları ve ayarlar yalnız bu bilgisayarın tarayıcısında durur;
- * sunucu onları görmez. Telefonun aktarım sırasında çekebilmesi için önce
- * buraya konulmaları gerekir: Ayarlar'daki "Aktarım için paylaş" düğmesi
- * o işi yapar (PUT, host-only - başında oturan kişi).
- *
- * GET pairing kapısından geçer (proxy), yani eşleşmiş telefon okur.
- * Kayıt yalnız bellekte durur (diske yazılmaz), 30 dakikada eskir.
+ * Settings staging for device transfer. Keys and settings live only in this
+ * computer's browser, so every open Turkify page stages a validated copy here
+ * (PUT, host-only) and keeps it current. GET goes through the pairing gate, so
+ * only a paired device reads it, and only while sharing is open. Memory only:
+ * it lasts until the server stops.
  */
-interface StagedBundle {
-  spotify?: { clientId: string; clientSecret: string };
-  youtube?: { apiKey: string };
-  audioFormat?: "aac" | "opus";
-  eq?: number[];
-  remix?: { speed: number; reverb: number; bass: number };
-  trackRemix?: Record<string, { speed: number; reverb: number; bass: number }>;
-  history?: Record<string, { count: number; lastPlayed: number }>;
-}
-
-let staged: { bundle: StagedBundle; at: number } | null = null;
-const STAGE_TTL_MS = 30 * 60 * 1000;
 const MAX_HISTORY_ENTRIES = 500;
-
-function stagedBundle(): StagedBundle | null {
-  if (!staged) return null;
-  if (Date.now() - staged.at > STAGE_TTL_MS) {
-    staged = null;
-    return null;
-  }
-  return staged.bundle;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -61,9 +38,31 @@ function cleanRemix(value: unknown): StagedBundle["remix"] {
   return sanitizeRemix({ speed, reverb, bass });
 }
 
-export async function GET() {
-  const bundle = stagedBundle();
-  return NextResponse.json({ bundle }, { headers: NO_STORE });
+/**
+ * The bundle a paired device may pull, and the one this device's own page
+ * adopts after a transfer.
+ *
+ * Two sources, in order. What this machine staged for sharing lives in memory
+ * and wins, because it is the fresher intent. Failing that, whatever a
+ * transfer pulled from another device is read back off disk - without it a
+ * computer could receive keys and settings and then have nowhere to read them
+ * from, which is why a pull from a phone arrived with no API keys at all.
+ */
+export async function GET(request: NextRequest) {
+  // Two different questions share this route, and answering both with one
+  // bundle was the bug: this device's own page kept getting its own staged
+  // snapshot back - empty on a fresh machine - so a pulled bundle full of
+  // keys, per-song remixes and play counts sat on disk and was never adopted.
+  //
+  // `?pulled=1` asks "what did another device give me", and only the pulled
+  // file can answer that. Everything else is a paired device asking "what do
+  // you have for me", where this device's own staging comes first and what it
+  // received itself is the fallback, so a bundle can be passed along.
+  const pulled = await readSharedSettings(MUSICS_DIR);
+  if (request.nextUrl.searchParams.get("pulled") === "1") {
+    return NextResponse.json({ bundle: pulled ?? null }, { headers: NO_STORE });
+  }
+  return NextResponse.json({ bundle: stagedSettings() ?? pulled ?? null }, { headers: NO_STORE });
 }
 
 /** Validated + capped to the top entries by the featured-list order. */
@@ -102,10 +101,6 @@ export async function PUT(request: NextRequest) {
   const source = isRecord(record) ? record : {};
 
   const bundle: StagedBundle = {};
-  if (isValidSpotifyKeys(source.spotify)) {
-    const keys = source.spotify as { clientId: string; clientSecret: string };
-    bundle.spotify = { clientId: keys.clientId.trim(), clientSecret: keys.clientSecret.trim() };
-  }
   if (isValidYoutubeKey(source.youtube)) {
     bundle.youtube = { apiKey: (source.youtube as { apiKey: string }).apiKey.trim() };
   }
@@ -122,12 +117,13 @@ export async function PUT(request: NextRequest) {
   const history = cleanHistory(source.history);
   if (history && Object.keys(history).length > 0) bundle.history = history;
 
+  // Everything at its default and no key: there is nothing to hand over, which
+  // is not an error. The earlier bundle goes too - it used to linger, so a key
+  // removed on this computer still reached paired devices until a restart.
   if (Object.keys(bundle).length === 0) {
-    return NextResponse.json(
-      { error: "Paylaşılacak geçerli anahtar ya da ayar yok." },
-      { status: 400 },
-    );
+    clearStagedSettings();
+    return NextResponse.json({ staged: false }, { headers: NO_STORE });
   }
-  staged = { bundle, at: Date.now() };
+  stageSettings(bundle);
   return NextResponse.json({ staged: true }, { headers: NO_STORE });
 }

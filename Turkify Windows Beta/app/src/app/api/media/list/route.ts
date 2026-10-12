@@ -21,22 +21,13 @@ const ALLOWED_EXT = new Set([
   ".aac",
 ]);
 
-/**
- * Lists the audio files at the root of the `Musics` folder.
- *
- * One source folder; hand-dropped files show here too. No descending into
- * subfolders, results sort by `modifiedAt` descending (newest on top).
- *
- * A track with an info-file record arrives with title/artist/album/source
- * and cover file name; a recordless file derives from its file name.
- */
+// Lists audio files at Musics root, newest first.
 export async function GET() {
   let entries: fs.Dirent[];
   try {
     entries = await fs.promises.readdir(MUSICS_DIR, { withFileTypes: true });
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
-    // A missing folder returns an empty array, not an error.
     if (code === "ENOENT") return NextResponse.json([]);
     return NextResponse.json({ error: "Liste okunamadı." }, { status: 500 });
   }
@@ -45,8 +36,6 @@ export async function GET() {
     ensureTrackLibraryIds(),
     readCodecMigrationLegacyNames(MUSICS_DIR),
   ]);
-  // Dead records and orphan covers of hand-deleted tracks must not pile up;
-  // every list read prunes them silently. Audio files are never touched.
   void pruneOrphanedTrackData().catch(() => undefined);
 
   const items: {
@@ -69,7 +58,6 @@ export async function GET() {
     const parsed = JSON.parse(await fs.promises.readFile(cachePath, "utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) cached = parsed;
   } catch {
-    // Missing or damaged cache is rebuilt from audio, never from guessed metadata.
   }
   const durations: typeof cached = {};
   for (const entry of entries) {
@@ -88,15 +76,12 @@ export async function GET() {
         try {
           duration = (await inspectAudioFile(path.join(MUSICS_DIR, fileName))).duration ?? 0;
         } catch {
-          // A failed probe must not remove an otherwise playable song from the list.
         }
       }
       if (duration > 0) durations[fileName] = { size: stat.size, modifiedAt: stat.mtimeMs, duration };
       const rawExt = path.extname(fileName);
       const stem = fileName.slice(0, fileName.length - rawExt.length);
       const entryMeta = meta[fileName];
-      // Before trusting the cover file name, check it really stands there;
-      // a hand-deleted one shows the backup cover, never a broken image.
       let coverFile: string | undefined;
       const candidate = entryMeta?.coverFile;
       if (candidate) {
@@ -104,11 +89,8 @@ export async function GET() {
           const coverStat = await fs.promises.stat(path.join(MUSICS_DIR, candidate));
           if (coverStat.isFile()) coverFile = candidate;
         } catch {
-          // missing, the backup cover steps in
         }
       }
-      // No record, but a same-named image sits next to the audio (like a cover
-      // the downloader left): use it, so earlier downloads get their cover too.
       if (!coverFile) {
         for (const imageExt of [".jpg", ".jpeg", ".png", ".webp"]) {
           try {
@@ -118,7 +100,6 @@ export async function GET() {
               break;
             }
           } catch {
-            // no such extension, try the next
           }
         }
       }
@@ -146,7 +127,6 @@ export async function GET() {
         modifiedAt: stat.mtimeMs,
       });
     } catch {
-      // Skip an unreadable file, never break the list.
       continue;
     }
   }
@@ -158,7 +138,6 @@ export async function GET() {
       await fs.promises.writeFile(temporary, JSON.stringify(durations));
       await fs.promises.rename(temporary, cachePath);
     } catch {
-      // Cache persistence is optional; durations are still returned to the client.
     } finally {
       await fs.promises.unlink(temporary).catch(() => undefined);
     }

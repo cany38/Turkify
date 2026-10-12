@@ -66,7 +66,7 @@ sunucu çalışır; pencereyi kapatınca sunucu durur.
 
 ## Bilinen sınırlar (v1)
 
-- Spotify API, auth, backend, PWA/service worker yok.
+- Auth, backend, PWA/service worker yok.
 - Katalogdaki ses dosyaları repoda değil (`public/audio` + `.gitignore`);
   dosya yoksa ilgili parça çalmaz, anlaşılır hata görünür.
 - Yüklenen yerel dosyalar ve süreleri kalıcı değil (oturumluk).

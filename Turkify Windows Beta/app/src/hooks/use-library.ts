@@ -44,9 +44,7 @@ export function useLibrary() {
   );
   const [hydrated, setHydrated] = useState(false);
   const serverSaveChainRef = useRef(Promise.resolve());
-  // True once a full record shows on the server/migration path; stops an
-  // empty snapshot from overwriting the full one.
-  // Written only in async callbacks, read in the effect body.
+  // True once a full record shows on the server; stops an empty snapshot overwriting it.
   const serverHasContentRef = useRef(false);
   const likedIdsRef = useRef(likedIds);
   const playlistsRef = useRef(playlists);
@@ -60,27 +58,30 @@ export function useLibrary() {
     externalTracksRef.current = externalTracks;
   }, [likedIds, playlists, removedTrackIds, externalTracks]);
 
-  // Read once on the client; never write before the read commits. Cancellable
-  // async init, so a StrictMode replay never lets empty state crush the record.
-  // The server file is the source: applied when present, otherwise the local
-  // record moves up on first launch. No server contact means local continues.
+  // Read once before any write; the server file wins, local moves up on first launch.
   useEffect(() => {
     let cancelled = false;
     void migrateLocalIdsToDisk()
       .then(() => loadLibrary())
       .then(async (stored) => {
         if (cancelled) return;
-        // The server file is the source; but "file exists" is not enough, it
-        // must be full inside. Empty file + full local record = first
-        // migration: local moves up, local is used.
+        // Empty server file + full local record = first migration: local moves up.
         let server: LibraryState | null = null;
-        try {
-          const res = await fetch("/api/library", { cache: "no-store" });
-          if (!cancelled && res.ok) {
-            server = ((await res.json()) as { state?: LibraryState | null }).state ?? null;
+        // Only a read that answered may decide the server is empty; a failed
+        // one (dev compile, a hiccup) is retried, never taken as "empty".
+        let serverRead = false;
+        for (let attempt = 0; attempt < 3 && !serverRead && !cancelled; attempt += 1) {
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+          try {
+            // A request that never answers must not hold the library unhydrated.
+            const res = await fetch("/api/library", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
+            if (res.ok) {
+              server = ((await res.json()) as { state?: LibraryState | null }).state ?? null;
+              serverRead = true;
+            }
+          } catch {
+            // No server contact means local continues; music keeps playing.
           }
-        } catch {
-          // No server contact means local continues; music keeps playing.
         }
         if (cancelled) return;
         const serverHas = server !== null && hasLibraryContent(server);
@@ -93,7 +94,7 @@ export function useLibrary() {
           setExternalTracks(server.externalTracks ?? []);
           saveLibrary(server);
         } else {
-          if (localHas) {
+          if (localHas && serverRead) {
             // Migration starts: full content on the way, drop the empty guard.
             serverHasContentRef.current = true;
             await fetch("/api/library", {
@@ -116,10 +117,31 @@ export function useLibrary() {
     };
   }, []);
 
-  // Never save empty state before the read commits (so user data survives).
-  // The local backup always writes; the server file queues up, last state wins.
-  // An empty snapshot never moves up unless a full record showed on the server
-  // (an empty PUT from a fresh profile must not crush the full file).
+  /** Re-reads the library after a device transfer merged into it on the server. */
+  useEffect(() => {
+    const adopt = () => {
+      void (async () => {
+        try {
+          const res = await fetch("/api/library", { cache: "no-store" });
+          if (!res.ok) return;
+          const server = ((await res.json()) as { state?: LibraryState | null }).state ?? null;
+          if (!server || !hasLibraryContent(server)) return;
+          serverHasContentRef.current = true;
+          setLikedIds(server.likedIds);
+          setPlaylists(server.playlists);
+          setRemovedTrackIds(server.removedTrackIds);
+          setExternalTracks(server.externalTracks ?? []);
+          saveLibrary(server);
+        } catch {
+          // A failed read leaves the page as it was; the next one may work.
+        }
+      })();
+    };
+    window.addEventListener("turkify-library-updated", adopt);
+    return () => window.removeEventListener("turkify-library-updated", adopt);
+  }, []);
+
+  // Never save empty state before the read commits; on the server, last state wins.
   useEffect(() => {
     if (!hydrated) return;
     const snapshot: LibraryState = { likedIds, playlists, removedTrackIds, externalTracks };
@@ -148,11 +170,13 @@ export function useLibrary() {
     );
   }, []);
 
-  /**
-   * Liking an undownloaded search hit: the id goes to likes, and a copy of
-   * the card itself is kept so it can play in the Liked view. Unliking
-   * deletes the copy too.
-   */
+  /** Drops these likes and the stream copies kept for them. */
+  const unlikeIds = useCallback((ids: string[]) => {
+    setLikedIds((prev) => prev.filter((id) => !ids.includes(id)));
+    setExternalTracks((prev) => prev.filter((t) => !ids.includes(t.id)));
+  }, []);
+
+  /** Liking an undownloaded search hit keeps a playable copy in the Liked view. */
   const toggleExternalLike = useCallback((track: ExternalTrack) => {
     const liked = likedIdsRef.current.includes(track.id);
     toggleLike(track.id);
@@ -318,11 +342,7 @@ export function useLibrary() {
     [],
   );
 
-  /**
-   * Adds an undownloaded search hit to a list: the record sits in
-   * `importedTracks` with its metadata and plays via stream in the list view.
-   * Download stays a separate step; adding never starts one.
-   */
+  /** Adds an undownloaded search hit to a list; it plays via stream, download is separate. */
   const addExternalToPlaylist = useCallback(
     (playlistId: string, track: ExternalTrack): PlaylistMutationResult => {
       const target = playlists.find((p) => p.id === playlistId);
@@ -359,8 +379,7 @@ export function useLibrary() {
           p.id === playlistId
             ? {
                 ...p,
-                // A bare external id left in trackIds never showed; the
-                // imported entry replaces it.
+                // A bare external id in trackIds never showed; the imported entry replaces it.
                 trackIds: p.trackIds.filter((id) => id !== track.id),
                 importedTracks: [...(p.importedTracks ?? []), entry],
               }
@@ -429,6 +448,7 @@ export function useLibrary() {
     hydrated,
     isLiked,
     toggleLike,
+    unlikeIds,
     toggleExternalLike,
     createPlaylist,
     deletePlaylist,

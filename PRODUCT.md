@@ -27,7 +27,7 @@ Windows'ta `app/` içinde Next.js dev server (localhost), Android'de aynı uygul
 Kapsam (v1, onaylı): Spotify araması (isim, sanatçı, kapak) + playlist/like + 30sn preview çalma + kullanıcının kendi ses dosyalarını çalma.
 Kapsam (v2, onaylı): İndirme katmanı. YouTube için yt-dlp, Spotify için spotDL seçildi. Şarkı tek tıkla MP3 olarak yerel kütüphaneye kaydedilir ve listeden çalınır.
 Sabit kısıt: DRM bypass yok; indirme yalnızca ürün sahibinin kişisel kullanımı içindir, paylaşım ve dağıtım yok.
-Teknik durum: `app/` Next.js 16 + React 19 + Tailwind 4 iskeleti mevcut, Spotify anahtarı yok, bu yüzden gerçek API yerine mock veri kullanılıyor. spotDL metadata için ayrı Spotify anahtarı istemez.
+Teknik durum: `app/` Next.js 16 + React 19 + Tailwind 4 iskeleti mevcut.
 
 ## Brand Commitments
 
@@ -35,7 +35,7 @@ Teknik durum: `app/` Next.js 16 + React 19 + Tailwind 4 iskeleti mevcut, Spotify
 
 ## Evidence on Hand
 
-Gerçek içerik/veri yok. Spotify API anahtarı yok, lisanslı müzik arşivi yok, bu yüzden mock şarkı verisi kullanılıyor ve gelecek çalışmalar bunu uydurma içerikle doldurmayacak.
+Gerçek içerik/veri yok. Lisanslı müzik arşivi yok; gelecek çalışmalar uygulamayı uydurma içerikle doldurmayacak.
 
 ## Product Principles
 

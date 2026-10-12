@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { isThisMachine, probeDevice, readDevices, writeDevices } from "../../../lib/device-store";
+import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { SERVER_PORT } from "../../../lib/server-status";
 import { isSameOrigin, type DeviceStatus } from "../../../lib/devices";
 
@@ -47,6 +48,9 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
+  // The list holds pairing tokens: only the person at this computer edits it.
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   let body: unknown;
   try {
     body = await request.json();

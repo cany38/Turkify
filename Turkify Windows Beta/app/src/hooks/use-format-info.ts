@@ -12,13 +12,7 @@ import { enqueueFormatProbes } from "../lib/format-queue";
 
 export type { FormatInfo } from "../lib/format-info-cache";
 
-/**
- * Collects the real audio format of result-list tracks in the background.
- *
- * Search APIs give no codec info, so each row's source needs probing at
- * ~2-3 seconds a row. Every probe goes to one module queue; a single fetch
- * flies at a time, playback priority holds, and cancel happens at one point.
- */
+/** Probes the real audio format of result-list tracks in the background. */
 export function useFormatInfo(
   tracks: ExternalTrack[],
   audioFormat: AudioFormat,

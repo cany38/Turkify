@@ -5,11 +5,7 @@ import { hostOnlyRejection } from "../../../../lib/lan-guard";
 
 export const dynamic = "force-dynamic";
 
-/**
- * Kills an ongoing download from the outside. The body takes `{ progressId }`
- * or `{ progressIds }`; the current track stops, no half file lands in
- * Musics, downloads halt. Also called via beacon on tab close.
- */
+// Kills ongoing download; no half file lands.
 export async function POST(request: NextRequest) {
   const rejected = hostOnlyRejection(request);
   if (rejected) return rejected;
@@ -31,7 +27,6 @@ export async function POST(request: NextRequest) {
         kill();
         cancelled += 1;
       } catch {
-        // ignore
       }
       downloadKills.delete(progressId);
     }

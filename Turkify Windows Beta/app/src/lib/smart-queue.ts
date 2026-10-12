@@ -1,5 +1,5 @@
-import type { Track } from "./types";
-import type { ListeningHistory } from "./listening-history";
+import type { Playlist, Track } from "./types";
+import { PLAYLIST_HISTORY_PREFIX, type ListeningHistory } from "./listening-history";
 
 /** The shuffle button cycles three states: off, in-list, smart. */
 export type ShuffleMode = "off" | "on" | "smart";
@@ -8,10 +8,7 @@ export const SHUFFLE_KEY = "turkify:shuffle-mode:v1";
 
 /** Two list songs play, then one suggestion. */
 export const SMART_EVERY = 2;
-/**
- * Similar tracks fetched per playing song (the server caps at 12). Suggestions
- * keep coming 2+1 until the playlist ends; each song change feeds the next slot.
- */
+/** Similar tracks fetched per playing song (the server caps at 30). */
 export const SMART_MAX = 30;
 
 /** Candidates kept for one playlist: the playing song's first, earlier ones as a reserve. */
@@ -31,23 +28,34 @@ export function saveShuffleMode(mode: ShuffleMode): void {
   try { localStorage.setItem(SHUFFLE_KEY, mode); } catch { /* Keep session mode if storage is unavailable. */ }
 }
 
-/**
- * Smart shuffle works only inside a playlist. All songs, Liked songs, local
- * files, featured, Search and streams (search:, stream:, fallback, default,
- * ...) never receive suggestions.
- */
+/** Smart shuffle works only inside a playlist; every other context never gets suggestions. */
 export function isListContextKey(contextKey: string): boolean {
-  return contextKey.startsWith("playlist:");
+  return contextKey.startsWith(PLAYLIST_HISTORY_PREFIX);
+}
+
+/** Queue a restored session continues with; inside a list, the list's own tracks are rebuilt in order. */
+export function restoreQueueForContext(
+  track: Track,
+  storedContextKey: string,
+  pool: Track[],
+  playlists: Playlist[],
+): Track[] {
+  if (!isListContextKey(storedContextKey)) return [track];
+  const playlistId = storedContextKey.slice(PLAYLIST_HISTORY_PREFIX.length);
+  const playlist = playlists.find((entry) => entry.id === playlistId);
+  if (!playlist) return [track];
+  const byId = new Map(pool.map((entry) => [entry.id, entry]));
+  // The restored track wins over the pool copy: it carries the resolved source.
+  const tracks = playlist.trackIds
+    .map((id) => (id === track.id ? track : byId.get(id)))
+    .filter((entry): entry is Track => entry !== undefined);
+  return tracks.some((entry) => entry.id === track.id) ? tracks : [track];
 }
 
 /** Short notices the player bar shows above the shuffle/repeat buttons. */
 export type SmartNotice = "list-only" | "repeat-one";
 
-/**
- * Why a selected purple shuffle brings no suggestions right now. Purple may
- * stay selected anywhere; outside a playlist it plays as plain shuffle, and
- * repeat-one keeps replaying the same song. Both notices can apply at once.
- */
+/** Why a purple shuffle brings no suggestions right now; both notices can apply at once. */
 export function smartShuffleNotices(
   mode: ShuffleMode,
   contextKey: string,
@@ -61,11 +69,7 @@ export function smartShuffleNotices(
   return notices;
 }
 
-/**
- * Effective shuffle mode for the context: a purple selection outside a
- * playlist plays as plain green shuffle, without suggestions. The selection
- * itself is kept, so starting a playlist turns suggestions back on.
- */
+/** Effective shuffle mode: purple outside a playlist plays as plain shuffle; the selection is kept. */
 export function effectiveShuffleForContext(
   mode: ShuffleMode,
   contextKey: string,
@@ -81,38 +85,154 @@ export function songIdentity(title: string, artist: string): string {
   return `${clean(title)}\n${clean(artist)}`;
 }
 
-/** Version decorations that do not make a different song. */
-const VERSION_WORDS = /\b(slowed|reverb|sped|speed|up|nightcore|daycore|remix(?:ed)?|remaster(?:ed)?|live|acoustic|edit|version|instrumental|karaoke|cover|8d|bass|boost(?:ed)?|lo ?fi|lofi|extended|radio|mix|demo|feat|ft|official|audio|video|lyrics?|visualizer|tiktok|super|ultra|chill|phonk)\b/g;
+/**
+ * Version decorations that do not make a different song. They only count at
+ * the end of a title ("X Slowed Reverb", "X Sped Up"): inside a title they
+ * are ordinary words, so "Video Games" stays apart from "Games".
+ */
+const TRAILING_VERSION = /(?:\s+(?:slowed|reverb|sped up|speed up|nightcore|daycore|remix(?:ed)?|remaster(?:ed)?|live|acoustic|edit|version|instrumental|karaoke|cover|8d(?: audio)?|bass boost(?:ed)?|boost(?:ed)?|lo ?fi|extended|radio|mix|original|demo|official|audio|video|music video|lyrics?|lyric video|visualizer|tiktok|super|ultra|phonk|and))+$/;
+/** "X feat. Y" / "X ft Y" outside brackets: the guest list is not the title. */
+const FEATURING = /\s+(?:feat|ft|featuring)\s.*$/;
+/** Words a later " - ..." part may hold without naming a song ("- Remastered 2009", "- Single Version"). */
+const DESCRIPTOR_WORDS = new Set([
+  "slowed", "reverb", "sped", "speed", "up", "nightcore", "daycore", "remix", "remixed", "remaster",
+  "remastered", "live", "acoustic", "edit", "version", "instrumental", "karaoke", "cover", "8d", "bass",
+  "boost", "boosted", "lo", "fi", "lofi", "extended", "radio", "mix", "original", "demo", "official",
+  "audio", "video", "music", "lyric", "lyrics", "visualizer", "tiktok", "super", "ultra", "phonk", "and",
+  "single", "mono", "stereo", "bonus", "track", "deluxe", "edition", "anniversary", "expanded", "the",
+  "mixed", "explicit", "clean", "session", "take",
+]);
+const SEGMENT_SPLIT = /\s+[-–—|:~]\s+/;
+
+function foldTitle(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    // Turkish dotless i has no decomposition; map it or titles won't match.
+    .replace(/ı/g, "i");
+}
+
+function lettersOnly(value: string): string {
+  return value.replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
+}
 
 function cleanTitlePart(value: string): string {
-  return value
-    .replace(VERSION_WORDS, " ")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return ` ${lettersOnly(value)}`.replace(FEATURING, "").replace(TRAILING_VERSION, "").trim();
+}
+
+/** A later " - ..." part that only describes a release, never a song name. */
+function isDescriptorSegment(part: string): boolean {
+  const words = lettersOnly(part);
+  if (!words) return true;
+  if (/^(?:from|taken from|live at|live from|recorded)\b/.test(words)) return true;
+  return words.split(" ").every((word) => /^\d+$/.test(word) || DESCRIPTOR_WORDS.has(word));
+}
+
+interface TitleInfo {
+  keys: string[];
+  /** No brackets, no " - " parts and no stripped decoration: just a song name. */
+  plain: boolean;
+}
+
+function songTitleInfo(title: string): TitleInfo {
+  const folded = foldTitle(title);
+  const unbracketed = folded.replace(/[([{][^)\]}]*[)\]}]/g, " ");
+  const keys = new Set<string>();
+  const whole = cleanTitlePart(unbracketed);
+  if (whole) keys.add(whole);
+  const segments = unbracketed.split(SEGMENT_SPLIT);
+  if (segments.length > 1) {
+    segments.forEach((part, index) => {
+      const cleaned = cleanTitlePart(part);
+      if (!cleaned || (index > 0 && isDescriptorSegment(part))) return;
+      keys.add(cleaned);
+    });
+  }
+  // A title made only of decoration words ("Up", "Super Bass") keeps its
+  // own letters as the key instead of vanishing from every comparison.
+  if (keys.size === 0) {
+    const raw = lettersOnly(unbracketed) || lettersOnly(folded);
+    if (raw) keys.add(raw);
+  }
+  const plain = unbracketed === folded && segments.length === 1 && whole === lettersOnly(folded);
+  return { keys: [...keys], plain };
 }
 
 /**
  * Comparison keys for a song title: the title without bracketed parts and
- * version words ("X (Slowed + Reverb)" -> "x"), plus every " - " / "|" / ":"
- * segment, so a YouTube "Artist - Song" upload still matches "Song".
+ * trailing version words ("X (Slowed + Reverb)" -> "x"), plus every
+ * " - " / "|" / ":" part that names a song, so a YouTube "Artist - Song"
+ * upload still matches "Song" while "- Remastered 2009" adds nothing.
  */
 export function songTitleKeys(title: string): string[] {
-  const lower = title
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    // Turkish dotless i has no decomposition: "YALNIZSIN" must match "Yalnızsın".
-    .replace(/ı/g, "i")
-    .replace(/[([{][^)\]}]*[)\]}]/g, " ");
-  const keys = new Set<string>();
-  const whole = cleanTitlePart(lower);
-  if (whole.length >= 2) keys.add(whole);
-  for (const part of lower.split(/\s+[-–—|:~]\s+/)) {
-    const cleaned = cleanTitlePart(part);
-    if (cleaned.length >= 2) keys.add(cleaned);
+  return songTitleInfo(title).keys;
+}
+
+/** What song matching needs from a track. */
+export interface SongLike {
+  title: string;
+  artist: string;
+  source?: string;
+  origin?: string;
+  /** The artist field is a guess (a channel, a seed typed elsewhere): match by title alone. */
+  artistUnverified?: boolean;
+}
+
+const PLACEHOLDER_ARTISTS = new Set(["", "bilinmeyen sanatci", "unknown artist", "youtube", "various artists", "cesitli sanatcilar"]);
+
+/** Artist names on a track: "A, B & C feat. D" -> [a, b, c, d]; channel suffixes dropped. */
+function artistNames(artist: string): string[] {
+  return foldTitle(artist)
+    .split(/,|&|\/|;|\s+(?:feat\.?|ft\.?|featuring|x|ve|and|with)\s+/)
+    .map((name) => lettersOnly(name.replace(/\s*-\s*topic\s*$/, "").replace(/vevo\s*$/, "")))
+    .filter((name) => !PLACEHOLDER_ARTISTS.has(name));
+}
+
+function artistTrusted(track: SongLike): boolean {
+  if (track.artistUnverified) return false;
+  // A YouTube artist is the uploading channel, not the performer.
+  if (track.source === "youtube" || track.origin === "youtube") return false;
+  return artistNames(track.artist).length > 0;
+}
+
+function artistsOverlap(a: string[], b: string[]): boolean {
+  return a.some((left) => b.some((right) =>
+    left === right || ` ${left} `.includes(` ${right} `) || ` ${right} `.includes(` ${left} `)));
+}
+
+interface KnownSong {
+  plain: boolean;
+  trusted: boolean;
+  artists: string[];
+}
+
+/**
+ * Songs already known, matched by title keys. A decorated title (slowed,
+ * "Artist - Song" upload, remaster...) or an unverified artist matches by
+ * title alone; two plain titles by known artists must share an artist, so
+ * Adele's "Hello" is not Lionel Richie's "Hello".
+ */
+class KnownSongs {
+  private byKey = new Map<string, KnownSong[]>();
+
+  add(track: SongLike): void {
+    const info = songTitleInfo(track.title);
+    const entry: KnownSong = { plain: info.plain, trusted: artistTrusted(track), artists: artistNames(track.artist) };
+    for (const key of info.keys) {
+      const list = this.byKey.get(key);
+      if (list) list.push(entry);
+      else this.byKey.set(key, [entry]);
+    }
   }
-  return [...keys];
+
+  has(track: SongLike): boolean {
+    const info = songTitleInfo(track.title);
+    const trusted = artistTrusted(track);
+    const artists = artistNames(track.artist);
+    return info.keys.some((key) => (this.byKey.get(key) ?? []).some((known) =>
+      !info.plain || !known.plain || !trusted || !known.trusted || artistsOverlap(artists, known.artists)));
+  }
 }
 
 /**
@@ -121,23 +241,19 @@ export function songTitleKeys(title: string): string[] {
  * slowed, sped up, remix or live uploads by another channel - and keeps only
  * one version when the similar list itself repeats a song.
  */
-export function excludeLibrarySongs(similar: Track[], known: Track[]): Track[] {
-  const seen = new Set<string>();
-  for (const track of known) for (const key of songTitleKeys(track.title)) seen.add(key);
-  const kept: Track[] = [];
+export function excludeLibrarySongs<T extends SongLike>(similar: T[], known: SongLike[]): T[] {
+  const songs = new KnownSongs();
+  for (const track of known) songs.add(track);
+  const kept: T[] = [];
   for (const track of similar) {
-    const keys = songTitleKeys(track.title);
-    if (keys.length === 0 || keys.some((key) => seen.has(key))) continue;
-    for (const key of keys) seen.add(key);
+    if (!track.title.trim() || songs.has(track)) continue;
+    songs.add(track);
     kept.push(track);
   }
   return kept;
 }
 
-/**
- * Candidate pool for one playlist: the playing song's fresh answer goes first,
- * earlier answers stay behind it as a reserve (no duplicate ids), capped.
- */
+/** Candidate pool for one playlist: the fresh answer first, earlier ones as a reserve, capped. */
 export function mergeSimilarPools(fresh: Track[], previous: Track[], cap = SMART_POOL_CAP): Track[] {
   const seen = new Set<string>();
   const merged: Track[] = [];
@@ -150,11 +266,7 @@ export function mergeSimilarPools(fresh: Track[], previous: Track[], cap = SMART
   return merged;
 }
 
-/**
- * Other artists to borrow suggestions from when the playing song's artist has
- * nothing new left: distinct artists of the upcoming list songs, in play order
- * from the current position (wrapping), skipping the current artist.
- */
+/** Other artists to borrow suggestions from when the current artist has nothing new left. */
 export function upcomingOtherArtists(
   context: Track[],
   currentId: string,
@@ -176,11 +288,7 @@ export function upcomingOtherArtists(
   return artists;
 }
 
-/**
- * First rhythm slot at or after `from`: an index whose two predecessors are
- * normal tracks and which holds no suggestion yet. Returns -1 when even the
- * tail cannot take a suggestion without breaking the 2+1 rhythm.
- */
+/** First rhythm slot at or after `from`; -1 when the tail cannot take a suggestion. */
 export function findRhythmSlot(queue: Track[], smartIds: Set<string>, from: number): number {
   for (let j = Math.max(from, 2); j <= queue.length; j += 1) {
     const prev = queue[j - 1];
@@ -198,11 +306,47 @@ export function canAppendSmartSuggestion(queue: Track[], smartIds: Set<string>):
   return findRhythmSlot(queue, smartIds, queue.length) === queue.length;
 }
 
+/** Similar candidates together with the playlist they were fetched for. */
+export interface SimilarPool {
+  contextKey: string;
+  tracks: Track[];
+}
+
+export const EMPTY_SIMILAR_POOL: SimilarPool = { contextKey: "", tracks: [] };
+
 /**
- * First picks from server-side similar tracks (Spotify genre/artist based).
- * Already queued ids and duplicates inside the similar list are skipped, so
- * late arrivals can merge into a playing queue without repeats.
+ * Candidates usable in a context. Another playlist's pool never leaks in:
+ * a new list waits for its own answer instead of opening with a suggestion
+ * meant for the previous one.
  */
+export function poolForContext(pool: SimilarPool, contextKey: string): Track[] {
+  return pool.contextKey === contextKey ? pool.tracks : [];
+}
+
+/**
+ * The suggestion a queue-end refill would play, or undefined when none may
+ * come. The Next button and the refill itself both ask this, so the button
+ * is never enabled for a suggestion the refill then refuses.
+ */
+export function refillSuggestion(
+  queue: Track[],
+  smartIds: Set<string>,
+  candidates: Track[],
+  library: Track[],
+  suggested: Set<string>,
+): Track | undefined {
+  if (!canAppendSmartSuggestion(queue, smartIds)) return undefined;
+  const exclude = new Set([...queue.map((track) => track.id), ...suggested]);
+  const outside = excludeLibrarySongs(candidates, [...library, ...queue]);
+  return takeFreshSimilar(outside, exclude, 1)[0];
+}
+
+/** Queue without its suggestions: a repeated list starts over with fresh ones. */
+export function withoutSuggestions(queue: Track[], smartIds: Set<string>): Track[] {
+  return queue.filter((track) => !smartIds.has(track.id));
+}
+
+/** First picks from server-side similar tracks; queued ids and in-list duplicates are skipped. */
 export function takeFreshSimilar(
   similar: Track[],
   excludeIds: Set<string>,
@@ -220,12 +364,7 @@ export function takeFreshSimilar(
   return picked;
 }
 
-/**
- * Blends suggestions into the context: two list songs, then one suggestion.
- * The returned smartIds mark which tracks are suggestions. Overflow
- * suggestions are dropped, never appended: trailing suggestions would play
- * back-to-back and break the 2+1 rhythm.
- */
+/** Blends suggestions into the context: two list songs, then one suggestion. */
 export function interleaveSuggestions(
   context: Track[],
   suggestions: Track[],
@@ -249,10 +388,7 @@ export function interleaveSuggestions(
   return { queue, smartIds };
 }
 
-/**
- * A song started outside a list stays first, then continues through the
- * library without replaying duplicate ids from the fallback pool.
- */
+/** A song started outside a list stays first, then the library continues without replaying duplicates. */
 export function buildStandaloneContext(current: Track, pool: Track[]): Track[] {
   const seen = new Set([current.id]);
   const context = [current];
@@ -281,12 +417,7 @@ function shuffleInPlace(ids: string[], rand: () => number): void {
   }
 }
 
-/**
- * Green shuffle order: the starting track is fixed, the rest shuffles via
- * Fisher-Yates. Local take on Spotify's "fewer repeats" idea: a few random
- * orders are generated, ones fronting recently played tracks are dropped,
- * the freshest order wins.
- */
+/** Green shuffle order: the start is fixed, the rest via Fisher-Yates, freshest of a few samples wins. */
 export function buildShuffleOrder(
   ids: string[],
   startId: string,
@@ -320,4 +451,18 @@ export function buildShuffleOrder(
     }
   }
   return [startId, ...(best ?? rest)];
+}
+
+/** Shuffles a playlist context while keeping the selected track first. */
+export function buildShuffledContext(
+  context: Track[],
+  startId: string,
+  history: ListeningHistory,
+  samples = 4,
+  rand: () => number = Math.random,
+  now: number = Date.now(),
+): Track[] {
+  const byId = new Map(context.map((track) => [track.id, track]));
+  const order = buildShuffleOrder(context.map((track) => track.id), startId, history, samples, rand, now);
+  return order.map((id) => byId.get(id)).filter((track): track is Track => track !== undefined);
 }

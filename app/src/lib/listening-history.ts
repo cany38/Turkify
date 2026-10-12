@@ -15,8 +15,17 @@ export function playlistIdFromHistoryKey(key: string): string | null {
   return id ? id : null;
 }
 
+/**
+ * Starting a song writes a `count: 0` record right away (`lastPlayed` feeds
+ * smart shuffle). Most Listened must not read those: a song opened and
+ * skipped is not a listen. Only a 30s listen counts.
+ */
+function isListened(record: ListeningEntry | undefined): record is ListeningEntry {
+  return record !== undefined && record.count > 0;
+}
+
 export function rankListenedTracks<T extends { id: string }>(tracks: T[], history: ListeningHistory): T[] {
-  return tracks.filter((track) => Object.hasOwn(history, track.id))
+  return tracks.filter((track) => isListened(history[track.id]))
     .sort((a, b) => history[b.id].count - history[a.id].count || history[b.id].lastPlayed - history[a.id].lastPlayed)
     .slice(0, 4);
 }
@@ -36,18 +45,51 @@ export function rankFeaturedItems<T extends { id: string }, P extends { id: stri
   limit = 4,
 ): FeaturedItem<T, P>[] {
   const candidates: { entry: FeaturedItem<T, P>; count: number; lastPlayed: number }[] = [];
+  const seen = new Set<string>();
   for (const track of tracks) {
     const record = history[track.id];
-    if (record) candidates.push({ entry: { kind: "track", track } as FeaturedItem<T, P>, count: record.count, lastPlayed: record.lastPlayed });
+    // The same id can reach here twice (catalog + disk row); the first wins,
+    // so no song is listed twice and React never sees a duplicate key.
+    if (!isListened(record) || seen.has(track.id)) continue;
+    seen.add(track.id);
+    candidates.push({ entry: { kind: "track", track } as FeaturedItem<T, P>, count: record.count, lastPlayed: record.lastPlayed });
   }
   for (const playlist of playlists) {
-    const record = history[playlistHistoryKey(playlist.id)];
-    if (record) candidates.push({ entry: { kind: "playlist", playlist } as FeaturedItem<T, P>, count: record.count, lastPlayed: record.lastPlayed });
+    const key = playlistHistoryKey(playlist.id);
+    const record = history[key];
+    if (!isListened(record) || seen.has(key)) continue;
+    seen.add(key);
+    candidates.push({ entry: { kind: "playlist", playlist } as FeaturedItem<T, P>, count: record.count, lastPlayed: record.lastPlayed });
   }
   return candidates
     .sort((a, b) => b.count - a.count || b.lastPlayed - a.lastPlayed)
     .slice(0, limit)
     .map((candidate) => candidate.entry);
+}
+
+/**
+ * Carries listening counts across an id rename (`disk-<file>` ->
+ * `download-<id>`), so a renamed song keeps its place in Most Listened
+ * instead of quietly dropping out. Records meeting under the new id add up.
+ * Null when nothing moved.
+ */
+export function remapListeningHistoryKeys(
+  history: ListeningHistory,
+  mapping: Record<string, string>,
+): ListeningHistory | null {
+  const next: ListeningHistory = { ...history };
+  let moved = false;
+  for (const [from, to] of Object.entries(mapping)) {
+    if (from === to || !Object.hasOwn(next, from)) continue;
+    const previous = next[from];
+    const current = next[to];
+    next[to] = current
+      ? { count: current.count + previous.count, lastPlayed: Math.max(current.lastPlayed, previous.lastPlayed) }
+      : previous;
+    delete next[from];
+    moved = true;
+  }
+  return moved ? next : null;
 }
 
 export function loadListeningHistory(): ListeningHistory {

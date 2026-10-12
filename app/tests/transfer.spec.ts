@@ -8,6 +8,7 @@ import {
   localFileNames,
   pendingTransfers,
   safeTransferName,
+  sweepPartials,
 } from "../src/lib/transfer";
 
 test("a file name from another machine cannot escape the Musics folder", () => {
@@ -110,4 +111,45 @@ test("a second run copies nothing, because everything is already here", () => {
   // And a track added on the main device since then is picked up on its own.
   const withNewTrack = [...remote, { fileName: "c.opus" }];
   expect(pendingTransfers(withNewTrack, afterFirstRun).map((t) => t.fileName)).toEqual(["c.opus"]);
+});
+
+test("a track with different file name but same externalId is not queued", () => {
+  // Windows names by title-artist, APK by random hex: same song, other name.
+  const remote = [{ fileName: "Tarkan - Dudu.m4a", externalId: "youtube-xyz" }];
+  const local = new Set(["9f3a.m4a"]);
+  const localExternalIds = new Set(["youtube-xyz"]);
+  expect(pendingTransfers(remote, local, localExternalIds)).toHaveLength(0);
+});
+
+test("same externalId listed twice remotely is queued once", () => {
+  const remote = [
+    { fileName: "Tarkan - Dudu.m4a", externalId: "youtube-xyz" },
+    { fileName: "Tarkan - Dudu1.m4a", externalId: "youtube-xyz" },
+  ];
+  expect(pendingTransfers(remote, new Set())).toHaveLength(1);
+});
+
+test("an interrupted copy leaves nothing the library would read", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "turkify-partials-"));
+  // What a process killed mid-copy leaves behind.
+  await fs.writeFile(path.join(dir, "Song.mp3.part-1234-abcd"), "half");
+  await fs.writeFile(path.join(dir, "Other.webm.part-9"), "half");
+  // Real tracks and bookkeeping must survive the sweep untouched.
+  await fs.writeFile(path.join(dir, "Song.mp3"), "whole");
+  await fs.writeFile(path.join(dir, ".turkify-meta.json"), "{}");
+
+  // A half file could never be taken for a track anyway: every name is gated
+  // on an audio extension, and ".part-…" is not one. `/api/media/list` skips
+  // it for the same reason, so the sweep is about disk space, not safety.
+  expect(safeTransferName("Song.mp3.part-1234-abcd")).toBeNull();
+
+  expect(await sweepPartials(dir)).toBe(2);
+
+  const left = (await fs.readdir(dir)).sort();
+  expect(left).toEqual([".turkify-meta.json", "Song.mp3"]);
+});
+
+test("sweeping a folder that is not there is not an error", async () => {
+  const missing = path.join(os.tmpdir(), `turkify-absent-${Date.now()}`);
+  expect(await sweepPartials(missing)).toBe(0);
 });

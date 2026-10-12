@@ -22,6 +22,54 @@ import { encodeWav } from "./wav";
 /** Extra render time (s) so the reverb tail is not cut mid-air. */
 export const REVERB_TAIL_SECONDS = 2;
 
+/**
+ * Upload chunk size (bytes) for large remix files.
+ *
+ * The save endpoint silently cuts a single request body at ~10 MiB, so a
+ * full-length WAV (tens of megabytes) arrived as a ~50 second stub. Blobs
+ * above `REMIX_SINGLE_SHOT_MAX_BYTES` go up in sequential 4 MiB chunks that
+ * the server appends; small files keep the old single request.
+ */
+export const REMIX_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+
+/** Blobs at or below this size upload in one request. */
+export const REMIX_SINGLE_SHOT_MAX_BYTES = 6 * 1024 * 1024;
+
+export interface RemixUploadChunk {
+  index: number;
+  start: number;
+  end: number;
+}
+
+/**
+ * Splits a byte range into sequential upload chunks.
+ *
+ * Pure function: chunks are contiguous, cover `[0, total)` exactly once,
+ * and every chunk except possibly the last is exactly `chunkBytes` long.
+ * Empty for empty/invalid input, so callers never send a zero-length part.
+ */
+export function chunkPlan(
+  totalBytes: number,
+  chunkBytes: number = REMIX_UPLOAD_CHUNK_BYTES,
+): RemixUploadChunk[] {
+  const total = Number.isFinite(totalBytes) ? Math.max(0, Math.floor(totalBytes)) : 0;
+  const size =
+    Number.isFinite(chunkBytes) && chunkBytes > 0
+      ? Math.floor(chunkBytes)
+      : REMIX_UPLOAD_CHUNK_BYTES;
+  if (total === 0) return [];
+  const out: RemixUploadChunk[] = [];
+  let start = 0;
+  let index = 0;
+  while (start < total) {
+    const end = Math.min(total, start + size);
+    out.push({ index, start, end });
+    start = end;
+    index += 1;
+  }
+  return out;
+}
+
 /** Fixed labels used in file names; not translated so names survive a language
  * switch. Values match the presets in `player.tsx` one to one. */
 const PRESET_LABELS: { value: RemixSettings; label: string }[] = [
@@ -67,6 +115,33 @@ export function buildRemixFileName(
   const name = clean(artist) ? `${clean(artist)} - ${clean(title)}` : clean(title);
   const stem = name || "parca";
   return `${stem} (${remixLabel(settings)}).wav`;
+}
+
+/** Remix download container: lossless WAV, compact MP3, or compact AAC (.m4a). */
+export type RemixExportFormat = "wav" | "mp3" | "aac";
+
+/** File extension (with dot) for an export format. */
+export function remixExtension(format: RemixExportFormat): ".wav" | ".mp3" | ".m4a" {
+  if (format === "mp3") return ".mp3";
+  if (format === "aac") return ".m4a";
+  return ".wav";
+}
+
+/**
+ * Suggested file name in the chosen container. Same stem as the WAV name,
+ * only the extension changes, so both formats sort next to each other.
+ */
+export function remixFileName(
+  title: string,
+  artist: string,
+  settings: RemixSettings,
+  format: RemixExportFormat,
+): string {
+  const wav = buildRemixFileName(title, artist, settings);
+  const stem = wav.slice(0, wav.length - 4);
+  if (format === "mp3") return `${stem}.mp3`;
+  if (format === "aac") return `${stem}.m4a`;
+  return wav;
 }
 
 /**

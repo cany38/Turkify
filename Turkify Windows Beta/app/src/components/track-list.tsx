@@ -9,6 +9,7 @@ import { useI18n } from "./locale-provider";
 import { ConfirmDialog } from "./confirm-dialog";
 import { useFormatInfo } from "../hooks/use-format-info";
 import type { DownloadState } from "../hooks/use-download";
+import { YoutubeBlockHint } from "./youtube-block-hint";
 import { DEFAULT_AUDIO_FORMAT, type AudioFormat } from "../lib/audio-format";
 import { inferDownloadedFormatInfo } from "../lib/format-info-cache";
 import { TrackCover } from "./track-cover";
@@ -66,8 +67,7 @@ export function TrackList({
 }: TrackListProps) {
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
-  // Library deletion is irreversible (the downloaded file goes too), so it
-  // always passes through the confirm dialog before reaching onRemoveTrack.
+  // Library deletion is irreversible, so it always passes through the confirm dialog.
   const [pendingRemove, setPendingRemove] = useState<Track | null>(null);
   const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -89,8 +89,7 @@ export function TrackList({
     [downloadTools?.downloadedIds],
   );
 
-  // A playlist may hold hundreds of tracks. One observer feeds only visible
-  // rows to the format queue; a once-seen row stays listed for the cache.
+  // One observer feeds only visible rows to the format queue.
   useEffect(() => {
     const root = listRef.current;
     if (!root || downloadTrackIds.length === 0) return;
@@ -157,8 +156,6 @@ export function TrackList({
           downloadTrack &&
             (downloadedIds.has(downloadTrack.id) || downloadState?.stage === "done"),
         );
-        // Disk parçaları (Beğendiklerim dahil) uzantıdan senkron çözülür;
-        // indirme kuyruğundakiler kuyruğun bilgiyle zenginleşir.
         const diskFile = "fileName" in track ? track : undefined;
         const inferred = diskFile?.fileName
           ? inferDownloadedFormatInfo(diskFile.fileName, diskFile.fileSize, diskFile.duration)
@@ -235,8 +232,11 @@ export function TrackList({
                   </span>
                 )}
                 {isDownloadError && !isDownloaded && downloadState?.message && (
-                  <span role="alert" className="mt-1 max-w-[24rem] truncate text-[11px] text-[#FFB4BC]">
-                    {t.download.failedPrefix} {downloadState.message}
+                  <span role="alert" className="mt-1 flex max-w-[24rem] flex-col gap-1 text-[11px] text-[#FFB4BC]">
+                    {downloadState.youtubeBlocked && <YoutubeBlockHint />}
+                    <span className="truncate">
+                      {t.download.failedPrefix} {downloadState.message}
+                    </span>
                   </span>
                 )}
               </span>

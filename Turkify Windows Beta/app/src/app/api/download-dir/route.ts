@@ -9,12 +9,7 @@ import { hostOnlyRejection } from "../../../lib/lan-guard";
 
 export const dynamic = "force-dynamic";
 
-/**
- * Reads/writes the folder remix downloads go to.
- *
- * The choice lives on the server, not the browser: the server writes the
- * file, and the choice survives even a cleared localStorage.
- */
+// Folder lives on server, survives cleared storage.
 export async function GET() {
   const info = await readDownloadDir();
   const problem = await checkDownloadDir(info.dir);

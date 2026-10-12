@@ -3,16 +3,7 @@ import path from "path";
 import { randomUUID } from "crypto";
 import { MUSICS_DIR } from "./musics-dir";
 
-/**
- * Info file inside the `Musics` folder: every downloaded track's title,
- * artist, album, source and cover file name live here.
- *
- * The list used to drop everything but the file name; covers were reassigned
- * by list order on every load. This file closes that loss. Files without a
- * record (dropped in by hand) still derive from the file name, keeps working.
- *
- * Server side only: uses `fs`/`path`, must not enter the client bundle.
- */
+/** Info file inside `Musics`: every downloaded track's title, artist, album, source and cover. Server side only. */
 
 export const TRACK_META_FILE = ".turkify-meta.json";
 
@@ -22,11 +13,7 @@ export interface TrackMetaEntry {
   album: string;
   origin?: "spotify" | "youtube";
   coverFile?: string;
-  /**
-   * Id of the search record it was downloaded from (`youtube-<videoId>`,
-   * `spotify-<id>`). The Download button on the search row greys out from
-   * here, never downloads twice.
-   */
+  /** Id of the search record it was downloaded from; greys out the Download button, never downloads twice. */
   externalId?: string;
   /** Id stable across likes and lists even when the file name/extension changes. */
   libraryId?: string;
@@ -102,6 +89,25 @@ export async function readTrackMeta(dir: string = MUSICS_DIR): Promise<TrackMeta
   }
 }
 
+// Kept on globalThis: dev-server HMR reloads this module, and two copies of
+// the lock would let their passes interleave again.
+const metaLock = globalThis as typeof globalThis & { __turkifyTrackMetaLock?: Promise<void> };
+
+/**
+ * Runs one read-modify-write pass over the info file at a time. Without it a
+ * list read's cleanup could read, then write back over a record a download
+ * saved in between, and that song would lose its title and like/list ties.
+ */
+export function withTrackMetaLock<T>(run: () => Promise<T>): Promise<T> {
+  const previous = metaLock.__turkifyTrackMetaLock ?? Promise.resolve();
+  const result = previous.then(run, run);
+  metaLock.__turkifyTrackMetaLock = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
 export async function writeTrackMeta(
   map: Record<string, unknown>,
   dir: string = MUSICS_DIR,
@@ -120,14 +126,7 @@ export async function writeTrackMeta(
   }
 }
 
-/**
- * Raw read for write paths: even unverified input is preserved verbatim.
- *
- * `ok` is true only when the file is missing or truly empty and rewriting
- * is safe. When the file exists but cannot be parsed, EVIDENCE IS KEPT:
- * ok=false returns and the caller DOES NOT WRITE. Counting a read error as
- * silent {} and overwriting would wipe the whole info file in one move.
- */
+/** Raw read for write paths: unverified input is preserved verbatim; `ok` false means do not write. */
 export async function readTrackMetaRaw(
   dir: string = MUSICS_DIR,
 ): Promise<{ ok: boolean; record: Record<string, unknown> }> {
@@ -162,13 +161,15 @@ export async function saveTrackMetaEntry(
   dir: string = MUSICS_DIR,
 ): Promise<void> {
   try {
-    const { ok, record } = await readTrackMetaRaw(dir);
-    if (!ok) {
-      console.error("Track info not written: info file unreadable, left untouched");
-      return;
-    }
-    record[fileName] = entry;
-    await writeTrackMeta(record, dir);
+    await withTrackMetaLock(async () => {
+      const { ok, record } = await readTrackMetaRaw(dir);
+      if (!ok) {
+        console.error("Track info not written: info file unreadable, left untouched");
+        return;
+      }
+      record[fileName] = entry;
+      await writeTrackMeta(record, dir);
+    });
   } catch (err) {
     console.error("Track info not written", err);
   }
@@ -179,14 +180,16 @@ export async function removeTrackMetaEntry(
   dir: string = MUSICS_DIR,
 ): Promise<void> {
   try {
-    const { ok, record } = await readTrackMetaRaw(dir);
-    if (!ok) {
-      console.error("Track info not deleted: info file unreadable, left untouched");
-      return;
-    }
-    if (!(fileName in record)) return;
-    delete record[fileName];
-    await writeTrackMeta(record, dir);
+    await withTrackMetaLock(async () => {
+      const { ok, record } = await readTrackMetaRaw(dir);
+      if (!ok) {
+        console.error("Track info not deleted: info file unreadable, left untouched");
+        return;
+      }
+      if (!(fileName in record)) return;
+      delete record[fileName];
+      await writeTrackMeta(record, dir);
+    });
   } catch (err) {
     console.error("Track info not deleted", err);
   }
@@ -196,17 +199,19 @@ export async function removeTrackMetaEntry(
 export async function ensureTrackLibraryIds(
   dir: string = MUSICS_DIR,
 ): Promise<TrackMetaMap> {
-  const { ok, record } = await readTrackMetaRaw(dir);
-  if (!ok) return {};
-  let changed = false;
-  for (const value of Object.values(record)) {
-    if (!isMetaEntry(value)) continue;
-    if (value.libraryId || !value.origin || !value.externalId) continue;
-    value.libraryId = randomUUID();
-    changed = true;
-  }
-  if (changed) await writeTrackMeta(record, dir);
-  return readTrackMeta(dir);
+  return withTrackMetaLock(async () => {
+    const { ok, record } = await readTrackMetaRaw(dir);
+    if (!ok) return {};
+    let changed = false;
+    for (const value of Object.values(record)) {
+      if (!isMetaEntry(value)) continue;
+      if (value.libraryId || !value.origin || !value.externalId) continue;
+      value.libraryId = randomUUID();
+      changed = true;
+    }
+    if (changed) await writeTrackMeta(record, dir);
+    return readTrackMeta(dir);
+  });
 }
 
 const PRUNE_COVER_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
@@ -222,21 +227,15 @@ async function isFileIn(dir: string, name: string): Promise<boolean> {
   }
 }
 
-/**
- * Cleans leftovers of hand-deleted tracks: info records without audio are
- * deleted; cover images shown by no record and sibling to no audio are
- * deleted.
- *
- * Rules (conservative):
- * - When the info file is unreadable, do NOTHING AT ALL, keep the evidence.
- * - Only records in the info file and root files with image extensions are
- *   touched; audio files are never touched.
- * - A cover being written (younger than 5 minutes) is skipped.
- * - Records slated for deletion are re-verified right before writing, so a
- *   concurrently downloading track's record never gets crushed.
- */
-export async function pruneOrphanedTrackData(
+/** Cleans leftovers of hand-deleted tracks: records without audio, covers without a record. Conservative. */
+export function pruneOrphanedTrackData(
   dir: string = MUSICS_DIR,
+): Promise<{ removedMeta: number; removedCovers: number }> {
+  return withTrackMetaLock(() => pruneOrphanedTrackDataUnlocked(dir));
+}
+
+async function pruneOrphanedTrackDataUnlocked(
+  dir: string,
 ): Promise<{ removedMeta: number; removedCovers: number }> {
   const empty = { removedMeta: 0, removedCovers: 0 };
   let entries: string[];
@@ -297,7 +296,7 @@ export async function pruneOrphanedTrackData(
     try {
       await writeTrackMeta(fresh.record, dir);
     } catch {
-      // A record that cannot be written does not count the file deleted
+      // A record that cannot be written does not count the file deleted.
       return { removedMeta: 0, removedCovers };
     }
   }

@@ -8,10 +8,6 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.clear();
     localStorage.setItem("turkify:locale:v1", "en");
-    localStorage.setItem("turkify:spotify-keys:v1", JSON.stringify({
-      clientId: "0123456789abcdef0123456789abcdef",
-      clientSecret: "0123456789abcdef",
-    }));
 
     class FakeAudio extends EventTarget {
       paused = true;

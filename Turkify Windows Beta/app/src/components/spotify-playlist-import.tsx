@@ -6,8 +6,6 @@ import type { Locale } from "../lib/i18n";
 import { useI18n } from "./locale-provider";
 
 interface Props {
-  clientId?: string;
-  clientSecret?: string;
   onImport: (
     name: string,
     cover: string | undefined,
@@ -66,7 +64,7 @@ const STRINGS: Record<Locale, ImportStrings> = {
   },
 };
 
-export function SpotifyPlaylistImport({ clientId, clientSecret, onImport }: Props) {
+export function SpotifyPlaylistImport({ onImport }: Props) {
   const { locale } = useI18n();
   const t = STRINGS[locale];
   const [url, setUrl] = useState("");
@@ -79,16 +77,9 @@ export function SpotifyPlaylistImport({ clientId, clientSecret, onImport }: Prop
     setBusy(true);
     setMessage(null);
     try {
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-      };
-      if (clientId && clientSecret) {
-        headers["x-spotify-client-id"] = clientId;
-        headers["x-spotify-client-secret"] = clientSecret;
-      }
       const response = await fetch("/api/spotify/playlist", {
         method: "POST",
-        headers,
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url }),
       });
       const data = await response.json();

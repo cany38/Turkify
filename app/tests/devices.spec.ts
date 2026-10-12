@@ -116,3 +116,26 @@ test("a stored device keeps its key through sanitising", async () => {
   expect(list[0].token).toBe("a".repeat(64));
   expect(list[1].token).toBeUndefined();
 });
+
+test("saving the list after adding or removing a device keeps the other devices' keys", async () => {
+  const { keepStoredTokens } = await import("../src/lib/device-store");
+  const stored = [
+    { id: "a", name: "PC", url: "http://192.168.1.29:3400", token: "a".repeat(64) },
+    { id: "b", name: "Phone", url: "http://192.168.1.40:3401", token: "b".repeat(64) },
+  ];
+  // What the page sends: it never holds a token, so none rides along.
+  const next = [
+    { id: "a", name: "PC", url: "http://192.168.1.29:3400" },
+    { id: "c", name: "New", url: "http://192.168.1.50:3401", token: "c".repeat(64) },
+  ];
+  expect(keepStoredTokens(next, stored)).toEqual([
+    { id: "a", name: "PC", url: "http://192.168.1.29:3400", token: "a".repeat(64) },
+    { id: "c", name: "New", url: "http://192.168.1.50:3401", token: "c".repeat(64) },
+  ]);
+  // A freshly pasted pairing URL for a known device renews its key.
+  const renewed = keepStoredTokens(
+    [{ id: "a", name: "PC", url: "http://192.168.1.29:3400", token: "d".repeat(64) }],
+    stored,
+  );
+  expect(renewed[0].token).toBe("d".repeat(64));
+});

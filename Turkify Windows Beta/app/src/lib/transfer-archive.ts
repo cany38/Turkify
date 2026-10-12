@@ -7,32 +7,11 @@ import { parseAudioFormat } from "./audio-format";
 import { sanitizeEq, sanitizeRemix } from "./audio-effects";
 import { stableDownloadTrackId } from "./library-identity";
 import { readLibraryFile } from "./library-store";
-import { isValidSpotifyKeys } from "./spotify-keys";
 import { ensureTrackLibraryIds } from "./track-meta";
-import type { LibraryState, SpotifyKeys, Track, YoutubeKey } from "./types";
+import type { LibraryState, Track, YoutubeKey } from "./types";
 import { isValidYoutubeKey } from "./youtube-key";
 
-/**
- * The "Send to iPhone" file: one plain tar holding the whole `Musics` library
- * plus the settings that live only in this browser.
- *
- * Why a file and not the paired-device pull: the iPhone app is a Safari PWA
- * served over HTTPS, and Safari will not let an HTTPS page talk to this
- * computer's plain-http LAN address. A file carried over AirDrop or Files has
- * no such wall.
- *
- * Why tar: every size is known before the first byte goes out, so the archive
- * streams straight from disk with an exact Content-Length, and the phone can
- * index it by reading 512-byte headers without unpacking anything. No new
- * dependency either, which matters for the offline packages.
- *
- * Layout: `turkify-transfer.json` (manifest) first, then `media/NNNNN.ext` and
- * `covers/NNNNN.ext`. Entry names are ASCII on purpose; the real (often
- * Turkish) file names ride inside the manifest, so the 100-byte tar name
- * field never truncates anything.
- *
- * Server side only: uses `fs`/`path`, must not enter the client bundle.
- */
+/** The "Send to iPhone" file: one tar holding the whole `Musics` library plus browser-only settings, streamed with an exact Content-Length. Server side only. */
 
 export const TRANSFER_ARCHIVE_FORMAT = "turkify-transfer";
 export const TRANSFER_ARCHIVE_VERSION = 1;
@@ -51,7 +30,6 @@ const AUDIO_EXTENSIONS = new Set([".mp3", ".m4a", ".opus", ".ogg", ".oga", ".web
 const COVER_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 
 export interface TransferSettings {
-  spotify?: SpotifyKeys;
   youtube?: YoutubeKey;
   audioFormat?: "aac" | "opus";
   eq?: number[];
@@ -141,11 +119,7 @@ function catalogByFileName(catalog: readonly Track[]): Map<string, { id: string;
   return out;
 }
 
-/**
- * Decides what goes into the archive. Mirrors `/api/media/list`: root-level
- * audio only, cover from the info record or a same-named image. Tracks the
- * user removed stay behind, like the paired-device pull does.
- */
+/** Decides what goes into the archive; mirrors `/api/media/list`, removed tracks stay behind. */
 export async function planTransferArchive(
   dir: string,
   catalog: readonly Track[] = LIBRARY_TRACKS,
@@ -255,22 +229,13 @@ function cleanRemixValues(value: unknown): { speed: number; reverb: number; bass
   return sanitizeRemix({ speed, reverb, bass });
 }
 
-/**
- * Settings come from this computer's browser inside the export request. Every
- * field is validated again here; anything malformed is dropped rather than
- * failing the whole export.
- */
+/** Settings come from the browser; every field is validated again, malformed ones are dropped. */
 export function cleanTransferSettings(input: unknown): TransferSettings {
   if (!isRecord(input)) return {};
   const out: TransferSettings = {};
-  const spotify = input.spotify;
-  if (isValidSpotifyKeys(spotify)) {
-    out.spotify = { clientId: spotify.clientId.trim(), clientSecret: spotify.clientSecret.trim() };
-  }
   const youtube = input.youtube;
   if (isValidYoutubeKey(youtube)) out.youtube = { apiKey: youtube.apiKey.trim() };
-  // parseAudioFormat answers a missing value with the default; only a format
-  // this browser actually stored should travel.
+  // Only a format this browser actually stored should travel.
   if (typeof input.audioFormat === "string") {
     const format = parseAudioFormat(input.audioFormat);
     if (format.ok) out.audioFormat = format.value;
@@ -338,11 +303,7 @@ function paddedSize(size: number): number {
   return Math.ceil(size / BLOCK) * BLOCK;
 }
 
-/**
- * Exactly `size` bytes of the file. One that shrank or vanished since the
- * plan was made is zero-filled, so every later header still sits where the
- * archive length promised.
- */
+/** Exactly `size` bytes of the file; one that shrank or vanished is zero-filled so later headers still line up. */
 async function* fileBytes(file: ArchiveFile): AsyncGenerator<Uint8Array> {
   let remaining = file.size;
   let handle: FileHandle | null = null;

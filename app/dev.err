@@ -1,0 +1,3 @@
+⚠ Warning: Next.js ignored package-lock.json in C:\Users\canyi because it is outside the current Git repository (C:\Users\canyi\Desktop\opencode projeler\Turkify\Turkify windows).
+ To use this directory, set `turbopack.root` in your Next.js config.
+

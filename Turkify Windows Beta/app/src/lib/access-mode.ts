@@ -1,18 +1,4 @@
-/**
- * How the client reached this server.
- *
- * `local` - the browser on the host machine (loopback Host header).
- * `lan`   - any other device: a phone over Wi-Fi, or over Tailscale.
- *
- * The split exists because a LAN client is a companion, not a second copy of
- * the app. It plays, searches and edits the library; it does not download.
- * Downloading spawns yt-dlp/ffmpeg and writes into the host's Musics folder,
- * which belongs to whoever sits at the machine.
- *
- * The decision is made from the Host header only. User-agent sniffing would
- * be both spoofable and wrong: a desktop browser reaching the server over the
- * LAN is still a remote client, and Safari on the host itself is not.
- */
+/** How the client reached this server: `local` is the host browser, `lan` is a companion that plays but does not download. */
 
 export type AccessMode = "local" | "lan";
 
@@ -27,10 +13,7 @@ export function hostAccessMode(hostname: string | null | undefined): AccessMode 
   return "lan";
 }
 
-/**
- * Access mode from a `Host` header. A missing or unparsable header counts as
- * remote, so a proxy that strips it cannot unlock downloads by accident.
- */
+/** Access mode from a `Host` header; a missing or unparsable header counts as remote. */
 export function resolveAccessMode(host: string | null | undefined): AccessMode {
   if (!host) return "lan";
   const first = host.split(",")[0].trim().toLowerCase();
@@ -51,16 +34,7 @@ interface RandomSource {
   getRandomValues?: <T extends ArrayBufferView>(array: T) => T;
 }
 
-/**
- * A transient id for a download progress channel.
- *
- * `crypto.randomUUID` is a secure-context API, so it does not exist on
- * `http://192.168.x.x` - which is exactly how the phone reaches the host.
- * Calling it there threw a TypeError before the request was even sent.
- *
- * This is a progress channel key, not an authentication token: it only has to
- * be unique within one browser session, and pairing already gates the API.
- */
+/** A transient id for a download progress channel; `crypto.randomUUID` is missing on plain-http LAN origins. */
 export function createProgressId(source?: RandomSource): string {
   const crypto_ =
     source ?? (typeof globalThis !== "undefined" ? (globalThis.crypto as RandomSource | undefined) : undefined);
@@ -78,8 +52,7 @@ export function createProgressId(source?: RandomSource): string {
   } catch {
     // Fall through.
   }
-  // Last resort: time plus a counter plus randomness. Unique per session,
-  // which is all a progress key needs.
+  // Last resort: time plus a counter plus randomness.
   progressCounter += 1;
   const stamp = Date.now().toString(36);
   const seq = progressCounter.toString(36).padStart(4, "0");

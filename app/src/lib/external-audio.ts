@@ -12,6 +12,7 @@ import {
   getYtDlpSelector,
   type AudioFormat,
 } from "./audio-format";
+import { isYoutubeEnforcementSignal, YoutubeEnforcementError } from "./server-download-queue";
 
 const AUDIO_EXTENSIONS = [".m4a", ".opus", ".webm", ".ogg", ".oga", ".aac", ".mp3", ".flac"];
 const SPOTIFY_RESOLUTION_TTL_MS = 10 * 60 * 1000;
@@ -183,6 +184,12 @@ export async function resolveSpotifyMediaUrl(
   return mediaUrl;
 }
 
+export function providerDownloadFailure(output: string): Error {
+  return isYoutubeEnforcementSignal(output)
+    ? new YoutubeEnforcementError()
+    : new Error("provider download failed");
+}
+
 export async function downloadTrackedAudio(input: {
   origin: "spotify" | "youtube";
   externalId: string;
@@ -231,7 +238,9 @@ export async function downloadTrackedAudio(input: {
     );
   }
 
-  if (result.timedOut || result.code !== 0) throw new Error("provider download failed");
+  if (result.timedOut || result.code !== 0) {
+    throw providerDownloadFailure(`${result.stdout}\n${result.stderr}`);
+  }
   const audioPath = await findAudio(input.outputDir);
   if (!audioPath) throw new Error("provider returned no audio");
   return audioPath;

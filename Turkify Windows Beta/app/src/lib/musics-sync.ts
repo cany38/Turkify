@@ -1,10 +1,4 @@
-/**
- * Writes a track into the `Musics` folder.
- *
- * Downloaded tracks are already written there server side; this is for
- * files the user uploads themselves. A successful write returns just
- * `true`, nothing else is recorded.
- */
+/** Writes a user-uploaded track into the `Musics` folder. */
 export async function syncTrackToMusics(
   trackId: string,
   fileName: string,

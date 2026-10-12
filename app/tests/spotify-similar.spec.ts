@@ -10,13 +10,17 @@ import {
   interleaveSuggestions,
   isListContextKey,
   mergeSimilarPools,
+  poolForContext,
+  refillSuggestion,
   upcomingOtherArtists,
+  withoutSuggestions,
   smartShuffleNotices,
   songIdentity,
   songTitleKeys,
   takeFreshSimilar,
 } from "../src/lib/smart-queue";
 import {
+  fetchSimilarTracks,
   normalizeSimilarKey,
   spotifyStreamUrl,
   isStreamedSessionTrack,
@@ -286,4 +290,95 @@ test("smart refill appends only after two consecutive normal songs", () => {
       new Set([suggestion.id]),
     ),
   ).toBe(true);
+});
+
+test("plain titles by different artists are different songs", () => {
+  const library = [makeTrack("disk-1", "Hello", "Lionel Richie")];
+  const similar = [makeTrack("spotify-a", "Hello", "Adele"), makeTrack("spotify-b", "Hello", "Lionel Richie")];
+  expect(excludeLibrarySongs(similar, library).map((t) => t.id)).toEqual(["spotify-a"]);
+});
+
+test("a YouTube upload matches by title alone, its artist is only a channel", () => {
+  const library = [{ ...makeTrack("disk-1", "Kuzu Kuzu", "Netd Müzik"), origin: "youtube" as const }];
+  const similar = [makeTrack("spotify-a", "Kuzu Kuzu", "Tarkan")];
+  expect(excludeLibrarySongs(similar, library)).toEqual([]);
+});
+
+test("release descriptors never become song keys", () => {
+  expect(songTitleKeys("Yesterday - Remastered 2009")).not.toContain("2009");
+  expect(songTitleKeys("Gel - Single Version")).not.toContain("single");
+  expect(songTitleKeys("Gel - Single Version")).toContain("gel");
+  const library = [makeTrack("disk-1", "Yesterday - Remastered 2009", "The Beatles")];
+  const similar = [
+    makeTrack("spotify-a", "Let It Be - Remastered 2009", "The Beatles"),
+    makeTrack("spotify-b", "Yesterday", "The Beatles"),
+  ];
+  expect(excludeLibrarySongs(similar, library).map((t) => t.id)).toEqual(["spotify-a"]);
+});
+
+test("decoration words count only at the end of a title", () => {
+  expect(songTitleKeys("Video Games")).toEqual(["video games"]);
+  expect(songTitleKeys("Live Forever")).toEqual(["live forever"]);
+  expect(songTitleKeys("Up")).toEqual(["up"]);
+  expect(songTitleKeys("Super Bass")).toEqual(["super bass"]);
+  expect(songTitleKeys("Gidiyorum Slowed Reverb")).toEqual(["gidiyorum"]);
+  const library = [makeTrack("disk-1", "Games", "Someone")];
+  const similar = [makeTrack("spotify-a", "Video Games", "Lana Del Rey"), makeTrack("spotify-b", "Up", "Cardi B")];
+  expect(excludeLibrarySongs(similar, library).map((t) => t.id)).toEqual(["spotify-a", "spotify-b"]);
+});
+
+test("another playlist's candidates never serve this one", () => {
+  const pool = { contextKey: "playlist:a", tracks: [makeTrack("s1")] };
+  expect(poolForContext(pool, "playlist:a").map((t) => t.id)).toEqual(["s1"]);
+  expect(poolForContext(pool, "playlist:b")).toEqual([]);
+});
+
+test("the refill and the Next button agree: a remembered suggestion is not offered", () => {
+  const queue = [makeTrack("a"), makeTrack("b")];
+  const candidates = [makeTrack("spotify-s1", "Avlu", "Model")];
+  expect(refillSuggestion(queue, new Set(), candidates, [], new Set())?.id).toBe("spotify-s1");
+  expect(refillSuggestion(queue, new Set(), candidates, [], new Set(["spotify-s1"]))).toBeUndefined();
+  // An incomplete 2+1 group takes no trailing suggestion.
+  const afterSuggestion = [makeTrack("a"), makeTrack("b"), makeTrack("x")];
+  expect(refillSuggestion(afterSuggestion, new Set(["x"]), candidates, [], new Set())).toBeUndefined();
+});
+
+test("a repeated list starts over without its suggestions", () => {
+  const queue = [makeTrack("a"), makeTrack("b"), makeTrack("s1"), makeTrack("c")];
+  expect(withoutSuggestions(queue, new Set(["s1"])).map((t) => t.id)).toEqual(["a", "b", "c"]);
+});
+
+test("a failed similar request reports its reason and is asked again, not cached", async () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ results: [], error: "Spotify sorguyu reddetti (429)" }), { status: 502 });
+  }) as typeof fetch;
+  try {
+    const first = await fetchSimilarTracks("Hata Testi", "Bir", 30);
+    expect(first).toEqual({ tracks: [], error: "Spotify sorguyu reddetti (429)" });
+    await fetchSimilarTracks("Hata Testi", "Bir", 30);
+    expect(calls).toBe(2);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("similar answers are cached per artist and title", async () => {
+  const original = globalThis.fetch;
+  const asked: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    asked.push(String(input));
+    return new Response(JSON.stringify({ results: [makeSpotify("x")] }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    await fetchSimilarTracks("Önbellek Testi", "Bir", 30);
+    await fetchSimilarTracks("Önbellek Testi", "Bir", 30);
+    const second = await fetchSimilarTracks("Önbellek Testi", "İki", 30);
+    expect(asked.length).toBe(2);
+    expect(second.tracks.map((t) => t.id)).toEqual(["spotify-x"]);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

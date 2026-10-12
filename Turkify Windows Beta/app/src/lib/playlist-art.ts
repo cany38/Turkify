@@ -1,10 +1,6 @@
 import type { Playlist } from "./types";
 
-/**
- * Playlist cover: the user's uploaded image when present, otherwise a
- * template unique to the list. No list renders coverless; the pick derives
- * from the id, identical on every load.
- */
+/** Playlist cover: the user's image, otherwise a template derived from the id. */
 const TEMPLATE_ARTWORK = [
   "/covers/demo-01.svg",
   "/covers/demo-02.svg",
@@ -30,10 +26,7 @@ export function playlistArtwork(
   return TEMPLATE_ARTWORK[(hash >>> 0) % TEMPLATE_ARTWORK.length] ?? "/covers/demo-01.svg";
 }
 
-/**
- * Songs a list holds: plain entries plus imported (search/stream) ones, each
- * id once. trackIds alone missed every song added from search.
- */
+/** Songs a list holds: plain entries plus imported ones, each id once. */
 export function playlistTrackCount(
   playlist: Pick<Playlist, "trackIds" | "importedTracks">,
 ): number {

@@ -7,6 +7,7 @@ import { createProgressId } from "../lib/access-mode";
 import { audioFormatExtension } from "../lib/audio-format";
 import { parseDispositionFileName } from "../lib/download-headers";
 import type { AudioFormat } from "../lib/audio-format";
+import { mediaDownloadQueue, type DownloadPriority, type DownloadQueueBatch } from "../lib/download-queue";
 
 export interface DownloadState {
   trackId: string;
@@ -16,6 +17,8 @@ export interface DownloadState {
   phase?: "matching" | "downloading";
   /** When the Opus request fails for another reason too, the user may try AAC. */
   aacRetryAvailable?: boolean;
+  /** YouTube's bot check refused the download; the row shows how to get a new IP. */
+  youtubeBlocked?: boolean;
 }
 
 // Server counterpart of ongoing requests: track -> progress id.
@@ -49,11 +52,25 @@ if (typeof window !== "undefined" && !pagehideWired) {
   });
 }
 
+export function enqueueQueuedDownload<T>(input: {
+  id: string;
+  formatOverride?: AudioFormat;
+  run: (signal: AbortSignal) => Promise<T>;
+}): Promise<T | undefined> {
+  const priority: DownloadPriority = input.formatOverride ? "codec" : "normal";
+  return mediaDownloadQueue.enqueue({
+    id: input.id,
+    priority,
+    run: input.run,
+  });
+}
+
 export function useDownload(audioFormat: AudioFormat) {
   const [states, setStates] = useState<Record<string, DownloadState>>({});
   // Downloads continue across page changes; finished/cancelled info lives here.
   const controllersRef = useRef(new Map<string, AbortController>());
   const cancelledRef = useRef(new Set<string>());
+  const queueIdsRef = useRef(new Map<string, string>());
 
   const clearStateEntry = useCallback((id: string) => {
     setStates((prev) => {
@@ -64,16 +81,19 @@ export function useDownload(audioFormat: AudioFormat) {
     });
   }, []);
 
-  const download = useCallback(
-    async (
+  const performDownload = useCallback(async (
       track: ExternalTrack,
       onSaved: (local: LocalTrack) => void,
       formatOverride?: AudioFormat,
+      queueSignal?: AbortSignal,
     ): Promise<boolean> => {
       const id = track.id;
       const requestedFormat = formatOverride ?? audioFormat;
       const progressId = createProgressId();
       const controller = new AbortController();
+      const abortFromQueue = () => controller.abort();
+      if (queueSignal?.aborted) controller.abort();
+      queueSignal?.addEventListener("abort", abortFromQueue, { once: true });
       controllersRef.current.set(id, controller);
       activeProgressIds.set(id, progressId);
       let stopped = false;
@@ -98,14 +118,10 @@ export function useDownload(audioFormat: AudioFormat) {
         album: track.album,
         cover: track.cover,
         format: requestedFormat,
+        ...(formatOverride ? { priority: "codec" } : {}),
       };
-      // Expected duration weeds out the wrong version at match time.
-      if (track.duration > 0) {
-        payload.duration = String(Math.round(track.duration));
-      }
-      if (track.source === "youtube") {
-        payload.videoId = track.videoId;
-      }
+      if (track.duration > 0) payload.duration = String(Math.round(track.duration));
+      if (track.source === "youtube") payload.videoId = track.videoId;
       if (isSpotify) {
         const rawId = (track as { id: string }).id;
         payload.spotifyId = rawId;
@@ -122,54 +138,33 @@ export function useDownload(audioFormat: AudioFormat) {
         });
 
         if (!res.ok) {
+          let youtubeBlocked = false;
           let msg = `HTTP ${res.status}`;
           try {
             const data = (await res.json()) as { code?: string; error?: string };
             if (data.error) msg = data.error;
             if (data.code === "OPUS_UNAVAILABLE" && requestedFormat === "opus") {
-              setStates((prev) => ({
-                ...prev,
-                [id]: {
-                  trackId: id,
-                  stage: "needs-aac-confirmation",
-                  message: data.error,
-                  percent: prev[id]?.percent,
-                },
-              }));
+              setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "needs-aac-confirmation", message: data.error, percent: prev[id]?.percent } }));
               return false;
+            }
+            if (data.code === "YOUTUBE_RATE_LIMITED") {
+              youtubeBlocked = true;
+              mediaDownloadQueue.pauseFor(60_000);
             }
           } catch {
             const text = await res.text().catch(() => "");
             if (text) msg = text.slice(0, 400);
           }
-          setStates((prev) => ({
-            ...prev,
-            [id]: {
-              trackId: id,
-              stage: "error",
-              message: msg,
-              ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}),
-            },
-          }));
+          setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", youtubeBlocked, message: msg, ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}) } }));
           return false;
         }
 
         stopped = true;
         const declaredSize = Number(res.headers.get("Content-Length"));
         if (Number.isFinite(declaredSize) && declaredSize > 0 && declaredSize < 1024) {
-          setStates((prev) => ({
-            ...prev,
-            [id]: {
-              trackId: id,
-              stage: "error",
-              message: "Dosya cok kucuk veya bos.",
-              ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}),
-            },
-          }));
+          setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", message: "Dosya cok kucuk veya bos.", ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}) } }));
           return false;
         }
-        // The file already sits in Musics on the server; hauling the same
-        // bytes to the browser again would stall the tick for nothing.
         void res.body?.cancel().catch(() => undefined);
 
         const disposition = res.headers.get("Content-Disposition") ?? "";
@@ -184,36 +179,15 @@ export function useDownload(audioFormat: AudioFormat) {
         let decodedArtist: string | null = null;
         let decodedAlbum: string | null = null;
         let decodedCover: string | null = null;
-        try {
-          if (headerTitle) decodedTitle = decodeURIComponent(headerTitle);
-        } catch {
-          decodedTitle = headerTitle;
-        }
-        try {
-          if (headerArtist) decodedArtist = decodeURIComponent(headerArtist);
-        } catch {
-          decodedArtist = headerArtist;
-        }
-        try {
-          if (headerAlbum) decodedAlbum = decodeURIComponent(headerAlbum);
-        } catch {
-          decodedAlbum = headerAlbum;
-        }
-        try {
-          if (headerCover) decodedCover = decodeURIComponent(headerCover);
-        } catch {
-          decodedCover = headerCover;
-        }
+        try { if (headerTitle) decodedTitle = decodeURIComponent(headerTitle); } catch { decodedTitle = headerTitle; }
+        try { if (headerArtist) decodedArtist = decodeURIComponent(headerArtist); } catch { decodedArtist = headerArtist; }
+        try { if (headerAlbum) decodedAlbum = decodeURIComponent(headerAlbum); } catch { decodedAlbum = headerAlbum; }
+        try { if (headerCover) decodedCover = decodeURIComponent(headerCover); } catch { decodedCover = headerCover; }
 
         const safeBase = sanitizeFileStem(decodedTitle ?? track.title);
-        // The file name comes from the server first, generated locally when missing.
         let fileName: string | undefined;
         if (savedFile) {
-          try {
-            fileName = decodeURIComponent(savedFile).trim();
-          } catch {
-            fileName = savedFile.trim();
-          }
+          try { fileName = decodeURIComponent(savedFile).trim(); } catch { fileName = savedFile.trim(); }
           if (!fileName) fileName = undefined;
         }
         if (!fileName && disposition) {
@@ -221,10 +195,7 @@ export function useDownload(audioFormat: AudioFormat) {
           if (parsed) fileName = parsed;
         }
         if (!fileName) fileName = `${safeBase}${audioFormatExtension(requestedFormat)}`;
-        // The server already wrote the file into the Musics folder; id and address derive from disk, no blob kept.
-        const localId = libraryId
-          ? stableDownloadTrackId(libraryId)
-          : `disk-${fileName}`;
+        const localId = libraryId ? stableDownloadTrackId(libraryId) : `disk-${fileName}`;
         const objectUrl = `/api/media?f=${encodeURIComponent(fileName)}`;
         const local: LocalTrack = {
           id: localId,
@@ -238,13 +209,10 @@ export function useDownload(audioFormat: AudioFormat) {
           origin: track.source,
           externalId: track.id,
           fileName,
-          ...(Number.isFinite(declaredSize) && declaredSize > 0
-            ? { fileSize: declaredSize }
-            : {}),
+          ...(Number.isFinite(declaredSize) && declaredSize > 0 ? { fileSize: declaredSize } : {}),
         };
 
         onSaved(local);
-
         setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "done" } }));
         window.setTimeout(() => {
           setStates((prev) => {
@@ -256,32 +224,66 @@ export function useDownload(audioFormat: AudioFormat) {
         }, 4000);
         return true;
       } catch (err) {
-        // Cancelling is not an error: the row goes idle, stays out of the queue count.
         if (controller.signal.aborted || cancelledRef.current.has(id)) {
           cancelledRef.current.delete(id);
           clearStateEntry(id);
           return false;
         }
         const msg = err instanceof Error ? err.message : String(err);
-        setStates((prev) => ({
-          ...prev,
-          [id]: {
-            trackId: id,
-            stage: "error",
-            message: msg.slice(0, 400),
-            ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}),
-          },
-        }));
+        setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", message: msg.slice(0, 400), ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}) } }));
         return false;
-      }
-      finally {
+      } finally {
         stopped = true;
         controllersRef.current.delete(id);
         activeProgressIds.delete(id);
         if (timer) clearTimeout(timer);
+        queueSignal?.removeEventListener("abort", abortFromQueue);
       }
+    }, [audioFormat, clearStateEntry]);
+
+  const download = useCallback(
+    async (
+      track: ExternalTrack,
+      onSaved: (local: LocalTrack) => void,
+      formatOverride?: AudioFormat,
+    ): Promise<boolean> => {
+      const id = track.id;
+      queueIdsRef.current.set(id, id);
+      setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
+      const queued = enqueueQueuedDownload({
+        id,
+        formatOverride,
+        run: (signal) => performDownload(track, onSaved, formatOverride, signal),
+      });
+      const result = await queued;
+      queueIdsRef.current.delete(id);
+      return result === true;
     },
-    [audioFormat, clearStateEntry],
+    [performDownload],
+  );
+
+  const downloadBatch = useCallback(
+    async (
+      batchId: string,
+      tracks: ExternalTrack[],
+      onSaved: (local: LocalTrack) => void,
+      callbacks?: Pick<DownloadQueueBatch<boolean>, "onTaskStart" | "onTaskSettled">,
+    ): Promise<boolean[]> => {
+      for (const track of tracks) queueIdsRef.current.set(track.id, track.id);
+      const queued = mediaDownloadQueue.enqueueBatch({
+        id: batchId,
+        priority: "normal",
+        tasks: tracks.map((track) => ({
+          id: track.id,
+          run: (signal) => performDownload(track, onSaved, undefined, signal),
+        })),
+        ...callbacks,
+      });
+      const results = await queued;
+      for (const track of tracks) queueIdsRef.current.delete(track.id);
+      return results.map((result) => result === true);
+    },
+    [performDownload],
   );
 
   const clearError = useCallback((trackId: string) => {
@@ -301,6 +303,8 @@ export function useDownload(audioFormat: AudioFormat) {
    */
   const cancelDownload = useCallback((trackId: string) => {
     cancelledRef.current.add(trackId);
+    const queueId = queueIdsRef.current.get(trackId);
+    if (queueId) mediaDownloadQueue.cancel(queueId);
     controllersRef.current.get(trackId)?.abort();
     const progressId = activeProgressIds.get(trackId);
     if (progressId) {
@@ -310,6 +314,10 @@ export function useDownload(audioFormat: AudioFormat) {
     clearStateEntry(trackId);
   }, [clearStateEntry]);
 
+  const stopBatch = useCallback((batchId: string) => {
+    mediaDownloadQueue.stopBatch(batchId);
+  }, []);
+
   /** Read once so a bulk queue never mistakes a cancelled track for failed. */
   const isCancelled = useCallback((trackId: string) => {
     if (!cancelledRef.current.has(trackId)) return false;
@@ -317,7 +325,7 @@ export function useDownload(audioFormat: AudioFormat) {
     return true;
   }, []);
 
-  return { states, download, clearError, cancelDownload, isCancelled };
+  return { states, download, downloadBatch, clearError, cancelDownload, stopBatch, isCancelled };
 }
 
 function sanitizeFileStem(value: string): string {

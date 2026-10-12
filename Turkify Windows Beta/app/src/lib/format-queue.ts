@@ -7,15 +7,7 @@ import {
 import { storeFormatInfo, type FormatInfo } from "./format-info-cache";
 import { waitForIdlePlayback } from "./playback-priority";
 
-/**
- * Single, module-level queue. Only one format probe flies at a time, so
- * playback priority never breaks and everything cancels when the user taps
- * another track.
- *
- * If `MAX_PARALLEL` were per-run, several "single queues" would be born at
- * once; measurement showed that was what kept the machine busy. Here there
- * is truly one worker.
- */
+/** Single, module-level queue: only one format probe flies at a time. */
 
 interface QueueItem {
   key: string;
@@ -117,10 +109,7 @@ function ensureRunning(): void {
   void runQueue();
 }
 
-/**
- * Enqueues targets. Only one fetch runs at a time. Keys finished earlier
- * are never probed again.
- */
+/** Enqueues targets; only one fetch runs at a time, finished keys are never probed again. */
 export function enqueueFormatProbes(
   targets: AudioFormatTarget[],
   format: AudioFormat,

@@ -5,24 +5,10 @@ import { getYtDlpSelector, parseAudioFormat } from "./audio-format";
 import { resolveYoutubeVideoId, runCommand } from "./external-audio";
 import type { AudioFormat } from "./audio-format";
 
-/**
- * Resolving the audio stream address.
- *
- * This runs yt-dlp and takes 2-25 seconds. It used to happen inside the
- * `<audio>` element's own request: the element held a half-open download for
- * seconds, and switching tracks forced the browser to tear that download
- * down first. Resolution now runs on a separate endpoint, and the element
- * only attaches to a ready address.
- *
- * Caches live on `globalThis` so HMR does not lose them.
- */
+/** Resolving the audio stream address: yt-dlp runs on its own endpoint, so `<audio>` only attaches a ready address. */
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
-/**
- * A failed resolve is remembered briefly: tapping a broken track twice
- * should not wait 25 seconds from scratch. Not permanent, because the
- * failure may be transient (network drop, momentary YouTube trouble).
- */
+/** A failed resolve is remembered briefly: a second tap on a broken track should not wait from scratch. */
 const NEGATIVE_TTL_MS = 60 * 1000;
 const RESOLVE_TIMEOUT_MS = 25_000;
 
@@ -58,12 +44,7 @@ export type StreamTargetResult =
   | { ok: true; value: StreamTarget }
   | { ok: false; error: string; status: number };
 
-/**
- * Interprets request parameters in one place.
- *
- * Both the resolve endpoint and the stream endpoint use it, so both produce
- * the same cache key and the stream endpoint always finds the resolve result.
- */
+/** Interprets request parameters; shared by the resolve and stream endpoints so the cache key always matches. */
 export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
   const videoId = params.get("v")?.trim() ?? "";
   const query = params.get("q")?.trim() ?? "";
@@ -105,8 +86,7 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
     return {
       ok: true,
       value: {
-        // The length is part of the key: it picks the video, so an older
-        // match made without it never answers a request that has it.
+        // The length is part of the key: it picks the video.
         cacheKey: `${format}:q:${query.toLowerCase()}${expectedDuration > 0 ? `:${expectedDuration}` : ""}`,
         target: `ytsearch1:${query}`,
         format,
@@ -153,7 +133,16 @@ async function resolveDirectUrl(
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l.startsWith("http"));
-  return { url: line ?? null, error: result.stderr.slice(0, 400), aborted: false };
+  // Warnings come first and the ERROR line that explains the failure comes
+  // last, so a plain head slice showed only warnings.
+  const errorLines = result.stderr
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith("ERROR:"));
+  const error = errorLines.length
+    ? errorLines.join(" ").slice(0, 400)
+    : result.stderr.trim().slice(-400);
+  return { url: line ?? null, error, aborted: false };
 }
 
 async function getDirectUrl(
@@ -175,16 +164,17 @@ async function getDirectUrl(
 
 /** Drops a resolved address from the cache; called when a stale address errors. */
 export function forgetStreamUrl(cacheKey: string): void {
+  const stale = urlCache.get(cacheKey)?.url;
   urlCache.delete(cacheKey);
+  if (!stale) return;
+  // A Spotify row shares its address with the matched video's own key. Left
+  // behind, that copy made the retry resolve straight back to the dead address.
+  for (const [key, entry] of urlCache) {
+    if (entry.url === stale) urlCache.delete(key);
+  }
 }
 
-/**
- * First attempt. A Spotify row knows its length, and the top search hit is
- * often the music video (long intro/outro) or a live cut. With a length, the
- * candidate whose duration matches is picked and that exact video streams;
- * its address is also stored under the row's key. Unknown length, or no
- * usable match, keeps the plain first-hit search.
- */
+/** First attempt: with a known length, the candidate whose duration matches is picked and streamed. */
 async function resolveFirst(
   spec: StreamTarget,
   signal: AbortSignal,
@@ -222,10 +212,7 @@ export interface ResolveOutcome {
   cached: boolean;
 }
 
-/**
- * Resolves a target: cache first, then yt-dlp, then a title-based fallback
- * match when needed.
- */
+/** Resolves a target: cache first, then yt-dlp, then a title-based fallback. */
 export async function resolveStream(
   spec: StreamTarget,
   signal: AbortSignal,
@@ -249,8 +236,7 @@ export async function resolveStream(
   let error = first.error;
 
   if (!url && spec.query && spec.title) {
-    // A zero-result full query (long-tail/parenthesized titles) falls back
-    // to the title to find a video, and the stream resolves from there.
+    // A zero-result full query falls back to the title to find a video.
     const fallbackId = await resolveYoutubeVideoId(
       spec.title,
       spec.artist,
@@ -270,8 +256,7 @@ export async function resolveStream(
         return { url: null, error: fallback.error, aborted: true, cached: false };
       }
       if (fallback.url) {
-        // Also write the fallback address under the real key: when the
-        // stream endpoint repeats the same request, yt-dlp stays idle.
+        // Also write the fallback address under the real key.
         urlCache.set(spec.cacheKey, {
           url: fallback.url,
           expiresAt: Date.now() + CACHE_TTL_MS,
