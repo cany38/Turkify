@@ -4,7 +4,7 @@ const cache = new Map<string, { values: string[]; expires: number }>();
 
 /**
  * The suggestion service mostly sends Turkish characters as windows-1254
- * bytes; read as UTF-8, ı/ş/ğ letters turn to �. Try strict UTF-8 first,
+ * bytes; read as UTF-8, Turkish letters turn to replacement chars. Try strict UTF-8 first,
  * fall back to windows-1254.
  */
 function decodeSuggestBody(bytes: ArrayBuffer): string {

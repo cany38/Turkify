@@ -8,8 +8,10 @@ import { parsePairingUrl, type DeviceStatus } from "../lib/devices";
 import { completedTransferAnnouncementKey, readSettingsAdoptionResult } from "../lib/android-runtime";
 
 /**
- * Settings, just above the Server section: which computers run Turkify, which
- * one is the main device, and whether each is up.
+ * Settings, just above the Server section: which devices run Turkify, which
+ * one is the main device, and whether each is up. A device here is any
+ * Turkify that answers on an address - a computer, or a phone with sharing
+ * switched on.
  *
  * Switching device navigates to that server. It moves no data - each device
  * keeps its own library - so the wording promises only what happens.
@@ -56,13 +58,41 @@ export function DeviceSettings() {
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<TransferJob | null>(null);
   const [adoptionError, setAdoptionError] = useState<string | null>(null);
+  // A transfer that could not start. It used to land in the add-device form's
+  // error slot, which is only on screen while that form is open, so pressing
+  // Transfer looked like it did nothing at all.
+  const [transferError, setTransferError] = useState<string | null>(null);
   // A cleartext transfer waits here for the in-app confirmation instead of
   // the native dialog, so it looks and reads like the rest of the app.
   const [pendingCleartextUrl, setPendingCleartextUrl] = useState<string | null>(null);
   const liveRef = useRef(true);
   const announcedJobIdsRef = useRef(new Set<string>());
+  const announcedCopiedRef = useRef<{ id: string; copied: number } | null>(null);
 
-  const announceCompleted = useCallback((nextJob: TransferJob | null | undefined) => {
+  /**
+   * Tells the library to re-read the folder, both while the copy runs and
+   * once it settles.
+   *
+   * A transfer publishes each track only when it is complete - audio, cover
+   * and record together - so the folder grows one finished song at a time.
+   * Announcing only at the end left the list frozen for the whole job, which
+   * over a thousand songs is a long time to stare at a screen that looks
+   * stuck. The completed announcement stays separate and still fires exactly
+   * once per job, because the closing pass merges likes and playlists after
+   * the last file lands.
+   */
+  const announceProgress = useCallback((nextJob: TransferJob | null | undefined) => {
+    if (nextJob && nextJob.state === "running" && typeof nextJob.id === "string" && nextJob.id) {
+      const previous = announcedCopiedRef.current;
+      const seen = previous && previous.id === nextJob.id ? previous.copied : undefined;
+      if (seen !== nextJob.copied) {
+        announcedCopiedRef.current = { id: nextJob.id, copied: nextJob.copied };
+        // A job first seen with nothing copied has nothing to show yet.
+        if (!(seen === undefined && nextJob.copied === 0)) {
+          window.dispatchEvent(new CustomEvent("turkify-library-updated"));
+        }
+      }
+    }
     const key = completedTransferAnnouncementKey(nextJob);
     if (!key || announcedJobIdsRef.current.has(key)) return;
     announcedJobIdsRef.current.add(key);
@@ -93,15 +123,16 @@ export function DeviceSettings() {
       if (!response.ok) return;
       const data = (await response.json()) as { job?: TransferJob | null };
       if (liveRef.current) setJob(data.job ?? null);
-      announceCompleted(data.job);
+      announceProgress(data.job);
     } catch {
       // Progress is a nicety; losing a poll must not disturb the list.
     }
-  }, [announceCompleted]);
+  }, [announceProgress]);
 
   const doTransfer = useCallback(async (deviceUrl: string) => {
     setBusy(true);
     setAdoptionError(null);
+    setTransferError(null);
     try {
       const response = await fetch("/api/transfer", {
         method: "POST",
@@ -111,15 +142,16 @@ export function DeviceSettings() {
       const data = (await response.json()) as { job?: TransferJob; error?: string };
       if (!liveRef.current) return;
       if (data.job) setJob(data.job);
-      if (data.error) setError(data.error);
+      if (data.error) setTransferError(data.error);
+      else if (!response.ok) setTransferError(`HTTP ${response.status}`);
       // A tiny transfer can finish inside the start request itself.
-      announceCompleted(data.job);
+      announceProgress(data.job);
     } catch {
       // Nothing started; the next poll shows the truth.
     } finally {
       if (liveRef.current) setBusy(false);
     }
-  }, [announceCompleted]);
+  }, [announceProgress]);
 
   const startTransfer = useCallback(
     (deviceUrl: string) => {
@@ -198,7 +230,12 @@ export function DeviceSettings() {
     const trimmed = name.trim();
     await save({
       devices: [
-        ...currentList.map((d) => ({ id: d.id, name: d.name, url: d.url })),
+        // Adding an address that is already listed replaces that entry, so a
+        // pasted pairing URL renews its token instead of being dropped as a
+        // duplicate behind the old one.
+        ...currentList
+          .filter((d) => d.url !== parsed.url)
+          .map((d) => ({ id: d.id, name: d.name, url: d.url })),
         {
           id: parsed.url.replace(/[^A-Za-z0-9]/g, "-").slice(0, 64),
           name: trimmed || parsed.url.replace(/^https?:\/\//, ""),
@@ -299,13 +336,25 @@ export function DeviceSettings() {
         )}
       </ul>
 
-      {job && job.state !== "cancelled" && (
+      {transferError && (
+        <p role="alert" className="mt-3 rounded-lg bg-[#181818] px-4 py-3 text-sm text-[#FFB4BC]">
+          {transferError}
+        </p>
+      )}
+
+      {job && job.state !== "cancelled" && !(transferError && job.error === transferError) && (
         <div className="mt-3 rounded-lg bg-[#181818] px-4 py-3">
           {job.state === "running" ? (
             <>
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm text-white">
                   {t.settings.devicesTransferProgress({ copied: job.copied, total: job.total })}
+                  {/* Failures used to be invisible until the run ended, so a
+                      source that had gone looked the same as one still
+                      working. */}
+                  {job.failed > 0
+                    ? ` · ${t.settings.devicesTransferFailed({ count: job.failed })}`
+                    : ""}
                   {job.currentFile ? ` · ${job.currentFile}` : ""}
                 </p>
                 <button

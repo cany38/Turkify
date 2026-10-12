@@ -9,13 +9,14 @@
  * the address bar. Switching main device navigates to that server - it does
  * not move any data, because each device keeps its own library.
  *
- * Only a computer can be a main device. A phone reaches the app through
- * pairing and never serves anyone.
+ * Only a computer can be a main device. A phone can now be a transfer source
+ * as well - see `lib/lan-server` - but it serves its Musics folder, not the
+ * app, so it is still not somewhere a browser is pointed at.
  */
 
 export interface DeviceRecord {
   id: string;
-  /** What the user calls it: "Salon PC", "iş laptobu". */
+  /** What the user calls it, e.g. "Living room PC". */
   name: string;
   /** Origin to open, e.g. http://192.168.1.29:3400 */
   url: string;

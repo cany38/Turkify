@@ -500,13 +500,7 @@ final class TurkifyTransfer {
 
     private static func cleanSharedBundle(_ bundle: [String: Any]) -> [String: Any] {
         var out: [String: Any] = [:]
-        if let spotify = bundle["spotify"] as? [String: Any] {
-            let id = (spotify["clientId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let secret = (spotify["clientSecret"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if id.range(of: "^[0-9a-fA-F]{32}$", options: .regularExpression) != nil, secret.count >= 16 {
-                out["spotify"] = ["clientId": id.lowercased(), "clientSecret": secret]
-            }
-        }
+        // Spotify keys from an older device are dropped: search needs none now.
         if let youtube = bundle["youtube"] as? [String: Any] {
             let key = (youtube["apiKey"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if key.range(of: "^AIza[0-9A-Za-z_-]{35}$", options: .regularExpression) != nil {

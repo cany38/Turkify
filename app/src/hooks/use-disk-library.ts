@@ -164,12 +164,11 @@ export function useDiskLibrary(): UseDiskLibraryResult {
       );
       setDownloadedStems(data.map((item) => diskStem(item.fileName)));
     } catch (err) {
+      // Only the message changes: a folder read that fails (or times out on a
+      // large library) must not erase the list already on screen. Wiping it
+      // collapsed Most Played onto the playlists for as long as the read took.
+      // A successful read of an empty folder still clears the list properly.
       setError(err instanceof Error ? err.message : "Liste alınamadı.");
-      setTracks([]);
-      tracksRef.current = [];
-      setDownloadedExternalIds([]);
-      setDownloadedStems([]);
-      setLegacyIdMapping({});
     } finally {
       setIsLoading(false);
     }

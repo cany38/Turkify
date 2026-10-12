@@ -1,0 +1,22 @@
+const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{6,20}$/;
+
+/** Returns the video id for the supported YouTube watch/shorts/short-link forms. */
+export function parseYoutubeVideoId(value: string): string | null {
+  const raw = value.trim();
+  if (!raw) return null;
+  const candidate = YOUTUBE_VIDEO_ID.test(raw) ? raw : (() => {
+    try {
+      const url = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+      const host = url.hostname.toLowerCase().replace(/^www\./, "");
+      if (host === "youtu.be") return url.pathname.split("/").filter(Boolean)[0] ?? null;
+      if (host !== "youtube.com" && host !== "m.youtube.com" && host !== "music.youtube.com") return null;
+      const queryId = url.searchParams.get("v");
+      if (queryId) return queryId;
+      const parts = url.pathname.split("/").filter(Boolean);
+      return parts[0] === "shorts" || parts[0] === "embed" || parts[0] === "live" ? parts[1] ?? null : null;
+    } catch {
+      return null;
+    }
+  })();
+  return candidate && YOUTUBE_VIDEO_ID.test(candidate) ? candidate : null;
+}

@@ -38,13 +38,21 @@ export const viewport: Viewport = {
   themeColor: "#121212",
 };
 
+// Some browser extensions stamp bis_skin_checked / bis_register on every div
+// before React hydrates, and the mismatch shows up as a hydration error. Strip
+// them as they appear; stop watching a few seconds after load.
+const stripExtensionAttrs = `(function(){var n=["bis_skin_checked","bis_register"];var o=new MutationObserver(function(r){for(var i=0;i<r.length;i++)r[i].target.removeAttribute(r[i].attributeName)});o.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:n});addEventListener("load",function(){setTimeout(function(){o.disconnect()},5000)})})();`;
+
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="flex min-h-full flex-col bg-[#121212] text-white">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: stripExtensionAttrs }} />
+      </head>
+      <body className="flex min-h-full flex-col bg-[#121212] text-white" suppressHydrationWarning>
         <SwRegister />
         <LocaleProvider>{children}</LocaleProvider>
       </body>

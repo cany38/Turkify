@@ -28,7 +28,7 @@ Otomatik paired-device transfer PWA'da **yok**. Mevcut protokol server-to-server
 
 Yeni doğrulama: `npm run test:unit` **18/18**, `npm run typecheck` geçti, `npm run lint` **0 error / 21 mevcut warning**, `npm run build` geçti. Chromium Playwright'ta gerçek M4A container fixture import edildi, reload sonrası offline player'a girdi, service-worker kontrollü offline navigation geçti, PWA'ya ait olmayan ayarlar gizli kaldı ve online sonuç görünür YouTube player'da açıldı (4/4 assertion). Windows PTY'de Playwright'ın webServer child handle'ı testler bittikten sonra açık kaldığı için wrapper Ctrl+C ile kapatıldı; assertion'lar test runner tarafından `ok` raporlandı. Gerçek iPhone testi hâlâ yapılmadı.
 
-Kurulum ve cihaz checklist'i güncel `README.md` içindedir. PWA için HTTPS Next.js deployment ve server-side `YOUTUBE_API_KEY` (Spotify araması istenirse ayrıca `SPOTIFY_CLIENT_ID/SECRET`) gerekir.
+Kurulum ve cihaz checklist'i güncel `README.md` içindedir. PWA için HTTPS Next.js deployment ve server-side `YOUTUBE_API_KEY` gerekir.
 
 ## Durum
 
@@ -53,7 +53,7 @@ Swift (`turkify ios/app/ios/App/App/Turkify/`, 10 dosya ~2750 satır, **hiçbiri
 - `TurkifyPlugin.swift` — tek `request` metodu, tüm `/api/*` route'ları (`TurkifyPlugin.java` aynası; `/api/download` 501 döner)
 - `TurkifyStorage.swift`, `TurkifyDeviceStore.swift` — storage + device store
 - `TurkifyTransfer.swift` — pull engine + union merge + relabel mapping
-- `TurkifySearchService.swift` / `TurkifyVerify.swift` — Spotify+YouTube arama, NDJSON key doğrulama
+- `TurkifySearchService.swift` / `TurkifyVerify.swift` — Spotify+YouTube arama, NDJSON YouTube key doğrulama
 - `TurkifyStreamHandler.swift`, `TurkifyNowPlaying.swift`, `TurkifyViewController.swift` (scheme kaydı `webViewConfiguration(for:)` override'ında), `TurkifySupport.swift`
 - pbxproj'a 10 dosya elle kaydedildi (ID prefix `7A1F...`); SceneDelegate `TurkifyViewController` kullanır
 

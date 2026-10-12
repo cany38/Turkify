@@ -11,10 +11,12 @@ import {
   createRemixChain,
   needsAudioGraph,
   readStoredEq,
+  readStoredLeveler,
   readStoredRemix,
   sanitizeEq,
   sanitizeRemix,
   writeStoredEq,
+  writeStoredLeveler,
   writeStoredRemix,
   readTrackRemixForTrack,
   trackRemixKeys,
@@ -23,7 +25,7 @@ import {
 import type { EqSettings, RemixChain, RemixSettings } from "../lib/audio-effects";
 import { beginPlaybackResolve } from "../lib/playback-priority";
 import { cancelAllFormatWork } from "../lib/format-queue";
-import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, type ListeningHistory } from "../lib/listening-history";
+import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, remapListeningHistoryKeys, type ListeningHistory } from "../lib/listening-history";
 import {
   clearPlaybackSession,
   loadPlaybackSession,
@@ -34,20 +36,25 @@ import {
   SMART_MAX,
   SMART_REFILL,
   buildStandaloneContext,
+  buildShuffledContext,
   buildShuffleOrder,
   canAppendSmartSuggestion,
   contextRepeatTarget,
   effectiveShuffleForContext,
   interleaveSuggestions,
   isListContextKey,
+  restoreQueueForContext,
+  loadRepeatMode,
   loadShuffleMode,
   pickSuggestions,
+  saveRepeatMode,
   saveShuffleMode,
   type ShuffleMode,
 } from "../lib/smart-queue";
 import {
   createPlaybackAudioContext,
   readNativeMediaAction,
+  readNativeMediaSeekSeconds,
   shouldRestoreDirectPlayback,
 } from "../lib/android-runtime";
 
@@ -137,10 +144,17 @@ export function canPlayTrack(track: Track | null | undefined): boolean {
   return typeof url === "string" && url.length > 0;
 }
 
+/** Tracks played through `/api/stream` (suggestions, catalog rows): no file of ours. */
+function isStreamTrack(track: Track | null | undefined): boolean {
+  return (getPlayableUrl(track) ?? "").startsWith("/api/stream");
+}
+
 function getUnplayableMessage(
   track: Track | null,
   errors: Messages["playerErrors"],
 ): string {
+  // A streamed suggestion is not a damaged file; its source was unreachable.
+  if (isStreamTrack(track)) return errors.streamFailed;
   return track?.source === "local" ? errors.corruptFile : errors.noAudio;
 }
 
@@ -184,6 +198,8 @@ interface Options {
   pool?: Track[];
   /** The last track must not count as "gone" before disk and library hydration finish. */
   restoreReady?: boolean;
+  /** `disk-<file>` -> `download-<id>` renames; listening counts follow the song. */
+  idMapping?: Record<string, string>;
 }
 
 export function useAudioPlayer(options: Options = {}) {
@@ -193,6 +209,8 @@ export function useAudioPlayer(options: Options = {}) {
   // Shuffle: off = gray/sequential, on = green/in-list, smart = purple/suggested.
   const [shuffleMode, setShuffleMode] = useState<ShuffleMode>("off");
   const shuffleModeRef = useRef<ShuffleMode>("off");
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
+  const repeatModeRef = useRef<RepeatMode>("off");
   const [smartIds, setSmartIds] = useState<string[]>([]);
   const smartIdsRef = useRef<string[]>([]);
   // Shuffled run: null means natural order. An id list is kept so deleting a
@@ -220,6 +238,9 @@ export function useAudioPlayer(options: Options = {}) {
       const storedShuffle = loadShuffleMode();
       shuffleModeRef.current = storedShuffle;
       setShuffleMode(storedShuffle);
+      const storedRepeat = loadRepeatMode();
+      repeatModeRef.current = storedRepeat;
+      setRepeatMode(storedRepeat);
     });
     return () => { cancelled = true; };
   }, []);
@@ -233,6 +254,29 @@ export function useAudioPlayer(options: Options = {}) {
     setListeningHistory(next);
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
   }, []);
+
+  // Likes, lists and remixes already follow a track id rename; the listening
+  // counts have to move with them, otherwise the song leaves Most Listened
+  // the moment the disk list hands it its extension-independent id.
+  const appliedHistoryMappingRef = useRef("");
+  const historyMapping = options.idMapping;
+  useEffect(() => {
+    if (!historyMapping) return;
+    const entries = Object.entries(historyMapping)
+      .filter(([from, to]) => from !== to)
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (entries.length === 0) return;
+    const signature = JSON.stringify(entries);
+    if (appliedHistoryMappingRef.current === signature) return;
+    appliedHistoryMappingRef.current = signature;
+    // Storage is the source of truth; the ref is still empty before hydration.
+    const base = { ...loadListeningHistory(), ...listeningHistoryRef.current };
+    const next = remapListeningHistoryKeys(base, historyMapping);
+    if (!next) return;
+    listeningHistoryRef.current = next;
+    setListeningHistory(next);
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
+  }, [historyMapping]);
 
   /**
    * Folds a transferred history into this phone's own: per id the higher
@@ -293,7 +337,6 @@ export function useAudioPlayer(options: Options = {}) {
     if (!playlistId) return;
     recordListening(`${PLAYLIST_HISTORY_PREFIX}${playlistId}`, counted);
   }, [recordListening]);
-  const repeatModeRef = useRef<RepeatMode>("off");
   const requestRef = useRef(0);
   // True only between our own el.play() call and its 'play' event. A 'play'
   // event without it is a background auto-resume (focus regain) that would
@@ -315,6 +358,22 @@ export function useAudioPlayer(options: Options = {}) {
     };
   }, [options.likedIds, options.playlists, options.pool]);
   const startPlaybackRef = useRef<(track: Track, nextQueue: Track[], startAt?: number) => void>(() => {});
+  /**
+   * Stream track already given its one silent retry. A failed stream makes the
+   * server drop the cached address, so a second resolve usually plays; the
+   * flag clears once a load succeeds, so a broken source cannot loop.
+   */
+  const streamRetryRef = useRef<string | null>(null);
+  /** Track whose next resolve must bypass the server's cached address. */
+  const freshResolveRef = useRef<string | null>(null);
+  /** Gives a failed stream track its one silent re-resolve; false once used. */
+  const retryStreamOnceRef = useRef((track: Track): boolean => {
+    if (!isStreamTrack(track) || streamRetryRef.current === track.id) return false;
+    streamRetryRef.current = track.id;
+    freshResolveRef.current = track.id;
+    startPlaybackRef.current(track, queueRef.current, currentTimeRef.current);
+    return true;
+  });
 
   const [queue, setQueue] = useState<Track[]>([]);
   const [fallbackQueue, setFallbackQueue] = useState<Track[]>([]);
@@ -327,7 +386,6 @@ export function useAudioPlayer(options: Options = {}) {
   const [playerError, setPlayerError] = useState<string | null>(null);
   /** Remote source address resolving: audio has not started but there is no error either. */
   const [isResolving, setIsResolving] = useState(false);
-  const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
   // First render is always DEFAULT_REMIX (hydration safety); the stored value
   // is read async after mount and applied.
   const [remix, setRemixState] = useState<RemixSettings>(DEFAULT_REMIX);
@@ -337,6 +395,10 @@ export function useAudioPlayer(options: Options = {}) {
   // The equalizer is not per-track, it is a device-wide setting.
   const [eq, setEqState] = useState<EqSettings>(DEFAULT_EQ);
   const eqRef = useRef<EqSettings>(DEFAULT_EQ);
+  // Volume leveler: device-wide like the equalizer, remembered across restarts.
+  const [leveler, setLevelerState] = useState(false);
+  const levelerRef = useRef(false);
+  const [levelerFailed, setLevelerFailed] = useState(false);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const graphSuspendTimerRef = useRef<number | undefined>(undefined);
   // Last node before the speakers; user pauses fade it instead of cutting.
@@ -361,6 +423,14 @@ export function useAudioPlayer(options: Options = {}) {
   }, [currentTrack]);
 
   /** Lazy Web Audio setup: only at a user-initiated play. */
+  /** The device cannot run the leveler: the switch goes off and says why. */
+  const failLeveler = useCallback(() => {
+    levelerRef.current = false;
+    setLevelerState(false);
+    setLevelerFailed(true);
+    writeStoredLeveler(false);
+  }, []);
+
   const ensureAudioGraph = useCallback(() => {
     try {
       if (typeof window === "undefined") return;
@@ -371,7 +441,7 @@ export function useAudioPlayer(options: Options = {}) {
       // Nothing to colour the sound with, and no graph built yet: stay native.
       // Once a graph exists the element is already routed through it, so there
       // is no going back and the settings still have to be applied below.
-      if (!chainRef.current && !needsAudioGraph(remixRef.current, eqRef.current)) return;
+      if (!chainRef.current && !needsAudioGraph(remixRef.current, eqRef.current, levelerRef.current)) return;
       const Ctor = window.AudioContext;
       if (typeof Ctor !== "function") return;
       let ctx = audioCtxRef.current;
@@ -421,6 +491,8 @@ export function useAudioPlayer(options: Options = {}) {
       {
         const activeChain = chainRef.current;
         if (activeChain) {
+          // Before apply, so a fresh chain starts with the leveler flag set.
+          activeChain.setLeveler(levelerRef.current).catch(failLeveler);
           try {
             activeChain.apply(remixRef.current);
           } catch {
@@ -450,7 +522,7 @@ export function useAudioPlayer(options: Options = {}) {
     } catch {
       // Without Web Audio the app does not crash, plain playback continues.
     }
-  }, []);
+  }, [failLeveler]);
 
   const applyOrder = useCallback((ids: string[] | null, pos: number) => {
     orderIdsRef.current = ids;
@@ -576,6 +648,7 @@ export function useAudioPlayer(options: Options = {}) {
           const name = getPlayErrorName(err);
           if (name === "AbortError") return;
           if (name === "NotSupportedError") {
+            if (retryStreamOnceRef.current(track)) return;
             setIsPlaying(false);
             setPlayerError(getUnplayableMessage(track, errorsRef.current));
             return;
@@ -623,7 +696,9 @@ export function useAudioPlayer(options: Options = {}) {
       const releasePriority = beginPlaybackResolve();
       const queryIndex = url.indexOf("?");
       const search = queryIndex >= 0 ? url.slice(queryIndex + 1) : "";
-      void fetch(`/api/stream/resolve?${search}`, {
+      const fresh = freshResolveRef.current === track.id;
+      freshResolveRef.current = null;
+      void fetch(`/api/stream/resolve?${search}${fresh ? "&fresh=1" : ""}`, {
         signal: controller.signal,
         cache: "no-store",
       })
@@ -781,6 +856,7 @@ export function useAudioPlayer(options: Options = {}) {
       const el = event.currentTarget as HTMLAudioElement;
       const track = currentRef.current;
       if (!track) return;
+      streamRetryRef.current = null;
       const d = Number.isFinite(el.duration) ? el.duration : 0;
       setDuration(d);
       const pending = pendingSeekRef.current;
@@ -927,6 +1003,10 @@ export function useAudioPlayer(options: Options = {}) {
       }
       const track = currentRef.current;
       if (!track) return;
+      // A late error from the previous source, while this track is still
+      // resolving, belongs to no current load and must not spend its retry.
+      if (loadedTrackIdRef.current !== track.id) return;
+      if (retryStreamOnceRef.current(track)) return;
       setIsPlaying(false);
       setPlayerError(getUnplayableMessage(track, errorsRef.current));
     };
@@ -1120,6 +1200,23 @@ export function useAudioPlayer(options: Options = {}) {
     }
   }, [eq]);
 
+  // The leveler comes back the way it was left. With no graph yet, the next
+  // play builds one (needsAudioGraph counts the leveler).
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.resolve()
+      .then(() => readStoredLeveler())
+      .then((stored) => {
+        if (cancelled || stored === null) return;
+        levelerRef.current = stored;
+        setLevelerState(stored);
+        chainRef.current?.setLeveler(stored).catch(failLeveler);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [failLeveler]);
+
   /** Expands a standalone Search song only while repeat is off. */
   const buildPlaybackContext = useCallback((
     context: Track[],
@@ -1158,7 +1255,10 @@ export function useAudioPlayer(options: Options = {}) {
       effectiveMode,
       repeatModeRef.current,
     );
-    const { queue: effective, smartIds: ids } = buildEffectiveQueue(playbackContext, effectiveMode);
+    const smartContext = effectiveMode === "smart" && isListContextKey(contextKeyRef.current)
+      ? buildShuffledContext(playbackContext, startId, listeningHistoryRef.current)
+      : playbackContext;
+    const { queue: effective, smartIds: ids } = buildEffectiveQueue(smartContext, effectiveMode);
     applySmartIds(ids);
     queueRef.current = effective;
     setQueue(effective);
@@ -1245,7 +1345,20 @@ export function useAudioPlayer(options: Options = {}) {
       const resumeAt = track.duration > 0 && position >= track.duration - 2
         ? 0
         : Math.max(0, position);
-      const nextQueue = [track];
+      // A restored session used to keep only the single track as its queue,
+      // while the context key still said `playlist:<id>`. The moment that one
+      // track ended the queue was empty, so playback dropped into the library
+      // fallback and the key became "fallback" for the rest of the session.
+      // From there every song still counted for itself but the list it came
+      // from counted for nothing, so lists fell behind songs in Most Listened
+      // after every restart. Rebuilding the list's own queue keeps the
+      // restored session inside the list, and keeps crediting it.
+      const nextQueue = restoreQueueForContext(
+        track,
+        storedContextKey,
+        pool,
+        similarityRef.current.playlists,
+      );
       queueRef.current = nextQueue;
       fallbackQueueRef.current = pool;
       contextTracksRef.current = nextQueue;
@@ -1305,6 +1418,9 @@ export function useAudioPlayer(options: Options = {}) {
   useEffect(() => {
     if (restoredSessionRef.current || options.restoreReady === false) return;
     restoredSessionRef.current = true;
+    // Something already started while the library was still loading: the
+    // restore would pause it and load the old session in its place.
+    if (currentRef.current) return;
     const stored = loadPlaybackSession();
     if (!stored) return;
     const pool = options.pool ?? [];
@@ -1315,7 +1431,7 @@ export function useAudioPlayer(options: Options = {}) {
     }
     let cancelled = false;
     void Promise.resolve().then(() => {
-      if (!cancelled) preparePlayback(track, stored.position, stored.contextKey, pool);
+      if (!cancelled && !currentRef.current) preparePlayback(track, stored.position, stored.contextKey, pool);
     });
     return () => {
       cancelled = true;
@@ -1345,6 +1461,7 @@ export function useAudioPlayer(options: Options = {}) {
           const name = getPlayErrorName(err);
           if (name === "AbortError") return;
           if (name === "NotSupportedError") {
+            if (retryStreamOnceRef.current(track)) return;
             setIsPlaying(false);
             setPlayerError(getUnplayableMessage(track, errorsRef.current));
             return;
@@ -1599,12 +1716,20 @@ export function useAudioPlayer(options: Options = {}) {
 
   useEffect(() => {
     const handleNativeMediaAction = (event: Event) => {
-      const action = readNativeMediaAction((event as CustomEvent<unknown>).detail);
+      const detail = (event as CustomEvent<unknown>).detail;
+      const action = readNativeMediaAction(detail);
       if (!action) return;
-      if (action === "play") mediaActionsRef.current.play();
+      if (action === "like") {
+        const trackId = currentRef.current?.id;
+        if (trackId) window.dispatchEvent(new CustomEvent("turkify-native-media-like", { detail: { trackId } }));
+      } else if (action === "play") mediaActionsRef.current.play();
       else if (action === "pause") mediaActionsRef.current.pause();
       else if (action === "next") mediaActionsRef.current.next();
-      else mediaActionsRef.current.previous();
+      else if (action === "previous") mediaActionsRef.current.previous();
+      else {
+        const seconds = readNativeMediaSeekSeconds(detail);
+        if (seconds !== null) mediaActionsRef.current.seek(seconds);
+      }
     };
     window.addEventListener("turkify-native-media-action", handleNativeMediaAction);
     return () => window.removeEventListener("turkify-native-media-action", handleNativeMediaAction);
@@ -1767,7 +1892,10 @@ export function useAudioPlayer(options: Options = {}) {
       next,
       repeatModeRef.current,
     );
-    const built = buildEffectiveQueue(playbackContext, next);
+    const smartContext = next === "smart" && isListContextKey(contextKeyRef.current)
+      ? buildShuffledContext(playbackContext, cur.id, listeningHistoryRef.current)
+      : playbackContext;
+    const built = buildEffectiveQueue(smartContext, next);
     let nextEffective = built.queue;
     let nextIds = built.smartIds;
     // When stepping the mode down, a playing suggestion dropped from the queue
@@ -1796,6 +1924,7 @@ export function useAudioPlayer(options: Options = {}) {
         : "off";
     repeatModeRef.current = next;
     setRepeatMode(next);
+    saveRepeatMode(next);
     const cur = currentRef.current;
     if (!standaloneContextRef.current || !cur) return;
     const rawContext = [cur];
@@ -1812,7 +1941,7 @@ export function useAudioPlayer(options: Options = {}) {
     const playableIds = built.queue.filter(canPlayTrack).map((track) => track.id);
     const order = buildShuffleOrder(playableIds, cur.id, listeningHistoryRef.current);
     applyOrder(order, Math.max(0, order.indexOf(cur.id)));
-  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext]);
+  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext, setRepeatMode]);
 
   const dismissError = useCallback(() => setPlayerError(null), []);
 
@@ -1827,7 +1956,7 @@ export function useAudioPlayer(options: Options = {}) {
       return;
     }
     // Turning an effect on is the moment the graph has to exist.
-    if (needsAudioGraph(sanitized, eqRef.current)) ensureAudioGraph();
+    if (needsAudioGraph(sanitized, eqRef.current, levelerRef.current)) ensureAudioGraph();
     const chain = chainRef.current;
     if (chain) {
       try {
@@ -1872,7 +2001,7 @@ export function useAudioPlayer(options: Options = {}) {
       restoreDirectAudioRef.current();
       return;
     }
-    if (needsAudioGraph(remixRef.current, sanitized)) ensureAudioGraph();
+    if (needsAudioGraph(remixRef.current, sanitized, levelerRef.current)) ensureAudioGraph();
     const chain = chainRef.current;
     if (chain) {
       try {
@@ -1882,6 +2011,16 @@ export function useAudioPlayer(options: Options = {}) {
       }
     }
   }, [ensureAudioGraph]);
+
+  const setLeveler = useCallback((on: boolean) => {
+    levelerRef.current = on;
+    setLevelerState(on);
+    setLevelerFailed(false);
+    writeStoredLeveler(on);
+    // ensureAudioGraph builds the graph if needed and hands it the flag.
+    if (on) ensureAudioGraph();
+    else chainRef.current?.setLeveler(false).catch(failLeveler);
+  }, [ensureAudioGraph, failLeveler]);
 
   const saveTrackRemix = useCallback((): boolean => {
     const track = currentRef.current;
@@ -1978,6 +2117,9 @@ export function useAudioPlayer(options: Options = {}) {
     setRemix,
     eq,
     setEq,
+    leveler,
+    setLeveler,
+    levelerFailed,
     saveTrackRemix,
     refreshTrackRemix,
     setGeneralRemix,

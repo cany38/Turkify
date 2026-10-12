@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { killByPurpose } from "../../../../lib/child-processes";
-import { readStreamTarget, resolveStream } from "../../../../lib/stream-resolve";
+import { forgetStreamUrl, readStreamTarget, resolveStream } from "../../../../lib/stream-resolve";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -24,6 +24,11 @@ export async function GET(request: NextRequest) {
   // The user's rule: whatever runs gets dropped on tap. Badge probes share
   // playback's yt-dlp, so they go first.
   killByPurpose("badge");
+
+  // The player's silent retry: the cached address just failed, resolve anew.
+  if (request.nextUrl.searchParams.get("fresh") === "1") {
+    forgetStreamUrl(spec.value.cacheKey);
+  }
 
   const outcome = await resolveStream(spec.value, request.signal);
 

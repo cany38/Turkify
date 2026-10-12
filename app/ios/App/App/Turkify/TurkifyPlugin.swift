@@ -63,7 +63,15 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 let result = searchService.search(url, headers)
                 resolve(call, result.status, result.body, nil)
             case ("/api/suggest", "GET"):
-                resolveJson(call, 200, ["suggestions": []])
+                // Fires on nearly every keystroke; off the serial queue so a
+                // slow answer never holds up search or library calls.
+                // The lazy service is resolved here, on the work queue.
+                let service = searchService
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    guard let self = self else { return }
+                    let result = service.suggest(url)
+                    self.resolve(call, result.status, result.body, nil)
+                }
             case ("/api/format", "GET"):
                 // The phone cannot probe a stream (no yt-dlp here). A fixed
                 // "mp4a" answer labeled every row MP4A, Opus ones included;
@@ -107,9 +115,6 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 resolveJson(call, 200, ["job": job?.toJson() ?? NSNull()])
             case ("/api/transfer", "POST"):
                 transferPost(call, body)
-            case ("/api/spotify/verify", "POST"):
-                resolve(call, 200, verifyService.verifySpotify(body),
-                        ["Content-Type": "application/x-ndjson; charset=utf-8"])
             case ("/api/youtube/verify", "POST"):
                 resolve(call, 200, verifyService.verifyYoutube(body),
                         ["Content-Type": "application/x-ndjson; charset=utf-8"])

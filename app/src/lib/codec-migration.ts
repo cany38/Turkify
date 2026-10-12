@@ -10,6 +10,7 @@ import {
   ensureTrackLibraryIds,
   isMetaEntry,
   readTrackMetaRaw,
+  withTrackMetaLock,
   writeTrackMeta,
 } from "./track-meta";
 
@@ -394,41 +395,39 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       return failTrack(job, track, "invalid_replacement");
     }
 
-    const { ok, record: meta } = await readTrackMetaRaw(deps.musicsDir);
-    if (!ok) {
-      await fs.unlink(replacementPath).catch(() => undefined);
-      track.replacementFileName = undefined;
-      return failTrack(job, track, "metadata_failed");
-    }
-    const replacementRaw = meta[track.replacementFileName];
-    const replacementEntry = isMetaEntry(replacementRaw) ? replacementRaw : undefined;
-    if (replacementEntry?.libraryId === track.libraryId) {
-      track.state = "metadata_committed";
-      return save(job);
-    }
+    const replacementFileName = track.replacementFileName;
+    // One locked pass: a list read's cleanup must not write between this
+    // read and the write below, or the renamed record would be lost.
+    const committed = await withTrackMetaLock(async (): Promise<boolean> => {
+      const { ok, record: meta } = await readTrackMetaRaw(deps.musicsDir);
+      if (!ok) return false;
+      const replacementRaw = meta[replacementFileName];
+      const replacementEntry = isMetaEntry(replacementRaw) ? replacementRaw : undefined;
+      if (replacementEntry?.libraryId === track.libraryId) return true;
 
-    const oldRaw: unknown = meta[track.oldFileName];
-    const oldEntry = isMetaEntry(oldRaw) ? oldRaw : undefined;
-    if (!oldEntry || oldEntry.libraryId !== track.libraryId) {
-      await fs.unlink(replacementPath).catch(() => undefined);
-      track.replacementFileName = undefined;
-      return failTrack(job, track, "metadata_failed");
-    }
+      const oldRaw: unknown = meta[track.oldFileName];
+      const oldEntry = isMetaEntry(oldRaw) ? oldRaw : undefined;
+      if (!oldEntry || oldEntry.libraryId !== track.libraryId) return false;
 
-    const updatedMeta = {
-      ...meta,
-      [track.replacementFileName]: {
-        ...oldEntry,
-        previousFileNames: Array.from(
-          new Set([...(oldEntry.previousFileNames ?? []), track.oldFileName]),
-        ),
-        updatedAt: now(),
-      },
-    };
-    delete updatedMeta[track.oldFileName];
-    try {
-      await writeTrackMeta(updatedMeta, deps.musicsDir);
-    } catch {
+      const updatedMeta = {
+        ...meta,
+        [replacementFileName]: {
+          ...oldEntry,
+          previousFileNames: Array.from(
+            new Set([...(oldEntry.previousFileNames ?? []), track.oldFileName]),
+          ),
+          updatedAt: now(),
+        },
+      };
+      delete updatedMeta[track.oldFileName];
+      try {
+        await writeTrackMeta(updatedMeta, deps.musicsDir);
+      } catch {
+        return false;
+      }
+      return true;
+    });
+    if (!committed) {
       await fs.unlink(replacementPath).catch(() => undefined);
       track.replacementFileName = undefined;
       return failTrack(job, track, "metadata_failed");

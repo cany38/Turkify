@@ -157,8 +157,7 @@ export function TrackList({
           downloadTrack &&
             (downloadedIds.has(downloadTrack.id) || downloadState?.stage === "done"),
         );
-        // Disk parçaları (Beğendiklerim dahil) uzantıdan senkron çözülür;
-        // indirme kuyruğundakiler kuyruğun bilgiyle zenginleşir.
+        // Disk tracks (including Likes) resolve synchronously from the extension; queued downloads are enriched with queue info.
         const diskFile = "fileName" in track ? track : undefined;
         const inferred = diskFile?.fileName
           ? inferDownloadedFormatInfo(diskFile.fileName, diskFile.fileSize, diskFile.duration)
@@ -225,7 +224,7 @@ export function TrackList({
                       {format === undefined ? (
                         <span className="text-[10px] text-[#8A8A8A]">…</span>
                       ) : codecLabel ? (
-                        <span className="rounded px-1.5 py-0.5 text-[11px] font-medium text-[#8A8A8A]">
+                        <span className="rounded border border-[#3E3E3E] px-1.5 py-0.5 text-[10px] text-[#8A8A8A]">
                           {codecLabel}
                         </span>
                       ) : null}

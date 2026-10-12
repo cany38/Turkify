@@ -56,6 +56,8 @@ interface ExternalResultsProps {
   ) => Promise<boolean>;
   onClearDownloadTrackError?: (trackId: string) => void;
   notice?: string;
+  accent?: "default" | "purple";
+  downloadsEnabled?: boolean;
 }
 
 function SpotifyBadge({ label }: { label: string }) {
@@ -66,9 +68,9 @@ function SpotifyBadge({ label }: { label: string }) {
   );
 }
 
-function YoutubeBadge({ label }: { label: string }) {
+function YoutubeBadge({ label, purple = false }: { label: string; purple?: boolean }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-[#FF0000] px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-white">
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-white ${purple ? "bg-[#932FB1]" : "bg-[#FF0000]"}`}>
       <span aria-hidden>▶</span> {label}
     </span>
   );
@@ -110,7 +112,7 @@ function hoursUntilQuotaReset(now = new Date()): number {
   }
 }
 
-export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, audioFormat, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadStates: states = {}, onDownloadTrack: download, onClearDownloadTrackError: clearError, notice }: ExternalResultsProps) {
+export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, audioFormat, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadStates: states = {}, onDownloadTrack: download, onClearDownloadTrackError: clearError, notice, accent: accentMode = "default" }: ExternalResultsProps) {
   const { t } = useI18n();
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
@@ -227,8 +229,6 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
     );
   }
 
-  const poolExhausted = visibleCount >= tracks.length;
-
   return (
     <div className="flex flex-col gap-2">
       {youtubeQuotaExceeded && (
@@ -242,11 +242,14 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
       <ul ref={listRef} className="flex flex-col" aria-label={t.trackList.listLabel}>
         {visibleTracks.map((track, index) => {
           const isSpotify = track.source === "spotify";
+          const isLinkYoutube = accentMode === "purple" && !isSpotify;
           const badgeLabel = isSpotify ? t.externalSearch.badgeSpotify : t.externalSearch.badgeYoutube;
           // The Download button wears the badge color: green Spotify, red YouTube.
           const accent = isSpotify
             ? { fill: "bg-[#1DB954] text-black", ring: "focus-visible:outline-[#1DB954]" }
-            : { fill: "bg-[#FF0000] text-white", ring: "focus-visible:outline-[#FF0000]" };
+            : isLinkYoutube
+              ? { fill: "bg-[#932FB1] text-white", ring: "focus-visible:outline-[#932FB1]" }
+              : { fill: "bg-[#FF0000] text-white", ring: "focus-visible:outline-[#FF0000]" };
           const st = states[track.id];
           const isDownloading = st?.stage === "downloading";
           const isDone = st?.stage === "done";
@@ -374,7 +377,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                 </div>
               </div>
               <span className="relative z-10 flex shrink-0 flex-col items-end gap-2">
-                {isSpotify ? <SpotifyBadge label={badgeLabel} /> : <YoutubeBadge label={badgeLabel} />}
+                {isSpotify ? <SpotifyBadge label={badgeLabel} /> : <YoutubeBadge label={badgeLabel} purple={isLinkYoutube} />}
                 <span className="flex items-center gap-1">
                 {download ? canRetryAsAac ? (
                   <div className="flex max-w-[25rem] items-center gap-2">
@@ -520,11 +523,8 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           <p role="status" className="py-4 text-center text-[15px] text-[#B3B3B3]">
             {t.externalSearch.loadingMore}
           </p>
-        ) : !hasMore && poolExhausted ? (
-          <p className="px-2 pb-2 text-center text-xs text-[#8A8A8A] sm:px-4">{t.externalSearch.noMoreResults}</p>
         ) : null}
       </div>
-      <p className="px-2 pb-2 text-xs text-[#8A8A8A] sm:px-4">{notice ?? t.externalSearch.previewNotice}</p>
     </div>
   );
 }

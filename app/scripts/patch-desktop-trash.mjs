@@ -1,6 +1,7 @@
 /**
- * Applies the trash-button policy patch (liked hides trash, library delete
- * confirms) to the desktop editions' i18n.ts and turkify-app.tsx.
+ * Applies the library-delete confirmation strings to the desktop editions'
+ * i18n.ts. The liked list keeps the same trash as the library rows now, so
+ * the old "liked hides trash" app patch was retired; only i18n is patched.
  * track-list.tsx was copied verbatim from the patched android file.
  *
  * Tolerates CRLF files, is idempotent (already-patched files are skipped),
@@ -38,17 +39,6 @@ const I18N_PATCHES = [
   },
 ];
 
-const APP_PATCHES = [
-  {
-    anchor: `                    onPlay={(t) => playInContext(homeTracks, t, homeTab === "liked" ? "home:liked" : "all")}`,
-    replacement: `                    hideRemove={homeTab === "liked"}\n                    onPlay={(t) => playInContext(homeTracks, t, homeTab === "liked" ? "home:liked" : "all")}`,
-  },
-  {
-    anchor: `                    onPlay={(t) => playInContext(likedTracks, t, "liked")}`,
-    replacement: `                    hideRemove\n                    onPlay={(t) => playInContext(likedTracks, t, "liked")}`,
-  },
-];
-
 function apply(file, patches) {
   let text = readFileSync(file, "utf8");
   const nl = text.includes("\r\n") ? "\r\n" : "\n";
@@ -70,6 +60,5 @@ function apply(file, patches) {
 
 for (const app of APPS) {
   apply(`${app}/src/lib/i18n.ts`, I18N_PATCHES);
-  apply(`${app}/src/components/turkify-app.tsx`, APP_PATCHES);
 }
 console.log("all desktop editions patched");

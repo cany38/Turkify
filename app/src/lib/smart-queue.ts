@@ -1,10 +1,11 @@
-import type { Playlist, Track } from "./types";
-import type { ListeningHistory } from "./listening-history";
+import type { Playlist, RepeatMode, Track } from "./types";
+import { PLAYLIST_HISTORY_PREFIX, type ListeningHistory } from "./listening-history";
 
 /** The shuffle button cycles three states: off, in-list, smart. */
 export type ShuffleMode = "off" | "on" | "smart";
 
 export const SHUFFLE_KEY = "turkify:shuffle-mode:v1";
+export const REPEAT_KEY = "turkify:repeat-mode:v1";
 
 /** Two list songs play, then one suggestion. */
 export const SMART_EVERY = 2;
@@ -30,6 +31,18 @@ export function loadShuffleMode(): ShuffleMode {
 export function saveShuffleMode(mode: ShuffleMode): void {
   try { localStorage.setItem(SHUFFLE_KEY, mode); } catch { /* Keep session mode if storage is unavailable. */ }
 }
+
+export function loadRepeatMode(): RepeatMode {
+  try {
+    const value = localStorage.getItem(REPEAT_KEY);
+    if (value === "context" || value === "one" || value === "off") return value;
+    return "off";
+  } catch { return "off"; }
+}
+
+export function saveRepeatMode(mode: RepeatMode): void {
+  try { localStorage.setItem(REPEAT_KEY, mode); } catch { /* Keep session mode if storage is unavailable. */ }
+}
 /**
  * Smart shuffle is a list-only feature. Real lists are playlists and the
  * browsable library sets (all / liked / home:liked / local / featured).
@@ -41,6 +54,32 @@ const LIST_CONTEXT_KEYS = new Set(["featured", "all", "home:liked", "liked", "lo
 export function isListContextKey(contextKey: string): boolean {
   if (contextKey.startsWith("playlist:")) return true;
   return LIST_CONTEXT_KEYS.has(contextKey);
+}
+
+/**
+ * Queue a restored session continues with. A session stored only the playing
+ * track, so inside a list the queue came back one track long: the track ended,
+ * the queue was empty, and playback dropped out of the list into the library
+ * fallback. Rebuilding the list's own tracks in order keeps the restored
+ * session inside the list. Anywhere else the single track, as before.
+ */
+export function restoreQueueForContext(
+  track: Track,
+  storedContextKey: string,
+  pool: Track[],
+  playlists: Playlist[],
+): Track[] {
+  if (!storedContextKey.startsWith(PLAYLIST_HISTORY_PREFIX)) return [track];
+  const playlistId = storedContextKey.slice(PLAYLIST_HISTORY_PREFIX.length);
+  const playlist = playlists.find((entry) => entry.id === playlistId);
+  if (!playlist) return [track];
+  const byId = new Map(pool.map((entry) => [entry.id, entry]));
+  // The restored track wins over the pool copy: it carries the resolved
+  // source the session was actually playing.
+  const tracks = playlist.trackIds
+    .map((id) => (id === track.id ? track : byId.get(id)))
+    .filter((entry): entry is Track => entry !== undefined);
+  return tracks.some((entry) => entry.id === track.id) ? tracks : [track];
 }
 
 /**
@@ -268,4 +307,18 @@ export function buildShuffleOrder(
     }
   }
   return [startId, ...(best ?? rest)];
+}
+
+/** Shuffles a playlist context while keeping the selected track first. */
+export function buildShuffledContext(
+  context: Track[],
+  startId: string,
+  history: ListeningHistory,
+  samples = 4,
+  rand: () => number = Math.random,
+  now: number = Date.now(),
+): Track[] {
+  const byId = new Map(context.map((track) => [track.id, track]));
+  const order = buildShuffleOrder(context.map((track) => track.id), startId, history, samples, rand, now);
+  return order.map((id) => byId.get(id)).filter((track): track is Track => track !== undefined);
 }

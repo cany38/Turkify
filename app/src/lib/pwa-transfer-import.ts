@@ -310,6 +310,11 @@ export function pwaTrackId(record: Pick<PwaAudioRecord, "id" | "fileName" | "met
   return record.meta.libraryId ? `download-${record.meta.libraryId}` : `disk-${record.fileName}`;
 }
 
+function transferIdentity(meta: PwaTrackMeta | undefined): string | null {
+  if (!meta?.externalId) return null;
+  return `${meta.origin ?? ""}|${meta.externalId}`.toLocaleLowerCase("en-US");
+}
+
 function appendIds(out: string[], seen: Set<string>, ids: string[], mapping: Record<string, string>, cap: number): void {
   for (const raw of ids) {
     if (out.length >= cap) break;
@@ -429,6 +434,14 @@ export async function importTransferArchive(
   const byName = new Map(
     (await repository.list()).map((record) => [record.fileName.toLocaleLowerCase("en-US"), record]),
   );
+  const byIdentity = new Map<string, PwaAudioRecord>();
+  const byLibraryId = new Map<string, PwaAudioRecord>();
+  for (const record of byName.values()) {
+    const identity = transferIdentity(record.meta);
+    if (identity) byIdentity.set(identity, record);
+    if (record.meta?.libraryId) byLibraryId.set(record.meta.libraryId, record);
+  }
+  const seenIncoming = new Set<string>();
   // Old phone id -> new phone id (a hand-imported copy that now gains the computer's id).
   const localMapping: Record<string, string> = {};
   // Computer id -> phone id (catalog tracks, a differently cased existing file).
@@ -437,6 +450,13 @@ export async function importTransferArchive(
   options.onProgress?.({ done: 0, total });
 
   for (const [position, track] of manifest.tracks.entries()) {
+    const identity = transferIdentity(track.meta);
+    if (identity && seenIncoming.has(identity)) {
+      result.skipped += 1;
+      options.onProgress?.({ done: position + 1, total });
+      continue;
+    }
+    if (identity) seenIncoming.add(identity);
     const audio = index.get(track.entry);
     if (!audio || audio.size === 0 || audio.size > PWA_MAX_AUDIO_BYTES) {
       result.skipped += 1;
@@ -446,7 +466,9 @@ export async function importTransferArchive(
         ? archive.slice(coverEntry.offset, coverEntry.offset + coverEntry.size, COVER_TYPES[extensionOf(track.cover.fileName)])
         : undefined;
       const key = track.fileName.toLocaleLowerCase("en-US");
-      const current = byName.get(key);
+      const current = (identity && byIdentity.get(identity))
+        ?? (track.meta.libraryId ? byLibraryId.get(track.meta.libraryId) : undefined)
+        ?? byName.get(key);
       const stamp = now();
       const coverFields = cover ? { cover, coverUpdatedAt: stamp } : {};
       const record: PwaAudioRecord = current
@@ -462,6 +484,8 @@ export async function importTransferArchive(
           };
       await repository.put(record);
       byName.set(key, record);
+      if (identity) byIdentity.set(identity, record);
+      if (record.meta?.libraryId) byLibraryId.set(record.meta.libraryId, record);
       if (current) {
         result.updated += 1;
         const before = pwaTrackId(current);

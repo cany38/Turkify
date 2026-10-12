@@ -20,11 +20,9 @@ Yerli test üçün Node.js `>=20.9.0` və npm lazımdır. Real iPhone quraşdır
 
 ```text
 YOUTUBE_API_KEY=
-SPOTIFY_CLIENT_ID=
-SPOTIFY_CLIENT_SECRET=
 ```
 
-`YOUTUBE_API_KEY` YouTube axtarışı və Spotify nəticələrinin YouTube-a uyğunlaşdırılması üçün lazımdır. Spotify axtarışı da istəyirsənsə, digər iki dəyəri də əlavə et. Açarları `public/` qovluğuna yazma və `.env.local` faylını heç yerə göndərmə.
+`YOUTUBE_API_KEY` YouTube axtarışı və Spotify nəticələrinin YouTube-a uyğunlaşdırılması üçün lazımdır. Açarları `public/` qovluğuna yazma və `.env.local` faylını heç yerə göndərmə.
 
 ## Kompüterdə yerli işə salmaq
 

@@ -19,7 +19,6 @@ It deliberately **cannot download catalog audio from Spotify or YouTube**. Downl
 The PWA itself is independent of your computer after deployment, but online search and Spotify-to-YouTube matching need the Next.js server routes. Deploy `app/` to an HTTPS-capable Next.js host such as Vercel and configure these server environment variables:
 
 - `YOUTUBE_API_KEY` — needed for YouTube search and Spotify-result matching.
-- `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` — needed for Spotify search. They are optional if YouTube-only search is enough.
 
 Do not put secrets in `public/`, commit `.env.local`, or bake them into the client bundle. For local testing, run the app on the computer and open `http://127.0.0.1:3403/pwa`; installation on a real iPhone should use the deployed HTTPS URL.
 

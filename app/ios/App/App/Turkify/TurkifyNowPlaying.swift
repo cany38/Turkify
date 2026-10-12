@@ -23,6 +23,13 @@ final class TurkifyNowPlaying {
     /// can resolve a toggle into the action the web player understands.
     private var lastRate: Double = 0.0
     private let lock = NSLock()
+    /// Cover of a song that is not downloaded: only an https address exists,
+    /// so it is fetched once and kept while that song is the one playing.
+    private var currentRemoteCover: String?
+    private var remoteArtUrl: String?
+    private var remoteArt: UIImage?
+    private var remoteArtLoading: String?
+    private var remoteArtFailed: String?
 
     private init() {}
 
@@ -38,15 +45,26 @@ final class TurkifyNowPlaying {
         let title = state["title"] as? String
         let artist = state["artist"] as? String
         let cover = state["cover"] as? String
+        let remoteCover = (state["coverUrl"] as? String).flatMap {
+            $0.hasPrefix("https://") && $0.count <= 2048 ? $0 : nil
+        }
+        let position = max(0, (state["position"] as? NSNumber)?.doubleValue ?? 0)
+        let duration = max(0, (state["duration"] as? NSNumber)?.doubleValue ?? 0)
+        let rate = max(0.01, (state["playbackRate"] as? NSNumber)?.doubleValue ?? 1)
+        let liked = state["liked"] as? Bool ?? false
 
         lock.lock()
         defer { lock.unlock() }
 
         if playing {
             activateSessionLocked()
-            updateNowPlayingLocked(title: title, artist: artist, cover: cover, rate: 1.0)
+            updateNowPlayingLocked(
+                title: title, artist: artist, cover: cover, remoteCover: remoteCover,
+                position: position, duration: duration, rate: rate, liked: liked)
         } else if title != nil {
-            updateNowPlayingLocked(title: title, artist: artist, cover: cover, rate: 0.0)
+            updateNowPlayingLocked(
+                title: title, artist: artist, cover: cover, remoteCover: remoteCover,
+                position: position, duration: duration, rate: 0.0, liked: liked)
         } else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             deactivateSessionLocked()
@@ -56,6 +74,7 @@ final class TurkifyNowPlaying {
     // MARK: - Audio session
 
     private func activateSessionLocked() {
+        if sessionActive { return }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .default, options: [])
@@ -75,7 +94,9 @@ final class TurkifyNowPlaying {
 
     // MARK: - Now playing info
 
-    private func updateNowPlayingLocked(title: String?, artist: String?, cover: String?, rate: Double) {
+    private func updateNowPlayingLocked(title: String?, artist: String?, cover: String?, remoteCover: String?,
+                                        position: Double, duration: Double, rate: Double,
+                                        liked: Bool) {
         lastRate = rate
         var info: [String: Any] = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         if let title = title {
@@ -86,18 +107,68 @@ final class TurkifyNowPlaying {
         } else {
             info.removeValue(forKey: MPMediaItemPropertyArtist)
         }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = duration > 0
+            ? min(position, duration)
+            : position
+        if duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+        } else {
+            info.removeValue(forKey: MPMediaItemPropertyPlaybackDuration)
+        }
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+        info[MPNowPlayingInfoPropertyIsLiked] = liked
 
         if let coverURL = TurkifyRuntime.coverURL(for: cover) {
             if let image = UIImage(contentsOfFile: coverURL.path),
                let artwork = MPMediaItemArtwork(boundsSize: image.size, requestHandler: { _ in image }) {
                 info[MPMediaItemPropertyArtwork] = artwork
             }
+            currentRemoteCover = nil
+        } else if let remoteCover = remoteCover {
+            currentRemoteCover = remoteCover
+            if remoteCover == remoteArtUrl, let image = remoteArt {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            } else {
+                // The previous song's cover must not stay up while this one loads.
+                info.removeValue(forKey: MPMediaItemPropertyArtwork)
+                loadRemoteArtLocked(remoteCover)
+            }
         } else {
+            currentRemoteCover = nil
             info.removeValue(forKey: MPMediaItemPropertyArtwork)
         }
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// Fetches a stream's cover once. When it lands and the song is still the
+    /// one playing, it goes straight onto the lock screen; a paused song sends
+    /// no further state reports to carry it there.
+    private func loadRemoteArtLocked(_ url: String) {
+        guard remoteArtLoading != url, remoteArtFailed != url, let target = URL(string: url) else { return }
+        remoteArtLoading = url
+        var request = URLRequest(url: target)
+        request.timeoutInterval = 10
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            guard let self = self else { return }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let image = (200..<300).contains(status) && (data?.count ?? 0) <= 5 * 1024 * 1024
+                ? data.flatMap { UIImage(data: $0) }
+                : nil
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            if self.remoteArtLoading == url { self.remoteArtLoading = nil }
+            guard let image = image else {
+                self.remoteArtFailed = url
+                return
+            }
+            self.remoteArtUrl = url
+            self.remoteArt = image
+            guard self.currentRemoteCover == url,
+                  var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }.resume()
     }
 
     // MARK: - Remote commands
@@ -129,6 +200,40 @@ final class TurkifyNowPlaying {
             self?.dispatch("previous")
             return .success
         }
+        center.likeCommand.isEnabled = true
+        center.likeCommand.addTarget { [weak self] _ in
+            self?.dispatch("like")
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            self?.dispatchSeek(event.positionTime)
+            return .success
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
+        ) { [weak self] note in
+            self?.handleRouteChange(note)
+        }
+    }
+
+    /// Headphones unplugged or a Bluetooth device dropped: the web player
+    /// would carry on through the speaker or whatever output is left, so it
+    /// is paused. A newly connected output changes nothing.
+    private func handleRouteChange(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+        // The poster may be inside apply() holding the lock; never wait on it here.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.lock.lock()
+            let wasPlaying = self.lastRate > 0.5
+            self.lock.unlock()
+            if wasPlaying { self.dispatch("pause") }
+        }
     }
 
     /// Android's MainActivity does exactly this: the native side turns a
@@ -137,6 +242,15 @@ final class TurkifyNowPlaying {
         let escaped = action.replacingOccurrences(of: "'", with: "")
         let script = "window.dispatchEvent(new CustomEvent('turkify-native-media-action',"
             + "{detail:{action:'\(escaped)'}}));"
+        DispatchQueue.main.async { [weak self] in
+            self?.bridge?.webView?.evaluateJavaScript(script, completionHandler: nil)
+        }
+    }
+
+    private func dispatchSeek(_ seconds: Double) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        let script = "window.dispatchEvent(new CustomEvent('turkify-native-media-action',"
+            + "{detail:{action:'seek',seconds:\(seconds)}}));"
         DispatchQueue.main.async { [weak self] in
             self?.bridge?.webView?.evaluateJavaScript(script, completionHandler: nil)
         }

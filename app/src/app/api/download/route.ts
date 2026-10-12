@@ -546,6 +546,16 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Size is judged before the move: a rejected file must never reach the
+    // Musics folder, or it shows up in the library as a recordless track.
+    const downloadedSize = (await fs.promises.stat(audioPath)).size;
+    if (downloadedSize < 1024) {
+      return NextResponse.json({ error: "Indirilen dosya cok kucuk, bozuk olabilir." }, { status: 502 });
+    }
+    if (downloadedSize > 80 * 1024 * 1024) {
+      return NextResponse.json({ error: "Dosya cok buyuk." }, { status: 413 });
+    }
+
     // Every downloaded track lands permanently in the Musics folder at the project root.
     let storedPath = audioPath;
     let storedName = path.basename(audioPath);
@@ -570,14 +580,6 @@ export async function POST(request: NextRequest) {
         { error: "İndirilen dosya müzik klasörüne kaydedilemedi. Tekrar dene." },
         { status: 500 },
       );
-    }
-
-    const stat = await fs.promises.stat(storedPath);
-    if (stat.size < 1024) {
-      return NextResponse.json({ error: "Indirilen dosya cok kucuk, bozuk olabilir." }, { status: 502 });
-    }
-    if (stat.size > 80 * 1024 * 1024) {
-      return NextResponse.json({ error: "Dosya cok buyuk." }, { status: 413 });
     }
 
     const data = await fs.promises.readFile(storedPath);

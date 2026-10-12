@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 import {
   buildStandaloneContext,
+  buildShuffledContext,
   canAppendSmartSuggestion,
   contextRepeatTarget,
   effectiveShuffleForContext,
@@ -28,6 +29,29 @@ test("smart mode keeps the two normal plus one suggestion rhythm", () => {
   const built = interleaveSuggestions(context, [makeTrack("s1"), makeTrack("s2")]);
   expect(built.queue.map((track) => track.id)).toEqual(["a", "b", "s1", "c", "d", "s2"]);
   expect(built.smartIds).toEqual(["s1", "s2"]);
+});
+
+test("smart mode shuffles playlist tracks before inserting suggestions", () => {
+  const context = [
+    makeTrack("a"),
+    makeTrack("b"),
+    makeTrack("c"),
+    makeTrack("d"),
+    makeTrack("e"),
+    makeTrack("f"),
+  ];
+  const shuffled = buildShuffledContext(context, "a", {}, 1, () => 0, 0);
+  const built = interleaveSuggestions(shuffled, [makeTrack("s1"), makeTrack("s2")]);
+
+  expect(shuffled.map((track) => track.id)).toEqual(["a", "c", "d", "e", "f", "b"]);
+  expect(built.queue.map((track) => track.id)).toEqual(["a", "c", "s1", "d", "e", "s2", "f", "b"]);
+});
+
+test("smart shuffle keeps the shuffled playlist moving when no suggestion is available", () => {
+  const context = ["a", "b", "c", "d"].map(makeTrack);
+  const shuffled = buildShuffledContext(context, "a", {}, 1, () => 0, 0);
+  expect(interleaveSuggestions(shuffled, []).queue.map((track) => track.id))
+    .toEqual(shuffled.map((track) => track.id));
 });
 
 test("overflow suggestions do not break the rhythm", () => {
