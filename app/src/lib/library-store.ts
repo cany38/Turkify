@@ -155,11 +155,56 @@ export async function readLibraryFile(dir: string): Promise<LibraryState | null>
   }
 }
 
+/**
+ * The stored state and its revision. Every write moves the revision on by one,
+ * so a page can say which state its save was built on.
+ */
+export async function readLibraryRecord(
+  dir: string,
+): Promise<{ state: LibraryState | null; revision: number }> {
+  try {
+    const raw = await fs.readFile(path.join(dir, LIBRARY_STORE_FILE), "utf8");
+    const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    const revision =
+      isRecord(parsed) && typeof parsed.revision === "number" &&
+      Number.isSafeInteger(parsed.revision) && parsed.revision >= 0
+        ? parsed.revision
+        : 0;
+    return { state: sanitizeLibraryState(parsed), revision };
+  } catch {
+    return { state: null, revision: 0 };
+  }
+}
+
+// Kept on globalThis: dev-server HMR reloads this module, and two copies of
+// the lock would let a save and a transfer's merge interleave again.
+const libraryLock = globalThis as typeof globalThis & { __turkifyLibraryLock?: Promise<void> };
+
+/**
+ * One read-check-write over the library file at a time. Without it a page's
+ * save and a transfer's merge could both read revision N, and the second
+ * write would drop the first.
+ */
+export function withLibraryLock<T>(run: () => Promise<T>): Promise<T> {
+  const previous = libraryLock.__turkifyLibraryLock ?? Promise.resolve();
+  const result = previous.then(run, run);
+  libraryLock.__turkifyLibraryLock = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
 /** Atomic write (tmp + rename); invalid input is rejected before touching disk. */
 export async function writeLibraryFile(input: unknown, dir: string): Promise<LibraryState> {
   const cleaned = sanitizeLibraryState(input);
   if (!cleaned) throw new Error("Gecersiz kutuphane kaydi.");
-  const payload: LibraryState & { version: number } = { ...cleaned, version: STORE_VERSION };
+  const revision = (await readLibraryRecord(dir)).revision + 1;
+  const payload: LibraryState & { version: number; revision: number } = {
+    ...cleaned,
+    version: STORE_VERSION,
+    revision,
+  };
   await fs.mkdir(dir, { recursive: true });
   const target = path.join(dir, LIBRARY_STORE_FILE);
   const temporary = path.join(dir, `${LIBRARY_STORE_FILE}.tmp-${process.pid}-${randomUUID()}`);

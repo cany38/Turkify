@@ -1,0 +1,139 @@
+import type { LibraryState, Playlist } from "./types";
+
+/**
+ * Folds this page's edits into a library state someone else saved meanwhile.
+ *
+ * The server keeps one library file and every page used to overwrite it with
+ * its own whole copy, so a like made on the phone vanished the moment the
+ * computer saved anything, and the other way round. A save now names the
+ * revision it was based on; when the server has moved on, the page replays
+ * what it changed since that revision on top of the newer state:
+ *
+ * - an id this side added is added, one it removed is removed, every other
+ *   id is the other side's;
+ * - a list this side deleted goes, one it created joins, and in a list both
+ *   sides kept, a field is this side's only where this side changed it;
+ * - with no known base nothing is removed: the two sides are joined.
+ *
+ * Pure, so the tests can pin every rule down without a server.
+ */
+export function mergeLibraryChanges(
+  base: LibraryState | null,
+  mine: LibraryState,
+  theirs: LibraryState,
+): LibraryState {
+  const origin = base ?? EMPTY_LIBRARY;
+  return {
+    likedIds: mergeIds(origin.likedIds, mine.likedIds, theirs.likedIds),
+    playlists: mergePlaylists(origin.playlists, mine.playlists, theirs.playlists),
+    removedTrackIds: mergeIds(origin.removedTrackIds, mine.removedTrackIds, theirs.removedTrackIds),
+    externalTracks: mergeById(
+      origin.externalTracks ?? [],
+      mine.externalTracks ?? [],
+      theirs.externalTracks ?? [],
+    ),
+  };
+}
+
+/** Whether two library states hold the same likes, lists, removals and stream copies. */
+export function sameLibraryState(a: LibraryState, b: LibraryState): boolean {
+  return (
+    sameIds(a.likedIds, b.likedIds) &&
+    sameIds(a.removedTrackIds, b.removedTrackIds) &&
+    sameIds((a.externalTracks ?? []).map((t) => t.id), (b.externalTracks ?? []).map((t) => t.id)) &&
+    a.playlists.length === b.playlists.length &&
+    a.playlists.every((playlist, index) => samePlaylist(playlist, b.playlists[index]))
+  );
+}
+
+const EMPTY_LIBRARY: LibraryState = { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [] };
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+function samePlaylist(a: Playlist, b: Playlist | undefined): boolean {
+  if (!b) return false;
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.cover === b.cover &&
+    a.spotifyId === b.spotifyId &&
+    a.youtubeId === b.youtubeId &&
+    a.createdAt === b.createdAt &&
+    sameIds(a.trackIds, b.trackIds) &&
+    sameIds((a.importedTracks ?? []).map((t) => t.id), (b.importedTracks ?? []).map((t) => t.id))
+  );
+}
+
+/** The other side's order, minus what this side removed, plus what it added. */
+function mergeIds(base: readonly string[], mine: readonly string[], theirs: readonly string[]): string[] {
+  const before = new Set(base);
+  const now = new Set(mine);
+  const out = theirs.filter((id) => !before.has(id) || now.has(id));
+  const seen = new Set(out);
+  for (const id of mine) {
+    if (before.has(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function mergeById<T extends { id: string }>(base: readonly T[], mine: readonly T[], theirs: readonly T[]): T[] {
+  const before = new Set(base.map((item) => item.id));
+  const now = new Set(mine.map((item) => item.id));
+  const out = theirs.filter((item) => !before.has(item.id) || now.has(item.id));
+  const seen = new Set(out.map((item) => item.id));
+  for (const item of mine) {
+    if (before.has(item.id) || seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(item);
+  }
+  return out;
+}
+
+function mergePlaylists(
+  base: readonly Playlist[],
+  mine: readonly Playlist[],
+  theirs: readonly Playlist[],
+): Playlist[] {
+  const baseById = new Map(base.map((playlist) => [playlist.id, playlist]));
+  const mineById = new Map(mine.map((playlist) => [playlist.id, playlist]));
+  const out: Playlist[] = [];
+  const seen = new Set<string>();
+  for (const their of theirs) {
+    const before = baseById.get(their.id);
+    const own = mineById.get(their.id);
+    // Deleted here since the last sync.
+    if (before && !own) continue;
+    seen.add(their.id);
+    out.push(own ? mergePlaylist(before ?? null, own, their) : their);
+  }
+  for (const own of mine) {
+    // Already merged, or deleted on the other side since the last sync.
+    if (seen.has(own.id) || baseById.has(own.id)) continue;
+    seen.add(own.id);
+    out.push(own);
+  }
+  return out;
+}
+
+function mergePlaylist(before: Playlist | null, own: Playlist, their: Playlist): Playlist {
+  const pick = <K extends "name" | "cover" | "spotifyId" | "youtubeId">(key: K): Playlist[K] =>
+    before && own[key] !== before[key] ? own[key] : their[key];
+  const merged: Playlist = {
+    ...their,
+    name: pick("name"),
+    trackIds: mergeIds(before?.trackIds ?? [], own.trackIds, their.trackIds),
+  };
+  for (const key of ["cover", "spotifyId", "youtubeId"] as const) {
+    const value = pick(key);
+    if (value === undefined) delete merged[key];
+    else merged[key] = value;
+  }
+  const imported = mergeById(before?.importedTracks ?? [], own.importedTracks ?? [], their.importedTracks ?? []);
+  if (imported.length > 0) merged.importedTracks = imported;
+  else delete merged.importedTracks;
+  return merged;
+}
