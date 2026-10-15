@@ -13,7 +13,7 @@ if (-not $destination.StartsWith($rootFull + [IO.Path]::DirectorySeparatorChar, 
 $files = [IO.File]::ReadAllLines((Join-Path $root 'PACKAGE-CONTENTS.txt')) | Where-Object { $_ }
 $forbidden = '(?i)(^|/)(node_modules|\.next|\.git|\.venv|\.runtime|Musics|test-results|playwright-report)(/|$)|\.env|\.(png|jpg|jpeg|ico|mp3|m4a|opus|log|zip|pyc)$'
 $brandImages = @('app/src/app/icon.png','app/public/turkify-logo.png','app/public/icon-192.png','app/public/icon-512.png','app/public/maskable-512.png','app/public/apple-touch-icon.png')
-$secrets = '(?i)\b[A-Z]:\\\\|cany' + 'i|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY|https?://[^\s/]+:[^\s/]+@'
+$secrets = '(?i)\b[A-Z]:\\|cany' + 'i|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY|https?://[^\s/]+:[^\s/]+@'
 $hashes = @{}
 foreach ($relative in $files) {
     if ($relative.Contains('..') -or $relative.Contains('\') -or [IO.Path]::IsPathRooted($relative)) { throw "Forbidden entry: $relative" }
