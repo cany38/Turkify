@@ -269,12 +269,20 @@ export function TurkifyApp() {
   const [downloadFeedback, setDownloadFeedback] = useState<string | null>(null);
   const [downloadRateWarning, setDownloadRateWarning] = useState<DownloadRateWarningState | null>(null);
   const downloadRateWarningRef = useRef<DownloadRateWarningState | null>(null);
+  const downloadFeedbackTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     const loaded = loadDownloadRateWarningState();
     downloadRateWarningRef.current = loaded;
     setDownloadRateWarning(loaded);
     saveDownloadRateWarningState(loaded);
+  }, []);
+
+  useEffect(() => {
+    const ref = downloadFeedbackTimerRef;
+    return () => {
+      if (ref.current !== undefined) window.clearTimeout(ref.current);
+    };
   }, []);
 
   const closeDownloadRateWarning = useCallback(() => {
@@ -363,7 +371,8 @@ export function TurkifyApp() {
     setDownloadRateWarning(nextRateState);
     saveDownloadRateWarningState(nextRateState);
     setDownloadFeedback(t.download.added({ title: track.title }));
-    window.setTimeout(() => setDownloadFeedback(null), 4000);
+    if (downloadFeedbackTimerRef.current !== undefined) window.clearTimeout(downloadFeedbackTimerRef.current);
+    downloadFeedbackTimerRef.current = window.setTimeout(() => setDownloadFeedback(null), 4000);
   }, [t, diskLibrary, reloadDisk]);
 
   // Delete-confirm dialog: whichever service it opened for.

@@ -2,8 +2,10 @@ package com.cany38.turkify;
 
 import android.content.Context;
 import android.content.Intent;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.os.Build;
 import android.net.Uri;
 import androidx.core.content.FileProvider;
 import com.chaquo.python.PyObject;
@@ -28,6 +30,7 @@ import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -667,39 +670,72 @@ public class TurkifyPlugin extends Plugin {
      * The current audio output device, so the now-playing view can name it.
      * The built-in speaker resolves to name null; anything else (Bluetooth,
      * wired, USB) reports its product name — "JBL Xtreme 2" and friends.
+     *
+     * The output inventory lists every paired device, so its first entry is
+     * a headset that was connected once, not where sound is going. The
+     * routing query answers that instead; the inventory is only the fallback
+     * for a platform too old to be asked.
      */
     private void audioOutput(PluginCall call) throws JSONException {
         AudioManager manager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
         String name = null;
         String type = "speaker";
         if (manager != null) {
-            for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
-                String candidate = device.getProductName() == null ? "" : device.getProductName().toString().trim();
-                switch (device.getType()) {
-                    case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
-                        name = candidate.isEmpty() ? "Bluetooth" : candidate;
-                        type = "bluetooth";
-                        break;
-                    case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
-                    case AudioDeviceInfo.TYPE_WIRED_HEADSET:
-                    case AudioDeviceInfo.TYPE_USB_HEADSET:
-                        name = candidate.isEmpty() ? "Kulaklik" : candidate;
-                        type = "wired";
-                        break;
-                    case AudioDeviceInfo.TYPE_USB_DEVICE:
-                    case AudioDeviceInfo.TYPE_USB_ACCESSORY:
-                        name = candidate.isEmpty() ? "USB" : candidate;
-                        type = "usb";
-                        break;
-                    default:
-                        continue;
+            List<AudioDeviceInfo> routed = routedOutputs(manager);
+            if (!routed.isEmpty()) {
+                String[] mapped = outputTypeAndName(routed.get(0));
+                if (mapped != null) {
+                    type = mapped[0];
+                    name = mapped[1];
                 }
-                break;
+            } else {
+                for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    String[] mapped = outputTypeAndName(device);
+                    if (mapped == null) continue;
+                    type = mapped[0];
+                    name = mapped[1];
+                    break;
+                }
             }
         }
         resolveJson(call, 200, new JSONObject()
                 .put("name", name == null ? JSONObject.NULL : name)
                 .put("type", type));
+    }
+
+    /**
+     * Where media audio is actually routed, empty when the platform cannot
+     * answer it (below API 33) or has no route yet.
+     */
+    private static List<AudioDeviceInfo> routedOutputs(AudioManager manager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return Collections.emptyList();
+        try {
+            List<AudioDeviceInfo> devices = manager.getAudioDevicesForAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build());
+            return devices == null ? Collections.emptyList() : devices;
+        } catch (Exception error) {
+            return Collections.emptyList();
+        }
+    }
+
+    /** Reported type and name for a device, or null for one we do not name. */
+    private static String[] outputTypeAndName(AudioDeviceInfo device) {
+        String candidate = device.getProductName() == null ? "" : device.getProductName().toString().trim();
+        switch (device.getType()) {
+            case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                return new String[] {"bluetooth", candidate.isEmpty() ? "Bluetooth" : candidate};
+            case AudioDeviceInfo.TYPE_WIRED_HEADPHONES:
+            case AudioDeviceInfo.TYPE_WIRED_HEADSET:
+            case AudioDeviceInfo.TYPE_USB_HEADSET:
+                return new String[] {"wired", candidate.isEmpty() ? "Kulaklik" : candidate};
+            case AudioDeviceInfo.TYPE_USB_DEVICE:
+            case AudioDeviceInfo.TYPE_USB_ACCESSORY:
+                return new String[] {"usb", candidate.isEmpty() ? "USB" : candidate};
+            default:
+                return null;
+        }
     }
 
     private void download(PluginCall call, String body) throws Exception {
@@ -964,6 +1000,16 @@ public class TurkifyPlugin extends Plugin {
         if (!outputHeaders.has("Content-Type")) outputHeaders.put("Content-Type", "application/json; charset=utf-8");
         response.put("headers", outputHeaders);
         call.resolve(response);
+    }
+
+    /**
+     * Drops a progress entry by id. Downloads clear their own id, but the
+     * migration drives a reporter of its own and never asked for progress
+     * reads; without this its entries stayed in the map for the life of the
+     * process, one per migrated track.
+     */
+    static void clearProgress(String progressId) {
+        PROGRESS.remove(progressId);
     }
 
     public static final class ProgressReporter {

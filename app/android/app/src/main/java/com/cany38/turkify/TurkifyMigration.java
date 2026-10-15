@@ -281,11 +281,14 @@ final class TurkifyMigration {
     private static String downloadOne(TurkifyStorage storage, String origin, String externalId,
             String title, String artist, File staging) throws Exception {
         PyObject result;
+        // The downloader reports into this id and nothing ever polls it, so the
+        // entry is dropped again below - otherwise every migrated track left
+        // one behind in the progress map for the life of the process.
+        String progressId = "migration-" + UUID.randomUUID();
         try (TurkifyDownloadGate.Lease ignored = TurkifyDownloadGate.acquire(true)) {
             try {
                 PyObject module = Python.getInstance().getModule("turkify_downloader");
-                TurkifyPlugin.ProgressReporter reporter =
-                        new TurkifyPlugin.ProgressReporter("migration-" + UUID.randomUUID());
+                TurkifyPlugin.ProgressReporter reporter = new TurkifyPlugin.ProgressReporter(progressId);
                 if ("youtube".equals(origin)) {
                     String videoId = externalId.startsWith("youtube-") ? externalId.substring("youtube-".length()) : "";
                     if (videoId.isEmpty()) throw new IOException("Gecersiz kayit.");
@@ -307,6 +310,10 @@ final class TurkifyMigration {
                     TurkifyDownloadGate.pauseForEnforcement();
                 }
                 throw error;
+            } finally {
+                // Success, failure and a cancel that came back as a throw all
+                // end here; the id is this track's alone.
+                TurkifyPlugin.clearProgress(progressId);
             }
         }
         JSONObject downloadResult = new JSONObject(result == null ? "{}" : result.toString());
