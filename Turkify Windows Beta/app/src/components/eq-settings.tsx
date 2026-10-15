@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   DEFAULT_EQ,
@@ -25,13 +25,20 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
   const [preview, setPreview] = useState<number | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef<number | null>(null);
+  const eqRef = useRef(eq);
+  // Wheel events can outrun a commit; reading the latest bands from here
+  // keeps two quick steps from landing on the same starting value.
+  useLayoutEffect(() => {
+    eqRef.current = eq;
+  }, [eq]);
   const activeCount = eq.filter((value) => Math.abs(value) >= 0.001).length;
   const flat = isDefaultEq(eq);
   const bandGap = "gap-1.5 sm:gap-3";
 
   const setBand = (index: number, value: number) => {
-    const next = [...eq];
+    const next = [...eqRef.current];
     next[index] = Math.round(Math.min(EQ_MAX_DB, Math.max(-EQ_MAX_DB, value)) * 10) / 10;
+    eqRef.current = next;
     onEq(next);
   };
 
@@ -76,7 +83,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
       if (!Number.isInteger(index)) return;
       e.preventDefault();
       const step = e.shiftKey ? 3 : 1;
-      const current = eq[index] ?? 0;
+      const current = eqRef.current[index] ?? 0;
       setBand(index, current + (e.deltaY < 0 ? step : -step));
     };
     root.addEventListener("wheel", onWheel, { passive: false });

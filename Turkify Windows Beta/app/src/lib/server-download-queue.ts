@@ -85,20 +85,11 @@ export class DownloadServerQueue {
     return this.pending.splice(codecIndex >= 0 ? codecIndex : 0, 1)[0];
   }
 
-  private async waitForGap(signal?: AbortSignal): Promise<void> {
+  private async waitForGap(): Promise<void> {
     if (this.lastFinishedAt === null) return;
     const remaining = this.gapMs - (this.now() - this.lastFinishedAt);
     if (remaining <= 0) return;
-    await Promise.race([
-      this.sleep(remaining),
-      new Promise<never>((_, reject) => {
-        if (signal?.aborted) {
-          reject(new DOMException("Download cancelled", "AbortError"));
-          return;
-        }
-        signal?.addEventListener("abort", () => reject(new DOMException("Download cancelled", "AbortError")), { once: true });
-      }),
-    ]);
+    await this.sleep(remaining);
   }
 
   private pump(): void {

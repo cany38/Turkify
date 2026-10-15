@@ -1535,6 +1535,9 @@ export function useAudioPlayer(options: Options = {}) {
     const el = audioRef.current;
     const clamped = Math.max(0, Math.min(1, value));
     setVolumeState(clamped);
+    if (pendingPauseRef.current && pendingPauseRef.current.volume !== null) {
+      pendingPauseRef.current.volume = clamped;
+    }
     if (el) {
       el.volume = clamped;
       if (clamped > 0 && el.muted) {

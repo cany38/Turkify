@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Geçersiz istek gövdesi." }, { status: 400 });
   }
 
-  const record = body as Record<string, unknown>;
+  const record = (body ?? {}) as Record<string, unknown>;
   const rawName = typeof record.fileName === "string" ? record.fileName.trim() : "";
   if (!rawName) {
     return NextResponse.json({ error: "Dosya adı gerekli." }, { status: 400 });

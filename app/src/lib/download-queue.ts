@@ -123,6 +123,10 @@ export class DownloadQueue {
   }
 
   resume(): void {
+    if (this.resumeTimer) {
+      clearTimeout(this.resumeTimer);
+      this.resumeTimer = undefined;
+    }
     this.paused = false;
     this.pump();
   }

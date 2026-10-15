@@ -16,6 +16,7 @@ export const maxDuration = 60;
 // Probe real codec via yt-dlp; badge purpose killed on tap.
 const PROBE_TIMEOUT_MS = 20_000;
 const CACHE_TTL_MS = 30 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 500;
 
 interface FormatInfo {
   codec: string;
@@ -113,8 +114,11 @@ export async function GET(request: NextRequest) {
 
   const now = Date.now();
   const cached = cache.get(cacheKey);
-  if (cached && now < cached.expiresAt) {
-    return NextResponse.json(cached.info);
+  if (cached) {
+    if (now < cached.expiresAt) {
+      return NextResponse.json(cached.info);
+    }
+    cache.delete(cacheKey);
   }
 
   const signal = request.signal;
@@ -130,6 +134,7 @@ export async function GET(request: NextRequest) {
   if (!info) {
     return NextResponse.json({ error: "Format bilgisi alınamadı." }, { status: 502 });
   }
+  if (cache.size >= CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
   cache.set(cacheKey, { info, expiresAt: now + CACHE_TTL_MS });
   return NextResponse.json(info);
 }
