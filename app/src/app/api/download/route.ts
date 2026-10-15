@@ -233,7 +233,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Gecersiz istek govdesi." }, { status: 400 });
   }
 
-  const record = body as Record<string, unknown>;
+  const record = (body ?? {}) as Record<string, unknown>;
   const progressId = typeof record.progressId === "string" && /^[a-zA-Z0-9-]{1,80}$/.test(record.progressId) ? record.progressId : "";
   for (const [id, entry] of progress) if (Date.now() - entry.updatedAt > 300_000) progress.delete(id);
   const onProgress = (percent: number) => {

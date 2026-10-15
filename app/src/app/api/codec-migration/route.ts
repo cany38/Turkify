@@ -82,7 +82,7 @@ export async function POST(request: NextRequest) {
   if (rejected) return rejected;
   let body: Record<string, unknown>;
   try {
-    body = (await request.json()) as Record<string, unknown>;
+    body = ((await request.json()) ?? {}) as Record<string, unknown>;
   } catch {
     return NextResponse.json({ error: "Geçersiz istek gövdesi." }, { status: 400 });
   }

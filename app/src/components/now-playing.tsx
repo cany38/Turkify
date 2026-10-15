@@ -177,7 +177,11 @@ export function NowPlayingSheet({
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
+    // A slow reply must not let the next tick stack a second request on top.
+    let inFlight = false;
     const load = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const response = await fetch("/api/audio-output", { cache: "no-store" });
         if (!response.ok) return;
@@ -190,6 +194,8 @@ export function NowPlayingSheet({
         });
       } catch {
         // Keep the last known chip; the poll retries in a few seconds.
+      } finally {
+        inFlight = false;
       }
     };
     void load();

@@ -146,6 +146,12 @@ final class TurkifyNowPlaying {
     /// no further state reports to carry it there.
     private func loadRemoteArtLocked(_ url: String) {
         guard remoteArtLoading != url, remoteArtFailed != url, let target = URL(string: url) else { return }
+        // ATS is open app-wide, so the cleartext rule from the stream and
+        // transfer paths has to be applied here too.
+        if target.scheme == "http" && !TurkifySupport.isTrustworthyCleartextHost(target.host) {
+            remoteArtFailed = url
+            return
+        }
         remoteArtLoading = url
         var request = URLRequest(url: target)
         request.timeoutInterval = 10

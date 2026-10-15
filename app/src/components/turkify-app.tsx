@@ -376,7 +376,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
       }));
     }
     setDownloadFeedback(t.download.added({ title: track.title }));
-    window.setTimeout(() => setDownloadFeedback(null), 4000);
+    window.setTimeout(() => setDownloadFeedback((current) => (current === t.download.added({ title: track.title }) ? null : current)), 4000);
   }, [t, diskLibrary, reloadDisk]);
 
   // Delete-confirm dialog: whichever service it opened for.
@@ -978,7 +978,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
       void pickStreamDevice().then((deviceUrl) => {
         if (!deviceUrl) {
           setDownloadFeedback(t.download.iosPlayNeedsComputer);
-          window.setTimeout(() => setDownloadFeedback(null), 8000);
+          window.setTimeout(() => setDownloadFeedback((current) => (current === t.download.iosPlayNeedsComputer ? null : current)), 8000);
           return;
         }
         setDownloadFeedback(null);
@@ -1009,7 +1009,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
         })
         .catch(() => {
           setDownloadFeedback(t.download.pwaResolveFailed);
-          window.setTimeout(() => setDownloadFeedback(null), 8000);
+          window.setTimeout(() => setDownloadFeedback((current) => (current === t.download.pwaResolveFailed ? null : current)), 8000);
         });
     },
     [player, t, youtubeKey],
@@ -1035,7 +1035,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
           }
           if (Capacitor.isNativePlatform()) {
             setDownloadFeedback(t.download.downloadingPlay);
-            window.setTimeout(() => setDownloadFeedback(null), 6000);
+            window.setTimeout(() => setDownloadFeedback((current) => (current === t.download.downloadingPlay ? null : current)), 6000);
             void searchDownloader.download(
               snapshot,
               (local) => {
@@ -1106,7 +1106,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
       }
       if (!local && Capacitor.isNativePlatform()) {
         setDownloadFeedback(t.download.downloadingPlay);
-        window.setTimeout(() => setDownloadFeedback(null), 6000);
+        window.setTimeout(() => setDownloadFeedback((current) => (current === t.download.downloadingPlay ? null : current)), 6000);
         void searchDownloader.download(
           track,
           (downloaded) => {
