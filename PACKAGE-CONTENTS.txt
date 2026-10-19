@@ -10,6 +10,7 @@ Stop.sh
 Lan.sh
 turkify-linux.desktop
 requirements.txt
+requirements-lock.txt
 scripts/launcher.py
 scripts/offline-setup.py
 app/package.json

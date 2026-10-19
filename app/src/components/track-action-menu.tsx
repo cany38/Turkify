@@ -17,7 +17,7 @@ import { formatDuration } from "../data/tracks";
 import type { Locale } from "../lib/i18n";
 import type { QueueResult } from "../lib/play-queue";
 import type { ExternalTrack, Track } from "../lib/types";
-import { CheckIcon, HeartIcon, PlusIcon, TrashIcon } from "./icons";
+import { CheckIcon, CloseIcon, HeartIcon, PlusIcon, TrashIcon } from "./icons";
 import { useI18n } from "./locale-provider";
 import { TrackCover } from "./track-cover";
 
@@ -41,6 +41,7 @@ const STRINGS: Record<Locale, {
   playingNow: string;
   unplayable: string;
   duration: string;
+  close: string;
 }> = {
   tr: {
     menu: (title) => `${title} için seçenekler`,
@@ -50,6 +51,7 @@ const STRINGS: Record<Locale, {
     playingNow: "Şu an çalıyor",
     unplayable: "Çalınamıyor",
     duration: "Süre",
+    close: "Kapat",
   },
   en: {
     menu: (title) => `Options for ${title}`,
@@ -59,6 +61,7 @@ const STRINGS: Record<Locale, {
     playingNow: "Playing now",
     unplayable: "Can't play",
     duration: "Length",
+    close: "Close",
   },
   az: {
     menu: (title) => `${title} üçün seçimlər`,
@@ -68,6 +71,7 @@ const STRINGS: Record<Locale, {
     playingNow: "İndi oxunur",
     unplayable: "Oxuna bilmir",
     duration: "Müddət",
+    close: "Bağla",
   },
 };
 
@@ -80,6 +84,8 @@ export interface TrackMenuAnchor<T> {
   item: T;
   x: number;
   y: number;
+  /** Opened by a finger: the press may still be on the screen. */
+  touch: boolean;
 }
 
 /**
@@ -108,8 +114,11 @@ export function useTrackActionMenu<T>() {
     (item: T) => ({
       onContextMenu: (event: ReactMouseEvent) => {
         event.preventDefault();
+        // Android reports a long press as contextmenu too; a finger is still down then.
+        const touch = pressRef.current !== null ||
+          (event.nativeEvent as { pointerType?: string }).pointerType === "touch";
         cancelPress();
-        setMenu({ item, x: event.clientX, y: event.clientY });
+        setMenu({ item, x: event.clientX, y: event.clientY, touch });
       },
       onPointerDown: (event: ReactPointerEvent) => {
         swallowClickRef.current = false;
@@ -125,7 +134,7 @@ export function useTrackActionMenu<T>() {
           } catch {
             // Not every phone lets a page buzz.
           }
-          setMenu({ item, x, y });
+          setMenu({ item, x, y, touch: true });
         }, LONG_PRESS_MS);
         pressRef.current = { x, y, timer };
       },
@@ -162,6 +171,8 @@ interface TrackActionMenuProps {
   likeLabel?: string;
   addLabel?: string;
   removeLabel?: string;
+  /** Opened by a long press; see TrackMenuAnchor. */
+  touch?: boolean;
   onClose: () => void;
   onQueue: () => QueueResult;
   onToggleLike?: () => void;
@@ -204,6 +215,7 @@ export function TrackActionMenu({
   likeLabel,
   addLabel,
   removeLabel,
+  touch = false,
   onClose,
   onQueue,
   onToggleLike,
@@ -248,6 +260,25 @@ export function TrackActionMenu({
     };
   }, [onClose]);
 
+  // The finger that opened the menu is often still down. A small drift would
+  // scroll the list under it, and a scroll closes the menu, so it vanished the
+  // moment it appeared. Until that finger lifts, the page does not move.
+  useEffect(() => {
+    if (!touch) return;
+    const hold = (event: TouchEvent) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    const release = () => {
+      window.removeEventListener("touchmove", hold);
+      window.removeEventListener("touchend", release);
+      window.removeEventListener("touchcancel", release);
+    };
+    window.addEventListener("touchmove", hold, { passive: false });
+    window.addEventListener("touchend", release);
+    window.addEventListener("touchcancel", release);
+    return release;
+  }, [touch]);
+
   const queue = () => {
     if (result !== null) return;
     const outcome = onQueue();
@@ -280,23 +311,36 @@ export function TrackActionMenu({
         onPointerDown={onClose}
         onContextMenu={(event) => {
           event.preventDefault();
-          onClose();
+          // Android sends the long press that opened the menu as contextmenu
+          // a moment later, onto this layer now under the finger. Only a
+          // mouse right click outside closes the menu.
+          if (!touch) onClose();
         }}
       />
       <div
         ref={cardRef}
         role="dialog"
         aria-label={s.menu(title)}
+        onContextMenu={(event) => event.preventDefault()}
         style={{ left: x, top: y, visibility: "hidden" }}
         className="fixed z-[81] flex w-[min(calc(100vw-16px),400px)] select-none items-center gap-2 rounded-2xl border border-[#3E3E3E] bg-[#1F1F1F] p-2 text-left shadow-[0_12px_40px_rgba(0,0,0,0.6)] [-webkit-touch-callout:none]"
       >
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label={s.close}
+          title={s.close}
+          className="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full bg-[#3A3A3A] text-[#B3B3B3] shadow-[0_4px_16px_rgba(0,0,0,0.5)] transition-colors hover:bg-[#505050] hover:text-white focus-visible:outline-2 focus-visible:outline-white"
+        >
+          <CloseIcon className="h-4 w-4" />
+        </button>
         <button
           ref={queueRef}
           type="button"
           onClick={queue}
           aria-label={s.queue}
           title={s.queue}
-          className="flex h-16 w-16 shrink-0 flex-col items-center justify-center gap-1 rounded-xl bg-[#932FB1] px-1 text-white shadow-[0_0_22px_rgba(147,47,177,0.6)] ring-2 ring-[#C981E3]/70 transition-transform hover:scale-105 hover:bg-[#A23CC2] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+          className="flex h-14 w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#7E2099] px-1 text-white ring-1 ring-inset ring-white/15 transition hover:bg-[#8E2AAC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95"
         >
           {result === "queued" ? <CheckIcon className="h-6 w-6" /> : <QueueIcon className="h-6 w-6" />}
           <span className="text-center text-[10px] font-extrabold leading-tight">{queueText}</span>

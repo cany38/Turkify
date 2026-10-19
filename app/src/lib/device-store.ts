@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -38,9 +39,14 @@ export async function readDevices(): Promise<DeviceFile> {
       devices: sanitizeDeviceList(parsed.devices),
       mainUrl: normalizeDeviceUrl(parsed.mainUrl) ?? "",
     };
-  } catch {
-    // Missing or broken file is simply an empty list, never an error.
-    return { devices: [], mainUrl: "" };
+  } catch (err) {
+    // A missing file is an empty list. A read error is thrown so a transient
+    // failure (EBUSY, EPERM) never wipes the stored pairing tokens.
+    // A corrupt file holds nothing recoverable and must stay replaceable.
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT" || err instanceof SyntaxError) {
+      return { devices: [], mainUrl: "" };
+    }
+    throw err;
   }
 }
 
@@ -62,7 +68,21 @@ export function keepStoredTokens(next: DeviceRecord[], stored: DeviceRecord[]): 
   });
 }
 
-export async function writeDevices(input: unknown): Promise<DeviceFile> {
+let writeChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * One write at a time. Each pass reads the stored tokens before it writes, so
+ * two overlapping passes could carry over a stale list; and on Windows two
+ * renames onto the same file at once fail with EPERM even with unique temp
+ * names.
+ */
+export function writeDevices(input: unknown): Promise<DeviceFile> {
+  const run = writeChain.then(() => writeDevicesUnlocked(input));
+  writeChain = run.catch(() => undefined);
+  return run;
+}
+
+async function writeDevicesUnlocked(input: unknown): Promise<DeviceFile> {
   const source = (input ?? {}) as Record<string, unknown>;
   const devices = keepStoredTokens(sanitizeDeviceList(source.devices), (await readDevices()).devices);
   const mainUrl = normalizeDeviceUrl(source.mainUrl) ?? "";
@@ -74,7 +94,9 @@ export async function writeDevices(input: unknown): Promise<DeviceFile> {
   const dir = resolveDataDir();
   await fs.mkdir(dir, { recursive: true });
   const target = configPath();
-  const temporary = `${target}.tmp-${process.pid}`;
+  // Unique per write: two concurrent writers must not share a temp name,
+  // or one's finally unlink drops the other's rename.
+  const temporary = `${target}.tmp-${process.pid}-${randomUUID()}`;
   try {
     await fs.writeFile(temporary, JSON.stringify(payload), "utf8");
     await fs.rename(temporary, target);

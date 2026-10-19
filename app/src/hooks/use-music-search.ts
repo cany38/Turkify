@@ -101,6 +101,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
         throw new Error("Arama sunucusundan geçersiz yanıt alındı. Tekrar dene.");
       }
       if (!res.ok) {
+        if (controller.signal.aborted) return;
         setNeedsYoutubeKey(data.needsYoutubeKey === true);
         setError(data.error ?? "Arama başarısız oldu.");
         setResults([]);

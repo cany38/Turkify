@@ -6,7 +6,8 @@
 
 import { downloadsAllowed, type AccessMode } from "./access-mode";
 
-export const SERVER_PORT = 3400;
+// This copy's own port (launcher / package.json); 3400 is the Windows one.
+export const SERVER_PORT = 3402;
 
 export function serverUrl(port: number = SERVER_PORT): string {
   return `http://localhost:${port}`;

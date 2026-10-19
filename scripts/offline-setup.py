@@ -97,7 +97,8 @@ def setup_online(root, env):
     python = root / '.venv/bin/python3'
     if not (root / '.venv/bin/python3').is_file():
         subprocess.run([sys.executable, '-m', 'venv', str(root / '.venv')], check=True, env=env)
-    subprocess.run([str(python), '-m', 'pip', 'install', '-r', str(root / 'requirements.txt')], check=True, env=env)
+    subprocess.run([str(python), '-m', 'pip', 'install', '-r', str(root / 'requirements.txt'),
+                    '-c', str(root / 'requirements-lock.txt')], check=True, env=env)
     subprocess.run([str(python), '-m', 'pip', 'check'], check=True, env=env)
     subprocess.run(['npm', 'ci', '--no-audit', '--no-fund'], check=True, env=env, cwd=root / 'app')
     subprocess.run(['npm', 'run', 'build'], check=True, env=env, cwd=root / 'app')

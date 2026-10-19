@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Local process controller for Turkify on Linux. Never kills a process by PID or by port."""
+"""Local process controller for Turkify on Linux. Only ever signals the process group it
+started itself: a PID or a port it merely found lying around is never touched."""
 import json
 import os
 import secrets
@@ -16,8 +17,18 @@ PORT = 3402
 URL = f'http://127.0.0.1:{PORT}'
 
 
-def open_ui(root):
-    subprocess.run(['xdg-open', URL], check=False)
+def open_ui(url):
+    """Open the browser. xdg-open is missing on minimal installs and can fail
+    without a default browser; by this point the server is already up, so a
+    failure here only means the user has to open the address by hand.
+    """
+    try:
+        opened = subprocess.run(['xdg-open', url], check=False).returncode == 0
+    except OSError:
+        opened = False
+    if not opened:
+        print('Could not open the browser: xdg-open is missing or failed.')
+        print(f'Open this address yourself: {url}')
 
 
 def data_dir():
@@ -37,6 +48,10 @@ def target_name():
 def check_port(port):
     with socket.socket() as probe:
         try:
+            # Without SO_REUSEADDR a connection the stopped server left in
+            # TIME_WAIT (a browser keep-alive being closed) fails bind() for
+            # ~60s even though the port itself is free.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', port))
         except OSError as exc:
             raise RuntimeError(
@@ -66,6 +81,18 @@ def host_token():
     return secrets.token_hex(32)
 
 
+def host_url(token, host):
+    """The address this machine's own browser has to open while LAN mode is on.
+
+    LAN mode gates every request, the local one included, and host rights hang
+    on the host secret as well - `host-access.ts` fails closed without it, so
+    nobody, the owner included, gets download or stop rights. The pairing route
+    is the single address that carries both values into cookies; the phone's URL
+    deliberately leaves `host` out.
+    """
+    return f'{URL}/api/server/pair?token={token}&host={host}'
+
+
 def tailscale_ip():
     """The Tailscale address, when the machine is on a tailnet."""
     for command in (['tailscale', 'ip', '-4'], ['/usr/bin/tailscale', 'ip', '-4']):
@@ -92,7 +119,7 @@ def lan_token(state):
     return token
 
 
-def server_env(root, token=''):
+def server_env(root, token='', host=''):
     env = os.environ.copy()
     venv_python = root / '.venv/bin/python3'
     try:
@@ -118,6 +145,8 @@ def server_env(root, token=''):
         env['TURKIFY_TOOLS_DIR'] = str(tools)
     if token:
         env['TURKIFY_LAN_TOKEN'] = token
+    if host:
+        env['TURKIFY_HOST_TOKEN'] = host
     return env
 
 
@@ -129,18 +158,116 @@ def pid_alive(pid):
     return True
 
 
+def boot_time():
+    """Seconds since the epoch when this machine booted, or None if unreadable.
+
+    Process start times are counted from boot, so on their own they look the
+    same after a reboot. Pairing them with the boot time makes a ticket written
+    before a restart impossible to match against a process started after it.
+    """
+    try:
+        with open('/proc/stat') as handle:
+            for line in handle:
+                if line.startswith('btime '):
+                    return line.split()[1]
+    except (OSError, IndexError):
+        pass
+    return None
+
+
+def start_ticks(pid):
+    """Field 22 of /proc/<pid>/stat: when the kernel started this pid, in ticks since boot.
+
+    The number changes with every process, so a value written at launch only
+    matches the process that was actually launched - which is what makes a
+    recycled PID distinguishable from our own.
+    """
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text()
+    except OSError:
+        return None
+    # comm (field 2) may contain spaces and parentheses, so parse after the last ')'.
+    fields = stat[stat.rindex(')') + 1:].split()
+    return fields[19] if len(fields) > 19 else None
+
+
+def clear_ticket(state):
+    """Drop the launcher state files, whether the server is gone or not."""
+    for name in ('server.pid', 'instance', 'mode'):
+        (state / name).unlink(missing_ok=True)
+
+
+def write_ticket(state, pid):
+    """Record the pid together with the kernel's identity of that exact process."""
+    (state / 'server.pid').write_text(json.dumps({
+        'pid': pid,
+        'boot': boot_time(),
+        'start': start_ticks(pid),
+    }))
+
+
 def read_ticket(state):
+    """(instance, pid) of the server this launcher started, while it is still that process.
+
+    `pid_alive()` proves nothing on its own: the files under .runtime survive a
+    crash or a reboot, the kernel hands low numbers out again, and everything it
+    gives them to runs as the same user. Stop used to SIGTERM whatever turned up
+    there - a browser or an editor. So the ticket carries the boot time and the
+    start ticks next to the pid, and anything that does not match is stale:
+    the leftovers are cleared, never signalled.
+    """
     ticket = state / 'instance'
     pidfile = state / 'server.pid'
     if not ticket.is_file() or not pidfile.is_file():
         return None, None
     try:
-        pid = int(pidfile.read_text().strip())
-    except ValueError:
+        saved = json.loads(pidfile.read_text())
+        pid = int(saved['pid'])
+        boot, start = saved['boot'], saved['start']
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        # Unreadable, or a bare PID written by an older launcher: unverifiable.
+        clear_ticket(state)
         return None, None
-    if not pid_alive(pid):
+    if boot is None or start is None:
+        clear_ticket(state)
+        return None, None
+    if not pid_alive(pid) or boot != boot_time() or start != start_ticks(pid):
+        clear_ticket(state)
         return None, None
     return ticket.read_text().strip(), pid
+
+
+def signal_group(pid, sig):
+    """Signal the whole process group the server leads, not just the server.
+
+    `npm start` is launched with `start_new_session=True`, so the server leads
+    its own group and that group also holds `next start` plus the yt-dlp, python
+    and ffmpeg children a download spawns. Signalling the leader alone left those
+    running: the server looked stopped while a download kept writing into Musics.
+    If no such group exists - a server started before the launcher moved it into
+    its own session - the leader is signalled directly so it still stops. Any
+    other error is real and travels on to the caller.
+    """
+    try:
+        os.killpg(pid, sig)
+        return
+    except ProcessLookupError:
+        if not pid_alive(pid):
+            return
+    except OSError:
+        pass
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def group_alive(pid):
+    try:
+        os.killpg(pid, 0)
+    except OSError:
+        return False
+    return True
 
 
 def print_pairing(port, token):
@@ -168,16 +295,22 @@ def control(action, lan=False):
     if action == 'stop':
         _, pid = read_ticket(state)
         if pid:
-            os.kill(pid, signal.SIGTERM)
+            signal_group(pid, signal.SIGTERM)
             for _ in range(100):
                 if not pid_alive(pid):
                     break
                 time.sleep(0.1)
             else:
-                os.kill(pid, signal.SIGKILL)
-        (state / 'server.pid').unlink(missing_ok=True)
-        (state / 'instance').unlink(missing_ok=True)
-        mode_file.unlink(missing_ok=True)
+                signal_group(pid, signal.SIGKILL)
+            # Helpers that outlive the server keep the group alive on their own,
+            # so they get the same treatment instead of lingering as orphans.
+            for _ in range(50):
+                if not group_alive(pid):
+                    break
+                time.sleep(0.1)
+            else:
+                signal_group(pid, signal.SIGKILL)
+        clear_ticket(state)
         return
     if not (root / 'app/.next/BUILD_ID').is_file():
         raise RuntimeError('Run Setup.sh first.')
@@ -193,7 +326,11 @@ def control(action, lan=False):
         try:
             with opener.open(URL + '/api/server', timeout=1) as response:
                 if json.load(response).get('instance') == instance:
-                    open_ui(root)
+                    # A fresh host secret exists only inside the server process,
+                    # so this browser is simply reopened at the plain address -
+                    # it already holds the pairing cookie from the start that
+                    # launched it.
+                    open_ui(URL)
                     if lan:
                         print_pairing(PORT, lan_token(state))
                     return
@@ -205,8 +342,9 @@ def control(action, lan=False):
     (state / 'instance').write_text(instance)
     mode_file.write_text('lan' if lan else 'local')
     token = lan_token(state) if lan else ''
+    host = host_token()
     data_dir().mkdir(parents=True, exist_ok=True)
-    env = server_env(root, token)
+    env = server_env(root, token, host)
     env['TURKIFY_INSTANCE'] = instance
     log = (state / 'server.log').open('ab')
     proc = subprocess.Popen(
@@ -217,7 +355,7 @@ def control(action, lan=False):
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
-    (state / 'server.pid').write_text(str(proc.pid))
+    write_ticket(state, proc.pid)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for _ in range(60):
         if not pid_alive(proc.pid):
@@ -225,7 +363,7 @@ def control(action, lan=False):
         try:
             with opener.open(URL + '/api/server', timeout=1) as response:
                 if json.load(response).get('instance') == instance:
-                    open_ui(root)
+                    open_ui(host_url(token, host) if lan else URL)
                     if lan:
                         print_pairing(PORT, token)
                     return
