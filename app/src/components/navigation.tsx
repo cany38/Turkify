@@ -10,7 +10,8 @@ interface NavigationProps {
   view: MainView;
   playlists: Playlist[];
   selectedPlaylistId: string | null;
-  likedCount: number;
+  /** Songs in the library; shown on its sidebar entry. */
+  libraryCount: number;
   onNavigate: (view: MainView, playlistId?: string | null) => void;
   activePlaylistId: string | null;
   isPlaying: boolean;
@@ -19,11 +20,33 @@ interface NavigationProps {
   playlistTotalSeconds: Map<string, number>;
 }
 
+/**
+ * The number on a sidebar entry or home tab. It turns a step lighter on the
+ * selected one so it does not melt into that row's own gray.
+ */
+/** `compact`: the phone tabs, where both must fit one line. */
+export function CountBadge({ count, active, compact = false }: { count: number; active: boolean; compact?: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`ml-auto shrink-0 rounded-full py-0.5 text-center font-medium tabular-nums transition-colors ${compact ? "min-w-[1.75rem] px-1.5 text-[11px]" : "min-w-[2rem] px-2 text-xs"} ${
+        count === 0
+          ? "bg-transparent text-transparent"
+          : active
+            ? "bg-[#3E3E3E] text-white"
+            : "bg-[#282828] text-[#B3B3B3]"
+      }`}
+    >
+      {count}
+    </span>
+  );
+}
+
 export function Navigation({
   view,
   playlists,
   selectedPlaylistId,
-  likedCount,
+  libraryCount,
   onNavigate,
   activePlaylistId,
   isPlaying,
@@ -51,7 +74,8 @@ export function Navigation({
           <span className="whitespace-nowrap">Turkify</span>
         </p>
         <ul className="flex flex-col gap-1">
-          {mainItems.map(({ id, label, Icon }) => {
+          {/* Liked lives on the home page's tabs; the phone bar still has it. */}
+          {mainItems.filter(({ id }) => id !== "liked").map(({ id, label, Icon }) => {
             const active = view === id;
             return (
               <li key={id}>
@@ -67,18 +91,7 @@ export function Navigation({
                 >
                   <Icon className="h-5 w-5 shrink-0" />
                   <span>{label}</span>
-                  {id === "liked" && (
-                    <span
-                      aria-hidden="true"
-                      className={`ml-auto min-w-[2rem] rounded-full px-2 py-0.5 text-center text-xs font-medium tabular-nums transition-colors ${
-                        likedCount > 0
-                          ? "bg-[#282828] text-[#B3B3B3]"
-                          : "bg-transparent text-transparent"
-                      }`}
-                    >
-                      {likedCount > 0 ? likedCount : "0"}
-                    </span>
-                  )}
+                  {id === "library" && <CountBadge count={libraryCount} active={active} />}
                 </button>
               </li>
             );
@@ -123,7 +136,7 @@ export function Navigation({
                           {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
                           {totalDuration && (
                             <>
-                              <span aria-hidden="true"> • </span>
+                              {" "}
                               {totalDuration}
                             </>
                           )}

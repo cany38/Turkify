@@ -36,17 +36,21 @@ public class TurkifyTransferPartialsTest {
     @Test
     public void clearsStagingFilesAndLeavesRealTracksAlone() throws IOException {
         File dir = freshDir();
-        write(dir, "Song.mp3.part-1234-8c1f");
-        write(dir, "Other Song.webm.part-9");
+        // The exact shape copyOne writes: <target>.part-<pid>-<uuid>.
+        write(dir, "Song.mp3.part-1234-8c1f2a3b-4c5d-6e7f-8091-a2b3c4d5e6f7");
+        write(dir, "Other Song.webm.part-9-00000000-1111-2222-3333-444444444444");
         write(dir, "Song.mp3");
+        // A real track that merely contains ".part-" must survive the sweep.
+        write(dir, "Konser.part-2.mp3");
         write(dir, "cover-1.jpg");
         write(dir, ".turkify-meta.json");
 
         assertEquals(2, TurkifyTransfer.sweepPartials(dir));
 
         List<String> left = Arrays.asList(dir.list());
-        assertEquals(3, left.size());
+        assertEquals(4, left.size());
         assertTrue(left.contains("Song.mp3"));
+        assertTrue(left.contains("Konser.part-2.mp3"));
         assertTrue(left.contains("cover-1.jpg"));
         assertTrue(left.contains(".turkify-meta.json"));
     }

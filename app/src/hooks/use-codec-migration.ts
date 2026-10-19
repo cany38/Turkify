@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AudioFormat } from "../lib/audio-format";
 import type { CodecMigrationFailure } from "../lib/codec-migration";
 import { useI18n } from "../components/locale-provider";
@@ -34,14 +34,20 @@ export function useCodecMigration() {
   const [status, setStatus] = useState<CodecMigrationStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Polling must not wipe an action error or overwrite fresher status: a
+  // refresh already in flight when request() runs carries stale data.
+  const requestSeqRef = useRef(0);
+  const requestErrorRef = useRef(false);
 
   const refresh = useCallback(async (): Promise<CodecMigrationStatus | null> => {
+    const seqAtStart = requestSeqRef.current;
     const response = await fetch("/api/codec-migration", { cache: "no-store" });
     const data = (await response.json()) as {
       job?: CodecMigrationStatus | null;
     };
     if (!response.ok) throw new Error(t.settings.migrationStatusFailed);
     const next = data.job ?? null;
+    if (seqAtStart !== requestSeqRef.current) return next;
     setStatus(next);
     return next;
   }, [t]);
@@ -50,12 +56,15 @@ export function useCodecMigration() {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
+      const seqAtStart = requestSeqRef.current;
       let next: CodecMigrationStatus | null = null;
       try {
         next = await refresh();
-        if (!stopped) setError(null);
+        // A later poll clears only poll errors; an action error stays until
+        // the next action. A refresh overlapping request() is stale.
+        if (!stopped && seqAtStart === requestSeqRef.current && !requestErrorRef.current) setError(null);
       } catch {
-        if (!stopped) {
+        if (!stopped && seqAtStart === requestSeqRef.current && !requestErrorRef.current) {
           setError(t.settings.migrationStatusFailed);
         }
       }
@@ -71,6 +80,8 @@ export function useCodecMigration() {
   const request = useCallback(
     async (body: Record<string, string>): Promise<boolean> => {
       if (busy) return false;
+      requestSeqRef.current += 1;
+      requestErrorRef.current = false;
       setBusy(true);
       setError(null);
       try {
@@ -86,6 +97,7 @@ export function useCodecMigration() {
         setStatus(data.job ?? null);
         return true;
       } catch {
+        requestErrorRef.current = true;
         setError(t.settings.migrationStartFailed);
         return false;
       } finally {

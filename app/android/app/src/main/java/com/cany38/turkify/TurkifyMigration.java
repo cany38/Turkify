@@ -109,6 +109,10 @@ final class TurkifyMigration {
                     .put("manualCount", Math.max(0, audioFiles.size() - tracks.size()))
                     .put("tracks", new JSONArray(tracks))
                     .put("currentTitle", JSONObject.NULL);
+            // Files an earlier run could not delete stay on the list: only the
+            // job that named them is being replaced here.
+            JSONArray orphans = existing == null ? null : existing.optJSONArray("orphans");
+            if (orphans != null && orphans.length() > 0) job.put("orphans", orphans);
             save(storage, job);
             startWorker(job.optString("id"), storage);
             return withProgress(job);
@@ -147,6 +151,9 @@ final class TurkifyMigration {
             if (job == null || !id.equals(job.optString("id"))) throw new BadState();
             if ("running".equals(job.optString("state"))) throw new Conflict();
             deleteRecursively(stagingDir(storage, id));
+            // Closing the report is the last cleanup the list can get; without
+            // this the leftovers would lose their name here and stay forever.
+            deleteOrphans(storage, job);
             jobFile(storage).delete();
             return null;
         }
@@ -167,6 +174,9 @@ final class TurkifyMigration {
             for (;;) {
                 JSONObject job = readJob(storage);
                 if (job == null || !id.equals(job.optString("id"))) return;
+                // Files an earlier track could not delete are retried before
+                // every download; the pass before "completed" is the last one.
+                pruneOrphans(storage, job);
                 JSONObject next = firstPending(job);
                 if (next == null) {
                     job.put("state", "completed");
@@ -218,6 +228,17 @@ final class TurkifyMigration {
             return save(storage, job);
         }
 
+        // The record already moved to a migrated file and only the job file
+        // lost track of it (a save that failed, a run the app was killed in the
+        // middle of). Downloading again would end where it ended last time:
+        // replaceTrackMeta's "Eski kayit bulunamadi.", the fresh copy dropped
+        // and the track back in metadata_failed - a whole download per retry,
+        // forever. The replacement is on the phone already, so only the
+        // leftover bookkeeping is left to do.
+        if (alreadyMigrated(storage, track)) {
+            return finishTrack(storage, job, track);
+        }
+
         File staging = stagingDir(storage, job.optString("id"));
         deleteRecursively(staging);
         if (!staging.mkdirs()) throw new IOException("Staging hazirlanamadi.");
@@ -267,14 +288,138 @@ final class TurkifyMigration {
             return failTrack(storage, job, track, "metadata_failed");
         }
 
+        return finishTrack(storage, job, track);
+    }
+
+    /**
+     * True when this track's record already moved to a migrated file.
+     *
+     * The shape {@link TurkifyStorage#replaceTrackMeta} leaves behind: the old
+     * name is gone from the metadata, another entry carries this track's
+     * library id under a migrated extension, and that file is really on the
+     * phone. Anything short of that is not taken as migrated - the download
+     * runs again, because only the real record can be renamed onto.
+     */
+    private static boolean alreadyMigrated(TurkifyStorage storage, JSONObject track) {
+        String oldFileName = track.optString("oldFileName", "");
+        String libraryId = track.optString("libraryId", "");
+        if (oldFileName.isEmpty() || libraryId.isEmpty()) return false;
+        JSONObject metadata = storage.metaSnapshot();
+        if (metadata.optJSONObject(oldFileName) != null) return false;
+        java.util.Iterator<String> keys = metadata.keys();
+        while (keys.hasNext()) {
+            String fileName = keys.next();
+            if (fileName.equals(oldFileName)) continue;
+            JSONObject entry = metadata.optJSONObject(fileName);
+            if (entry == null || !libraryId.equals(entry.optString("libraryId", ""))) continue;
+            if (!isMigratedExtension(fileName)) continue;
+            File file = storage.safeChild(fileName);
+            if (file != null && file.isFile()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The bookkeeping that follows the record onto its new file: the old copy
+     * goes where the phone allows it, otherwise the leftover is reported as a
+     * warning and remembered for the next pass.
+     */
+    private static JSONObject finishTrack(TurkifyStorage storage, JSONObject job, JSONObject track)
+            throws JSONException {
+        String oldFileName = track.optString("oldFileName", "");
         File oldAudio = storage.safeChild(oldFileName);
         if (oldAudio != null && oldAudio.isFile() && !oldAudio.delete()) {
-            return failTrack(storage, job, track, "cleanup_failed");
+            // The record already points at the replacement, so a delete the
+            // phone refuses (SD card, a player still holding it, a missing
+            // permission) must not turn a track that really migrated into a
+            // failure: it finishes, the leftover is reported as a warning and
+            // the next pass tries the delete again.
+            track.put("warning", trackWarning(track, "cleanup_failed"));
+            queueOrphan(job, oldFileName);
+        } else {
+            track.remove("warning");
         }
         track.put("state", "completed");
         track.remove("error");
         job.remove("currentTitle");
         return save(storage, job);
+    }
+
+    /** Remembers a file the phone would not delete yet. */
+    private static void queueOrphan(JSONObject job, String fileName) throws JSONException {
+        JSONArray orphans = job.optJSONArray("orphans");
+        if (orphans == null) orphans = new JSONArray();
+        for (int index = 0; index < orphans.length(); index++) {
+            if (fileName.equals(orphans.optString(index, ""))) return;
+        }
+        orphans.put(fileName);
+        job.put("orphans", orphans);
+    }
+
+    /**
+     * Retries the deletes the phone refused earlier.
+     *
+     * A leftover usually goes as soon as whatever held it lets go, so it is
+     * tried again before every track and forgotten the moment it is gone. A
+     * name a fresh download has taken over is dropped from the list instead of
+     * deleted: the migration is done with it, the library is not.
+     */
+    private static void pruneOrphans(TurkifyStorage storage, JSONObject job) {
+        JSONArray queued = job.optJSONArray("orphans");
+        if (queued == null || queued.length() == 0) return;
+        JSONObject meta = storage.metaSnapshot();
+        JSONArray left = new JSONArray();
+        boolean cleared = false;
+        for (int index = 0; index < queued.length(); index++) {
+            String fileName = queued.optString(index, "");
+            File file = BridgeRequestValidator.safePulledAudioFileName(fileName) == null
+                    ? null : storage.safeChild(fileName);
+            boolean retaken = file != null && file.isFile() && meta.optJSONObject(fileName) != null;
+            boolean gone = retaken || file == null || !file.isFile() || file.delete();
+            if (!gone) {
+                left.put(fileName);
+                continue;
+            }
+            cleared = true;
+            clearWarning(job, fileName);
+        }
+        if (!cleared) return;
+        try {
+            if (left.length() == 0) job.remove("orphans"); else job.put("orphans", left);
+        } catch (JSONException unreadable) {
+            return;
+        }
+        save(storage, job);
+    }
+
+    /** The leftover is gone, so the track stops carrying its warning. */
+    private static void clearWarning(JSONObject job, String fileName) {
+        JSONArray tracks = job.optJSONArray("tracks");
+        if (tracks == null) return;
+        for (int index = 0; index < tracks.length(); index++) {
+            JSONObject track = tracks.optJSONObject(index);
+            if (track != null && fileName.equals(track.optString("oldFileName", ""))) {
+                track.remove("warning");
+            }
+        }
+    }
+
+    /**
+     * The last try: closing the job deletes what it still lists. A name the
+     * library has taken over again is left alone, like in {@link #pruneOrphans}.
+     */
+    private static void deleteOrphans(TurkifyStorage storage, JSONObject job) {
+        JSONArray queued = job.optJSONArray("orphans");
+        if (queued == null || queued.length() == 0) return;
+        JSONObject meta = storage.metaSnapshot();
+        for (int index = 0; index < queued.length(); index++) {
+            String fileName = queued.optString(index, "");
+            if (BridgeRequestValidator.safePulledAudioFileName(fileName) == null) continue;
+            File file = storage.safeChild(fileName);
+            if (file != null && file.isFile() && meta.optJSONObject(fileName) == null) {
+                file.delete();
+            }
+        }
     }
 
     /** Re-downloads one track into the staging dir; returns the plain file name. */
@@ -326,15 +471,24 @@ final class TurkifyMigration {
     private static JSONObject failTrack(TurkifyStorage storage, JSONObject job, JSONObject track, String code) {
         try {
             track.put("state", "failed");
-            track.put("error", new JSONObject()
-                    .put("libraryId", track.optString("libraryId", ""))
-                    .put("title", track.optString("title", ""))
-                    .put("code", code)
-                    .put("message", failureMessage(code)));
+            track.put("error", trackWarning(track, code));
             job.remove("currentTitle");
             return save(storage, job);
         } catch (Exception error) {
             return job;
+        }
+    }
+
+    /** The problem shape failures and warnings share, so the page reads both alike. */
+    private static JSONObject trackWarning(JSONObject track, String code) {
+        try {
+            return new JSONObject()
+                    .put("libraryId", track.optString("libraryId", ""))
+                    .put("title", track.optString("title", ""))
+                    .put("code", code)
+                    .put("message", failureMessage(code));
+        } catch (JSONException impossible) {
+            return new JSONObject();
         }
     }
 
@@ -387,6 +541,9 @@ final class TurkifyMigration {
         int succeeded = 0;
         int skipped = 0;
         JSONArray failures = new JSONArray();
+        // Work left behind - a file the phone would not delete yet. Not a
+        // failure: the track plays from its replacement, the copy is retried.
+        JSONArray warnings = new JSONArray();
         if (tracks != null) {
             for (int index = 0; index < tracks.length(); index++) {
                 JSONObject track = tracks.optJSONObject(index);
@@ -397,6 +554,8 @@ final class TurkifyMigration {
                 if ("skipped".equals(state)) skipped++;
                 JSONObject error = track.optJSONObject("error");
                 if (error != null) failures.put(error);
+                JSONObject warning = track.optJSONObject("warning");
+                if (warning != null) warnings.put(warning);
             }
         }
         // Return a detached view: the stored job keeps its own counters fresh
@@ -409,6 +568,7 @@ final class TurkifyMigration {
         view.put("failed", failures.length());
         view.put("percent", total == 0 ? 100 : (completed * 100) / total);
         view.put("failures", failures);
+        view.put("warnings", warnings);
         if (!view.has("currentTitle")) view.put("currentTitle", JSONObject.NULL);
         if (!view.has("manualCount")) view.put("manualCount", 0);
         return view;

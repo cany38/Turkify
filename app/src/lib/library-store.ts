@@ -140,7 +140,11 @@ export function sanitizeLibraryState(input: unknown): LibraryState | null {
     // Likes are appended, so past the cap the oldest go, never the newest.
     likedIds: cleanIdList(input.likedIds, Number.MAX_SAFE_INTEGER).slice(-MAX_LIKED_IDS),
     playlists,
-    removedTrackIds: cleanIdList(input.removedTrackIds, MAX_REMOVED_IDS),
+    // Removals are appended too (see removeLibraryTrack), so the same rule
+    // applies: past the cap the oldest go, never the newest.
+    removedTrackIds: cleanIdList(input.removedTrackIds, Number.MAX_SAFE_INTEGER).slice(
+      -MAX_REMOVED_IDS,
+    ),
     externalTracks: cleanExternalTracks(input.externalTracks),
   };
 }
@@ -171,8 +175,15 @@ export async function readLibraryRecord(
         ? parsed.revision
         : 0;
     return { state: sanitizeLibraryState(parsed), revision };
-  } catch {
-    return { state: null, revision: 0 };
+  } catch (err) {
+    // Missing, or written but unparseable: nothing left to protect, so it
+    // answers like a fresh start and the next save replaces it. A file that
+    // exists but cannot be read right now (EBUSY, EPERM) is thrown instead:
+    // the caller answers 503 and the client keeps its changes for a retry.
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT" || err instanceof SyntaxError) {
+      return { state: null, revision: 0 };
+    }
+    throw err;
   }
 }
 

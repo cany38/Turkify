@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { MUSICS_DIR } from "../../../../lib/musics-dir";
-import { ensureTrackLibraryIds, pruneOrphanedTrackData } from "../../../../lib/track-meta";
+import { ensureTrackLibraryIds, pruneOrphanedTrackData, readTrackMeta } from "../../../../lib/track-meta";
 import { readCodecMigrationLegacyNames } from "../../../../lib/codec-migration";
 import { inspectAudioFile } from "../../../../lib/external-audio";
 import { randomUUID } from "node:crypto";
@@ -41,8 +41,10 @@ export async function GET() {
     return NextResponse.json({ error: "Liste okunamadı." }, { status: 500 });
   }
 
+  // A read-only list must not fail when the info-file write fails (locked
+  // file, read-only folder): the records are read as they are instead.
   const [meta, migrationLegacyNames] = await Promise.all([
-    ensureTrackLibraryIds(),
+    ensureTrackLibraryIds().catch(() => readTrackMeta(MUSICS_DIR)),
     readCodecMigrationLegacyNames(MUSICS_DIR),
   ]);
   // Dead records and orphan covers of hand-deleted tracks must not pile up;

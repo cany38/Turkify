@@ -8,9 +8,9 @@ const config: CapacitorConfig = {
     androidScheme: "https",
     cleartext: false,
   },
-  android: {
-    webContentsDebuggingEnabled: true,
-  },
+  // No android.webContentsDebuggingEnabled on purpose: left out, Capacitor
+  // enables remote debugging only for a debuggable build, never for the
+  // release APK, where it would hand chrome://inspect the stored tokens.
 };
 
 export default config;

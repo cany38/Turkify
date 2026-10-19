@@ -32,6 +32,8 @@ import { useI18n } from "./locale-provider";
 import { YoutubeBlockHint } from "./youtube-block-hint";
 import { isYoutubeBlockError } from "../lib/youtube-block-hint";
 import { NowPlayingSheet } from "./now-playing";
+import { MobileQueuePanel } from "./mobile-queue-panel";
+import type { QueueState } from "../lib/play-queue";
 import type { CSSProperties } from "react";
 
 /**
@@ -126,6 +128,7 @@ interface PlayerProps {
   leveler: boolean;
   onLeveler: (on: boolean) => void;
   levelerFailed: boolean;
+  playQueue: QueueState<Track>;
 }
 
 export function Player({
@@ -171,6 +174,7 @@ export function Player({
   leveler,
   onLeveler,
   levelerFailed,
+  playQueue,
 }: PlayerProps) {
   const { locale, t } = useI18n();
   const { notices: smartNotices, push: pushNotices } = useSmartNotices();
@@ -184,6 +188,8 @@ export function Player({
   // Full-screen now-playing sheet: opens from the mini bar info, closes via
   // chevron, Escape, or a downward drag (handled inside the sheet).
   const [sheetOpen, setSheetOpen] = useState(false);
+  // One state for both places the queue shows, so it opens where it was left.
+  const [queueOpen, setQueueOpen] = useState(false);
   // The opener reads raw pointer taps instead of click: this button re-renders
   // on every timeupdate and Chrome can drop the synthetic click of a tap that
   // follows a recent gesture — a pointer tap is immune to that suppression.
@@ -191,10 +197,14 @@ export function Player({
   const [menuKeyAtOpen, setMenuKeyAtOpen] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
-  // The menu shows only while matching the page+track it opened on; a
-  // navigation or track change closes it effect-free (key mismatch hides).
+  // The menu belongs to the page+track it opened on; a navigation or track
+  // change closes it. The key mismatch hides it immediately, the render-time
+  // reset below drops the open flag so returning never reopens it.
   const menuKey = `${navKey}:${currentTrack?.id ?? "none"}`;
   const menuVisible = menuOpen && menuKeyAtOpen === menuKey;
+  if (menuOpen && menuKeyAtOpen !== menuKey) {
+    setMenuOpen(false);
+  }
   const toggleMenu = () => {
     if (!menuVisible) {
       setMenuKeyAtOpen(menuKey);
@@ -250,7 +260,7 @@ export function Player({
   }, [remixOpen]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuVisible) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -274,7 +284,7 @@ export function Player({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [menuOpen]);
+  }, [menuVisible]);
 
   useEffect(() => {
     const el = volumeWrapRef.current;
@@ -848,7 +858,7 @@ export function Player({
                                       {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
                                       {totalDuration && (
                                         <>
-                                          <span aria-hidden="true"> • </span>
+                                          {" "}
                                           {totalDuration}
                                         </>
                                       )}
@@ -968,8 +978,16 @@ export function Player({
           />
         </div>
       </div>
+      {/* The queue's pill sits in the header's corner; the full-screen
+          player shows the same one under its menu instead. */}
+      {!sheetOpen && (
+        <div className="fixed top-[calc(env(safe-area-inset-top)+0.5rem)] right-3 z-[35]">
+          <MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} />
+        </div>
+      )}
       <NowPlayingSheet
         open={sheetOpen}
+        queuePanel={<MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} />}
         onClose={() => setSheetOpen(false)}
         onOpenRemix={() => setRemixOpen(true)}
         contextKicker={nowPlayingContext?.kicker ?? ""}

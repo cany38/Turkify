@@ -1,13 +1,10 @@
 package com.cany38.turkify;
 
 import android.content.Context;
-import android.content.Intent;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
-import android.net.Uri;
-import androidx.core.content.FileProvider;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.getcapacitor.JSObject;
@@ -36,21 +33,61 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @CapacitorPlugin(name = "Turkify")
 public class TurkifyPlugin extends Plugin {
     private static final ExecutorService WORKERS = Executors.newFixedThreadPool(3);
+    /**
+     * The media card's state reports, one at a time in the order sent: on
+     * the shared pool two reports could land swapped and leave the
+     * notification showing the older song or the wrong play/pause button.
+     */
+    private static final ExecutorService PLAYBACK_STATE = Executors.newSingleThreadExecutor();
+    /**
+     * Downloads wait at the provider gate, often for minutes. On the shared
+     * pool a few of them held every thread, and the notification, stream
+     * resolves and library writes stalled until a download finished.
+     */
+    private static final ExecutorService DOWNLOADS = Executors.newCachedThreadPool();
+    /**
+     * Codec badge probes, on their own two threads with a bounded queue.
+     *
+     * They used to run on {@link #WORKERS} - three threads, shared with
+     * search, library, devices and suggestions - and one probe holds its
+     * thread for as long as yt-dlp answers, so every visible row of a long
+     * list stood in the queue behind it. A full probe queue answers with a
+     * missing badge instead of taking memory for an unbounded backlog.
+     */
+    private static final ThreadPoolExecutor PROBES = new ThreadPoolExecutor(
+            2, 2, 0L, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(64),
+            runnable -> {
+                Thread thread = new Thread(runnable, "turkify-probe");
+                thread.setDaemon(true);
+                return thread;
+            },
+            new ThreadPoolExecutor.AbortPolicy());
+    /** Bumped by every cut; a probe older than the last one drops its answer. */
+    private static final AtomicInteger PROBE_GENERATION = new AtomicInteger();
+    /** Download ids this process is handling right now, cancelled or waiting. */
+    private static final Set<String> IN_FLIGHT = ConcurrentHashMap.newKeySet();
     private static final Map<String, Integer> PROGRESS = new ConcurrentHashMap<>();
     /** Downloads the user cancelled; the downloader checks at every progress step. */
     private static final Set<String> CANCELLED = ConcurrentHashMap.newKeySet();
 
     private TurkifyStorage storage;
     private volatile String lastPlaybackBody;
+    /** elapsedRealtime when lastPlaybackBody arrived. */
+    private volatile long lastPlaybackAt;
     private TurkifySearchService searchService;
     private TurkifyDeviceStore deviceStore;
 
@@ -59,14 +96,46 @@ public class TurkifyPlugin extends Plugin {
         storage = new TurkifyStorage(getContext());
         searchService = new TurkifySearchService();
         deviceStore = new TurkifyDeviceStore(getContext());
+        WORKERS.execute(this::deleteLeftoverIphoneArchives);
+    }
+
+    /**
+     * "Transfer to iPhone" is gone; an archive it left in the cache (it held
+     * the whole library) is deleted instead of waiting for Android to evict it.
+     */
+    private void deleteLeftoverIphoneArchives() {
+        File[] files = getContext().getCacheDir().listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (file.getName().startsWith("Turkify-iPhone-") && file.getName().endsWith(".tar")) {
+                file.delete();
+            }
+        }
     }
 
     @PluginMethod
     public void request(PluginCall call) {
-        WORKERS.execute(() -> dispatch(call));
+        // Read once, here: a probe that queues behind the others must notice
+        // a playback that started after the page asked for it.
+        int probeGeneration = PROBE_GENERATION.get();
+        try {
+            laneFor(call).execute(() -> dispatch(call, probeGeneration));
+        } catch (RejectedExecutionException full) {
+            // Only the probe lane can fill up; a badge is never worth an error.
+            resolveJson(call, 503, jsonError("Format bilgisi şu an alınamıyor."));
+        }
     }
 
-    private void dispatch(PluginCall call) {
+    private static ExecutorService laneFor(PluginCall call) {
+        String route = BridgeRequestValidator.routeFor(call.getString("url", ""));
+        String method = call.getString("method", "GET").toUpperCase();
+        if ("/api/playback/state".equals(route)) return PLAYBACK_STATE;
+        if ("/api/download".equals(route) && method.equals("POST")) return DOWNLOADS;
+        if ("/api/format".equals(route) && method.equals("GET")) return PROBES;
+        return WORKERS;
+    }
+
+    private void dispatch(PluginCall call, int probeGeneration) {
         String requestUrl = call.getString("url", "");
         String route = BridgeRequestValidator.routeFor(requestUrl);
         if (route == null) {
@@ -124,7 +193,7 @@ public class TurkifyPlugin extends Plugin {
                 TurkifySearchService.Result result = searchService.suggest(requestUrl);
                 resolve(call, result.status, result.body, null);
             } else if (route.equals("/api/format") && method.equals("GET")) {
-                formatProbe(call, requestUrl);
+                formatProbe(call, requestUrl, probeGeneration);
             } else if (route.equals("/api/library") && method.equals("GET")) {
                 resolveJson(call, 200, storage.readLibraryResponse());
             } else if (route.equals("/api/library") && method.equals("PUT")) {
@@ -182,8 +251,6 @@ public class TurkifyPlugin extends Plugin {
                         : (storage.readStagedSettings() != null ? storage.readStagedSettings() : pulled);
                 resolveJson(call, 200, new JSONObject()
                         .put("bundle", bundle == null ? JSONObject.NULL : bundle));
-            } else if (route.equals("/api/transfer-export") && method.equals("POST")) {
-                exportIosTransfer(call);
             } else if (route.equals("/api/audio-output") && method.equals("GET")) {
                 audioOutput(call);
             } else if (route.equals("/api/playback/state") && method.equals("POST")) {
@@ -191,6 +258,9 @@ public class TurkifyPlugin extends Plugin {
             } else if (route.equals("/api/stream/resolve") && method.equals("GET")) {
                 // Warms the address; the element's `/api/stream` request then
                 // streams at once through TurkifyWebViewClient.
+                // A track was picked: badge probes lose their turn here, the
+                // same signal the desktop kills its badge processes on.
+                abortFormatProbes();
                 android.net.Uri streamUri = android.net.Uri.parse(requestUrl);
                 TurkifyStreamProxy.Target target = TurkifyStreamProxy.targetFor(streamUri);
                 if (target == null) {
@@ -263,59 +333,6 @@ public class TurkifyPlugin extends Plugin {
         // must not erase what a transfer brought it.
         storage.writeStagedSettings(cleaned);
         resolveJson(call, 200, new JSONObject().put("staged", true));
-    }
-
-    /** Builds the complete v1 archive and opens Android's system share sheet. */
-    private void exportIosTransfer(PluginCall call) throws Exception {
-        cleanupOldTransferArchives();
-        File output = new File(getContext().getCacheDir(),
-                "Turkify-iPhone-" + System.currentTimeMillis() + ".tar");
-        TurkifyTransferArchive.Summary summary = TurkifyTransferArchive.write(
-                output,
-                storage.musicDirectory(),
-                storage.libraryStateOrNull(),
-                storage.readStagedSettings(),
-                System.currentTimeMillis());
-        android.app.Activity activity = getActivity();
-        if (activity == null) {
-            output.delete();
-            resolveJson(call, 503, jsonError("Paylaşım penceresi açılamadı."));
-            return;
-        }
-        Uri uri = FileProvider.getUriForFile(
-                getContext(), getContext().getPackageName() + ".fileprovider", output);
-        Intent send = new Intent(Intent.ACTION_SEND);
-        send.setType("application/x-tar");
-        send.putExtra(Intent.EXTRA_STREAM, uri);
-        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        activity.runOnUiThread(() -> {
-            try {
-                activity.startActivity(Intent.createChooser(send, "Turkify arşivini iPhone'a aktar"));
-                resolveJson(call, 200, new JSONObject()
-                        .put("shared", true)
-                        .put("tracks", summary.tracks)
-                        .put("covers", summary.covers)
-                        .put("bytes", summary.bytes)
-                        .put("skippedLarge", summary.skippedLarge));
-            } catch (Exception error) {
-                output.delete();
-                resolveJson(call, 500, jsonError("Paylaşım açılamadı."));
-            }
-        });
-    }
-
-    private void cleanupOldTransferArchives() {
-        File cache = getContext().getCacheDir();
-        File[] files = cache.listFiles();
-        if (files == null) return;
-        long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
-        for (File file : files) {
-            if (file.getName().startsWith("Turkify-iPhone-")
-                    && file.getName().endsWith(".tar")
-                    && file.lastModified() < cutoff) {
-                file.delete();
-            }
-        }
     }
 
     private void deleteTrack(PluginCall call, String body) throws Exception {
@@ -469,6 +486,7 @@ public class TurkifyPlugin extends Plugin {
      */
     private void playbackState(PluginCall call, String body) {
         lastPlaybackBody = body;
+        lastPlaybackAt = android.os.SystemClock.elapsedRealtime();
         try {
             applyPlaybackState(body);
             resolveJson(call, 200, new JSONObject().put("ok", true));
@@ -508,7 +526,7 @@ public class TurkifyPlugin extends Plugin {
         if (coverPath == null && coverUrl != null) {
             String wanted = coverUrl;
             coverPath = TurkifyRemoteArt.pathFor(new File(getContext().getCacheDir(), "notification-art"),
-                    wanted, () -> replayPlaybackStateFor(wanted));
+                    wanted, () -> PLAYBACK_STATE.execute(() -> replayPlaybackStateFor(wanted)));
         }
         if (playing) {
             if (getActivity() instanceof MainActivity) {
@@ -525,17 +543,24 @@ public class TurkifyPlugin extends Plugin {
     }
 
     /**
-     * A stream's cover finished downloading. While playing, the page's next
-     * state report picks it up; a paused song sends none, so its last state is
-     * applied again, now with the cover. A song that moved on is left alone.
+     * A stream's cover finished downloading. The page reports only changes,
+     * so its last state is applied again, now with the cover; a playing
+     * song's position is carried forward to now so the card's clock does not
+     * jump back. A song that moved on is left alone.
      */
     private void replayPlaybackStateFor(String coverUrl) {
         String latest = lastPlaybackBody;
         if (latest == null) return;
         try {
             JSONObject payload = new JSONObject(latest);
-            if (payload.optBoolean("playing", false) || !coverUrl.equals(payload.optString("coverUrl", ""))) return;
-            applyPlaybackState(latest);
+            if (!coverUrl.equals(payload.optString("coverUrl", ""))) return;
+            if (payload.optBoolean("playing", false)) {
+                double rate = payload.optDouble("playbackRate", 1d);
+                double elapsed = (android.os.SystemClock.elapsedRealtime() - lastPlaybackAt) / 1000d;
+                payload.put("position", payload.optDouble("position", 0d)
+                        + elapsed * (Double.isFinite(rate) && rate > 0d ? rate : 1d));
+            }
+            applyPlaybackState(payload.toString());
         } catch (Exception ignored) {
             // The next state report retries.
         }
@@ -570,8 +595,12 @@ public class TurkifyPlugin extends Plugin {
      * Codec badge, same contract as the desktop route: probes what the chosen
      * format really arrives as through yt-dlp's playback match. Spotify rows
      * fall back to the bare title when the full query finds nothing.
+     *
+     * The probe is a yt-dlp run that can take seconds; playback makes its
+     * answer worthless, the same signal the desktop kills its badge
+     * processes on, so a probe that started before it reports a cancel.
      */
-    private void formatProbe(PluginCall call, String requestUrl) throws Exception {
+    private void formatProbe(PluginCall call, String requestUrl, int generation) throws Exception {
         String format = queryValue(requestUrl, "format");
         if (!"aac".equals(format) && !"opus".equals(format)) {
             resolveJson(call, 400, jsonError("Geçersiz ses formatı."));
@@ -579,22 +608,30 @@ public class TurkifyPlugin extends Plugin {
         }
         String videoId = queryValue(requestUrl, "v").trim();
         String query = queryValue(requestUrl, "q").trim();
+        if (videoId.isEmpty() && (query.length() < 2 || query.length() > 200)) {
+            resolveJson(call, 400, jsonError("Kaynak belirtilmedi."));
+            return;
+        }
+        if (!videoId.isEmpty() && !videoId.matches("[A-Za-z0-9_-]{6,20}")) {
+            resolveJson(call, 400, jsonError("Geçersiz video kimliği."));
+            return;
+        }
+        if (aborted(generation)) {
+            probeCancelled(call);
+            return;
+        }
         PyObject module = Python.getInstance().getModule("turkify_downloader");
-        String info;
-        if (!videoId.isEmpty()) {
-            if (!videoId.matches("[A-Za-z0-9_-]{6,20}")) {
-                resolveJson(call, 400, jsonError("Geçersiz video kimliği."));
-                return;
-            }
-            info = probeFormat(module, "youtube", videoId, format);
-        } else if (query.length() >= 2 && query.length() <= 200) {
-            info = probeFormat(module, "spotify", query, format);
+        String info = videoId.isEmpty()
+                ? probeFormat(module, "spotify", query, format)
+                : probeFormat(module, "youtube", videoId, format);
+        if (info == null && videoId.isEmpty()) {
             String title = queryValue(requestUrl, "title").trim();
-            if (info == null && title.length() >= 2 && !title.equals(query)) {
+            if (title.length() >= 2 && !title.equals(query)) {
                 info = probeFormat(module, "spotify", title, format);
             }
-        } else {
-            resolveJson(call, 400, jsonError("Kaynak belirtilmedi."));
+        }
+        if (aborted(generation)) {
+            probeCancelled(call);
             return;
         }
         if (info == null) {
@@ -602,6 +639,25 @@ public class TurkifyPlugin extends Plugin {
         } else {
             resolve(call, 200, info, null);
         }
+    }
+
+    /** True when playback cut this probe off after it started. */
+    private static boolean aborted(int generation) {
+        return PROBE_GENERATION.get() != generation;
+    }
+
+    /** A probe killed by playback: the page treats it like the desktop's 499. */
+    private static void probeCancelled(PluginCall call) {
+        resolveJson(call, 499, jsonError("İptal edildi."));
+    }
+
+    /**
+     * Playback started, so the badge work is worth nothing any more. A python
+     * call already inside yt-dlp cannot be cut from here, so its answer is
+     * thrown away when it lands; queued probes give up before they start.
+     */
+    private static void abortFormatProbes() {
+        PROBE_GENERATION.incrementAndGet();
     }
 
     /**
@@ -754,6 +810,10 @@ public class TurkifyPlugin extends Plugin {
         PyObject result;
         TurkifyDownloadGate.ExternalIdLease externalIdLease = null;
         try {
+        // Claimed before the gate and released in the finally below: a cancel
+        // sweep must not read a download that is still starting as a zombie id
+        // and drop the cancel the user just gave it.
+        IN_FLIGHT.add(progressId);
         try (TurkifyDownloadGate.Lease ignored = TurkifyDownloadGate.acquire("codec".equals(payload.optString("priority", "")))) {
             // Cancelled while it waited for its turn: nothing starts.
             if (CANCELLED.contains(progressId)) {
@@ -858,6 +918,7 @@ public class TurkifyPlugin extends Plugin {
             if (externalIdLease != null) externalIdLease.close();
             CANCELLED.remove(progressId);
             PROGRESS.remove(progressId);
+            IN_FLIGHT.remove(progressId);
         }
     }
 
@@ -877,7 +938,10 @@ public class TurkifyPlugin extends Plugin {
         String one = request.optString("progressId", "");
         if (!one.isEmpty()) ids.add(one);
         // A cancel for a download that never came is never cleaned up by one.
-        if (CANCELLED.size() > 500) CANCELLED.clear();
+        // Only ids this process is not handling any more are swept: a
+        // cancelled download that is still running keeps its id here, or
+        // clearing the whole set would hand the song back to the downloader.
+        if (CANCELLED.size() > 500) sweepCancelled();
         int cancelled = 0;
         for (String id : ids) {
             if (!id.matches("[A-Za-z0-9-]{1,80}")) continue;
@@ -885,6 +949,13 @@ public class TurkifyPlugin extends Plugin {
             if (PROGRESS.containsKey(id)) cancelled += 1;
         }
         return cancelled;
+    }
+
+    /** Drops the cancels no download is answering to any more. */
+    private static void sweepCancelled() {
+        for (String id : CANCELLED) {
+            if (!IN_FLIGHT.contains(id)) CANCELLED.remove(id);
+        }
     }
 
     private static String downloadExternalId(JSONObject payload, String source) {

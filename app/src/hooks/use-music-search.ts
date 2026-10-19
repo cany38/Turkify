@@ -103,6 +103,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
         throw new Error(t.search.invalidResponse);
       }
       if (!res.ok) {
+        if (controller.signal.aborted) return;
         setNeedsYoutubeKey(data.needsYoutubeKey === true);
         setError(t.search.failed);
         setResults([]);

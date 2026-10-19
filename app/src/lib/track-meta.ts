@@ -172,8 +172,13 @@ export async function readTrackMetaRaw(
   try {
     const data = await fs.promises.readFile(path.join(dir, TRACK_META_FILE), "utf8");
     raw = typeof data === "string" ? data : Buffer.from(data as Uint8Array).toString("utf8");
-  } catch {
-    return { ok: true, record: {} }; // no file: can start from zero
+  } catch (err) {
+    // Only a missing file may start from zero. Any other read error keeps
+    // the evidence: ok=false so the caller does NOT write.
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { ok: true, record: {} }; // no file: can start from zero
+    }
+    return { ok: false, record: {} };
   }
   if (raw.replace(/^\uFEFF/, "").trim() === "") {
     return { ok: true, record: {} }; // empty file: no data to lose

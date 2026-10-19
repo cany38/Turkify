@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
@@ -66,6 +67,10 @@ final class TurkifyDeviceStore {
         return sanitizeList(parsed.optJSONArray("devices"));
     }
 
+    synchronized List<Device> readForWrite() throws IOException {
+        return sanitizeList(readForWriteFile().optJSONArray("devices"));
+    }
+
     synchronized String readMainUrl() {
         String mainUrl = normalizeDeviceUrl(readFile().optString("mainUrl", ""));
         for (Device device : read()) {
@@ -89,7 +94,7 @@ final class TurkifyDeviceStore {
 
         List<Device> incoming = sanitizeList(body.optJSONArray("devices"));
         Set<String> knownUrls = new HashSet<>();
-        for (Device device : read()) knownUrls.add(device.url);
+        for (Device device : readForWrite()) knownUrls.add(device.url);
 
         JSONArray array = new JSONArray();
         for (Device device : incoming) {
@@ -117,9 +122,9 @@ final class TurkifyDeviceStore {
         return incoming;
     }
 
-    private String tokenFor(Set<String> knownUrls, String url) throws JSONException {
+    private String tokenFor(Set<String> knownUrls, String url) throws JSONException, IOException {
         if (!knownUrls.contains(url)) return null;
-        for (Device existing : read()) {
+        for (Device existing : readForWrite()) {
             if (existing.url.equals(url)) return existing.token;
         }
         return null;
@@ -184,14 +189,39 @@ final class TurkifyDeviceStore {
     private JSONObject readFile() {
         if (!storeFile.isFile()) return new JSONObject();
         try {
-            return new JSONObject(new String(Files.readAllBytes(storeFile.toPath()), StandardCharsets.UTF_8));
+            return new JSONObject(withoutBom(new String(Files.readAllBytes(storeFile.toPath()), StandardCharsets.UTF_8)));
         } catch (Exception error) {
             return new JSONObject();
         }
     }
 
+    /**
+     * The store for a read-modify-write pass. A file that is there but cannot
+     * be read is refused rather than read as empty: the tokens are the only
+     * proof of a pairing and the page never holds one, so reading the store as
+     * empty and writing it back dropped the pairing of every device the user
+     * had not just touched.
+     */
+    private JSONObject readForWriteFile() throws IOException {
+        if (!storeFile.isFile()) return new JSONObject();
+        String text = withoutBom(new String(Files.readAllBytes(storeFile.toPath()), StandardCharsets.UTF_8));
+        if (text.trim().isEmpty()) return new JSONObject();
+        try {
+            return new JSONObject(text);
+        } catch (JSONException error) {
+            throw new IOException("Cihaz kayit dosyasi okunamadi; uzerine yazilmadi.", error);
+        }
+    }
+
+    /** A file saved by an editor may start with a byte-order mark; org.json rejects it. */
+    private static String withoutBom(String text) {
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
+    }
+
     private void writeAtomically(JSONObject payload) throws IOException {
-        File temporary = new File(storeFile.getParentFile(), storeFile.getName() + "." + System.nanoTime() + ".tmp");
+        // Unique per write: two saves must not share a temporary name, or one's
+        // cleanup deletes the file the other is about to move into place.
+        File temporary = new File(storeFile.getParentFile(), storeFile.getName() + "." + UUID.randomUUID() + ".tmp");
         try {
             Files.write(temporary.toPath(), payload.toString().getBytes(StandardCharsets.UTF_8));
             try {

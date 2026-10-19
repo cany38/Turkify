@@ -74,7 +74,14 @@ final class TurkifyRemoteArt {
         File partial = new File(dir, target.getName() + ".part");
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(url).openConnection();
+            URL address = new URL(url);
+            // Same cleartext rule as the transfer: plain http only inside the
+            // home network or Tailscale, never to a public address.
+            if (!"https".equals(address.getProtocol())
+                    && !TurkifyTransfer.isTrustworthyCleartextHost(address.getHost())) {
+                return false;
+            }
+            connection = (HttpURLConnection) address.openConnection();
             connection.setConnectTimeout(8_000);
             connection.setReadTimeout(10_000);
             int status = connection.getResponseCode();

@@ -1,28 +1,101 @@
 import { expect, test } from "@playwright/test";
 
-import { placeQueued } from "../src/lib/play-queue";
+import {
+  afterOutsideStart,
+  backToResume,
+  emptyQueue,
+  enqueue,
+  hasUpcoming,
+  queueRows,
+  removeSong,
+  startEntry,
+  upcomingIndex,
+  type QueueState,
+} from "../src/lib/play-queue";
 
-/** "Add to queue" lines songs up right after the one playing, oldest first. */
+/** "Add to queue" keeps its own line apart from the list that is playing. */
 
 const id = (value: string) => value;
+let key = 0;
+const add = (state: QueueState<string>, ...songs: string[]) =>
+  songs.reduce((next, song) => enqueue(next, song, ++key, id), state);
+const statuses = (state: QueueState<string>) =>
+  queueRows(state).map(({ entry, status }) => `${entry.track}:${status}`);
 
-test("a queued song plays next, and the list carries on after it", () => {
-  expect(placeQueued(["a", "b", "c", "d"], ["x"], id, "b")).toEqual(["a", "b", "x", "c", "d"]);
+test("queued songs wait in the order they were added", () => {
+  const state = add(emptyQueue<string>(), "x", "y");
+  expect(statuses(state)).toEqual(["x:upcoming", "y:upcoming"]);
+  expect(upcomingIndex(state)).toBe(0);
 });
 
-test("a second queued song goes behind the first", () => {
-  const once = placeQueued(["a", "b", "c"], ["x"], id, "a");
-  expect(placeQueued(once, ["x", "y"], id, "a")).toEqual(["a", "x", "y", "b", "c"]);
+test("next walks the queue, remembering the list song to come back to", () => {
+  let state = add(emptyQueue<string>(), "x", "y");
+  state = startEntry(state, upcomingIndex(state), "list-b");
+  expect(statuses(state)).toEqual(["x:playing", "y:upcoming"]);
+  state = startEntry(state, upcomingIndex(state), "x");
+  expect(statuses(state)).toEqual(["x:played", "y:playing"]);
+  expect(state.resume).toBe("list-b");
+  expect(hasUpcoming(state)).toBe(false);
 });
 
-test("a song already in the list moves up instead of playing twice", () => {
-  expect(placeQueued(["a", "b", "c", "d"], ["d"], id, "a")).toEqual(["a", "d", "b", "c"]);
+test("previous steps back through the queue, then back to the list song", () => {
+  let state = add(emptyQueue<string>(), "x", "y");
+  state = startEntry(state, 0, "list-b");
+  state = startEntry(state, 1, "x");
+  state = startEntry(state, state.pos - 1, "y");
+  expect(statuses(state)).toEqual(["x:playing", "y:upcoming"]);
+  expect(state.resume).toBe("list-b");
+  state = backToResume(state);
+  expect(statuses(state)).toEqual(["x:upcoming", "y:upcoming"]);
+  expect(upcomingIndex(state)).toBe(0);
 });
 
-test("a song played earlier in the list comes round again after the current one", () => {
-  expect(placeQueued(["a", "b", "c"], ["a"], id, "c")).toEqual(["b", "c", "a"]);
+test("adding again moves a waiting song to the end instead of doubling it", () => {
+  const state = add(emptyQueue<string>(), "x", "y", "x");
+  expect(statuses(state)).toEqual(["y:upcoming", "x:upcoming"]);
 });
 
-test("without the current song in the list the queue goes to the front", () => {
-  expect(placeQueued(["a", "b"], ["x"], id, "missing")).toEqual(["x", "a", "b"]);
+test("a song played from the queue can be queued again", () => {
+  let state = add(emptyQueue<string>(), "x", "y");
+  state = startEntry(state, 0, "list-b");
+  state = startEntry(state, 1, "x");
+  state = add(state, "x");
+  expect(statuses(state)).toEqual(["x:played", "y:playing", "x:upcoming"]);
+});
+
+test("a song picked elsewhere ends the playing queue song and leaves the rest waiting", () => {
+  let state = add(emptyQueue<string>(), "x", "y", "z");
+  state = startEntry(state, 0, "list-b");
+  state = afterOutsideStart(state, "list-e", id);
+  expect(statuses(state)).toEqual(["x:played", "y:upcoming", "z:upcoming"]);
+  expect(state.resume).toBeNull();
+});
+
+test("picking a waiting song elsewhere takes it out of the queue", () => {
+  let state = add(emptyQueue<string>(), "x", "y");
+  state = afterOutsideStart(state, "y", id);
+  expect(statuses(state)).toEqual(["x:upcoming"]);
+});
+
+test("the queue empties once nothing in it is left to play", () => {
+  let state = add(emptyQueue<string>(), "x");
+  state = startEntry(state, 0, "list-b");
+  expect(afterOutsideStart(state, "list-c", id)).toEqual(emptyQueue());
+});
+
+test("a deleted song leaves the queue, and the position stays on the same song", () => {
+  let state = add(emptyQueue<string>(), "x", "y", "z");
+  state = startEntry(state, 0, "list-b");
+  state = startEntry(state, 1, "x");
+  state = removeSong(state, "x", id);
+  expect(statuses(state)).toEqual(["y:playing", "z:upcoming"]);
+  expect(state.resume).toBe("list-b");
+});
+
+test("deleting the song playing from the queue leaves the next one waiting", () => {
+  let state = add(emptyQueue<string>(), "x", "y");
+  state = startEntry(state, 0, "list-b");
+  state = removeSong(state, "x", id);
+  expect(statuses(state)).toEqual(["y:upcoming"]);
+  expect(removeSong(state, "y", id)).toEqual(emptyQueue());
 });

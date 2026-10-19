@@ -26,6 +26,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Plays an undownloaded search hit without saving it. yt-dlp resolves the
@@ -120,6 +121,25 @@ final class TurkifyStreamProxy {
                 Throwable cause = error.getCause();
                 if (cause instanceof Exception) throw (Exception) cause;
                 throw error;
+            } catch (TimeoutException timeout) {
+                // A resolve that ran out of time used to keep its future in the
+                // map: every tap on the same track took the same future out of
+                // it, waited the same 90 seconds again and failed the same way -
+                // only `fresh=1`, which the page sends once and only on the
+                // audio element's own error paths, ever cleared it. Dropped
+                // here so the next request resolves anew. cancel() is best
+                // effort (Chaquopy's yt-dlp call does not answer an interrupt),
+                // but a resolve still queued for a free thread never runs.
+                RESOLVED.remove(target.key(), future);
+                future.cancel(true);
+                throw new IOException("Ses adresi zaman aşımına uğradı.", timeout);
+            } catch (InterruptedException interrupted) {
+                // Same cleanup, and the flag goes back to the caller: this runs
+                // on a WebView request thread that has to stay interruptible.
+                RESOLVED.remove(target.key(), future);
+                future.cancel(true);
+                Thread.currentThread().interrupt();
+                throw interrupted;
             }
             if (System.currentTimeMillis() - resolved.createdAt < TTL_MS) return resolved;
             RESOLVED.remove(target.key(), future);
@@ -200,7 +220,14 @@ final class TurkifyStreamProxy {
     }
 
     private static HttpURLConnection open(Resolved resolved, String range) throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(resolved.url).openConnection();
+        URL address = new URL(resolved.url);
+        // Same cleartext rule as the transfer: plain http only inside the home
+        // network or Tailscale, never to a public address.
+        if (!"https".equals(address.getProtocol())
+                && !TurkifyTransfer.isTrustworthyCleartextHost(address.getHost())) {
+            throw new IOException("Ses adresi şifreli değil.");
+        }
+        HttpURLConnection connection = (HttpURLConnection) address.openConnection();
         connection.setConnectTimeout(15_000);
         connection.setReadTimeout(30_000);
         connection.setInstanceFollowRedirects(true);

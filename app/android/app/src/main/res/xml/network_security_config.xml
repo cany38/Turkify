@@ -1,13 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Cleartext is permitted at the platform level so the phone can reach a Turkify
-  server on the home LAN (or a Tailscale peer) over plain http - Android blocks
-  all cleartext by default on modern targetSdk versions.
+  POLICY: base-config keeps cleartext PERMITTED on purpose - a deliberate,
+  code-backed exception, NOT an oversight (BUG-41: consciously NOT closed).
 
-  This is NOT the actual policy. TurkifyTransfer.openConnection is: it refuses
-  every cleartext request to a public address, so the pairing token can only
-  ever travel inside loopback, RFC1918 ranges or Tailscale's WireGuard tunnel.
-  Public destinations must use https, whose certificate validation is left on.
+  Why base-config stays true:
+  Transfer pairs by origin, and those origins are plain-http IP literals by
+  design (TurkifyDeviceStore normalizes scheme-less input to "http://",
+  TurkifyLanServer serves http://<addr>:3401, the desktop serves
+  http://<addr>:3400, Tailscale peers are 100.x addresses without TLS on
+  either side). Network Security Config can name HOSTS only - <domain> takes
+  exact hostnames or exact IP literals, never ranges - so an "RFC1918 /
+  100.64.0.0/10 only" rule is INEXPRESSIBLE here. Flipping base-config to
+  false would not narrow the policy to the trusted ranges: the platform would
+  refuse every cleartext dial BEFORE the code allow-list below is consulted,
+  and phone<->phone plus phone<->desktop transfer over LAN/Tailscale would
+  stop working with no in-app remedy. Closing BUG-41 at the platform layer
+  needs TLS on the paired servers or fixed-hostname pairing first; until the
+  team picks one, the non-closure is conscious and documented, not neglect.
+
+  What actually enforces the policy today (code, verified 2026-10-16):
+  - TurkifyTransfer.openConnection + isTrustworthyCleartextHost: single
+    outbound dial point for device traffic; cleartext is refused unless the
+    host is loopback, RFC1918 or Tailscale's 100.64.0.0/10, hostnames are
+    refused over http entirely, redirects are never followed, and the pairing
+    token is attached only AFTER the check.
+  - TurkifyRemoteArt: covers are https-only and the download re-applies the
+    same host gate. TurkifyStreamProxy: resolved audio must be https:// with
+    the same gate again. TurkifyPlugin.saveCover: https-only.
+  - TurkifySearchService / TurkifyVerify: https:// Google endpoints only.
+  - WebView: the page is served over the https androidScheme and mixed
+    content stays at the platform default NEVER_ALLOW (no setMixedContentMode
+    anywhere in the app), so the WebView cannot speak cleartext regardless of
+    this file. Public destinations must use https, certificate validation on.
+
+  To narrow later: add <domain-config> entries for the exact pairing host(s),
+  or put TLS on the servers, then set cleartextTrafficPermitted="false". Do
+  not re-open this "for the LAN": the LAN is allowed here exactly because the
+  code above refuses everything outside it.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />

@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * Pulling music from the main device onto the phone.
@@ -68,6 +69,10 @@ final class TurkifyTransfer {
     private static final int PROBE_TIMEOUT_MS = 2_500;
     /** Marks a file that is still being written; never an audio extension. */
     static final String PART_SUFFIX = ".part-";
+    /** Exactly what the staging name writes, anchored to the end of the file name. */
+    static final Pattern PARTIAL_NAME = Pattern.compile(
+            "\\.part-\\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            Pattern.CASE_INSENSITIVE);
     /**
      * How many copies in a row may fail before the whole transfer gives up.
      *
@@ -440,7 +445,7 @@ final class TurkifyTransfer {
         if (entries == null) return 0;
         int removed = 0;
         for (File entry : entries) {
-            if (!entry.isFile() || !entry.getName().contains(PART_SUFFIX)) continue;
+            if (!entry.isFile() || !PARTIAL_NAME.matcher(entry.getName()).find()) continue;
             if (entry.delete()) removed += 1;
         }
         return removed;
@@ -797,28 +802,38 @@ final class TurkifyTransfer {
             return;
         }
 
-        JSONObject local = storage.libraryStateOrNull();
-        JSONArray localLiked = local == null ? null : local.optJSONArray("likedIds");
-        JSONArray remoteLiked = remoteState.optJSONArray("likedIds");
-
         JSONObject state = new JSONObject();
-        state.put("likedIds", mergeIdLists(localLiked, remoteLiked, mapping, MAX_LIKED_IDS));
-        state.put("removedTrackIds", mergeRemovals(
-                local == null ? null : local.optJSONArray("removedTrackIds"),
-                remoteState.optJSONArray("removedTrackIds"),
-                mapping,
-                pcLibraryIds(remote)));
-        state.put("externalTracks", mergeExternalTracks(
-                local == null ? null : local.optJSONArray("externalTracks"),
-                remoteState.optJSONArray("externalTracks")));
+        // The whole read-merge-write belongs to one critical section: the two
+        // storage calls are separately synchronized and the bridge's own
+        // PUT /api/library - a like, a hide, a new list the page just saved -
+        // could land between them, so the merge wrote back the state it had
+        // computed from a snapshot the page had already moved past and that
+        // save was gone, with the job still saying "done". The monitor is the
+        // storage's own, the one writeLibrary() takes on the web side, exactly
+        // as the desktop's withLibraryLock wraps its merge.
+        synchronized (storage) {
+            JSONObject local = storage.libraryStateOrNull();
+            JSONArray localLiked = local == null ? null : local.optJSONArray("likedIds");
+            JSONArray remoteLiked = remoteState.optJSONArray("likedIds");
 
-        JSONArray merged = mergePlaylists(
-                local == null ? null : local.optJSONArray("playlists"),
-                remoteState.optJSONArray("playlists"),
-                mapping);
-        state.put("playlists", merged);
+            state.put("likedIds", mergeIdLists(localLiked, remoteLiked, mapping, MAX_LIKED_IDS));
+            state.put("removedTrackIds", mergeRemovals(
+                    local == null ? null : local.optJSONArray("removedTrackIds"),
+                    remoteState.optJSONArray("removedTrackIds"),
+                    mapping,
+                    pcLibraryIds(remote)));
+            state.put("externalTracks", mergeExternalTracks(
+                    local == null ? null : local.optJSONArray("externalTracks"),
+                    remoteState.optJSONArray("externalTracks")));
 
-        storage.writeLibrary(new JSONObject().put("state", state).toString());
+            JSONArray merged = mergePlaylists(
+                    local == null ? null : local.optJSONArray("playlists"),
+                    remoteState.optJSONArray("playlists"),
+                    mapping);
+            state.put("playlists", merged);
+
+            storage.writeLibrary(new JSONObject().put("state", state).toString());
+        }
         job.libraryMerged = true;
     }
 
@@ -897,22 +912,43 @@ final class TurkifyTransfer {
         return ids;
     }
 
-    private static JSONArray mergeIdLists(JSONArray local, JSONArray remote, JSONObject mapping, int cap) throws JSONException {        JSONArray out = new JSONArray();
+    /**
+     * Union of two id lists, newest last, capped.
+     *
+     * The phone's own ids keep their order and the main device's unseen ones
+     * join at the end; which of the two survives the cap is decided by
+     * {@link #appendIds}, not here.
+     */
+    private static JSONArray mergeIdLists(JSONArray local, JSONArray remote, JSONObject mapping, int cap) throws JSONException {
+        JSONArray out = new JSONArray();
         Set<String> seen = new HashSet<>();
         appendIds(out, seen, local, mapping, cap);
         appendIds(out, seen, remote, null, cap);
         return out;
     }
 
+    /**
+     * Appends the ids the union does not have yet, under a cap.
+     *
+     * Both sides append their newest id at the end, so a cap that is filled
+     * from the front drops exactly the newest ones: a phone already holding
+     * 5000 likes took the other device's new ones at a glance - the loop
+     * stopped at the first id that would not fit - and every like made over
+     * there was dropped in the same order on every run, without a word in the
+     * job report. Past the cap the oldest entry goes instead, which is the rule
+     * the library store itself follows, so the merged list always ends on the
+     * newest ids.
+     */
     private static void appendIds(JSONArray out, Set<String> seen, JSONArray ids, JSONObject mapping, int cap) throws JSONException {
         if (ids == null) return;
-        for (int index = 0; index < ids.length() && out.length() < cap; index++) {
+        for (int index = 0; index < ids.length(); index++) {
             String id = ids.optString(index, "").trim();
             if (id.isEmpty() || id.length() > MAX_ID_LENGTH || id.startsWith("blob:")) continue;
             if (mapping != null && mapping.has(id)) id = mapping.optString(id);
             if (seen.contains(id)) continue;
             seen.add(id);
             out.put(id);
+            while (out.length() > cap) out.remove(0);
         }
     }
 

@@ -457,6 +457,19 @@ public final class TurkifyPlaybackService extends Service {
         try { wakeLock.release(); } catch (RuntimeException ignored) { /* already released */ }
     }
 
+    /**
+     * Ends playback but keeps the session object.
+     *
+     * Only {@code setActive(false)} here, never {@code release()}: after an
+     * ACTION_STOP the service is torn down asynchronously, and a SHOW or
+     * UPDATE_PAUSED intent that is already queued - a delayed cover replaying
+     * the last state, a headset's play key - is handled on this same instance
+     * first. Releasing here left {@code mediaSession} null for that command to
+     * dereference, which is an uncaught NPE on the main thread and takes the
+     * app down with it. An inactive session is not addressable by media buttons
+     * any more, so the stop still means stop; {@link #releaseSession()} lets go
+     * of it in {@code onDestroy}.
+     */
     private void shutdownPlayback() {
         playing = false;
         releaseLock();
@@ -467,10 +480,18 @@ public final class TurkifyPlaybackService extends Service {
         playbackRate = 1f;
         if (mediaSession != null) {
             mediaSession.setActive(false);
-            mediaSession.release();
-            mediaSession = null;
         }
         stopForegroundCompat();
+    }
+
+    /** Releases the session; only ever called from {@link #onDestroy()}. */
+    private void releaseSession() {
+        if (mediaSession == null) return;
+        try {
+            mediaSession.release();
+        } finally {
+            mediaSession = null;
+        }
     }
 
     private void stopForegroundCompat() {
@@ -496,6 +517,7 @@ public final class TurkifyPlaybackService extends Service {
             noisyReceiverRegistered = false;
         }
         shutdownPlayback();
+        releaseSession();
         super.onDestroy();
     }
 
