@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
@@ -497,6 +497,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           <TrackActionMenu
             x={trackMenu.menu.x}
             y={trackMenu.menu.y}
+            touch={trackMenu.menu.touch}
             title={decodeHtmlEntities(track.title)}
             artist={decodeHtmlEntities(track.artist)}
             cover={track.cover}

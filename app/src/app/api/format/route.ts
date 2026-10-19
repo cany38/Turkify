@@ -94,7 +94,9 @@ async function probeFallback(
   signal: AbortSignal,
 ): Promise<FormatInfo | null> {
   if (!query || !title || signal.aborted) return null;
-  const videoId = await resolveYoutubeVideoId(title, artist, undefined, signal);
+  // "badge" like probe(): the search fallback belongs to the same cosmetic
+  // work, so the next tap on a track has to kill it as well.
+  const videoId = await resolveYoutubeVideoId(title, artist, undefined, signal, "badge");
   if (!videoId || signal.aborted) return null;
   return probe(`https://www.youtube.com/watch?v=${videoId}`, format, signal);
 }

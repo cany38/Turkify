@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hostOnlyRejection } from "../../../../lib/lan-guard";
+import { killAllChildren } from "../../../../lib/child-processes";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,12 @@ export const dynamic = "force-dynamic";
 export async function POST(request: NextRequest) {
   const rejected = hostOnlyRejection(request);
   if (rejected) return rejected;
-  setTimeout(() => process.exit(0), 250).unref?.();
+  setTimeout(() => {
+    // The helpers are separate processes, so `process.exit` does not take
+    // them along: the download helpers outlive the server and keep their
+    // sockets. Kill them first, then leave.
+    killAllChildren();
+    process.exit(0);
+  }, 250).unref?.();
   return NextResponse.json({ ok: true, stopping: true });
 }

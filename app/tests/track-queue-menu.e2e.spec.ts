@@ -6,7 +6,8 @@ import type { LibraryState } from "../src/lib/types";
 const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://localhost:3400";
 const SHOTS = process.env.TURKIFY_E2E_SHOTS;
 
-test.use({ channel: "msedge", serviceWorkers: "block" });
+// Headless hides scrollbars by default; the queue panel's own one is part of what is checked.
+test.use({ channel: "msedge", serviceWorkers: "block", launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
 
 const files = ["Alpha", "Bravo", "Charlie", "Delta"].map((title, index) => ({
   fileName: `${title}.m4a`,
@@ -132,11 +133,186 @@ test("a right click opens the song menu, and Add to queue plays it next", async 
   await expect(player(page)).toContainText(second);
 });
 
+async function shownTitles(page: Page): Promise<string[]> {
+  const list = page.getByRole("list", { name: "Track list" }).first();
+  await expect(list.getByRole("listitem")).toHaveCount(files.length);
+  return (await list.getByRole("listitem").allInnerTexts())
+    .map((text) => files.find((file) => text.includes(file.title))?.title ?? "");
+}
+
+async function enqueue(page: Page, title: string) {
+  await row(page, title).click({ button: "right" });
+  const menu = page.getByRole("dialog", { name: `Options for ${title}` });
+  await menu.getByRole("button", { name: "Add to queue" }).click();
+  await expect(menu).toBeHidden();
+}
+
+function queueRow(panel: Locator, title: string): Locator {
+  return panel.getByRole("listitem").filter({ hasText: title });
+}
+
+test("the queue panel follows the queue, and the list resumes from the song it interrupted", async ({ page }) => {
+  await page.goto(APP_URL);
+  const [first, second, third, fourth] = await shownTitles(page);
+  if (!first || !second || !third || !fourth) throw new Error("unexpected list");
+  const next = page.getByRole("button", { name: "Next track" });
+  const prev = page.getByRole("button", { name: "Previous track" });
+  const panel = page.getByRole("complementary", { name: "Queue" });
+
+  await row(page, first).getByRole("button", { name: `Play ${first}` }).click();
+  await expect(panel).toBeHidden();
+  await enqueue(page, fourth);
+  await enqueue(page, third);
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("listitem")).toHaveCount(2);
+  if (SHOTS) await panel.screenshot({ path: `${SHOTS}/queue-waiting.png` });
+
+  await next.click();
+  await expect(player(page)).toContainText(fourth);
+  await expect(queueRow(panel, fourth)).toHaveAttribute("aria-current", "true");
+  await next.click();
+  await expect(player(page)).toContainText(third);
+  await expect(queueRow(panel, third)).toHaveAttribute("aria-current", "true");
+  await expect(queueRow(panel, fourth)).not.toHaveAttribute("aria-current", "true");
+  if (SHOTS) await panel.screenshot({ path: `${SHOTS}/queue-playing.png` });
+
+  // Previous walks back through the queue, then to the list song.
+  await prev.click();
+  await expect(player(page)).toContainText(fourth);
+  await prev.click();
+  await expect(player(page)).toContainText(first);
+  await expect(panel.locator("[aria-current]")).toHaveCount(0);
+
+  await next.click();
+  await next.click();
+  await expect(player(page)).toContainText(third);
+  // Queue done: the list goes on right after the song the queue interrupted.
+  await next.click();
+  await expect(player(page)).toContainText(second);
+  await expect(panel).toBeHidden();
+});
+
+test("with shuffle on the queue still plays in the order it was added", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("turkify:shuffle-mode:v1", "on"));
+  await page.goto(APP_URL);
+  const [first, , third, fourth] = await shownTitles(page);
+  if (!first || !third || !fourth) throw new Error("unexpected list");
+  const next = page.getByRole("button", { name: "Next track" });
+
+  await row(page, first).getByRole("button", { name: `Play ${first}` }).click();
+  await enqueue(page, fourth);
+  await enqueue(page, third);
+  await next.click();
+  await expect(player(page)).toContainText(fourth);
+  await next.click();
+  await expect(player(page)).toContainText(third);
+});
+
+test("a long queue stays in the top half of the screen and scrolls", async ({ page }) => {
+  await page.goto(APP_URL);
+  const [first, second, third, fourth] = await shownTitles(page);
+  if (!first || !second || !third || !fourth) throw new Error("unexpected list");
+  const panel = page.getByRole("complementary", { name: "Queue" });
+
+  await row(page, first).getByRole("button", { name: `Play ${first}` }).click();
+  await enqueue(page, second);
+  await enqueue(page, third);
+  await enqueue(page, fourth);
+  await expect(panel.getByRole("listitem")).toHaveCount(3);
+  // A short window: three rows no longer fit in its top half.
+  await page.setViewportSize({ width: 1280, height: 420 });
+  const box = await panel.boundingBox();
+  expect(box && box.y + box.height <= 420 / 2 + 1).toBe(true);
+  const scroller = panel.locator(".queue-scroll");
+  expect(await scroller.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  if (SHOTS) await panel.screenshot({ path: `${SHOTS}/queue-scroll.png` });
+  await scroller.evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+  await expect(queueRow(panel, fourth)).toBeInViewport();
+});
+
+test("collapsing the queue panel keeps only its header", async ({ page }) => {
+  await page.goto(APP_URL);
+  const [first, , , fourth] = await shownTitles(page);
+  if (!first || !fourth) throw new Error("unexpected list");
+  const panel = page.getByRole("complementary", { name: "Queue" });
+
+  await row(page, first).getByRole("button", { name: `Play ${first}` }).click();
+  await enqueue(page, fourth);
+  await panel.getByRole("button", { name: "Collapse queue" }).click();
+  await expect(panel.getByRole("listitem")).toHaveCount(0);
+  await expect(panel).toContainText("1 song up next");
+  await panel.getByRole("button", { name: "Expand queue" }).click();
+  await expect(panel.getByRole("listitem")).toHaveCount(1);
+});
+
+async function deleteSong(page: Page, title: string) {
+  await row(page, title).first().click({ button: "right" });
+  const menu = page.getByRole("dialog", { name: `Options for ${title}` });
+  await menu.getByRole("button", { name: "Remove from library" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+}
+
+test("deleting the song playing moves on: to the queue first, then the list", async ({ page }) => {
+  await page.goto(APP_URL);
+  const [, second, third, fourth] = await shownTitles(page);
+  if (!second || !third || !fourth) throw new Error("unexpected list");
+  const panel = page.getByRole("complementary", { name: "Queue" });
+
+  await row(page, second).getByRole("button", { name: `Play ${second}` }).click();
+  await enqueue(page, fourth);
+  await deleteSong(page, second);
+  await expect(player(page)).toContainText(fourth);
+  await expect(queueRow(panel, fourth)).toHaveAttribute("aria-current", "true");
+
+  // The queue song goes too: the list carries on after the deleted song.
+  await deleteSong(page, fourth);
+  await expect(player(page)).toContainText(third);
+  await expect(panel).toBeHidden();
+});
+
 test("with nothing playing, Add to queue starts the song", async ({ page }) => {
   await page.goto(APP_URL);
   await row(page, "Charlie").click({ button: "right" });
   await page.getByRole("dialog", { name: "Options for Charlie" }).getByRole("button", { name: "Add to queue" }).click();
   await expect(player(page)).toContainText("Charlie");
+});
+
+test("the menu survives the contextmenu Android sends for the same long press", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(APP_URL);
+  const target = row(page, "Bravo");
+  await expect(target).toBeVisible();
+  const box = await target.boundingBox();
+  if (!box) throw new Error("row has no box");
+  const at = { clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 };
+  await target.dispatchEvent("pointerdown", { pointerType: "touch", isPrimary: true, bubbles: true, ...at });
+  const menu = page.getByRole("dialog", { name: "Options for Bravo" });
+  await expect(menu).toBeVisible();
+  // Android: the long press arrives as contextmenu on whatever is under the
+  // finger now - the layer the open menu put there.
+  await page.evaluate(({ clientX, clientY }) => {
+    document.elementFromPoint(clientX, clientY)?.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX, clientY }),
+    );
+  }, at);
+  await page.waitForTimeout(300);
+  await expect(menu).toBeVisible();
+  await target.dispatchEvent("pointerup", { pointerType: "touch", isPrimary: true, bubbles: true, ...at });
+  await expect(menu).toBeVisible();
+});
+
+test("every list's menu has like, add to playlist and delete, the liked list included", async ({ page }) => {
+  await page.goto(APP_URL);
+  for (const tab of ["Liked", "All songs"]) {
+    await page.getByRole("tab", { name: tab, exact: true }).click();
+    await row(page, "Charlie").click({ button: "right" });
+    const menu = page.getByRole("dialog", { name: "Options for Charlie" });
+    await expect(menu.getByRole("button", { name: "Unlike" })).toBeVisible();
+    await expect(menu.getByRole("button", { name: "Add to playlist" })).toBeVisible();
+    await expect(menu.getByRole("button", { name: "Remove from library" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+  }
 });
 
 test("a long press opens the menu and does not start the song", async ({ page }) => {

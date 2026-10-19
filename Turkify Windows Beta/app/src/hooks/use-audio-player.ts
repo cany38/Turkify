@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { RepeatMode, Track } from "../lib/types";
 import type { Playlist } from "../lib/types";
 import type { Messages } from "../lib/i18n";
@@ -23,7 +24,18 @@ import {
 } from "../lib/audio-effects";
 import type { EqSettings, RemixChain, RemixSettings } from "../lib/audio-effects";
 import { beginPlaybackResolve } from "../lib/playback-priority";
-import { placeQueued, type QueueResult } from "../lib/play-queue";
+import {
+  afterOutsideStart,
+  backToResume,
+  emptyQueue,
+  enqueue,
+  hasUpcoming,
+  removeSong,
+  startEntry,
+  upcomingIndex,
+  type QueueResult,
+  type QueueState,
+} from "../lib/play-queue";
 import { cancelAllFormatWork } from "../lib/format-queue";
 import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, remapListeningHistoryKeys, type ListeningHistory } from "../lib/listening-history";
 import {
@@ -335,8 +347,11 @@ export function useAudioPlayer(options: Options = {}) {
   }, [historyMapping]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const queueRef = useRef<Track[]>([]);
-  /** Songs added with "Add to queue" that have not played yet, oldest first. */
-  const userQueuedRef = useRef<Track[]>([]);
+  /** "Add to queue" songs, kept apart from the list (see play-queue.ts). */
+  const playQueueRef = useRef<QueueState<Track>>(emptyQueue());
+  const queueKeyRef = useRef(0);
+  /** Set while the queue itself starts a song, so startPlayback leaves its state alone. */
+  const queueStartRef = useRef(false);
   const fallbackQueueRef = useRef<Track[]>([]);
   /** Search rows start outside a durable list and use the library only as continuation. */
   const standaloneContextRef = useRef(false);
@@ -393,6 +408,8 @@ export function useAudioPlayer(options: Options = {}) {
   });
 
   const [queue, setQueue] = useState<Track[]>([]);
+  const [playQueue, setPlayQueue] = useState<QueueState<Track>>(emptyQueue);
+  const queueActive = playQueue.active;
   const [fallbackQueue, setFallbackQueue] = useState<Track[]>([]);
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -446,6 +463,8 @@ export function useAudioPlayer(options: Options = {}) {
   // can never feed another context.
   useEffect(() => {
     if (shuffleMode !== "smart" || !currentTrack || !isListContextKey(contextKey)) return;
+    // A queue song is not the list's: suggestions wait for the list to resume.
+    if (queueActive) return;
     const seed = currentTrack;
     const format = options.similarFormat ?? "aac";
     const requestId = ++similarRequestRef.current;
@@ -493,7 +512,7 @@ export function useAudioPlayer(options: Options = {}) {
       }));
     })();
     return () => controller.abort();
-  }, [currentTrack, shuffleMode, contextKey, options.similarFormat]);
+  }, [currentTrack, shuffleMode, contextKey, options.similarFormat, queueActive]);
 
   /** Lazy Web Audio setup: only at a user play, and only when effects are needed. */
   /** The device cannot run the leveler: the switch goes off and says why. */
@@ -602,6 +621,17 @@ export function useAudioPlayer(options: Options = {}) {
     setOrderPos(pos);
   }, []);
 
+  const applyPlayQueue = useCallback((next: QueueState<Track>) => {
+    playQueueRef.current = next;
+    setPlayQueue(next);
+  }, []);
+
+  /** The list song navigation counts from: the one a playing queue interrupted, else the current one. */
+  const listCurrent = useCallback((): Track | null => {
+    const state = playQueueRef.current;
+    return state.active ? state.resume : currentRef.current;
+  }, []);
+
   /** Call after the suggestion memory changed: the snapshot follows it. */
   const applySmartIds = useCallback((ids: string[]) => {
     smartIdsRef.current = ids;
@@ -635,6 +665,7 @@ export function useAudioPlayer(options: Options = {}) {
   useEffect(() => {
     if (shuffleModeRef.current !== "smart" || similarPool.tracks.length === 0) return;
     if (standaloneContextRef.current || !isListContextKey(contextKeyRef.current)) return;
+    if (playQueueRef.current.active) return;
     if (similarPool.contextKey !== contextKeyRef.current) return;
     const queued = queueRef.current;
     const cur = currentRef.current;
@@ -669,7 +700,12 @@ export function useAudioPlayer(options: Options = {}) {
     // A fade-out in flight must not pause the track that starts now.
     cancelPendingPause(pendingPauseRef);
     listeningSessionRef.current = { seconds: 0, counted: false, started: false };
-    userQueuedRef.current = userQueuedRef.current.filter((queued) => queued.id !== track.id);
+    if (queueStartRef.current) {
+      queueStartRef.current = false;
+    } else if (currentRef.current?.id !== track.id) {
+      // Anything but a restart of the same song starts outside the queue.
+      applyPlayQueue(afterOutsideStart(playQueueRef.current, track.id, (queued) => queued.id));
+    }
     if (currentRef.current?.id !== track.id) {
       entryRemixRef.current = generalRemixRef.current;
     }
@@ -833,11 +869,48 @@ export function useAudioPlayer(options: Options = {}) {
     }
 
     attachAndPlay();
-  }, [ensureAudioGraph]);
+  }, [applyPlayQueue, ensureAudioGraph]);
 
   useEffect(() => {
     startPlaybackRef.current = startPlayback;
   }, [startPlayback]);
+
+  /** Plays queue song `index`; stepping in from the list remembers where the list was. */
+  const playQueueEntry = useCallback((index: number): boolean => {
+    const state = playQueueRef.current;
+    const entry = state.entries[index];
+    if (!entry) return false;
+    applyPlayQueue(startEntry(state, index, currentRef.current));
+    queueStartRef.current = true;
+    startPlayback(entry.track, queueRef.current);
+    return true;
+  }, [applyPlayQueue, startPlayback]);
+
+  /** Previous from the first queue song: the interrupted list song plays again, the queue waits. */
+  const backToList = useCallback((): boolean => {
+    const state = playQueueRef.current;
+    const resume = state.resume;
+    if (!state.active || !resume) return false;
+    applyPlayQueue(backToResume(state));
+    queueStartRef.current = true;
+    startPlayback(resume, queueRef.current);
+    return true;
+  }, [applyPlayQueue, startPlayback]);
+
+  /** A queue with nothing left hands back to the list; returns the song the list continues from. */
+  const finishQueue = useCallback((): Track | null => {
+    const from = listCurrent();
+    if (playQueueRef.current.entries.length > 0) applyPlayQueue(emptyQueue());
+    return from;
+  }, [applyPlayQueue, listCurrent]);
+
+  const playQueueEntryRef = useRef<(index: number) => boolean>(() => false);
+  const finishQueueRef = useRef<() => Track | null>(() => null);
+
+  useEffect(() => {
+    playQueueEntryRef.current = playQueueEntry;
+    finishQueueRef.current = finishQueue;
+  }, [playQueueEntry, finishQueue]);
 
   // No resolve may dangle on unmount; the cancel reaches the server.
   useEffect(() => {
@@ -879,11 +952,11 @@ export function useAudioPlayer(options: Options = {}) {
     return true;
   }, [applyOrder, applySmartIds, startPlayback]);
 
-  /** One step in shuffled order; falls back safely when out of order. */
-  const stepOrdered = useCallback((direction: 1 | -1): void => {
+  /** One step in shuffled order from `from`; falls back safely when out of order. */
+  const stepOrdered = useCallback((direction: 1 | -1, from: Track | null = currentRef.current): void => {
     const order = orderIdsRef.current;
     const effective = queueRef.current;
-    const cur = currentRef.current;
+    const cur = from;
     if (!order || !cur) return;
     const pos = order.indexOf(cur.id);
     const base = pos >= 0 ? pos : orderPosRef.current;
@@ -904,7 +977,7 @@ export function useAudioPlayer(options: Options = {}) {
     startPlayback(next, effective);
   }, [applyOrder, startPlayback, tryRefill]);
 
-  const stepOrderedRef = useRef<(direction: 1 | -1) => void>(() => {});
+  const stepOrderedRef = useRef<(direction: 1 | -1, from?: Track | null) => void>(() => {});
 
   useEffect(() => {
     stepOrderedRef.current = stepOrdered;
@@ -921,10 +994,10 @@ export function useAudioPlayer(options: Options = {}) {
    * suggestions of the round that just ended, and fresh ones are woven in,
    * so a second round never replays the first round's suggestions.
    */
-  const restartSmartList = useCallback((): boolean => {
+  const restartSmartList = useCallback((from: Track | null = currentRef.current): boolean => {
     if (shuffleModeRef.current !== "smart") return false;
     if (standaloneContextRef.current || !isListContextKey(contextKeyRef.current)) return false;
-    const cur = currentRef.current;
+    const cur = from;
     if (!cur) return false;
     const base = withoutSuggestions(queueRef.current, new Set(smartIdsRef.current));
     const first = contextRepeatTarget(base, cur.id, false);
@@ -936,7 +1009,7 @@ export function useAudioPlayer(options: Options = {}) {
     return true;
   }, [applyOrder, applySmartIds, buildEffectiveQueue, startPlayback]);
 
-  const restartSmartListRef = useRef<() => boolean>(() => false);
+  const restartSmartListRef = useRef<(from?: Track | null) => boolean>(() => false);
 
   useEffect(() => {
     restartSmartListRef.current = restartSmartList;
@@ -1061,13 +1134,22 @@ export function useAudioPlayer(options: Options = {}) {
         return;
       }
 
+      // The queue goes first, in its own order: no shuffle, no suggestions.
+      const pending = playQueueRef.current;
+      if (hasUpcoming(pending)) {
+        playQueueEntryRef.current(upcomingIndex(pending));
+        return;
+      }
+      // A finished queue hands back to the list song it interrupted.
+      const listCur = finishQueueRef.current() ?? cur;
+
       // Shuffled progress owns the order; never fall into natural logic.
       if (orderIdsRef.current) {
-        stepOrderedRef.current(1);
+        stepOrderedRef.current(1, listCur);
         return;
       }
 
-      const idx = q.findIndex((t) => t.id === cur.id);
+      const idx = q.findIndex((t) => t.id === listCur.id);
       const rest = idx >= 0 ? q.slice(idx + 1) : [];
       const next = rest.find((t) => canPlayTrack(t));
       if (next) {
@@ -1076,8 +1158,8 @@ export function useAudioPlayer(options: Options = {}) {
       }
 
       if (repeatModeRef.current === "context") {
-        if (restartSmartListRef.current()) return;
-        const first = contextRepeatTarget(q, cur.id, standaloneContextRef.current);
+        if (restartSmartListRef.current(listCur)) return;
+        const first = contextRepeatTarget(q, listCur.id, standaloneContextRef.current);
         if (first) {
           startPlaybackRef.current(first, q);
           return;
@@ -1091,13 +1173,13 @@ export function useAudioPlayer(options: Options = {}) {
         if (tryRefillRef.current()) return;
       } else {
         const fallback = fallbackQueueRef.current;
-        const fallbackIndex = fallback.findIndex((t) => t.id === cur.id);
+        const fallbackIndex = fallback.findIndex((t) => t.id === listCur.id);
         const candidates = fallbackIndex >= 0
           ? fallback.slice(fallbackIndex + 1)
           : fallback;
         const outside =
-          candidates.find((t) => t.id !== cur.id && canPlayTrack(t)) ??
-          fallback.find((t) => t.id !== cur.id && canPlayTrack(t));
+          candidates.find((t) => t.id !== listCur.id && canPlayTrack(t)) ??
+          fallback.find((t) => t.id !== listCur.id && canPlayTrack(t));
         if (outside) {
           contextKeyRef.current = "fallback";
           setContextKey("fallback");
@@ -1307,11 +1389,9 @@ export function useAudioPlayer(options: Options = {}) {
     const smartContext = effectiveMode === "smart" && isListContextKey(contextKeyRef.current)
       ? buildShuffledContext(playbackContext, startId, listeningHistoryRef.current)
       : playbackContext;
-    const { queue: built, smartIds: ids } = buildEffectiveQueue(smartContext, effectiveMode);
-    // Songs added with "Add to queue" stay next when another list starts.
-    const queued = userQueuedRef.current.filter((track) => track.id !== startId && canPlayTrack(track));
-    userQueuedRef.current = queued;
-    const effective = placeQueued(built, queued, (track) => track.id, startId);
+    // "Add to queue" songs are not part of the list; they wait in their own
+    // queue, which survives a new list.
+    const { queue: effective, smartIds: ids } = buildEffectiveQueue(smartContext, effectiveMode);
     applySmartIds(ids);
     queueRef.current = effective;
     setQueue(effective);
@@ -1321,12 +1401,7 @@ export function useAudioPlayer(options: Options = {}) {
       return;
     }
     const playableIds = effective.filter(canPlayTrack).map((t) => t.id);
-    const order = placeQueued(
-      buildShuffleOrder(playableIds, startId, listeningHistoryRef.current),
-      queued.map((track) => track.id),
-      (id) => id,
-      startId,
-    );
+    const order = buildShuffleOrder(playableIds, startId, listeningHistoryRef.current);
     applyOrder(order, Math.max(0, order.indexOf(startId)));
   }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext]);
 
@@ -1562,19 +1637,23 @@ export function useAudioPlayer(options: Options = {}) {
     [fallbackQueue],
   );
 
+  // While a queue song plays the list stays where it was: its positions
+  // count from the song the queue interrupted.
+  const listTrack = playQueue.active ? playQueue.resume : currentTrack;
+
   const currentIndex = useMemo(() => {
-    if (!currentTrack) return -1;
-    return playableQueue.findIndex((t) => t.id === currentTrack.id);
-  }, [playableQueue, currentTrack]);
+    if (!listTrack) return -1;
+    return playableQueue.findIndex((t) => t.id === listTrack.id);
+  }, [playableQueue, listTrack]);
 
   const fallbackIndex = useMemo(() => {
-    if (!currentTrack) return -1;
-    return playableFallbackQueue.findIndex((t) => t.id === currentTrack.id);
-  }, [playableFallbackQueue, currentTrack]);
+    if (!listTrack) return -1;
+    return playableFallbackQueue.findIndex((t) => t.id === listTrack.id);
+  }, [playableFallbackQueue, listTrack]);
 
   const canWrapContext =
-    currentTrack !== null &&
-    playableQueue.some((t) => t.id !== currentTrack.id);
+    listTrack !== null &&
+    playableQueue.some((t) => t.id !== listTrack.id);
   /** Whether a queue-end refill could add a suggestion right now. */
   const smartMayRefill = useMemo(() => {
     if (shuffleMode !== "smart" || queue.length === 0) return false;
@@ -1593,29 +1672,42 @@ export function useAudioPlayer(options: Options = {}) {
   const smartInPlaylist = shuffleMode === "smart" && isListContextKey(contextKey);
   // Repeat-one restarts the same song on next/previous, so both stay enabled.
   const repeatOneActive = repeatMode === "one" && currentTrack !== null;
-  const canGoNext = repeatOneActive || (orderedActive
+  const canGoNext = repeatOneActive || hasUpcoming(playQueue) || (orderedActive
     ? repeatMode !== "off" || orderPos < orderIds.length - 1 || smartMayRefill
     : repeatMode === "off"
       ? (currentIndex >= 0 && currentIndex < playableQueue.length - 1) ||
         (smartInPlaylist
           ? smartMayRefill
-          : playableFallbackQueue.some((t) => t.id !== currentTrack?.id))
+          : playableFallbackQueue.some((t) => t.id !== listTrack?.id))
       : canWrapContext);
-  const canGoPrev = repeatOneActive || (orderedActive
+  // A queue song can always step back: to the queue song before it, or to the list.
+  const canGoPrev = repeatOneActive || playQueue.active || (orderedActive
     ? repeatMode !== "off" || orderPos > 0
     : repeatMode === "off"
       ? currentIndex > 0 || (!smartInPlaylist && fallbackIndex > 0)
       : canWrapContext);
 
-  const playNext = useCallback(() => {
+  /**
+   * The next song: the queue's, else the list's. `afterDelete` skips
+   * repeat-one, since a deleted song cannot start over.
+   */
+  const advance = useCallback((afterDelete = false) => {
     // Repeat-one (purple) keeps the same song: next restarts it from the top.
-    if (repeatModeRef.current === "one" && currentRef.current) {
+    if (!afterDelete && repeatModeRef.current === "one" && currentRef.current) {
       startPlayback(currentRef.current, queueRef.current);
       return;
     }
+    // The queue goes first, in its own order: no shuffle, no suggestions.
+    const pending = playQueueRef.current;
+    if (hasUpcoming(pending)) {
+      playQueueEntry(upcomingIndex(pending));
+      return;
+    }
     if (!canGoNext) return;
+    // A finished queue hands back to the list song it interrupted.
+    const from = finishQueue();
     if (orderIdsRef.current) {
-      stepOrdered(1);
+      stepOrdered(1, from);
       return;
     }
     const nextInContext = currentIndex >= 0
@@ -1626,8 +1718,8 @@ export function useAudioPlayer(options: Options = {}) {
       return;
     }
     if (repeatModeRef.current !== "off") {
-      if (restartSmartList()) return;
-      const first = playableQueue.find((t) => t.id !== currentRef.current?.id);
+      if (restartSmartList(from)) return;
+      const first = playableQueue.find((t) => t.id !== from?.id);
       if (first) startPlayback(first, queueRef.current);
       return;
     }
@@ -1644,8 +1736,8 @@ export function useAudioPlayer(options: Options = {}) {
       ? playableFallbackQueue.slice(fallbackIndex + 1)
       : playableFallbackQueue;
     const next =
-      candidates.find((t) => t.id !== currentRef.current?.id) ??
-      playableFallbackQueue.find((t) => t.id !== currentRef.current?.id);
+      candidates.find((t) => t.id !== from?.id) ??
+      playableFallbackQueue.find((t) => t.id !== from?.id);
     if (next) {
       contextKeyRef.current = "fallback";
       setContextKey("fallback");
@@ -1661,7 +1753,11 @@ export function useAudioPlayer(options: Options = {}) {
     stepOrdered,
     tryRefill,
     restartSmartList,
+    playQueueEntry,
+    finishQueue,
   ]);
+
+  const playNext = useCallback(() => advance(), [advance]);
 
   const playPrev = useCallback(() => {
     // Repeat-one (purple) keeps the same song: previous restarts it too.
@@ -1673,6 +1769,13 @@ export function useAudioPlayer(options: Options = {}) {
     // More than a few seconds in: rewind to the start first.
     if (el && el.currentTime > 3) {
       seekTo(0);
+      return;
+    }
+    // Inside the queue, previous walks back through it and then to the list song.
+    const pending = playQueueRef.current;
+    if (pending.active) {
+      const stepped = pending.pos > 0 ? playQueueEntry(pending.pos - 1) : backToList();
+      if (!stepped) seekTo(0);
       return;
     }
     if (!canGoPrev) {
@@ -1715,6 +1818,8 @@ export function useAudioPlayer(options: Options = {}) {
     startPlayback,
     seekTo,
     stepOrdered,
+    playQueueEntry,
+    backToList,
   ]);
 
   const mediaActionsRef = useRef<{
@@ -1747,8 +1852,11 @@ export function useAudioPlayer(options: Options = {}) {
         const el = audioRef.current;
         if (el && !el.paused) pauseWithFade(el, audioCtxRef.current, fadeGainRef.current, pendingPauseRef);
       },
-      next: playNext,
-      previous: playPrev,
+      // Rendered at once, so a second press reads the song this one started.
+      // Otherwise two quick media-key presses both moved from the same song
+      // and counted as one.
+      next: () => flushSync(playNext),
+      previous: () => flushSync(playPrev),
       seek: seekTo,
     };
   }, [playNext, playPrev, seekTo, toggle]);
@@ -1907,7 +2015,8 @@ export function useAudioPlayer(options: Options = {}) {
     // Green to purple outside a playlist plays the same: keep the order as it is.
     if (effective === previousEffective) return notices;
     const context = contextTracksRef.current;
-    const cur = currentRef.current;
+    // A queue song is not in the list; the list rebuilds around the song it interrupted.
+    const cur = listCurrent();
     if (!cur || context.length === 0) return notices;
     const rawContext = standaloneContextRef.current ? [cur] : context;
     const playbackContext = buildPlaybackContext(
@@ -1920,7 +2029,7 @@ export function useAudioPlayer(options: Options = {}) {
       ? buildShuffledContext(playbackContext, cur.id, listeningHistoryRef.current)
       : playbackContext;
     const built = buildEffectiveQueue(smartContext, effective);
-    let nextEffective = placeQueued(built.queue, userQueuedRef.current, (track) => track.id, cur.id);
+    let nextEffective = built.queue;
     let nextIds = built.smartIds;
     // A playing suggestion dropped by a mode change is kept so sound never cuts.
     if (!nextEffective.some((t) => t.id === cur.id)) {
@@ -1936,15 +2045,10 @@ export function useAudioPlayer(options: Options = {}) {
       return notices;
     }
     const playableIds = nextEffective.filter(canPlayTrack).map((t) => t.id);
-    const order = placeQueued(
-      buildShuffleOrder(playableIds, cur.id, listeningHistoryRef.current),
-      userQueuedRef.current.map((track) => track.id),
-      (id) => id,
-      cur.id,
-    );
+    const order = buildShuffleOrder(playableIds, cur.id, listeningHistoryRef.current);
     applyOrder(order, Math.max(0, order.indexOf(cur.id)));
     return notices;
-  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext]);
+  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext, listCurrent]);
 
   const cycleRepeatMode = useCallback((): SmartNotice[] => {
     const next: RepeatMode = repeatModeRef.current === "off"
@@ -1960,7 +2064,7 @@ export function useAudioPlayer(options: Options = {}) {
       effectiveShuffleForContext(shuffleModeRef.current, contextKeyRef.current, standaloneContextRef.current) === "smart"
       ? ["repeat-one"]
       : [];
-    const cur = currentRef.current;
+    const cur = listCurrent();
     if (!standaloneContextRef.current || !cur) return notices;
     if (next !== "off") {
       const currentIndex = queueRef.current.findIndex((track) => track.id === cur.id);
@@ -1985,30 +2089,22 @@ export function useAudioPlayer(options: Options = {}) {
     const order = buildShuffleOrder(playableIds, cur.id, listeningHistoryRef.current);
     applyOrder(order, Math.max(0, order.indexOf(cur.id)));
     return notices;
-  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext]);
+  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext, listCurrent]);
 
   /**
-   * "Add to queue": the song plays right after the current one, behind
-   * anything queued before it, and the list carries on where it was. With
-   * nothing loaded yet the caller starts the song itself ("idle").
+   * "Add to queue": the song waits behind anything queued before it and
+   * plays before the list goes on. With nothing loaded yet the caller starts
+   * the song itself ("idle").
    */
   const addToQueue = useCallback((track: Track): QueueResult => {
     if (!canPlayTrack(track)) return "unplayable";
     const cur = currentRef.current;
     if (!cur) return "idle";
     if (cur.id === track.id) return "current";
-    const queued = [...userQueuedRef.current.filter((item) => item.id !== track.id), track];
-    userQueuedRef.current = queued;
-    const nextQueue = placeQueued(queueRef.current, queued, (item) => item.id, cur.id);
-    queueRef.current = nextQueue;
-    setQueue(nextQueue);
-    const order = orderIdsRef.current;
-    if (order) {
-      const nextOrder = placeQueued(order, queued.map((item) => item.id), (id) => id, cur.id);
-      applyOrder(nextOrder, Math.max(0, nextOrder.indexOf(cur.id)));
-    }
+    queueKeyRef.current += 1;
+    applyPlayQueue(enqueue(playQueueRef.current, track, queueKeyRef.current, (queued) => queued.id));
     return "queued";
-  }, [applyOrder]);
+  }, [applyPlayQueue]);
 
   const dismissError = useCallback(() => setPlayerError(null), []);
 
@@ -2089,22 +2185,39 @@ export function useAudioPlayer(options: Options = {}) {
 
   /** A removed local file must not stick in queue/current and replay. */
   const removeTrack = useCallback((trackId: string) => {
+    // Deleting the song playing moves on as if it had ended: the queue's next
+    // song, else the list's. Only when nothing follows does the player stop.
+    if (currentRef.current?.id === trackId) advance(true);
+    // A queue handing back to the deleted song hands back to the one before
+    // it instead, so the list still goes on with the song after it.
+    const pending = playQueueRef.current;
+    if (pending.resume?.id === trackId) {
+      const order = orderIdsRef.current;
+      const list = queueRef.current;
+      const at = order ? order.indexOf(trackId) : list.findIndex((track) => track.id === trackId);
+      const beforeId = at > 0 ? (order ? order[at - 1] : list[at - 1]?.id) : undefined;
+      applyPlayQueue({ ...pending, resume: list.find((track) => track.id === beforeId) ?? null });
+    }
     // Only the playing song's own load is cut short. Bumping this for any
     // removed row made a stream that was still resolving ignore its own
     // answer: it never played and the spinner never stopped.
     if (currentRef.current?.id === trackId) requestRef.current += 1;
-    userQueuedRef.current = userQueuedRef.current.filter((track) => track.id !== trackId);
+    applyPlayQueue(removeSong(playQueueRef.current, trackId, (track) => track.id));
     const nextQueue = queueRef.current.filter((t) => t.id !== trackId);
     queueRef.current = nextQueue;
     setQueue(nextQueue);
     contextTracksRef.current = contextTracksRef.current.filter((t) => t.id !== trackId);
     applySmartIds(smartIdsRef.current.filter((id) => id !== trackId));
     if (orderIdsRef.current) {
-      const nextOrder = orderIdsRef.current.filter((id) => id !== trackId);
-      const clamped = trackId === currentRef.current?.id
-        ? 0
-        : Math.min(orderPosRef.current, Math.max(0, nextOrder.length - 1));
-      applyOrder(nextOrder, clamped);
+      const order = orderIdsRef.current;
+      const removedAt = order.indexOf(trackId);
+      const nextOrder = order.filter((id) => id !== trackId);
+      // Positions after the deleted song move up by one.
+      const playingAt = nextOrder.indexOf(currentRef.current?.id ?? "");
+      const shifted = removedAt >= 0 && removedAt < orderPosRef.current
+        ? orderPosRef.current - 1
+        : orderPosRef.current;
+      applyOrder(nextOrder, playingAt >= 0 ? playingAt : Math.min(Math.max(0, shifted), Math.max(0, nextOrder.length - 1)));
     }
     const nextFallback = fallbackQueueRef.current.filter((t) => t.id !== trackId);
     fallbackQueueRef.current = nextFallback;
@@ -2141,12 +2254,12 @@ export function useAudioPlayer(options: Options = {}) {
       setDuration(0);
       setPlayerError(null);
     }
-  }, [applyOrder, applySmartIds]);
+  }, [applyOrder, applySmartIds, applyPlayQueue, advance]);
 
   const removeTrackFromContext = useCallback(
     (trackId: string, contextKey: string) => {
       if (contextKeyRef.current !== contextKey) return;
-      userQueuedRef.current = userQueuedRef.current.filter((track) => track.id !== trackId);
+      applyPlayQueue(removeSong(playQueueRef.current, trackId, (track) => track.id));
       const nextQueue = queueRef.current.filter((t) => t.id !== trackId);
       queueRef.current = nextQueue;
       setQueue(nextQueue);
@@ -2157,7 +2270,7 @@ export function useAudioPlayer(options: Options = {}) {
         applyOrder(nextOrder, Math.min(orderPosRef.current, Math.max(0, nextOrder.length - 1)));
       }
     },
-    [applyOrder, applySmartIds],
+    [applyOrder, applySmartIds, applyPlayQueue],
   );
 
   return {
@@ -2202,5 +2315,6 @@ export function useAudioPlayer(options: Options = {}) {
     removeTrack,
     removeTrackFromContext,
     addToQueue,
+    playQueue,
   };
 }

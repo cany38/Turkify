@@ -4,7 +4,7 @@ import fs from "fs";
 import path from "path";
 import os from "os";
 import { randomUUID } from "crypto";
-import { MUSICS_DIR, uniqueTargetName } from "../../../lib/musics-dir";
+import { MUSICS_DIR, moveClaimingName, sanitizeMusicFileName, truncateCodePoints, writeFileClaimingName } from "../../../lib/musics-dir";
 import { readTrackMeta, removeTrackMetaEntry, saveTrackMetaEntry } from "../../../lib/track-meta";
 import { decodeHtmlEntities } from "../../../lib/html-entities";
 import {
@@ -53,10 +53,12 @@ const activeDownloads =
   (globalDownloadLocks.__turkifyActiveDownloads = new Set<string>());
 
 // Passthrough: source audio lands as m4a with no re-encode.
+function wellFormedHeader(value: string): string {
+  return value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+}
+
 function sanitizeForFile(value: string): string {
-  const cleaned = value.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
-  const sliced = cleaned.slice(0, 80).trim();
-  return sliced.length > 0 ? sliced : "parca";
+  return sanitizeMusicFileName(value);
 }
 
 function runCommand(
@@ -221,14 +223,22 @@ export async function POST(request: NextRequest) {
   const onPhase = (phase: "matching" | "downloading") => {
     if (progressId) progress.set(progressId, { percent: progress.get(progressId)?.percent ?? 0, phase, updatedAt: Date.now() });
   };
-  onProgress(0);
   // Client abort kills yt-dlp; no half file.
   const jobController = new AbortController();
   const onRequestAbort = () => {
     if (progressId) progress.delete(progressId);
     jobController.abort();
   };
-  request.signal.addEventListener("abort", onRequestAbort, { once: true });
+  // The progress row, the queue kill handle and the abort listener are one
+  // unit; every exit path that registered them drops them again, or an early
+  // refusal leaves a "0 %" row and a listener behind.
+  const clearProgressState = () => {
+    request.signal.removeEventListener("abort", onRequestAbort);
+    if (progressId) {
+      progress.delete(progressId);
+      downloadKills.delete(progressId);
+    }
+  };
   const parsedFormat = parseAudioFormat(record.format);
   if (!parsedFormat.ok) {
     return NextResponse.json({ error: "Geçersiz ses formatı." }, { status: 400 });
@@ -330,18 +340,21 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // Registered before the wait in line, so a cancel reaches a download that
-  // is still queued behind another one, not only the one running.
+  // Registered only now: every refusal above (400/409) returns before a row
+  // exists, and this still sits before the wait in line, so a cancel reaches
+  // a download queued behind another one, not only the one running.
+  onProgress(0);
   if (progressId) downloadKills.set(progressId, () => jobController.abort());
+  request.signal.addEventListener("abort", onRequestAbort, { once: true });
+  // The client may already be gone (the dupe check above); a listener added
+  // to an aborted signal never fires, so the abort is applied by hand.
+  if (request.signal.aborted) onRequestAbort();
   let releaseServerSlot: (() => void) | undefined;
   try {
     releaseServerSlot = await acquireServerDownloadSlot(requestedPriority, jobController.signal);
   } catch {
     releaseDownloadLock();
-    if (progressId) {
-      downloadKills.delete(progressId);
-      progress.delete(progressId);
-    }
+    clearProgressState();
     return NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
   }
 
@@ -350,14 +363,14 @@ export async function POST(request: NextRequest) {
   const decodedTitle = title ? decodeHtmlEntities(title) : title;
   const decodedArtist = artist ? decodeHtmlEntities(artist) : artist;
   const decodedAlbum = album ? decodeHtmlEntities(album) : album;
-  const displayBase = sanitizeForFile([decodedTitle || query || spotifyId || videoId, decodedArtist].filter(Boolean).join(" - ").slice(0, 80) || "parca");
+  const displayBase = sanitizeForFile([decodedTitle || query || spotifyId || videoId, decodedArtist].filter(Boolean).join(" - ") || "parca");
 
   try {
     await fs.promises.mkdir(workDir, { recursive: true });
   } catch {
     releaseServerSlot?.();
     releaseDownloadLock();
-    if (progressId) downloadKills.delete(progressId);
+    clearProgressState();
     return NextResponse.json({ error: "Gecici klasor olusturulamadi." }, { status: 500 });
   }
 
@@ -558,14 +571,8 @@ export async function POST(request: NextRequest) {
     try {
       await fs.promises.mkdir(MUSICS_DIR, { recursive: true });
       const foundExt = path.extname(audioPath) || ".m4a";
-      storedName = await uniqueTargetName(MUSICS_DIR, `${displayBase}${foundExt}`);
-      const target = path.join(MUSICS_DIR, storedName);
-      try {
-        await fs.promises.rename(audioPath, target);
-      } catch {
-        await fs.promises.copyFile(audioPath, target);
-      }
-      storedPath = target;
+      storedName = await moveClaimingName(audioPath, MUSICS_DIR, `${displayBase}${foundExt}`);
+      storedPath = path.join(MUSICS_DIR, storedName);
       savedToMusics = true;
     } catch (err) {
       console.error("Could not write into the Musics folder", err);
@@ -586,16 +593,15 @@ export async function POST(request: NextRequest) {
         try {
           const audioExt = path.extname(storedName);
           const stem = storedName.slice(0, storedName.length - audioExt.length);
-          coverFile = await uniqueTargetName(MUSICS_DIR, `${stem}${coverAsset.extension}`);
-          await fs.promises.writeFile(path.join(MUSICS_DIR, coverFile), coverAsset.data);
+          coverFile = await writeFileClaimingName(MUSICS_DIR, `${stem}${coverAsset.extension}`, coverAsset.data);
         } catch {
           coverFile = undefined;
         }
       }
       await saveTrackMetaEntry(storedName, {
-        title: (decodedTitle || displayBase).slice(0, 80),
-        artist: decodedArtist.slice(0, 80),
-        album: decodedAlbum.slice(0, 80),
+        title: truncateCodePoints(decodedTitle || displayBase, 80),
+        artist: truncateCodePoints(decodedArtist, 80),
+        album: truncateCodePoints(decodedAlbum, 80),
         ...(origin ? { origin } : {}),
         ...(coverFile ? { coverFile } : {}),
         ...(externalId ? { externalId } : {}),
@@ -610,10 +616,10 @@ export async function POST(request: NextRequest) {
     headers.set("Content-Disposition", buildContentDisposition(storedName));
     headers.set("X-Saved-File", encodeURIComponent(storedName));
     if (libraryId) headers.set("X-Library-Id", libraryId);
-    if (title) headers.set("X-Track-Title", encodeURIComponent(title));
-    if (artist) headers.set("X-Track-Artist", encodeURIComponent(artist));
-    if (album) headers.set("X-Track-Album", encodeURIComponent(album));
-    if (cover) headers.set("X-Track-Cover", encodeURIComponent(cover));
+    if (title) headers.set("X-Track-Title", encodeURIComponent(wellFormedHeader(title)));
+    if (artist) headers.set("X-Track-Artist", encodeURIComponent(wellFormedHeader(artist)));
+    if (album) headers.set("X-Track-Album", encodeURIComponent(wellFormedHeader(album)));
+    if (cover) headers.set("X-Track-Cover", encodeURIComponent(wellFormedHeader(cover)));
 
     return new NextResponse(data, { status: 200, headers });
   } catch (err) {
@@ -622,11 +628,7 @@ export async function POST(request: NextRequest) {
   } finally {
     releaseServerSlot?.();
     releaseDownloadLock();
-    request.signal.removeEventListener("abort", onRequestAbort);
-    if (progressId) {
-      progress.delete(progressId);
-      downloadKills.delete(progressId);
-    }
+    clearProgressState();
     void fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => {
     });
   }

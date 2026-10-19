@@ -4,7 +4,7 @@ import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { registerChild, type ChildPurpose } from "./child-processes";
+import { registerChild, killChildTree, type ChildPurpose } from "./child-processes";
 
 import {
   audioFormatExtension,
@@ -68,16 +68,15 @@ export function runCommand(
     const handleAbort = () => {
       if (settled || aborted) return;
       aborted = true;
-      try {
-        child.kill();
-      } catch {
-        // close/error or the short fallback promise below completes it
-      }
+      // The whole tree, not just the shim: a helper spawned through a
+      // wrapper survives the wrapper. A failure is not fatal here, the short
+      // fallback promise below completes the request either way.
+      killChildTree(child);
       abortFallback = setTimeout(() => finish(null), 750);
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      killChildTree(child);
     }, timeoutMs);
     signal?.addEventListener("abort", handleAbort, { once: true });
     child.stdout?.on("data", (chunk: Buffer) => {

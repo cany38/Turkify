@@ -104,8 +104,10 @@ export function useDiskLibrary(): UseDiskLibraryResult {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const tracksRef = useRef<LocalTrack[]>([]);
+  const requestIdRef = useRef(0);
 
   const reload = useCallback(async () => {
+    const requestId = (requestIdRef.current += 1);
     setIsLoading(true);
     setError(null);
     try {
@@ -150,6 +152,7 @@ export function useDiskLibrary(): UseDiskLibraryResult {
         ...(item.origin ? { origin: item.origin } : {}),
         ...(item.externalId ? { externalId: item.externalId } : {}),
       };});
+      if (requestIdRef.current !== requestId) return;
       setTracks(mapped);
       tracksRef.current = mapped;
       setLegacyIdMapping(nextMapping);
@@ -162,9 +165,11 @@ export function useDiskLibrary(): UseDiskLibraryResult {
       // large library) must not erase the list already on screen. Wiping it
       // collapsed Most Played onto the playlists for as long as the read took.
       // A successful read of an empty folder still clears the list properly.
+      // A stale read stays silent: a newer reload already owns the screen.
+      if (requestIdRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : "Liste alınamadı.");
     } finally {
-      setIsLoading(false);
+      if (requestIdRef.current === requestId) setIsLoading(false);
     }
   }, [t]);
 

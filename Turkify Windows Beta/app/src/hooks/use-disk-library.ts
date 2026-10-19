@@ -86,8 +86,10 @@ export function useDiskLibrary(): UseDiskLibraryResult {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const tracksRef = useRef<LocalTrack[]>([]);
+  const requestIdRef = useRef(0);
 
   const reload = useCallback(async () => {
+    const requestId = (requestIdRef.current += 1);
     setIsLoading(true);
     setError(null);
     try {
@@ -131,6 +133,7 @@ export function useDiskLibrary(): UseDiskLibraryResult {
         ...(item.origin ? { origin: item.origin } : {}),
         ...(item.externalId ? { externalId: item.externalId } : {}),
       };});
+      if (requestIdRef.current !== requestId) return;
       setTracks(mapped);
       tracksRef.current = mapped;
       setLegacyIdMapping(nextMapping);
@@ -140,9 +143,11 @@ export function useDiskLibrary(): UseDiskLibraryResult {
       setDownloadedStems(data.map((item) => diskStem(item.fileName)));
     } catch (err) {
       // A failed read must not erase the list on screen; only the error message changes.
+      // A stale read stays silent: a newer reload already owns the screen.
+      if (requestIdRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : "Liste alınamadı.");
     } finally {
-      setIsLoading(false);
+      if (requestIdRef.current === requestId) setIsLoading(false);
     }
   }, [t]);
 

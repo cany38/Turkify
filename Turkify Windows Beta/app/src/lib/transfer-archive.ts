@@ -303,13 +303,24 @@ function paddedSize(size: number): number {
   return Math.ceil(size / BLOCK) * BLOCK;
 }
 
-/** Exactly `size` bytes of the file; one that shrank or vanished is zero-filled so later headers still line up. */
+/**
+ * Exactly `size` bytes of the file. One that shrank or vanished since the
+ * plan was made is zero-filled, so every later header still sits where the
+ * archive length promised.
+ *
+ * Only a file that is genuinely gone is padded that way. A file that exists
+ * but will not open - held by an indexer or an antivirus on Windows, no read
+ * permission on POSIX - ends the export instead: padded with zeros it looks
+ * like a track that plays and is silence, and the phone cannot tell the
+ * difference, so a locked file used to arrive intact and silent.
+ */
 async function* fileBytes(file: ArchiveFile): AsyncGenerator<Uint8Array> {
   let remaining = file.size;
   let handle: FileHandle | null = null;
   try {
     handle = await fs.promises.open(file.path, "r");
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     handle = null;
   }
   try {

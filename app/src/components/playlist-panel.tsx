@@ -525,7 +525,7 @@ export function PlaylistPanel({
                           {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
                           {totalDuration && (
                             <>
-                              <span aria-hidden="true"> • </span>
+                              {" "}
                               {totalDuration}
                             </>
                           )}

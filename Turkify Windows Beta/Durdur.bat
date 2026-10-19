@@ -1,12 +1,11 @@
 @echo off
 setlocal
 title Turkify Durdur
-set "PID="
-for /f "tokens=5" %%P in ('netstat -ano -p TCP ^| findstr /R /C:":3400 .*LISTENING"') do set "PID=%%P"
-if not defined PID (
-  echo Turkify su an calismiyor.
+REM Durdurma mantigi scripts\lan.ps1 icinde: yalnizca bu kuruluma ait
+REM sureci kapatir (port N'i tutan baska bir seye dokunmaz) ve indirme
+REM yardimcilarini da (/T) birlikte oldurur.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\lan.ps1" -Durdur
+if errorlevel 1 (
+  echo.
   pause
-  exit /b 0
 )
-taskkill /PID %PID% /F >nul 2>nul
-echo Turkify durduruldu.

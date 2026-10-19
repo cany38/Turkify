@@ -80,6 +80,8 @@ export interface TrackMenuAnchor<T> {
   item: T;
   x: number;
   y: number;
+  /** Opened by a finger: the press may still be on the screen. */
+  touch: boolean;
 }
 
 /**
@@ -108,8 +110,11 @@ export function useTrackActionMenu<T>() {
     (item: T) => ({
       onContextMenu: (event: ReactMouseEvent) => {
         event.preventDefault();
+        // Android reports a long press as contextmenu too; a finger is still down then.
+        const touch = pressRef.current !== null ||
+          (event.nativeEvent as { pointerType?: string }).pointerType === "touch";
         cancelPress();
-        setMenu({ item, x: event.clientX, y: event.clientY });
+        setMenu({ item, x: event.clientX, y: event.clientY, touch });
       },
       onPointerDown: (event: ReactPointerEvent) => {
         swallowClickRef.current = false;
@@ -125,7 +130,7 @@ export function useTrackActionMenu<T>() {
           } catch {
             // Not every phone lets a page buzz.
           }
-          setMenu({ item, x, y });
+          setMenu({ item, x, y, touch: true });
         }, LONG_PRESS_MS);
         pressRef.current = { x, y, timer };
       },
@@ -162,6 +167,8 @@ interface TrackActionMenuProps {
   likeLabel?: string;
   addLabel?: string;
   removeLabel?: string;
+  /** Opened by a long press; see TrackMenuAnchor. */
+  touch?: boolean;
   onClose: () => void;
   onQueue: () => QueueResult;
   onToggleLike?: () => void;
@@ -204,6 +211,7 @@ export function TrackActionMenu({
   likeLabel,
   addLabel,
   removeLabel,
+  touch = false,
   onClose,
   onQueue,
   onToggleLike,
@@ -248,6 +256,25 @@ export function TrackActionMenu({
     };
   }, [onClose]);
 
+  // The finger that opened the menu is often still down. A small drift would
+  // scroll the list under it, and a scroll closes the menu, so it vanished the
+  // moment it appeared. Until that finger lifts, the page does not move.
+  useEffect(() => {
+    if (!touch) return;
+    const hold = (event: TouchEvent) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    const release = () => {
+      window.removeEventListener("touchmove", hold);
+      window.removeEventListener("touchend", release);
+      window.removeEventListener("touchcancel", release);
+    };
+    window.addEventListener("touchmove", hold, { passive: false });
+    window.addEventListener("touchend", release);
+    window.addEventListener("touchcancel", release);
+    return release;
+  }, [touch]);
+
   const queue = () => {
     if (result !== null) return;
     const outcome = onQueue();
@@ -280,13 +307,17 @@ export function TrackActionMenu({
         onPointerDown={onClose}
         onContextMenu={(event) => {
           event.preventDefault();
-          onClose();
+          // Android sends the long press that opened the menu as contextmenu
+          // a moment later, onto this layer now under the finger. Only a
+          // mouse right click outside closes the menu.
+          if (!touch) onClose();
         }}
       />
       <div
         ref={cardRef}
         role="dialog"
         aria-label={s.menu(title)}
+        onContextMenu={(event) => event.preventDefault()}
         style={{ left: x, top: y, visibility: "hidden" }}
         className="fixed z-[81] flex w-[min(calc(100vw-16px),400px)] select-none items-center gap-2 rounded-2xl border border-[#3E3E3E] bg-[#1F1F1F] p-2 text-left shadow-[0_12px_40px_rgba(0,0,0,0.6)] [-webkit-touch-callout:none]"
       >

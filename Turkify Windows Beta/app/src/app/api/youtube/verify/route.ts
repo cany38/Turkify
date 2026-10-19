@@ -4,6 +4,8 @@ import type { YtVerifyEvent } from "../../../../lib/youtube-verify";
 export const dynamic = "force-dynamic";
 
 const VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
+/** A hung Google endpoint must not hold the verification stream open. */
+const VERIFY_TIMEOUT_MS = 10_000;
 
 const PROBE_VIDEO_ID = "dQw4w9WgXcQ";
 
@@ -67,7 +69,7 @@ export async function POST(request: NextRequest) {
         url.searchParams.set("part", "id");
         url.searchParams.set("id", PROBE_VIDEO_ID);
         url.searchParams.set("key", apiKey);
-        const res = await fetch(url.toString(), { cache: "no-store" });
+        const res = await fetch(url.toString(), { cache: "no-store", signal: AbortSignal.any([request.signal, AbortSignal.timeout(VERIFY_TIMEOUT_MS)]) });
         if (res.ok) {
           send({ step: "key", status: "ok" });
         } else {

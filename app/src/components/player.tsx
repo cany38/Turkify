@@ -171,6 +171,8 @@ interface PlayerProps {
   remix: RemixSettings;
   onRemix: (next: RemixSettings) => void;
   onSaveTrackRemix: () => boolean;
+  /** Host-only: the remix export section saves through the host's server. */
+  downloadsEnabled?: boolean;
   leveler: boolean;
   onLeveler: (on: boolean) => void;
   levelerFailed: boolean;
@@ -215,6 +217,7 @@ export function Player({
   remix,
   onRemix,
   onSaveTrackRemix,
+  downloadsEnabled = true,
   leveler,
   onLeveler,
   levelerFailed,
@@ -236,10 +239,14 @@ export function Player({
   const [menuKeyAtOpen, setMenuKeyAtOpen] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
-  // The menu shows only while matching the page+track it opened on; a
-  // navigation or track change closes it effect-free (key mismatch hides).
+  // The menu belongs to the page+track it opened on; a navigation or track
+  // change closes it. The key mismatch hides it immediately, the render-time
+  // reset below drops the open flag so returning never reopens it.
   const menuKey = `${navKey}:${currentTrack?.id ?? "none"}`;
   const menuVisible = menuOpen && menuKeyAtOpen === menuKey;
+  if (menuOpen && menuKeyAtOpen !== menuKey) {
+    setMenuOpen(false);
+  }
   const toggleMenu = () => {
     if (!menuVisible) {
       setMenuKeyAtOpen(menuKey);
@@ -298,7 +305,7 @@ export function Player({
   }, [remixOpen]);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuVisible) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -322,7 +329,7 @@ export function Player({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [menuOpen]);
+  }, [menuVisible]);
 
   useEffect(() => {
     const el = volumeWrapRef.current;
@@ -599,8 +606,9 @@ export function Player({
             </p>
           )}
           {/* Download only makes sense with a real remix; at default settings
-              the file would copy the original. */}
-          {remixActive && currentTrack && (
+              the file would copy the original. LAN companions save locally
+              but never export through the host's folder. */}
+          {remixActive && currentTrack && downloadsEnabled && (
             <div className="mt-3 space-y-2 border-t border-[#181818] pt-3">
               <div className="flex items-center gap-2" role="group" aria-label={t.remixExport.formatLabel}>
                 <span className="text-[11px] text-[#B3B3B3]">{t.remixExport.formatLabel}:</span>
@@ -1032,7 +1040,7 @@ export function Player({
                                       {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
                                       {totalDuration && (
                                         <>
-                                          <span aria-hidden="true"> • </span>
+                                          {" "}
                                           {totalDuration}
                                         </>
                                       )}

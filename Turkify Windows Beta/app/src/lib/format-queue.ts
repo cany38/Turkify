@@ -15,33 +15,44 @@ interface QueueItem {
   format: AudioFormat;
 }
 
+interface Subscriber {
+  onResult: (key: string, info: FormatInfo | null) => void;
+}
+
 interface QueueState {
   items: QueueItem[];
   controller: AbortController | null;
   running: boolean;
   /** Key being processed; the same key is never probed twice at once. */
   currentKey: string | null;
-  /** No double probing of one key: finished ones are logged here. */
-  completed: Set<string>;
-  /** Waiters ready to consume the results. */
-  subscribers: Map<
-    string,
-    { onResult: (key: string, info: FormatInfo | null) => void }[]
-  >;
+  /**
+   * No double probing of one key: every answered key lands here with its
+   * outcome, `null` included. An aborted probe lands nowhere, which is what
+   * keeps it retryable instead of pinned to "no result" for the session.
+   */
+  results: Map<string, FormatInfo | null>;
+  /** Waiters ready to consume the results; one shot, they leave on notify. */
+  subscribers: Map<string, Subscriber[]>;
 }
+
+/** Bounded like the persisted cache, so a long session cannot grow forever. */
+const MAX_REMEMBERED_RESULTS = 500;
 
 const state: QueueState = {
   items: [],
   controller: null,
   running: false,
   currentKey: null,
-  completed: new Set<string>(),
-  subscribers: new Map<string, { onResult: (key: string, info: FormatInfo | null) => void }[]>(),
+  results: new Map<string, FormatInfo | null>(),
+  subscribers: new Map<string, Subscriber[]>(),
 };
 
 function notifySubscribers(key: string, info: FormatInfo | null): void {
   const list = state.subscribers.get(key);
   if (!list) return;
+  // One shot: waiters are dropped the moment they get their answer. Leaving
+  // them here is what piled up a dead setter per row, per finished probe.
+  state.subscribers.delete(key);
   for (const subscriber of list) {
     try {
       subscriber.onResult(key, info);
@@ -51,12 +62,44 @@ function notifySubscribers(key: string, info: FormatInfo | null): void {
   }
 }
 
+/** Drops the waiters of work that will never produce an answer. */
+function forgetSubscribers(key: string): void {
+  state.subscribers.delete(key);
+}
+
+function removeSubscriber(key: string, subscriber: Subscriber): void {
+  const list = state.subscribers.get(key);
+  if (!list) return;
+  const remaining = list.filter((entry) => entry !== subscriber);
+  if (remaining.length > 0) state.subscribers.set(key, remaining);
+  else state.subscribers.delete(key);
+}
+
+function rememberResult(key: string, info: FormatInfo | null): void {
+  state.results.delete(key);
+  state.results.set(key, info);
+  while (state.results.size > MAX_REMEMBERED_RESULTS) {
+    const oldest = state.results.keys().next().value;
+    if (oldest === undefined) break;
+    state.results.delete(oldest);
+  }
+}
+
 function finishItem(key: string, info: FormatInfo | null): void {
-  state.completed.add(key);
+  rememberResult(key, info);
   if (info) {
     storeFormatInfo(key, info);
   }
   notifySubscribers(key, info);
+}
+
+/**
+ * The user tapped another track, so this probe was cut off before it could
+ * answer. Reporting `null` here would pin the row's badge to "unknown" for
+ * the whole session, so the key stays probeable and nobody is notified.
+ */
+function abandonItem(key: string): void {
+  forgetSubscribers(key);
 }
 
 async function runQueue(): Promise<void> {
@@ -72,7 +115,7 @@ async function runQueue(): Promise<void> {
     // No new badge probe while the playback source is resolving.
     await waitForIdlePlayback();
     if (controller.signal.aborted) {
-      finishItem(item.key, null);
+      abandonItem(item.key);
       continue;
     }
 
@@ -81,7 +124,7 @@ async function runQueue(): Promise<void> {
         signal: controller.signal,
       });
       if (controller.signal.aborted) {
-        finishItem(item.key, null);
+        abandonItem(item.key);
         continue;
       }
       if (!res.ok) {
@@ -91,6 +134,10 @@ async function runQueue(): Promise<void> {
       const data = (await res.json()) as FormatInfo;
       finishItem(item.key, data);
     } catch {
+      if (controller.signal.aborted) {
+        abandonItem(item.key);
+        continue;
+      }
       finishItem(item.key, null);
     } finally {
       if (state.currentKey === item.key) {
@@ -109,28 +156,42 @@ function ensureRunning(): void {
   void runQueue();
 }
 
-/** Enqueues targets; only one fetch runs at a time, finished keys are never probed again. */
+/**
+ * Enqueues targets. Only one fetch runs at a time. Keys answered earlier are
+ * never probed again, and the returned function drops this round's waiters so
+ * an unmounted list leaves no setter behind in this module.
+ */
 export function enqueueFormatProbes(
   targets: AudioFormatTarget[],
   format: AudioFormat,
   onResult: (key: string, info: FormatInfo | null) => void,
-): void {
+): () => void {
   const added: QueueItem[] = [];
-  const existingQueueKeys = new Set(state.items.map((i) => i.key));
-  existingQueueKeys.add(state.currentKey ?? "");
+  const registered: { key: string; subscriber: Subscriber }[] = [];
+  // Grows while the loop runs: a key this very call queued must not be
+  // queued a second time when the same track shows up twice in `targets`.
+  const queuedKeys = new Set(state.items.map((i) => i.key));
+  if (state.currentKey) queuedKeys.add(state.currentKey);
   for (const target of targets) {
     const key = buildFormatCacheKey(format, target);
-    const entry = { onResult };
-    const subscriberList = state.subscribers.get(key);
-    if (subscriberList) {
-      subscriberList.push(entry);
-    } else {
-      state.subscribers.set(key, [entry]);
-    }
-    if (state.completed.has(key)) {
+
+    if (state.results.has(key)) {
+      // Answered already: a waiter registered here could never be called, so
+      // it would only be another dead entry in the map below.
+      queuedKeys.add(key);
       continue;
     }
-    if (existingQueueKeys.has(key)) {
+
+    const subscriber: Subscriber = { onResult };
+    registered.push({ key, subscriber });
+    const subscriberList = state.subscribers.get(key);
+    if (subscriberList) {
+      subscriberList.push(subscriber);
+    } else {
+      state.subscribers.set(key, [subscriber]);
+    }
+
+    if (queuedKeys.has(key)) {
       // Visibility changed: reprioritize the queued one by moving it front.
       const index = state.items.findIndex((i) => i.key === key);
       if (index > 0) {
@@ -139,6 +200,7 @@ export function enqueueFormatProbes(
       }
       continue;
     }
+    queuedKeys.add(key);
     added.push({ key, target, format });
   }
 
@@ -148,13 +210,32 @@ export function enqueueFormatProbes(
   }
 
   ensureRunning();
+
+  return () => {
+    for (const { key, subscriber } of registered) {
+      removeSubscriber(key, subscriber);
+    }
+  };
 }
 
 /** Cancels the ongoing probe and drains the queue. */
 export function cancelAllFormatWork(): void {
   state.controller?.abort();
   state.controller = null;
+  // Drained rows never report back, so their waiters go with the items.
+  for (const item of state.items) {
+    forgetSubscribers(item.key);
+  }
   state.items = [];
+}
+
+/**
+ * Outcome this session already has for one key, `undefined` when the key was
+ * never probed. Callers read it while rendering, so a result that landed
+ * while nobody was waiting still shows up instead of being lost.
+ */
+export function readFormatQueueResult(key: string): FormatInfo | null | undefined {
+  return state.results.get(key);
 }
 
 /** Pending request count in the queue (test/observe). */
@@ -169,7 +250,7 @@ export function resetFormatQueue(): void {
   state.items = [];
   state.running = false;
   state.currentKey = null;
-  state.completed.clear();
+  state.results.clear();
   state.subscribers.clear();
 }
 

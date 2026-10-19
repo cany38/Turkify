@@ -1,12 +1,19 @@
 /** Decodes HTML-escaped YouTube titles so the raw form never shows on screen or in file names. */
 export function decodeHtmlEntities(value: string): string {
   return value
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCharCode(parseInt(code, 10)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (match, code: string) => fromCodePoint(parseInt(code, 10), match))
+    .replace(/&#x([0-9a-f]+);/gi, (match, code: string) => fromCodePoint(parseInt(code, 16), match))
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&");
+}
+
+// fromCodePoint, not fromCharCode: a non-BMP code point (emoji) must not be
+// folded into the Private Use Area by ToUint16. Out of range it throws, so a
+// malformed reference stays as written instead.
+function fromCodePoint(codePoint: number, original: string): string {
+  return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : original;
 }

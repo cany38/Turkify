@@ -79,7 +79,6 @@ export interface Messages {
     noLists: string;
   };
   home: {
-    eyebrow: string;
     greeting: {
       morning: string;
       afternoon: string;
@@ -308,6 +307,7 @@ export interface Messages {
     createFirst: string;
     whichList: string;
     chooseList: string;
+    closePicker: string;
     removeConfirmTitle: (p: { title: string }) => string;
     removeConfirmMessage: string;
     removeConfirmAction: string;
@@ -378,6 +378,23 @@ export interface Messages {
     levelerUnavailable: string;
     speedValue: (p: { value: string }) => string;
     percentValue: (p: { value: number }) => string;
+  };
+  queuePanel: {
+    title: string;
+    collapse: string;
+    expand: string;
+    upcoming: (p: { count: number }) => string;
+  };
+  weeklyPicks: {
+    title: string;
+    because: (p: { artists: string[] }) => string;
+    refreshes: string;
+    playAll: string;
+    loading: string;
+    fewListens: string;
+    none: string;
+    failed: (p: { reason: string }) => string;
+    retry: string;
   };
   remixExport: {
     buttonLabel: string;
@@ -488,6 +505,12 @@ export interface Messages {
   };
 }
 
+/** "A", "A ve B", "A, B ve C": `last` joins the final name. */
+function joinNames(names: string[], last: string): string {
+  if (names.length <= 1) return names.join("");
+  return `${names.slice(0, -1).join(", ")}${last}${names[names.length - 1]}`;
+}
+
 const TR: Messages = {
   locale: {
     label: "Dil",
@@ -514,7 +537,6 @@ const TR: Messages = {
     noLists: "Henüz liste yok. Kitaplıktan oluştur.",
   },
   home: {
-    eyebrow: "Yerel kütüphane • kendi müzik dosyalarından oluşuyor",
     greeting: {
       morning: "Günaydın",
       afternoon: "İyi günler",
@@ -764,6 +786,7 @@ const TR: Messages = {
     createFirst: "Önce Kitaplıktan bir liste oluştur.",
     whichList: "Hangi listeye eklensin?",
     chooseList: "Liste seç…",
+    closePicker: "Kapat",
   },
   playlistPanel: {
     newPlaylist: "Yeni liste oluştur",
@@ -832,6 +855,23 @@ const TR: Messages = {
     levelerUnavailable: "Bu cihaz ses yüksekliğini düzeltmeyi çalıştıramıyor.",
     speedValue: (p) => `${p.value}x`,
     percentValue: (p) => `%${p.value}`,
+  },
+  queuePanel: {
+    title: "Sıra",
+    collapse: "Sırayı daralt",
+    expand: "Sırayı genişlet",
+    upcoming: (p) => (p.count === 0 ? "Sıranın son şarkısı" : `${p.count} şarkı sırada`),
+  },
+  weeklyPicks: {
+    title: "Haftanın önerileri",
+    because: (p) => `${joinNames(p.artists, " ve ")} dinlediğin için`,
+    refreshes: "Her pazartesi yenilenir.",
+    playAll: "Hepsini çal",
+    loading: "Bu haftanın önerileri hazırlanıyor…",
+    fewListens: "Birkaç şarkı daha dinle, önerilerin burada çıksın.",
+    none: "Bu hafta önerilecek yeni şarkı bulunamadı.",
+    failed: (p) => `Öneriler alınamadı: ${p.reason}`,
+    retry: "Tekrar dene",
   },
   remixExport: {
     buttonLabel: "Remix'i indir",
@@ -977,7 +1017,6 @@ const EN: Messages = {
     noLists: "No playlists yet. Create one from your library.",
   },
   home: {
-    eyebrow: "Local library • built from your own music files",
     greeting: {
       morning: "Good morning",
       afternoon: "Good afternoon",
@@ -1234,6 +1273,7 @@ const EN: Messages = {
     createFirst: "Create a playlist from Your Library first.",
     whichList: "Which playlist should it go to?",
     chooseList: "Choose a playlist…",
+    closePicker: "Close",
   },
   playlistPanel: {
     newPlaylist: "Create a new playlist",
@@ -1302,6 +1342,23 @@ const EN: Messages = {
     levelerUnavailable: "This device cannot run volume leveling.",
     speedValue: (p) => `${p.value}x`,
     percentValue: (p) => `${p.value}%`,
+  },
+  queuePanel: {
+    title: "Queue",
+    collapse: "Collapse queue",
+    expand: "Expand queue",
+    upcoming: (p) => (p.count === 0 ? "Last song in the queue" : p.count === 1 ? "1 song up next" : `${p.count} songs up next`),
+  },
+  weeklyPicks: {
+    title: "Weekly picks",
+    because: (p) => `Because you listened to ${joinNames(p.artists, p.artists.length > 2 ? ", and " : " and ")}`,
+    refreshes: "Refreshes every Monday.",
+    playAll: "Play all",
+    loading: "Getting this week's picks…",
+    fewListens: "Listen to a few more songs and your picks will show up here.",
+    none: "No new songs to suggest this week.",
+    failed: (p) => `Couldn't get your picks: ${p.reason}`,
+    retry: "Try again",
   },
   remixExport: {
     buttonLabel: "Download remix",
@@ -1447,7 +1504,6 @@ const AZ: Messages = {
     noLists: "Hələ pleylist yoxdur. Kitabxanada yaradın.",
   },
   home: {
-    eyebrow: "Yerli kitabxana • öz musiqi fayllarınızdan ibarətdir",
     greeting: {
       morning: "Sabahınız xeyir",
       afternoon: "Günortanız xeyir",
@@ -1691,6 +1747,7 @@ const AZ: Messages = {
     createFirst: "Əvvəlcə Kitabxanada pleylist yaradın.",
     whichList: "Hansı pleylistə əlavə edilsin?",
     chooseList: "Pleylist seçin…",
+    closePicker: "Bağla",
   },
   playlistPanel: {
     newPlaylist: "Yeni pleylist yarat",
@@ -1756,6 +1813,23 @@ const AZ: Messages = {
     levelerUnavailable: "Bu cihaz səs səviyyəsini düzəltməni işlədə bilmir.",
     speedValue: (p) => `${p.value}x`,
     percentValue: (p) => `%${p.value}`,
+  },
+  queuePanel: {
+    title: "Növbə",
+    collapse: "Növbəni yığ",
+    expand: "Növbəni aç",
+    upcoming: (p) => (p.count === 0 ? "Növbənin son mahnısı" : `${p.count} mahnı növbədə`),
+  },
+  weeklyPicks: {
+    title: "Həftənin təklifləri",
+    because: (p) => `${joinNames(p.artists, " və ")} dinlədiyin üçün`,
+    refreshes: "Hər bazar ertəsi yenilənir.",
+    playAll: "Hamısını oxut",
+    loading: "Bu həftənin təklifləri hazırlanır…",
+    fewListens: "Bir neçə mahnı da dinlə, təkliflərin burada görünsün.",
+    none: "Bu həftə təklif ediləcək yeni mahnı tapılmadı.",
+    failed: (p) => `Təkliflər alınmadı: ${p.reason}`,
+    retry: "Yenidən cəhd et",
   },
   remixExport: {
     buttonLabel: "Remiksi endir",

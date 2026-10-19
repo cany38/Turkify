@@ -29,19 +29,46 @@ function isTokenShape(value: string): boolean {
   return /^[A-Za-z0-9_-]{16,256}$/.test(value);
 }
 
-/** Eslesme anahtari: varsa dosyadaki, yoksa uretilip dosyaya yazilan. */
-export async function ensureLanShareToken(): Promise<string> {
+let pendingToken: Promise<string> | null = null;
+
+/**
+ * Eslesme anahtari: varsa dosyadaki, yoksa uretilip dosyaya yazilan.
+ *
+ * Ayni anda gelen iki cagri ayni anahtari almali: biri dosyada hic olmayan bir
+ * anahtarla QR kurarsa telefon 403 alir. Surec icinde tek uretim beklenir,
+ * surecler arasinda da dosya `wx` ile yalnizca bir kez olusturulur.
+ */
+export function ensureLanShareToken(): Promise<string> {
+  pendingToken ??= readOrCreateToken().finally(() => {
+    pendingToken = null;
+  });
+  return pendingToken;
+}
+
+async function readOrCreateToken(): Promise<string> {
   const dir = runtimeDir();
   const file = path.join(dir, LAN_TOKEN_FILE);
-  try {
-    const raw = (await fs.readFile(file, "utf8")).trim();
-    if (isTokenShape(raw)) return raw;
-  } catch {
-    // Yok ya da okunamiyor: asagida uretilir.
-  }
+  const existing = await readLanShareToken();
+  if (existing) return existing;
   const fresh = crypto.randomBytes(32).toString("hex");
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  await fs.writeFile(file, fresh, { encoding: "utf8", mode: 0o600 });
+  try {
+    await fs.writeFile(file, fresh, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    return fresh;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  // Baska bir surec once yazdi: onunki gecerliyse o kullanilir.
+  const winner = await readLanShareToken();
+  if (winner) return winner;
+  // Dosya var ama bozuk: yarim yazim kalmasin diye gecici dosya + rename.
+  const temporary = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  try {
+    await fs.writeFile(temporary, fresh, { encoding: "utf8", mode: 0o600 });
+    await fs.rename(temporary, file);
+  } finally {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
+  }
   return fresh;
 }
 

@@ -82,6 +82,27 @@ function Get-Version([string]$Root) {
     return 'eski'
 }
 
+# Surumler noktali sayi dizisi; her bolum sayi olarak karsilastirilir.
+# Duz dize karsilastirmasi 2026.10.14.10 < 2026.10.14.9 ve
+# 2026.9.20.1 > 2026.10.14.1 sonucunu verir, yani downgrade uyarisi ters calisir.
+function Get-VersionParts([string]$Text) {
+    $parts = @()
+    foreach ($match in [regex]::Matches($Text, '\d+')) { $parts += [int]$match.Value }
+    return $parts
+}
+
+function Compare-Version([string]$A, [string]$B) {
+    $left = @(Get-VersionParts $A)
+    $right = @(Get-VersionParts $B)
+    # Eksik bolumler sifir sayilir: 2026.10.14 ile 2026.10.14.0 ayni surumdur.
+    for ($i = 0; $i -lt [Math]::Max($left.Count, $right.Count); $i++) {
+        $l = if ($i -lt $left.Count) { $left[$i] } else { 0 }
+        $r = if ($i -lt $right.Count) { $right[$i] } else { 0 }
+        if ($l -ne $r) { if ($l -gt $r) { return 1 } else { return -1 } }
+    }
+    return 0
+}
+
 function Test-Install([string]$Root) {
     return (Test-Path -LiteralPath (Join-Path $Root 'app\package.json')) -and ((Get-Platform $Root) -eq $SourcePlatform)
 }
@@ -239,7 +260,7 @@ Say "Surum:   $TargetVersion -> $SourceVersion"
 # 2. Onay
 if ($TargetVersion -ne 'eski' -and $TargetVersion -eq $SourceVersion) {
     if (-not (Confirm-Step 'Bu kurulum zaten ayni surumde. Yine de yeniden yazilsin mi?')) { exit 0 }
-} elseif ($TargetVersion -ne 'eski' -and [string]::CompareOrdinal($TargetVersion, $SourceVersion) -gt 0) {
+} elseif ($TargetVersion -ne 'eski' -and (Compare-Version $TargetVersion $SourceVersion) -gt 0) {
     Write-Host '  UYARI: Yeni paket kurulumdan DAHA ESKI bir surum.' -ForegroundColor Yellow
     if (-not (Confirm-Step 'Yine de eski surume donulsun mu?')) { exit 0 }
 }

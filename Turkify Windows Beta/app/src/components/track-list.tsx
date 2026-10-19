@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExternalTrack, LocalTrack, Playlist, Track } from "../lib/types";
@@ -41,7 +41,7 @@ interface TrackListProps {
   emptyMessage: string;
   /** Playlist mode: trash removes from that playlist only, no confirmation. */
   showRemove?: { playlistId: string };
-  /** Hides the trash entirely (the liked list removes via the heart). */
+  /** Hides the row's trash (the liked list removes via the heart); the long-press menu still offers delete. */
   hideRemove?: boolean;
   onPlay: (track: Track) => void;
   onToggleLike: (trackId: string) => void;
@@ -94,6 +94,7 @@ export function TrackList({
   );
 
   // One observer feeds only visible rows to the format queue.
+  // Rows render from the filtered tracks prop, so re-observe when they change.
   useEffect(() => {
     const root = listRef.current;
     if (!root || downloadTrackIds.length === 0) return;
@@ -120,7 +121,7 @@ export function TrackList({
     );
     for (const node of nodes) observer.observe(node);
     return () => observer.disconnect();
-  }, [downloadTrackIds]);
+  }, [downloadTrackIds, tracks]);
 
   const visibleIdSet = useMemo(() => new Set(visibleFormatIds), [visibleFormatIds]);
   const formatTargets = useMemo(
@@ -451,6 +452,7 @@ export function TrackList({
           <TrackActionMenu
             x={trackMenu.menu.x}
             y={trackMenu.menu.y}
+            touch={trackMenu.menu.touch}
             title={track.title}
             artist={track.artist}
             cover={track.cover}
@@ -472,15 +474,11 @@ export function TrackList({
               setPickerFor(track.id);
               setPickerMessage(null);
             }}
-            {...(hideRemove
-              ? {}
-              : {
-                  onRemove: () => {
-                    trackMenu.close();
-                    if (showRemove && onRemoveFromPlaylist) onRemoveFromPlaylist(showRemove.playlistId, track.id);
-                    else setPendingRemove(track);
-                  },
-                })}
+            onRemove={() => {
+              trackMenu.close();
+              if (showRemove && onRemoveFromPlaylist) onRemoveFromPlaylist(showRemove.playlistId, track.id);
+              else setPendingRemove(track);
+            }}
           />
         );
       })()}

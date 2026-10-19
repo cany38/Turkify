@@ -8,7 +8,7 @@ import {
   readStoredFormatInfo,
   type FormatInfo,
 } from "../lib/format-info-cache";
-import { enqueueFormatProbes } from "../lib/format-queue";
+import { enqueueFormatProbes, readFormatQueueResult } from "../lib/format-queue";
 
 export type { FormatInfo } from "../lib/format-info-cache";
 
@@ -20,25 +20,40 @@ export function useFormatInfo(
   const [infoByKey, setInfoByKey] = useState<Record<string, FormatInfo | null>>(
     () => readStoredFormatInfo(),
   );
+  // Keys the badge already knows. Kept out of the effect deps on purpose:
+  // re-running the effect after every finished probe pushed one more waiter
+  // for every row still in flight, and the queue is module level, so those
+  // waiters piled up for the whole session. Delivered keys are added here.
+  const [knownKeys] = useState(() => new Set(Object.keys(infoByKey)));
 
   useEffect(() => {
     const targets = tracks.map((track) => ({ track, key: buildFormatCacheKey(audioFormat, track) }));
-    const pending = targets.filter(({ key }) => !(key in infoByKey));
+    const pending = targets.filter(({ key }) => !knownKeys.has(key));
     if (pending.length === 0) return;
 
-    enqueueFormatProbes(
+    // The returned cleanup drops this round's waiters: a list that scrolled
+    // out or unmounted must not keep a state setter alive in the queue.
+    return enqueueFormatProbes(
       pending.map(({ track }) => track),
       audioFormat,
       (key, info) => {
-        setInfoByKey((prev) => ({ ...prev, [key]: info }));
+        knownKeys.add(key);
+        setInfoByKey((prev) => (key in prev ? prev : { ...prev, [key]: info }));
       },
     );
-  }, [tracks, audioFormat, infoByKey]);
+  }, [tracks, audioFormat, knownKeys]);
 
   const current: Record<string, FormatInfo | null> = {};
   for (const track of tracks) {
     const key = buildFormatCacheKey(audioFormat, track);
-    if (key in infoByKey) current[track.id] = infoByKey[key] ?? null;
+    if (key in infoByKey) {
+      current[track.id] = infoByKey[key] ?? null;
+      continue;
+    }
+    // Answered while this row had no waiter (scrolled away, another list):
+    // the queue keeps it, and nothing else would ever ask for it again.
+    const remembered = readFormatQueueResult(key);
+    if (remembered !== undefined) current[track.id] = remembered;
   }
   return current;
 }

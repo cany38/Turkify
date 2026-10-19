@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import type { AudioFormat } from "../lib/audio-format";
 import type { ExternalTrack, LocalTrack, Playlist, YoutubeKey } from "../lib/types";
 import type { DownloadState } from "../hooks/use-download";
@@ -80,10 +80,14 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
+  // Concurrent submits (Enter while loading) race; only the latest may paint.
+  const requestIdRef = useRef(0);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const raw = value.trim();
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
     setHasSearched(true);
     setTrack(null);
     setError(null);
@@ -97,14 +101,16 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
       if (youtubeKey?.apiKey) headers["x-youtube-api-key"] = youtubeKey.apiKey;
       const response = await fetch(`/api/youtube/link?url=${encodeURIComponent(raw)}`, { headers });
       const data = await response.json().catch(() => ({})) as { track?: ExternalTrack; error?: string };
+      if (requestIdRef.current !== requestId) return;
       if (!response.ok || !data.track || data.track.source !== "youtube") {
         throw new Error(t.fetchError);
       }
       setTrack(data.track);
     } catch (err) {
+      if (requestIdRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : t.fetchError);
     } finally {
-      setIsLoading(false);
+      if (requestIdRef.current === requestId) setIsLoading(false);
     }
   };
 
@@ -119,7 +125,7 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
           id="youtube-link-input"
           type="url"
           value={value}
-          onChange={(event) => { setValue(event.target.value); setError(null); }}
+          onChange={(event) => { setValue(event.target.value); setError(null); setTrack(null); }}
           placeholder={t.placeholder}
           autoComplete="off"
           className="min-h-[44px] min-w-0 flex-1 appearance-none border-0 bg-transparent text-[15px] text-white placeholder:text-[#D7A1E9]/70 focus:!border-0 focus:!outline-none focus:!ring-0"

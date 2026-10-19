@@ -131,9 +131,10 @@ test("same externalId listed twice remotely is queued once", () => {
 
 test("an interrupted copy leaves nothing the library would read", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "turkify-partials-"));
-  // What a process killed mid-copy leaves behind.
-  await fs.writeFile(path.join(dir, "Song.mp3.part-1234-abcd"), "half");
-  await fs.writeFile(path.join(dir, "Other.webm.part-9"), "half");
+  // What a process killed mid-copy leaves behind: the staging name this
+  // module writes, `<target>.part-<pid>-<uuid>`.
+  await fs.writeFile(path.join(dir, "Song.mp3.part-1234-abcdabcd-1234-1234-1234-123456789012"), "half");
+  await fs.writeFile(path.join(dir, "Other.webm.part-9-abcdabcd-1234-1234-1234-123456789012"), "half");
   // Real tracks and bookkeeping must survive the sweep untouched.
   await fs.writeFile(path.join(dir, "Song.mp3"), "whole");
   await fs.writeFile(path.join(dir, ".turkify-meta.json"), "{}");
@@ -141,7 +142,7 @@ test("an interrupted copy leaves nothing the library would read", async () => {
   // A half file could never be taken for a track anyway: every name is gated
   // on an audio extension, and ".part-…" is not one. `/api/media/list` skips
   // it for the same reason, so the sweep is about disk space, not safety.
-  expect(safeTransferName("Song.mp3.part-1234-abcd")).toBeNull();
+  expect(safeTransferName("Song.mp3.part-1234-abcdabcd-1234-1234-1234-123456789012")).toBeNull();
 
   expect(await sweepPartials(dir)).toBe(2);
 

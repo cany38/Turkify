@@ -3,6 +3,9 @@ import type { YoutubeTrack } from "../../../../lib/types";
 import { decodeHtmlEntities } from "../../../../lib/html-entities";
 import { parseYoutubeVideoId } from "../../../../lib/youtube-link";
 
+/** A hung Google endpoint must not hold the link check open. */
+const YOUTUBE_TIMEOUT_MS = 10_000;
+
 export const dynamic = "force-dynamic";
 
 const YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
@@ -49,7 +52,7 @@ export async function GET(request: NextRequest) {
   url.searchParams.set("key", apiKey);
   let response: Response;
   try {
-    response = await fetch(url.toString(), { cache: "no-store" });
+    response = await fetch(url.toString(), { cache: "no-store", signal: AbortSignal.any([request.signal, AbortSignal.timeout(YOUTUBE_TIMEOUT_MS)]) });
   } catch {
     return NextResponse.json({ error: "YouTube'a ulaşılamadı. İnternet bağlantını kontrol edip tekrar dene." }, { status: 502 });
   }

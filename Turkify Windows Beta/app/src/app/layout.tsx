@@ -43,6 +43,13 @@ export const viewport: Viewport = {
 // them as they appear; stop watching a few seconds after load.
 const stripExtensionAttrs = `(function(){var n=["bis_skin_checked","bis_register"];var o=new MutationObserver(function(r){for(var i=0;i<r.length;i++)r[i].target.removeAttribute(r[i].attributeName)});o.observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:n});addEventListener("load",function(){setTimeout(function(){o.disconnect()},5000)})})();`;
 
+// A browser extension's own script can throw on any page (one did:
+// "Cannot read properties of undefined (reading 'M_ID')" from a
+// chrome-extension:// file), and the dev error overlay showed it as if
+// Turkify had crashed. Errors raised only in extension code are stopped
+// before the overlay sees them; anything with a frame from this page passes.
+const muteExtensionErrors = `(function(){function ext(s){return typeof s==="string"&&s.indexOf("-extension://")>=0}function only(s){return ext(s)&&s.indexOf(location.origin)<0}addEventListener("error",function(e){if(ext(e.filename)||only(e.error&&e.error.stack)){e.stopImmediatePropagation();e.preventDefault()}},true);addEventListener("unhandledrejection",function(e){if(only(e.reason&&e.reason.stack)){e.stopImmediatePropagation();e.preventDefault()}},true)})();`;
+
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
@@ -52,7 +59,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <head>
         {/* Manifest needs credentials behind pairing cookie. */}
         <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
-        <script dangerouslySetInnerHTML={{ __html: stripExtensionAttrs }} />
+        {/*
+          One script, not two: the extension that stamps bis_* attributes also
+          drops its own <script> right after the first one here, and React then
+          took it for our second script and reported a hydration mismatch.
+        */}
+        <script dangerouslySetInnerHTML={{ __html: stripExtensionAttrs + muteExtensionErrors }} />
       </head>
       <body className="flex min-h-full flex-col bg-[#121212] text-white" suppressHydrationWarning>
         <SwRegister />

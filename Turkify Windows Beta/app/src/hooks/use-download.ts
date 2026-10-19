@@ -311,18 +311,33 @@ export function useDownload(audioFormat: AudioFormat) {
       formatOverride?: AudioFormat,
     ): Promise<boolean> => {
       const id = track.id;
+      if (mediaDownloadQueue.has(id)) return false;
       // A new request starts clean: a cancel that landed as the previous
       // attempt finished must not make this one's real error read "cancelled".
       cancelledRef.current.delete(id);
+      let didRun = false;
       queueIdsRef.current.set(id, id);
       setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
       const queued = enqueueQueuedDownload({
         id,
         formatOverride,
-        run: (signal) => performDownload(track, onSaved, formatOverride, signal),
+        run: (signal) => {
+          didRun = true;
+          return performDownload(track, onSaved, formatOverride, signal);
+        },
       });
       const result = await queued;
       queueIdsRef.current.delete(id);
+      if (result === undefined && !didRun) {
+        setStates((prev) => {
+          const cur = prev[id];
+          if (!cur || cur.stage !== "downloading") return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        return false;
+      }
       return result === true;
     },
     [performDownload],
@@ -368,15 +383,29 @@ export function useDownload(audioFormat: AudioFormat) {
   /** Stops the download: the server kills yt-dlp, no half file lands in Musics. */
   const cancelDownload = useCallback((trackId: string) => {
     cancelledRef.current.add(trackId);
-    const queueId = queueIdsRef.current.get(trackId);
-    if (queueId) mediaDownloadQueue.cancel(queueId);
-    controllersRef.current.get(trackId)?.abort();
-    const progressId = activeProgressIds.get(trackId);
-    if (progressId) {
-      activeProgressIds.delete(trackId);
-      sendCancel([progressId]);
+    const ownsRun = controllersRef.current.has(trackId);
+    if (ownsRun) {
+      const queueId = queueIdsRef.current.get(trackId);
+      if (queueId) mediaDownloadQueue.cancel(queueId);
+      controllersRef.current.get(trackId)?.abort();
+      const progressId = activeProgressIds.get(trackId);
+      if (progressId) {
+        activeProgressIds.delete(trackId);
+        sendCancel([progressId]);
+      }
+      clearStateEntry(trackId);
+      return;
     }
-    clearStateEntry(trackId);
+    // The id belongs to another hook instance's run (e.g. the second panel
+    // showing the same song). Clearing this panel's optimistic row is safe;
+    // killing the other instance's real download is not.
+    setStates((prev) => {
+      const cur = prev[trackId];
+      if (!cur || cur.stage !== "downloading") return prev;
+      const next = { ...prev };
+      delete next[trackId];
+      return next;
+    });
   }, [clearStateEntry]);
 
   const stopBatch = useCallback((batchId: string) => {

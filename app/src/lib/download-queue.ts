@@ -144,6 +144,10 @@ export class DownloadQueue {
     return this.active?.id === id || this.pending.some((entry) => entry.id === id);
   }
 
+  has(id: string): boolean {
+    return this.hasId(id);
+  }
+
   private pickNext(): QueueEntry<unknown> | undefined {
     const codecIndex = this.pending.findIndex((entry) => entry.priority === "codec");
     const index = codecIndex >= 0 ? codecIndex : 0;

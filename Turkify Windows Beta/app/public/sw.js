@@ -46,11 +46,18 @@ self.addEventListener("fetch", (event) => {
 
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).then((response) => {
-        const copy = response.clone();
-        caches.open(SHELL_CACHE).then((cache) => cache.put("/", copy));
-        return response;
-      }),
+      fetch(request)
+        .then((response) => {
+          // Only a good page may replace the offline shell: one error page
+          // cached as "/" would be served to every later offline open.
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put("/", copy));
+          }
+          return response;
+        })
+        // Offline: the cached "/" shell answers every page move.
+        .catch(() => caches.match("/")),
     );
     return;
   }
