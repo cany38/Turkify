@@ -19,13 +19,17 @@ PORT = 3401
 URL = f'http://127.0.0.1:{PORT}'
 
 
-def open_ui(root):
-    subprocess.run(['/usr/bin/open', URL], check=True)
+def open_ui(url):
+    subprocess.run(['/usr/bin/open', url], check=True)
 
 
 def check_port(port):
     with socket.socket() as probe:
         try:
+            # Without SO_REUSEADDR a connection the stopped server left in
+            # TIME_WAIT (a browser keep-alive being closed) fails bind() for
+            # ~60s even though the port itself is free.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind(('127.0.0.1', port))
         except OSError as exc:
             raise RuntimeError(f'Port {port} is busy. Close the other application or stop the previous Turkify instance.') from exc
@@ -54,6 +58,18 @@ def host_token():
     return secrets.token_hex(32)
 
 
+def host_url(token, host):
+    """The address this machine's own browser has to open while LAN mode is on.
+
+    LAN mode gates every request, the local one included, and host rights hang
+    on the host secret as well - `host-access.ts` fails closed without it, so
+    nobody, the owner included, gets download or stop rights. The pairing route
+    is the single address that carries both values into cookies; the phone's URL
+    deliberately leaves `host` out.
+    """
+    return f'{URL}/api/server/pair?token={token}&host={host}'
+
+
 def tailscale_ip():
     """The Tailscale address, when the machine is on a tailnet."""
     for command in (['tailscale', 'ip', '-4'], ['/usr/bin/tailscale', 'ip', '-4']):
@@ -80,7 +96,7 @@ def lan_token(state):
     return token
 
 
-def job_plist(root, node, search_path, instance, label, lan, token):
+def job_plist(root, node, search_path, instance, label, lan, token, host):
     env = {
         'PATH': search_path,
         'HOME': str(Path.home()),
@@ -94,6 +110,7 @@ def job_plist(root, node, search_path, instance, label, lan, token):
     }
     if lan:
         env['TURKIFY_LAN_TOKEN'] = token
+        env['TURKIFY_HOST_TOKEN'] = host
     return plistlib.dumps({
         'Label': label,
         'ProgramArguments': [node, str(root / 'app/node_modules/next/dist/bin/next'), 'start', '--hostname', '0.0.0.0' if lan else '127.0.0.1', '--port', str(PORT)],
@@ -121,6 +138,28 @@ def print_pairing(port, token):
     print('Keep this URL private: it is the password to your library.')
 
 
+def launchctl_job(target):
+    """(loaded, running) of the launchd job.
+
+    `launchctl print` keeps returning 0 for a job that is still in the domain
+    after its process exited, so the return code alone cannot tell a live server
+    from a dead one left behind - `KeepAlive` is False, so nothing reloads it.
+    The `state =` line launchd prints for the job is what answers that; the pid
+    is only consulted when no state is printed at all.
+    """
+    out = subprocess.run(['/bin/launchctl', 'print', target], capture_output=True, text=True)
+    if out.returncode != 0:
+        return False, False
+    state, pid = None, None
+    for line in out.stdout.splitlines():
+        key, _, value = line.strip().partition(' = ')
+        if key == 'state':
+            state = value.strip()
+        elif key == 'pid':
+            pid = value.strip()
+    return True, state == 'running' or (state is None and pid is not None)
+
+
 def control(action, lan=False):
     if sys.platform != 'darwin':
         raise RuntimeError('This launcher requires macOS.')
@@ -132,7 +171,14 @@ def control(action, lan=False):
     state.mkdir(mode=0o700, exist_ok=True)
     ticket = state / 'instance'
     mode_file = state / 'mode'
-    loaded = subprocess.run(['/bin/launchctl', 'print', target], capture_output=True).returncode == 0
+    loaded, running = launchctl_job(target)
+    if loaded and not running:
+        # The job is loaded but its server is gone. Nothing is going to answer
+        # /api/server from here, so taking it out and loading it again is the
+        # whole recovery; without this the launcher waited its 60 seconds and
+        # then blamed a Setup that was never the problem.
+        subprocess.run(['/bin/launchctl', 'bootout', target], check=False, capture_output=True)
+        loaded = False
     if action == 'stop':
         if loaded:
             subprocess.run(['/bin/launchctl', 'bootout', target], check=True, capture_output=True)
@@ -159,8 +205,9 @@ def control(action, lan=False):
         ticket.write_text(instance)
         mode_file.write_text('lan' if lan else 'local')
         token = lan_token(state) if lan else ''
+        host = host_token()
         plist = state / 'server.plist'
-        plist.write_bytes(job_plist(root, node, search_path, instance, label, lan, token))
+        plist.write_bytes(job_plist(root, node, search_path, instance, label, lan, token, host))
         (Path.home() / 'Library/Application Support/Turkify').mkdir(parents=True, exist_ok=True)
         subprocess.run(['/bin/launchctl', 'bootstrap', domain, str(plist)], check=True, capture_output=True)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -168,7 +215,14 @@ def control(action, lan=False):
         try:
             with opener.open(URL + '/api/server', timeout=1) as response:
                 if json.load(response).get('instance') == instance:
-                    open_ui(root)
+                    if loaded:
+                        # A fresh host secret exists only inside the running
+                        # server, so this browser is simply reopened at the plain
+                        # address - it already holds the pairing cookie from the
+                        # start that launched it.
+                        open_ui(URL)
+                    else:
+                        open_ui(host_url(token, host) if lan else URL)
                     if lan:
                         print_pairing(PORT, lan_token(state))
                     return
@@ -177,7 +231,7 @@ def control(action, lan=False):
         time.sleep(1)
     if not loaded:
         subprocess.run(['/bin/launchctl', 'bootout', target], capture_output=True)
-    raise RuntimeError('Server did not become ready. Run Setup.command again; see README for foreground diagnostics.')
+    raise RuntimeError('Server did not become ready. Use Stop.command, then try again; run Setup.command if it keeps failing (see README for foreground diagnostics).')
 
 
 if __name__ == '__main__':

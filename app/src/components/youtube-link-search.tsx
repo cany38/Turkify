@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import type { AudioFormat } from "../lib/audio-format";
 import type { ExternalTrack, LocalTrack, Playlist, YoutubeKey } from "../lib/types";
 import type { DownloadState } from "../hooks/use-download";
@@ -80,9 +80,13 @@ export function YoutubeLinkSearch(props: YoutubeLinkSearchProps) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
+  // Concurrent submits (Enter while loading) race; only the latest may paint.
+  const requestIdRef = useRef(0);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const raw = value.trim();
+    const requestId = requestIdRef.current + 1;
+    requestIdRef.current = requestId;
     setHasSearched(true); setTrack(null); setError(null);
     if (!parseYoutubeVideoId(raw)) { setError(t.invalidLink); return; }
     setIsLoading(true);
@@ -91,10 +95,11 @@ export function YoutubeLinkSearch(props: YoutubeLinkSearchProps) {
       if (props.youtubeKey?.apiKey) headers["x-youtube-api-key"] = props.youtubeKey.apiKey;
       const response = await fetch(`/api/youtube/link?url=${encodeURIComponent(raw)}`, { headers });
       const data = await response.json().catch(() => ({})) as { track?: ExternalTrack; error?: string };
+      if (requestIdRef.current !== requestId) return;
       if (!response.ok || !data.track || data.track.source !== "youtube") throw new Error(data.error ?? t.fetchError);
       setTrack(data.track);
-    } catch (err) { setError(err instanceof Error ? err.message : t.fetchError); }
-    finally { setIsLoading(false); }
+    } catch (err) { if (requestIdRef.current !== requestId) return; setError(err instanceof Error ? err.message : t.fetchError); }
+    finally { if (requestIdRef.current === requestId) setIsLoading(false); }
   };
   if (!props.enabled) return null;
   return (
@@ -102,7 +107,7 @@ export function YoutubeLinkSearch(props: YoutubeLinkSearchProps) {
       <form onSubmit={submit} className="flex min-h-[50px] items-center gap-2 rounded-xl border-2 border-[#932FB1] bg-[#241A2B] px-3 transition-colors focus-within:border-[#932FB1] focus-within:ring-2 focus-within:ring-[#932FB1]/35">
         <SearchIcon className="h-5 w-5 shrink-0 text-[#C981E3]" />
         <label htmlFor="youtube-link-input" className="sr-only">{t.inputLabel}</label>
-        <input id="youtube-link-input" type="url" value={value} onChange={(event) => { setValue(event.target.value); setError(null); }} placeholder={t.placeholder} autoComplete="off" className="min-h-[44px] min-w-0 flex-1 appearance-none border-0 bg-transparent text-[15px] text-white placeholder:text-[#D7A1E9]/70 focus:!border-0 focus:!outline-none focus:!ring-0" />
+        <input id="youtube-link-input" type="url" value={value} onChange={(event) => { setValue(event.target.value); setError(null); setTrack(null); }} placeholder={t.placeholder} autoComplete="off" className="min-h-[44px] min-w-0 flex-1 appearance-none border-0 bg-transparent text-[15px] text-white placeholder:text-[#D7A1E9]/70 focus:!border-0 focus:!outline-none focus:!ring-0" />
         {value.trim().length > 0 && <button type="submit" disabled={isLoading} className="min-h-[38px] shrink-0 rounded-full bg-[#932FB1] px-4 text-xs font-bold text-white transition-transform hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50">{isLoading ? t.searching : t.search}</button>}
       </form>
         <p className="mt-2 px-1 text-xs text-white">{t.hint}</p>

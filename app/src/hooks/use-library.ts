@@ -72,6 +72,10 @@ export function useLibrary() {
   // Bumped when the server answers late and is empty, so the save effect
   // moves the local record up exactly as a first launch would.
   const [serverSaveNudge, setServerSaveNudge] = useState(0);
+  // Set when a save cannot reach the server record (409 with no state, 503):
+  // the local copy stays, the base revision is kept, and the next save
+  // retries. Never silently dropped.
+  const [librarySaveError, setLibrarySaveError] = useState<string | null>(null);
   // The server state this page last took over. Writing it straight back is an
   // echo, not a save, and an echo that lands after a transfer's merge put the
   // pre-merge library back over it.
@@ -287,12 +291,29 @@ export function useLibrary() {
           // Another device saved first: take its state with this page's
           // changes folded in; the save that follows carries both.
           const answer = await readLibraryAnswer(res);
-          if (answer?.state) adoptServerState(answer.state, answer.revision);
+          if (answer?.state) {
+            adoptServerState(answer.state, answer.revision);
+            setLibrarySaveError(null);
+          } else if (answer) {
+            // No usable record on the server (missing or corrupt): build on
+            // its revision and save again, so this page's library replaces
+            // it instead of being dropped.
+            serverBaseRef.current = { state: null, revision: answer.revision };
+            setServerSaveNudge((value) => value + 1);
+          }
+          return;
+        }
+        if (res.status === 503) {
+          // Server file unreadable: same as a stateless 409, keep base and retry later.
+          setLibrarySaveError(
+            "Kutuphane dosyasi okunamadi; degisiklikler yerelde sakli, sonra yeniden denenecek.",
+          );
           return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const answer = await readLibraryAnswer(res);
         if (answer) serverBaseRef.current = { state: latest, revision: answer.revision };
+        setLibrarySaveError(null);
       })
       .catch(() => undefined);
   }, [
@@ -602,6 +623,7 @@ export function useLibrary() {
     removedTrackIds,
     externalTracks,
     hydrated,
+    librarySaveError,
     isLiked,
     toggleLike,
     unlikeIds,

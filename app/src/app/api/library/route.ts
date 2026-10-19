@@ -12,8 +12,15 @@ const NO_STORE = { "Cache-Control": "no-store" };
  * data is wiped, it comes back when the project starts.
  */
 export async function GET() {
-  const { state, revision } = await readLibraryRecord(MUSICS_DIR);
-  return NextResponse.json({ state, revision }, { headers: NO_STORE });
+  try {
+    const { state, revision } = await readLibraryRecord(MUSICS_DIR);
+    return NextResponse.json({ state, revision }, { headers: NO_STORE });
+  } catch {
+    return NextResponse.json(
+      { error: "Kutuphane dosyasi okunamadi." },
+      { status: 503, headers: NO_STORE },
+    );
+  }
 }
 
 export async function PUT(request: NextRequest) {
@@ -44,7 +51,16 @@ export async function PUT(request: NextRequest) {
       );
     }
     return NextResponse.json({ state: outcome.state, revision: outcome.revision }, { headers: NO_STORE });
-  } catch {
-    return NextResponse.json({ error: "Gecersiz kutuphane kaydi." }, { status: 400 });
+  } catch (err) {
+    // Invalid client content is a 400; an unreadable server file must not
+    // look like a validation error, it is a 503 so the client keeps its
+    // base revision and retries instead of silently dropping the save.
+    if (err instanceof Error && err.message === "Gecersiz kutuphane kaydi.") {
+      return NextResponse.json({ error: "Gecersiz kutuphane kaydi." }, { status: 400 });
+    }
+    return NextResponse.json(
+      { error: "Kutuphane dosyasi okunamadi." },
+      { status: 503, headers: NO_STORE },
+    );
   }
 }

@@ -5,6 +5,7 @@ import path from "path";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { checkDownloadDir, readDownloadDir } from "../../../../lib/download-dir";
+import { hostOnlyRejection } from "../../../../lib/lan-guard";
 import { sanitizeMusicFileName, uniqueTargetName } from "../../../../lib/musics-dir";
 import { runCommand } from "../../../../lib/external-audio";
 
@@ -248,6 +249,10 @@ function parseNonNegativeInt(value: string | null): number | null {
  * saved file is the whole song.
  */
 export async function POST(request: NextRequest) {
+  // Writes into this computer's download folder: host-only, like the other
+  // writers (transfer-export, download-dir). A paired phone may not call it.
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   const params = request.nextUrl.searchParams;
   const rawName = params.get("name")?.trim() ?? "";
   if (!rawName) {
@@ -463,6 +468,8 @@ async function finishMultipart(
  * Idempotent; unknown ids still answer ok.
  */
 export async function DELETE(request: NextRequest) {
+  const deleteRejected = hostOnlyRejection(request);
+  if (deleteRejected) return deleteRejected;
   const uploadId = request.nextUrl.searchParams.get("uploadId")?.trim() ?? "";
   if (!UPLOAD_ID_RE.test(uploadId)) {
     return NextResponse.json({ error: "Geçersiz yükleme kimliği." }, { status: 400 });

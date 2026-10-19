@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -84,6 +85,26 @@ def read_version(root):
         if (Path(root) / launcher).is_file():
             return platform, 'eski'
     return None, 'eski'
+
+
+def compare_versions(left, right):
+    """Compare two dotted version strings numerically, component by component.
+
+    Plain string comparison gets 2026.10.14.10 < 2026.10.14.9 and
+    2026.9.20.1 > 2026.10.14.1 wrong, so the downgrade warning fires the wrong
+    way round. Missing components count as zero ('eski' has none at all).
+    """
+    def parts(text):
+        found = []
+        for chunk in re.split(r'\D+', str(text)):
+            if chunk:
+                found.append(int(chunk))
+        return found
+    left_parts, right_parts = parts(left), parts(right)
+    width = max(len(left_parts), len(right_parts))
+    left_parts += [0] * (width - len(left_parts))
+    right_parts += [0] * (width - len(right_parts))
+    return (left_parts > right_parts) - (left_parts < right_parts)
 
 
 def data_dir(platform):
@@ -364,7 +385,7 @@ def main():
     if target_version != 'eski' and target_version == version:
         if not ask('Bu kurulum zaten ayni surumde. Yine de yeniden yazilsin mi?', args.yes):
             return 0
-    elif target_version != 'eski' and target_version > version:
+    elif target_version != 'eski' and compare_versions(target_version, version) > 0:
         say('UYARI: Yeni paket kurulumdan DAHA ESKI bir surum.')
         if not ask('Yine de eski surume donulsun mu?', args.yes):
             return 0

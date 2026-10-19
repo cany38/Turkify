@@ -5,6 +5,7 @@ import type { ExternalTrack, LocalTrack } from "../lib/types";
 import { stableDownloadTrackId } from "../lib/library-identity";
 import { audioFormatExtension } from "../lib/audio-format";
 import { parseDispositionFileName } from "../lib/download-headers";
+import { createProgressId } from "../lib/access-mode";
 import type { AudioFormat } from "../lib/audio-format";
 import { mediaDownloadQueue, type DownloadPriority, type DownloadQueueBatch } from "../lib/download-queue";
 
@@ -84,7 +85,7 @@ export function useDownload(audioFormat: AudioFormat) {
     ): Promise<boolean> => {
       const id = track.id;
       const requestedFormat = formatOverride ?? audioFormat;
-      const progressId = crypto.randomUUID();
+      const progressId = createProgressId();
       const controller = new AbortController();
       const abortFromQueue = () => controller.abort();
       if (queueSignal?.aborted) controller.abort();
@@ -312,18 +313,39 @@ export function useDownload(audioFormat: AudioFormat) {
       formatOverride?: AudioFormat,
     ): Promise<boolean> => {
       const id = track.id;
+      // The queue dedupes by id across both hook instances: a track already
+      // queued or running resolves the duplicate with undefined and never
+      // runs its task. Claiming it here would stick this row on
+      // "downloading" with no task behind it, so a duplicate takes no state.
+      if (mediaDownloadQueue.has(id)) return false;
       // A new request starts clean: a cancel that landed as the previous
       // attempt finished must not make this one's real error read "cancelled".
       cancelledRef.current.delete(id);
+      let didRun = false;
       queueIdsRef.current.set(id, id);
       setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
       const queued = enqueueQueuedDownload({
         id,
         formatOverride,
-        run: (signal) => performDownload(track, onSaved, formatOverride, signal),
+        run: (signal) => {
+          didRun = true;
+          return performDownload(track, onSaved, formatOverride, signal);
+        },
       });
       const result = await queued;
       queueIdsRef.current.delete(id);
+      if (result === undefined && !didRun) {
+        // Deduped before starting: drop the optimistic row, the real owner
+        // keeps its own state and progress.
+        setStates((prev) => {
+          const cur = prev[id];
+          if (!cur || cur.stage !== "downloading") return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        return false;
+      }
       return result === true;
     },
     [performDownload],
@@ -375,13 +397,29 @@ export function useDownload(audioFormat: AudioFormat) {
     cancelledRef.current.add(trackId);
     const queueId = queueIdsRef.current.get(trackId);
     if (queueId) mediaDownloadQueue.cancel(queueId);
+    const ownsRun = controllersRef.current.has(trackId);
     controllersRef.current.get(trackId)?.abort();
-    const progressId = activeProgressIds.get(trackId);
-    if (progressId) {
-      activeProgressIds.delete(trackId);
-      sendCancel([progressId]);
+    // Progress ids live in a module map shared by both hook instances: only
+    // the instance actually running the task may cancel its server work, or
+    // the second panel's cross kills the first panel's real download.
+    if (ownsRun) {
+      const progressId = activeProgressIds.get(trackId);
+      if (progressId) {
+        activeProgressIds.delete(trackId);
+        sendCancel([progressId]);
+      }
     }
-    clearStateEntry(trackId);
+    // Only the owner's row is cleared here; a duplicate never took state.
+    if (ownsRun || queueId) clearStateEntry(trackId);
+    else {
+      setStates((prev) => {
+        const cur = prev[trackId];
+        if (!cur || cur.stage !== "downloading") return prev;
+        const next = { ...prev };
+        delete next[trackId];
+        return next;
+      });
+    }
   }, [clearStateEntry]);
 
   const stopBatch = useCallback((batchId: string) => {
@@ -399,6 +437,18 @@ export function useDownload(audioFormat: AudioFormat) {
 }
 
 function sanitizeFileStem(value: string): string {
-  const base = value.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return base.length > 0 ? base : "parca";
+  const cleaned = value.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+  const sliced = Array.from(cleaned).slice(0, 80).join("").trim();
+  if (sliced.length === 0) return "parca";
+  const lower = sliced.toLowerCase();
+  if (
+    lower === "con" ||
+    lower === "prn" ||
+    lower === "aux" ||
+    lower === "nul" ||
+    /^(com[1-9]|lpt[1-9])$/.test(lower)
+  ) {
+    return `_${sliced}`;
+  }
+  return sliced;
 }

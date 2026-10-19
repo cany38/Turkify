@@ -141,6 +141,21 @@ async function stillReachable(
 export const PART_SUFFIX = ".part-";
 
 /**
+ * The staging name a half-written file is given.
+ *
+ * `<target>.part-<pid>-<uuid>`, and the sweep below matches that whole shape
+ * rather than the `.part-` text inside it: a song called `part-anisi.mp3` or
+ * `2-part.mp3` is a real track the library plays, and deleting it here would
+ * be silent data loss.
+ */
+function partialName(target: string): string {
+  return `${target}${PART_SUFFIX}${process.pid}-${randomUUID()}`;
+}
+
+/** Exactly what `partialName` writes, anchored to the end of the file name. */
+const PARTIAL_NAME = /\.part-\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
  * Clears staging files an interrupted run left behind.
  *
  * A process that is killed mid-copy cannot delete its own temporary, so the
@@ -149,6 +164,10 @@ export const PART_SUFFIX = ".part-";
  * and on a second machine the user is copying to precisely because space
  * matters. Swept at the start of a run rather than at the end of the failed
  * one, which by definition never got the chance.
+ *
+ * Only a name this module itself could have written is removed. A substring
+ * search for `.part-` is not enough: the user's own files may well carry that
+ * text, and one of those deleted per transfer is a song gone for good.
  */
 export async function sweepPartials(musicsDir: string): Promise<number> {
   let entries: string[];
@@ -159,7 +178,7 @@ export async function sweepPartials(musicsDir: string): Promise<number> {
   }
   let removed = 0;
   for (const name of entries) {
-    if (!name.includes(PART_SUFFIX)) continue;
+    if (!PARTIAL_NAME.test(name)) continue;
     try {
       await fs.unlink(path.join(musicsDir, name));
       removed += 1;
@@ -241,9 +260,13 @@ export function pendingTransfers(
     const ext = normalizeExternalIdForTransfer(track.externalId);
     if (ext && localExternalIds?.has(ext)) continue;
     if (ext && seenExternal.has(ext)) continue;
+    // Marked before the file name is consulted, not after: a track that is
+    // here already under the song's other name still answers for it. Marking
+    // it last let the twin - same external id, different file name - walk
+    // through every check and download the same song a second time.
+    if (ext) seenExternal.add(ext);
     if (local.has(key) || seen.has(key)) continue;
     seen.add(key);
-    if (ext) seenExternal.add(ext);
     out.push({ ...track, fileName: name });
   }
   return out;
@@ -412,7 +435,7 @@ async function pullCover(
   // An empty or absurd image is the source's problem, not the connection's.
   if (buffer.byteLength === 0 || buffer.byteLength > MAX_COVER_BYTES) return null;
 
-  const temporary = `${target}${PART_SUFFIX}${process.pid}-${randomUUID()}`;
+  const temporary = partialName(target);
   try {
     await fs.writeFile(temporary, buffer);
     await fs.rename(temporary, target);
@@ -493,7 +516,7 @@ async function copyOne(
   const target = path.join(deps.musicsDir, track.fileName);
   // Unique per attempt: a second writer on the same temporary name would
   // interleave bytes and then rename the result over the real file.
-  const temporary = `${target}${PART_SUFFIX}${process.pid}-${randomUUID()}`;
+  const temporary = partialName(target);
   try {
     await fs.writeFile(temporary, buffer);
     const coverFile = track.coverFile
@@ -592,6 +615,21 @@ function appendIds(
   }
 }
 
+/**
+ * The union of both sides, oldest first, trimmed to the cap from the front.
+ *
+ * Filling the cap as the loop went dropped the source's newest likes instead of
+ * this device's oldest. Both stores append, so whatever fell off was always
+ * what the source had just added: a transfer merged a full local list with the
+ * source's newest and kept none of it, and the next run merged the same two
+ * lists again to the same result. Past the cap the oldest go, never the newest
+ * - the rule `library-store` already writes the file under.
+ *
+ * Both sides are given room for twice the cap so the loop guard never cuts a
+ * real entry short: each list is capped where it came from, and a source that
+ * sends more than that has the surplus dropped rather than the merge growing
+ * without bound.
+ */
 function mergeIdLists(
   local: readonly unknown[] | undefined,
   remote: readonly unknown[] | undefined,
@@ -600,9 +638,10 @@ function mergeIdLists(
 ): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-  appendIds(out, seen, local, mapping, cap);
-  appendIds(out, seen, remote, null, cap);
-  return out;
+  const room = cap * 2;
+  appendIds(out, seen, local, mapping, room);
+  appendIds(out, seen, remote, null, room);
+  return out.length > cap ? out.slice(-cap) : out;
 }
 
 /**
@@ -827,7 +866,15 @@ export async function alignTrackIds(
     const localFile = localByExternal.get(ext);
     if (!localFile || claimedLocal.has(localFile)) continue;
     const localRecord = meta[localFile];
-    if (!localRecord || localRecord.libraryId === track.libraryId) continue;
+    if (!localRecord) continue;
+    // Already the right id. Claimed even though there is nothing to rewrite:
+    // a second remote copy of the same song under another file name would
+    // otherwise find this file unclaimed and map its libraryId onto itself
+    // again, so which copy owned the id would depend on the order they arrived.
+    if (localRecord.libraryId === track.libraryId) {
+      claimedLocal.add(localFile);
+      continue;
+    }
     const previous = localRecord.libraryId
       ? stableDownloadTrackId(localRecord.libraryId)
       : `disk-${localFile}`;

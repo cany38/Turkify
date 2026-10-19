@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -197,4 +198,63 @@ test("an empty or missing music folder still exports settings", async () => {
   const entries = readTar(await collect(stream));
   expect(size).toBeGreaterThan(0);
   expect(JSON.parse(entries.get(TRANSFER_MANIFEST_ENTRY)!.toString("utf8")).settings.youtube.apiKey).toHaveLength(39);
+});
+
+/**
+ * A file that exists but will not open must fail the export, not arrive as
+ * silent zeros the receiving phone cannot tell from a real track.
+ *
+ * Repro for BUG-57: the file is held exclusively (Windows `FileShare.None`
+ * via PowerShell; mode 000 on POSIX) while the archive streams, so `open`
+ * fails with EBUSY/EACCES - an error the swallowing build turned into a full
+ * zero-filled entry, and this build must instead reject.
+ */
+test("a file that exists but cannot be opened fails the export instead of zeros", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "turkify-transfer-locked-"));
+  const locked = path.join(dir, "locked.m4a");
+  fs.writeFileSync(locked, Buffer.alloc(1000, 9));
+  fs.writeFileSync(path.join(dir, "open.m4a"), Buffer.alloc(512, 2));
+  const plan = await planTransferArchive(dir, []);
+  expect(summarizeTransferPlan(plan).bytes).toBe(1512);
+
+  let release: () => Promise<void>;
+  if (process.platform === "win32") {
+    const sentinel = path.join(os.tmpdir(), `turkify-lock-${process.pid}-${Date.now()}`);
+    const escaped = locked.replace(/'/g, "''");
+    const escapedSentinel = sentinel.replace(/'/g, "''");
+    const child = spawn(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        `$f=[IO.File]::Open('${escaped}','Open','Read','None'); [IO.File]::WriteAllText('${escapedSentinel}','x'); Start-Sleep -Seconds 60; $f.Close()`,
+      ],
+      { stdio: "ignore" },
+    );
+    const deadline = Date.now() + 15_000;
+    while (!fs.existsSync(sentinel)) {
+      if (Date.now() > deadline) throw new Error("lock was never acquired");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    release = async () => {
+      child.kill();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      fs.rmSync(sentinel, { force: true });
+    };
+  } else {
+    fs.chmodSync(locked, 0o000);
+    release = async () => {
+      fs.chmodSync(locked, 0o644);
+    };
+  }
+
+  try {
+    const { stream, size } = createTransferArchiveStream(plan, {});
+    // Size is promised up front; the failure surfaces while streaming.
+    expect(size).toBeGreaterThan(0);
+    await expect(collect(stream)).rejects.toThrow();
+  } finally {
+    await release();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
