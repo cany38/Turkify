@@ -61,6 +61,17 @@ final class TurkifyStorage {
         return libraryStateLocked()
     }
 
+    /// Read-modify-write of the library file under a single lock, so a page's
+    /// save racing the transfer's closing merge cannot slip between the read
+    /// and the write and be silently dropped.
+    func updateLibraryAtomically(_ build: ([String: Any]?) -> [String: Any]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let local = libraryStateLocked()
+        let merged = build(local)
+        try writeAtomically(libraryURL(), data: TurkifySupport.jsonString(merged).data(using: .utf8) ?? Data())
+    }
+
     private func libraryStateLocked() -> [String: Any]? {
         guard let url = libraryURL(),
               let data = try? Data(contentsOf: url),

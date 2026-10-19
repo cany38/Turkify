@@ -4,7 +4,7 @@ import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
 import type { ShuffleMode } from "../lib/smart-queue";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { formatDuration } from "../data/tracks";
 import { heardSeconds } from "../lib/audio-effects";
 import { playlistArtwork } from "../lib/playlist-art";
@@ -63,6 +63,8 @@ interface NowPlayingSheetProps {
   onDownload: () => void;
   onAddToPlaylist: (playlistId: string, trackId: string) => string;
   onRemoveCurrent: () => void;
+  /** The queue's pill or card, under the track menu button. */
+  queuePanel?: ReactNode;
 }
 
 const CLOSE_ANIMATION_MS = 340;
@@ -152,6 +154,7 @@ export function NowPlayingSheet({
   onDownload,
   onAddToPlaylist,
   onRemoveCurrent,
+  queuePanel,
 }: NowPlayingSheetProps) {
   const { t } = useI18n();
   const [mounted, setMounted] = useState(open);
@@ -407,6 +410,11 @@ export function NowPlayingSheet({
           <DotsIcon className="h-6 w-6" />
         </button>
       </div>
+
+      {/* Below the track menu's layer, so an open menu covers it. */}
+      {queuePanel && (
+        <div className="absolute top-[calc(4.25rem+env(safe-area-inset-top))] right-3 z-[5]">{queuePanel}</div>
+      )}
 
       {menuOpen && currentTrack && (
         <div

@@ -10,7 +10,9 @@ export async function resolvePwaVideo(
   track: ExternalTrack,
   youtubeKey: YoutubeKey | null,
   httpFetch: typeof fetch = fetch,
+  signal?: AbortSignal,
 ): Promise<string> {
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   if (track.source === "youtube") {
     if (!isYoutubeVideoId(track.videoId)) throw new Error("Invalid YouTube video id");
     return track.videoId;
@@ -26,6 +28,7 @@ export async function resolvePwaVideo(
       artist: track.artist,
       duration: track.duration,
     }),
+    signal,
   });
   const body = await response.json().catch(() => null) as { videoId?: unknown; error?: unknown } | null;
   if (!response.ok) {

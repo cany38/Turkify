@@ -7,6 +7,8 @@ export const dynamic = "force-dynamic";
 
 const YOUTUBE_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search";
 const YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
+/** A hung Google endpoint must not hold the search route (and its spinner) open. */
+const YOUTUBE_TIMEOUT_MS = 10_000;
 
 /** Network-level failure text for a provider; shown as a warning, not a 500. */
 function providerUnreachable(name: string, err: unknown): string {
@@ -66,7 +68,7 @@ async function fetchSpotify(
   }
 }
 
-async function fetchYoutube(query: string, apiKey: string, pageToken: string, limit: number): Promise<{ results: YoutubeTrack[]; error?: string; authFailed: boolean; quotaExceeded?: boolean; nextPageToken?: string }> {
+async function fetchYoutube(query: string, apiKey: string, pageToken: string, limit: number, signal: AbortSignal): Promise<{ results: YoutubeTrack[]; error?: string; authFailed: boolean; quotaExceeded?: boolean; nextPageToken?: string }> {
   if (!apiKey) {
     return { results: [], error: "YouTube API anahtarı yapılandırılmadı.", authFailed: true };
   }
@@ -80,7 +82,7 @@ async function fetchYoutube(query: string, apiKey: string, pageToken: string, li
   if (pageToken) searchUrl.searchParams.set("pageToken", pageToken);
   let searchRes: Response;
   try {
-    searchRes = await fetch(searchUrl.toString(), { cache: "no-store" });
+    searchRes = await fetch(searchUrl.toString(), { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(YOUTUBE_TIMEOUT_MS)]) });
   } catch (err) {
     return { results: [], error: providerUnreachable("YouTube", err), authFailed: false };
   }
@@ -110,7 +112,7 @@ async function fetchYoutube(query: string, apiKey: string, pageToken: string, li
   videosUrl.searchParams.set("key", apiKey);
   const durationMap = new Map<string, number>();
   try {
-    const videosRes = await fetch(videosUrl.toString(), { cache: "no-store" });
+    const videosRes = await fetch(videosUrl.toString(), { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(YOUTUBE_TIMEOUT_MS)]) });
     if (videosRes.ok) {
       const videosData = (await videosRes.json()) as {
         items?: { id: string; contentDetails: { duration: string } }[];
@@ -175,7 +177,7 @@ export async function GET(request: NextRequest) {
       : Promise.resolve({ results: [] });
   const youtubePromise: Promise<Awaited<ReturnType<typeof fetchYoutube>>> =
     youtubeSelected && (!isPaginationRequest || hasYoutubeParam)
-      ? fetchYoutube(query, youtubeApiKey, youtubePageToken, limit)
+      ? fetchYoutube(query, youtubeApiKey, youtubePageToken, limit, request.signal)
       : Promise.resolve({ results: [], authFailed: false });
   let spotify: Awaited<ReturnType<typeof fetchSpotify>>;
   let youtube: Awaited<ReturnType<typeof fetchYoutube>>;

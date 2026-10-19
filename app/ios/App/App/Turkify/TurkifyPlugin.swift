@@ -292,31 +292,45 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
         let stem = sanitizeMusicFileName(String(rawName[..<dot]))
         let desired = "\(stem)\(ext)"
 
-        if let existing = TurkifyStorage.shared.safeChild(desired),
-           FileManager.default.fileExists(atPath: existing.path),
-           let size = try? FileManager.default.attributesOfItem(atPath: existing.path)[.size] as? Int,
-           size == data.count {
-            resolveJson(call, 200, ["saved": false, "skipped": true, "name": desired])
-            return
-        }
-
+        // The bytes land in a private staging file first, then moveItem claims
+        // the name: it fails when the destination exists, so two concurrent
+        // saves of the same name never overwrite each other - the loser tries
+        // the next suffix instead of silently dropping the first file.
+        let staging = TurkifyStorage.shared.musicDirectory
+            .appendingPathComponent(".\(desired).save-\(UUID().uuidString)")
+        try data.write(to: staging, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: staging) }
         var name = desired
         var index = 2
-        while let candidate = TurkifyStorage.shared.safeChild(name),
-              FileManager.default.fileExists(atPath: candidate.path) {
-            name = "\(stem) (\(index))\(ext)"
-            index += 1
+        for _ in 0..<502 {
+            guard let candidate = TurkifyStorage.shared.safeChild(name) else { break }
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                // Same name and same size: the track is already here.
+                if name == desired,
+                   let size = try? FileManager.default.attributesOfItem(atPath: candidate.path)[.size] as? Int,
+                   size == data.count {
+                    resolveJson(call, 200, ["saved": false, "skipped": true, "name": desired])
+                    return
+                }
+            } else {
+                do {
+                    try FileManager.default.moveItem(at: staging, to: candidate)
+                    resolveJson(call, 200, ["saved": true, "skipped": false, "name": name])
+                    return
+                } catch {
+                    // Taken by a concurrent save between the check and the move;
+                    // anything else is a real failure and is reported as one.
+                    if !FileManager.default.fileExists(atPath: candidate.path) { throw error }
+                }
+            }
             if index > 500 {
                 name = "\(stem) (\(Int(Date().timeIntervalSince1970)))\(ext)"
-                break
+            } else {
+                name = "\(stem) (\(index))\(ext)"
+                index += 1
             }
         }
-        guard let target = TurkifyStorage.shared.safeChild(name) else {
-            resolveJson(call, 500, TurkifySupport.jsonError("Klasöre yazılamadı."))
-            return
-        }
-        try data.write(to: target, options: .atomic)
-        resolveJson(call, 200, ["saved": true, "skipped": false, "name": name])
+        resolveJson(call, 500, TurkifySupport.jsonError("Klasöre yazılamadı."))
     }
 
     /// Strips characters that are invalid in file names (desktop parity).

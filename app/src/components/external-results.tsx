@@ -1,11 +1,11 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import type { ExternalTrack, LocalTrack, Playlist } from "../lib/types";
 import { formatDuration } from "../data/tracks";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
-import { CheckIcon, HeartIcon, PlusIcon } from "./icons";
+import { CheckIcon, CloseIcon, HeartIcon, PlusIcon } from "./icons";
 import { useI18n } from "./locale-provider";
 import type { DownloadState } from "../hooks/use-download";
 import { useFormatInfo } from "../hooks/use-format-info";
@@ -467,9 +467,23 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                     </p>
                   ) : (
                     <div className="rounded-lg bg-[#181818] p-2">
-                      <p className="px-2 pt-1 text-sm font-medium text-white">
-                        {t.trackList.whichList}
-                      </p>
+                      <div className="flex items-center gap-2 pl-2 pr-1 pt-1">
+                        <p className="min-w-0 flex-1 text-sm font-medium text-white">
+                          {t.trackList.whichList}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPickerFor(null);
+                            setPickerMessage(null);
+                          }}
+                          aria-label={t.trackList.closePicker}
+                          title={t.trackList.closePicker}
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                        >
+                          <CloseIcon className="h-4 w-4" />
+                        </button>
+                      </div>
                       <ul className="plk-scroll mt-1 flex max-h-64 flex-col gap-1 overflow-y-auto">
                         {playlists.map((p) => {
                           const contains =
@@ -530,6 +544,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           <TrackActionMenu
             x={trackMenu.menu.x}
             y={trackMenu.menu.y}
+            touch={trackMenu.menu.touch}
             title={decodeHtmlEntities(track.title)}
             artist={decodeHtmlEntities(track.artist)}
             cover={track.cover}

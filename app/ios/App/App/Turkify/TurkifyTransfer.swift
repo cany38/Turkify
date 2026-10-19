@@ -32,6 +32,8 @@ final class TurkifyTransfer {
 
     static let maxFileBytes = 200 * 1024 * 1024
     static let maxCoverBytes = 5 * 1024 * 1024
+    /// Marks a file that is still being written; never an audio extension.
+    private static let partSuffix = ".part-"
     private static let maxLikedIds = 5_000
     private static let maxRemovedIds = 5_000
     private static let maxPlaylists = 200
@@ -39,6 +41,11 @@ final class TurkifyTransfer {
     private static let maxExternalTracks = 2_000
     private static let maxHistoryEntries = 500
     private static let maxIdLength = 200
+    /// How many copies in a row may fail before the whole transfer gives up.
+    /// One bad track never ends a run, but a source that has gone fails every
+    /// remaining track in turn; five in a row is well past any plausible run
+    /// of individually broken files.
+    private static let maxConsecutiveFailures = 5
 
     /// The shape the settings UI already knows how to render.
     final class Job {
@@ -194,6 +201,9 @@ final class TurkifyTransfer {
         var remote: [[String: Any]] = []
         do {
             remote = try fetchRemoteTracks(deviceUrl, token)
+            // Whatever an interrupted run left half-written goes before a byte
+            // of this one is fetched.
+            sweepPartials(storage)
             // The main device's hidden ids, read before the copy pass: hidden
             // tracks are neither copied nor shown, so both libraries agree.
             // Best-effort - a failure here only skips the exclusion; the merge
@@ -214,22 +224,42 @@ final class TurkifyTransfer {
             job.skipped = remote.count - pending.count
             job.total = pending.count
 
+            // Reset by every success: what matters is failures in a row, not
+            // the total, so a handful of bad files spread through a big run is fine.
+            var consecutiveFailures = 0
             for track in pending {
                 if isCancelled() { break }
                 guard let fileName = TurkifySupport.safePulledAudioFileName(track["fileName"] as? String) else { continue }
                 job.currentFile = (track["title"] as? String) ?? fileName
                 do {
-                    try await copyOne(deviceUrl, token, fileName, storage)
+                    try await copyOne(deviceUrl, token, track, fileName, job, storage)
                     job.copied += 1
+                    consecutiveFailures = 0
                 } catch {
                     if isCancelled() { break }
                     // One bad track must not end the whole transfer.
                     job.failed += 1
+                    consecutiveFailures += 1
+                    // But a source that has gone must end it now. Without this
+                    // the run worked through every remaining song against a
+                    // device that was no longer there, showing "copying" the
+                    // whole time and never saying what went wrong.
+                    if !probe(deviceUrl) {
+                        if isCancelled() { break }
+                        job.state = "error"
+                        job.error = "Cihaz bağlantısı koptu. \(job.copied) parça alındı, aktarım durduruldu."
+                        break
+                    }
+                    if consecutiveFailures >= maxConsecutiveFailures {
+                        job.state = "error"
+                        job.error = "Üst üste \(consecutiveFailures) parça alınamadı. \(job.copied) parça alındı, aktarım durduruldu."
+                        break
+                    }
                 }
             }
             if isCancelled() {
                 job.state = "cancelled"
-            } else {
+            } else if job.state != "error" {
                 // The sync pass runs BEFORE "done" is published: the settings
                 // UI announces the finished job to the library hooks, and that
                 // announcement must observe the merged lists, not the
@@ -280,11 +310,41 @@ final class TurkifyTransfer {
         return parsed
     }
 
+    /**
+     * Clears staging files an interrupted run left behind.
+     *
+     * A process that is killed mid-copy cannot delete its own temporary, so
+     * the bytes that had landed stay on disk. Nothing plays them - the
+     * library reads audio extensions only, and `.part-...` is not one - but
+     * they are dead weight. Swept at the start of a run rather than at the
+     * end of the failed one, which by definition never got the chance.
+     */
+    @discardableResult
+    private static func sweepPartials(_ storage: TurkifyStorage) -> Int {
+        let entries = (try? FileManager.default.contentsOfDirectory(
+            at: storage.musicDirectory, includingPropertiesForKeys: nil)) ?? []
+        var removed = 0
+        for entry in entries {
+            // Only a name copyOne itself writes - `<file>.part-<pid>-<UUID>` -
+            // anchored at the end. A user's own song may contain ".part-" and
+            // deleting it here would be a track gone for good.
+            if entry.lastPathComponent.range(of: #"\.part-\d+-[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"#,
+                                             options: .regularExpression) == nil { continue }
+            do {
+                try FileManager.default.removeItem(at: entry)
+                removed += 1
+            } catch {
+                // Held open by something else; the next run tries again.
+            }
+        }
+        return removed
+    }
+
     /// Copies one file down. Streams to a temporary name and renames on
     /// success, so an interrupted transfer never leaves a half track that
     /// looks playable. Bytes stream instead of buffering: a 200 MB FLAC
     /// must never sit fully in RAM.
-    private static func copyOne(_ deviceUrl: String, _ token: String, _ fileName: String, _ storage: TurkifyStorage) async throws {
+    private static func copyOne(_ deviceUrl: String, _ token: String, _ track: [String: Any], _ fileName: String, _ job: Job, _ storage: TurkifyStorage) async throws {
         let encoded = fileName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? fileName
         guard let url = URL(string: deviceUrl + "/api/media?f=" + encoded) else {
             throw TurkifyTransferFailure("Geçersiz istek.")
@@ -299,8 +359,9 @@ final class TurkifyTransfer {
         guard let target = storage.safeChild(fileName) else {
             throw TurkifyTransferFailure("Geçersiz dosya adı.")
         }
+        // Unique per attempt: a leftover from a killed run must never be appended to or mistaken for this one's staging file.
         let temporary = target.deletingLastPathComponent()
-            .appendingPathComponent(target.lastPathComponent + ".part-\(ProcessInfo.processInfo.processIdentifier)")
+            .appendingPathComponent(target.lastPathComponent + "\(partSuffix)\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)")
         FileManager.default.createFile(atPath: temporary.path, contents: nil)
         let handle = try FileHandle(forWritingTo: temporary)
         defer { try? handle.close() }
@@ -338,6 +399,51 @@ final class TurkifyTransfer {
             try? FileManager.default.removeItem(at: temporary)
             throw TurkifyTransferFailure("Boş dosya.")
         }
+        // The cover and the record are written before that rename, because the
+        // rename is what publishes the track: by the time the library can see
+        // the file, it already has its title and its art.
+        // A file already here keeps its record: relabelOne maps its old id.
+        if !FileManager.default.fileExists(atPath: target.path) {
+            do {
+                var coverFile = TurkifySupport.safeImageName(track["coverFile"] as? String)
+                if let name = coverFile {
+                    if let cover = storage.safeChild(name),
+                       FileManager.default.fileExists(atPath: cover.path) {
+                        // Already here; keep the reference.
+                    } else if pullCover(deviceUrl, token, name, storage) {
+                        job.coversPulled += 1
+                    } else {
+                        coverFile = nil
+                    }
+                }
+                var libraryId = validId(track["libraryId"] as? String)
+                    ? (track["libraryId"] as? String)!
+                    : ""
+                if libraryId.isEmpty {
+                    libraryId = UUID().uuidString
+                }
+                let stem = String(fileName[..<fileName.lastIndex(of: ".")!])
+                var meta: [String: Any] = [
+                    "title": orStem(track["title"] as? String ?? "", stem),
+                    "artist": track["artist"] as? String ?? "",
+                    "album": track["album"] as? String ?? "",
+                    "duration": track["duration"] as? NSNumber ?? 0,
+                    "libraryId": libraryId,
+                ]
+                let externalId = track["externalId"] as? String ?? ""
+                if externalId.hasPrefix("youtube-") || externalId.hasPrefix("spotify-") {
+                    meta["origin"] = externalId.hasPrefix("youtube-") ? "youtube" : "spotify"
+                    meta["externalId"] = externalId
+                }
+                if let coverFile = coverFile {
+                    meta["coverFile"] = coverFile
+                }
+                try storage.writeMetaEntry(fileName, meta)
+            } catch {
+                try? FileManager.default.removeItem(at: temporary)
+                throw error
+            }
+        }
         do {
             if FileManager.default.fileExists(atPath: target.path) {
                 _ = try FileManager.default.replaceItemAt(target, withItemAt: temporary)
@@ -356,7 +462,20 @@ final class TurkifyTransfer {
         var request = URLRequest(url: url)
         request.timeoutInterval = 2.5
         // The probe never carries the token, and a 403 still proves alive.
-        return (try? transferSession.data(for: request)) != nil
+        // Blocking dataTask: the callers are synchronous (the devices route)
+        // or the copy loop's probe check, and URLSession answers on its own
+        // queue, so waiting here is safe.
+        var online = false
+        let semaphore = DispatchSemaphore(value: 0)
+        let task = transferSession.dataTask(with: request) { _, response, error in
+            if error == nil, response is HTTPURLResponse {
+                online = true
+            }
+            semaphore.signal()
+        }
+        task.resume()
+        semaphore.wait()
+        return online
     }
 
     // MARK: - Sync pass
@@ -627,26 +746,27 @@ final class TurkifyTransfer {
             return
         }
 
-        let local = storage.libraryStateOrNull()
-        let localLiked = local?["likedIds"] as? [Any]
-        let remoteLiked = remoteState["likedIds"] as? [Any]
-
-        var state: [String: Any] = [:]
-        state["likedIds"] = mergeIdLists(localLiked, remoteLiked, mapping, TurkifyTransfer.maxLikedIds)
-        state["removedTrackIds"] = mergeRemovals(
-            local?["removedTrackIds"] as? [Any],
-            remoteState["removedTrackIds"] as? [Any],
-            mapping,
-            pcLibraryIds(remote))
-        state["externalTracks"] = mergeExternalTracks(
-            local?["externalTracks"] as? [Any],
-            remoteState["externalTracks"] as? [Any])
-        state["playlists"] = mergePlaylists(
-            local?["playlists"] as? [Any],
-            remoteState["playlists"] as? [Any],
-            mapping)
-
-        try storage.writeLibrary(TurkifySupport.jsonString(["state": state]))
+        let pcIds = pcLibraryIds(remote)
+        // Under the same lock as a page's save, so neither overwrites the other.
+        try storage.updateLibraryAtomically { local in
+            var state: [String: Any] = [:]
+            state["likedIds"] = mergeIdLists(
+                local?["likedIds"] as? [Any],
+                remoteState["likedIds"] as? [Any],
+                mapping, TurkifyTransfer.maxLikedIds)
+            state["removedTrackIds"] = mergeRemovals(
+                local?["removedTrackIds"] as? [Any],
+                remoteState["removedTrackIds"] as? [Any],
+                mapping, pcIds)
+            state["externalTracks"] = mergeExternalTracks(
+                local?["externalTracks"] as? [Any],
+                remoteState["externalTracks"] as? [Any])
+            state["playlists"] = mergePlaylists(
+                local?["playlists"] as? [Any],
+                remoteState["playlists"] as? [Any],
+                mapping)
+            return state
+        }
         job.libraryMerged = true
     }
 
@@ -721,8 +841,13 @@ final class TurkifyTransfer {
     private static func mergeIdLists(_ local: [Any]?, _ remote: [Any]?, _ mapping: [String: String], _ cap: Int) -> [Any] {
         var out: [Any] = []
         var seen = Set<String>()
-        appendIds(&out, &seen, local, mapping, cap)
-        appendIds(&out, &seen, remote, nil, cap)
+        // Past the cap the oldest go, never the newest: build the full union
+        // first, then keep its tail so the remote's newest entries survive.
+        appendIds(&out, &seen, local, mapping, Int.max)
+        appendIds(&out, &seen, remote, nil, Int.max)
+        if out.count > cap {
+            return Array(out.suffix(cap))
+        }
         return out
     }
 
@@ -782,11 +907,15 @@ final class TurkifyTransfer {
                     continue
                 }
                 // Same list on both sides: the phone's tracks stay, the main
-                // device's unseen ones join at the end.
+                // device's unseen ones join at the end. Past the cap the
+                // oldest go, never the newest.
                 var target = merged[targetIndex]
                 var trackIds = target["trackIds"] as? [Any] ?? []
                 var seen = Set(trackIds.compactMap { $0 as? String })
-                appendIds(&trackIds, &seen, playlist["trackIds"] as? [Any], nil, TurkifyTransfer.maxTrackIdsPerPlaylist)
+                appendIds(&trackIds, &seen, playlist["trackIds"] as? [Any], nil, Int.max)
+                if trackIds.count > TurkifyTransfer.maxTrackIdsPerPlaylist {
+                    trackIds = Array(trackIds.suffix(TurkifyTransfer.maxTrackIdsPerPlaylist))
+                }
                 target["trackIds"] = trackIds
                 merged[targetIndex] = target
             }

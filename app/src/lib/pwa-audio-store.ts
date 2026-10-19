@@ -96,6 +96,12 @@ export async function listPwaTracks(): Promise<PwaAudioRecord[]> {
   }
 }
 
+function isConstraintError(error: unknown): boolean {
+  if (error instanceof DOMException) return error.name === "ConstraintError";
+  if (error instanceof Error) return error.name === "ConstraintError";
+  return (error as { name?: unknown } | null)?.name === "ConstraintError";
+}
+
 export async function savePwaTrack(
   requestedName: string,
   blob: Blob,
@@ -107,26 +113,42 @@ export async function savePwaTrack(
   const existing = await listPwaTracks();
   const names = new Set(existing.map((record) => record.fileName.toLocaleLowerCase("en-US")));
   let fileName = requestedName;
-  for (let copy = 2; names.has(fileName.toLocaleLowerCase("en-US")); copy += 1) {
+  let copy = 2;
+  while (names.has(fileName.toLocaleLowerCase("en-US"))) {
     fileName = withCopySuffix(requestedName, copy);
+    copy += 1;
   }
 
-  const record: PwaAudioRecord = {
-    id: createStableId(),
-    fileName,
-    blob,
-    size: blob.size,
-    modifiedAt: Date.now(),
-  };
-  const db = await openPwaAudioDb();
-  try {
-    const transaction = db.transaction(TRACK_STORE, "readwrite");
-    transaction.objectStore(TRACK_STORE).add(record);
-    await transactionDone(transaction);
-    return record;
-  } finally {
-    db.close();
+  // Two concurrent saves can compute the same suffix from the same snapshot;
+  // the unique fileName index rejects the loser with ConstraintError, so retry
+  // with the next suffix instead of dropping the file. Real errors propagate.
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const record: PwaAudioRecord = {
+      id: createStableId(),
+      fileName,
+      blob,
+      size: blob.size,
+      modifiedAt: Date.now(),
+    };
+    try {
+      const db = await openPwaAudioDb();
+      try {
+        const transaction = db.transaction(TRACK_STORE, "readwrite");
+        const request = transaction.objectStore(TRACK_STORE).add(record);
+        const done = transactionDone(transaction);
+        await requestResult(request);
+        await done;
+        return record;
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      if (!isConstraintError(error) || attempt >= 9) throw error;
+      fileName = withCopySuffix(requestedName, copy);
+      copy += 1;
+    }
   }
+  throw new Error("Could not save track: name is taken");
 }
 
 export async function deletePwaTrack(fileName: string): Promise<boolean> {

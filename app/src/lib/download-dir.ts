@@ -1,6 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { randomUUID } from "crypto";
 import { resolveDataDir } from "./data-dir";
 
 /**
@@ -61,6 +62,14 @@ export async function checkDownloadDir(dir: string): Promise<string | null> {
     const stat = await fs.promises.stat(dir);
     if (!stat.isDirectory()) return "Bu yol bir klasör değil.";
     await fs.promises.access(dir, fs.constants.W_OK);
+    // W_OK only checks the read-only flag on Windows and passes protected
+    // folders (the Windows and Program Files folders), so prove it with a real write.
+    const probe = path.join(dir, `.turkify-write-test-${process.pid}-${randomUUID()}.tmp`);
+    try {
+      await fs.promises.writeFile(probe, "", { flag: "wx" });
+    } finally {
+      await fs.promises.unlink(probe).catch(() => undefined);
+    }
     return null;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
