@@ -14,8 +14,8 @@ android {
         applicationId "com.cany38.turkify"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 122
-        versionName "1.1.77"
+        versionCode 123
+        versionName "1.1.78"
         ndk {
             abiFilters "arm64-v8a"
         }
@@ -50,7 +50,7 @@ chaquopy {
         version = "3.14"
         buildPython("C:/Python314/python.exe")
         pip {
-            install("yt-dlp==2026.8.19")
+            install("yt-dlp==2026.10.26")
         }
     }
 }
