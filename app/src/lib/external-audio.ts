@@ -13,6 +13,7 @@ import {
   type AudioFormat,
 } from "./audio-format";
 import { isYoutubeEnforcementSignal, YoutubeEnforcementError } from "./server-download-queue";
+import { noteYoutubeFailure } from "./youtube-cooldown";
 
 const AUDIO_EXTENSIONS = [".m4a", ".opus", ".webm", ".ogg", ".oga", ".aac", ".mp3", ".flac"];
 const SPOTIFY_RESOLUTION_TTL_MS = 10 * 60 * 1000;
@@ -91,6 +92,9 @@ export function runCommand(
       finish(1);
     });
     child.on("close", (code) => {
+      // Every yt-dlp run passes here - badges, playback, search, migration -
+      // so a bot check seen by any of them switches the badges off.
+      if (code !== 0) noteYoutubeFailure(`${stdout}\n${stderr}`);
       finish(code);
     });
   });
