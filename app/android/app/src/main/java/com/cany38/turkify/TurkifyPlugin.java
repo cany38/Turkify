@@ -280,6 +280,7 @@ public class TurkifyPlugin extends Plugin {
         } catch (Exception error) {
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
             boolean enforcement = isYoutubeEnforcement(error);
+            TurkifyYoutubeCooldown.noteFailure(error);
             JSONObject errorBody = jsonError("Android işlemi başarısız: " + truncate(message, 320));
             if (enforcement) {
                 TurkifyDownloadGate.pauseForEnforcement();
@@ -616,10 +617,9 @@ public class TurkifyPlugin extends Plugin {
             resolveJson(call, 400, jsonError("Geçersiz video kimliği."));
             return;
         }
-        if (aborted(generation)) {
-            probeCancelled(call);
-            return;
-        }
+        // Every yt-dlp run here takes a badge slot first: spaced out, capped,
+        // and refused outright while a bot check is fresh (TurkifyYoutubeCooldown).
+        if (!takeBadgeSlot(call, generation)) return;
         PyObject module = Python.getInstance().getModule("turkify_downloader");
         String info = videoId.isEmpty()
                 ? probeFormat(module, "spotify", query, format)
@@ -627,6 +627,7 @@ public class TurkifyPlugin extends Plugin {
         if (info == null && videoId.isEmpty()) {
             String title = queryValue(requestUrl, "title").trim();
             if (title.length() >= 2 && !title.equals(query)) {
+                if (!takeBadgeSlot(call, generation)) return;
                 info = probeFormat(module, "spotify", title, format);
             }
         }
@@ -639,6 +640,23 @@ public class TurkifyPlugin extends Plugin {
         } else {
             resolve(call, 200, info, null);
         }
+    }
+
+    /**
+     * Waits for a badge slot. False when the call is already answered: a 499
+     * if playback cut it loose, a 429 while badges are off after a bot check.
+     */
+    private boolean takeBadgeSlot(PluginCall call, int generation) throws JSONException {
+        TurkifyYoutubeCooldown.Slot slot = TurkifyYoutubeCooldown.takeBadgeSlot(() -> aborted(generation));
+        if (slot == TurkifyYoutubeCooldown.Slot.OK) return true;
+        if (slot == TurkifyYoutubeCooldown.Slot.ABORTED) {
+            probeCancelled(call);
+        } else {
+            resolveJson(call, 429, jsonError("YouTube doğrulama istedi; rozetler bir süre duraklatıldı.")
+                    .put("code", "YOUTUBE_COOLDOWN")
+                    .put("retryAfterMs", TurkifyYoutubeCooldown.cooldownRemaining()));
+        }
+        return false;
     }
 
     /** True when playback cut this probe off after it started. */
@@ -711,6 +729,7 @@ public class TurkifyPlugin extends Plugin {
             String text = result == null ? "null" : result.toString();
             return "null".equals(text) ? null : text;
         } catch (Exception error) {
+            TurkifyYoutubeCooldown.noteFailure(error);
             return null;
         }
     }
@@ -873,6 +892,7 @@ public class TurkifyPlugin extends Plugin {
                     return;
                 }
                 if (isYoutubeEnforcement(error)) TurkifyDownloadGate.pauseForEnforcement();
+                TurkifyYoutubeCooldown.noteFailure(error);
                 throw error;
             }
         }

@@ -41,7 +41,18 @@ interface QueueState {
   results: Map<string, FormatInfo | null>;
   /** Waiters ready to consume the results; one shot, they leave on notify. */
   subscribers: Map<string, Subscriber[]>;
+  /**
+   * The server switched badges off after YouTube's bot check (429): nothing
+   * is asked for before this time, and the queue resumes on its own then.
+   */
+  pausedUntil: number;
+  resumeTimer: ReturnType<typeof setTimeout> | null;
 }
+
+/** When the server names no wait, and the bounds on the one it names. */
+const DEFAULT_PAUSE_MS = 5 * 60 * 1000;
+const MIN_PAUSE_MS = 60 * 1000;
+const MAX_PAUSE_MS = 30 * 60 * 1000;
 
 /** Bounded like the persisted cache, so a long session cannot grow forever. */
 const MAX_REMEMBERED_RESULTS = 500;
@@ -53,6 +64,8 @@ const state: QueueState = {
   currentKey: null,
   results: new Map<string, FormatInfo | null>(),
   subscribers: new Map<string, Subscriber[]>(),
+  pausedUntil: 0,
+  resumeTimer: null,
 };
 
 function notifySubscribers(key: string, info: FormatInfo | null): void {
@@ -135,6 +148,14 @@ async function runQueue(): Promise<void> {
         abandonItem(item.key);
         continue;
       }
+      if (res.status === 429) {
+        // Badges are off server side. The row goes back to the front, keeps
+        // its waiters and is asked again once the pause is over - it is not
+        // answered "unknown" for the rest of the session.
+        state.pausedUntil = Date.now() + (await readPauseMs(res));
+        state.items.unshift(item);
+        break;
+      }
       if (!res.ok) {
         finishItem(item.key, null);
         continue;
@@ -156,9 +177,25 @@ async function runQueue(): Promise<void> {
   state.running = false;
   state.controller = null;
   state.currentKey = null;
+  // Stopped by a pause with rows still waiting: arm the resume.
+  if (state.items.length > 0 && state.pausedUntil > Date.now()) ensureRunning();
+}
+
+async function readPauseMs(res: Response): Promise<number> {
+  const data = (await res.json().catch(() => null)) as { retryAfterMs?: unknown } | null;
+  const named = typeof data?.retryAfterMs === "number" ? data.retryAfterMs : DEFAULT_PAUSE_MS;
+  return Math.min(MAX_PAUSE_MS, Math.max(MIN_PAUSE_MS, named));
 }
 
 function ensureRunning(): void {
+  const wait = state.pausedUntil - Date.now();
+  if (wait > 0) {
+    state.resumeTimer ??= setTimeout(() => {
+      state.resumeTimer = null;
+      ensureRunning();
+    }, wait);
+    return;
+  }
   if (state.running) return;
   state.running = true;
   void runQueue();
@@ -253,6 +290,9 @@ export function formatQueueSize(): number {
 
 /** Resets all queue state (test). */
 export function resetFormatQueue(): void {
+  if (state.resumeTimer) clearTimeout(state.resumeTimer);
+  state.resumeTimer = null;
+  state.pausedUntil = 0;
   state.controller?.abort();
   state.controller = null;
   state.items = [];

@@ -119,6 +119,8 @@ final class TurkifyStreamProxy {
             } catch (ExecutionException error) {
                 RESOLVED.remove(target.key(), future);
                 Throwable cause = error.getCause();
+                // A playback resolve that meets the bot check switches badges off.
+                TurkifyYoutubeCooldown.noteFailure(cause);
                 if (cause instanceof Exception) throw (Exception) cause;
                 throw error;
             } catch (TimeoutException timeout) {

@@ -8,6 +8,7 @@ import {
   parseAudioFormat,
 } from "../../../lib/audio-format";
 import { resolveYoutubeVideoId, runCommand } from "../../../lib/external-audio";
+import { takeBadgeSlot, youtubeCooldownRemaining } from "../../../lib/youtube-cooldown";
 import type { AudioFormat } from "../../../lib/audio-format";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +27,10 @@ export const maxDuration = 60;
  * (~7 python processes per call, 45s timeout, uncancellable), hogging the
  * machine and stalling sound; now it uses playback's own `ytsearch1:` path,
  * one process and the same match.
+ *
+ * Each yt-dlp run here takes a badge slot first (see youtube-cooldown): runs
+ * are spaced out and capped, and once anything met YouTube's bot check the
+ * route answers 429 without asking YouTube at all.
  */
 
 const PROBE_TIMEOUT_MS = 20_000;
@@ -41,11 +46,17 @@ interface FormatInfo {
 
 const cache = new Map<string, { info: FormatInfo; expiresAt: number }>();
 
+/** No answer, or no asking: YouTube's bot check is fresh and badges are off. */
+type ProbeOutcome = FormatInfo | null | "cooldown";
+
 async function probe(
   target: string,
   format: AudioFormat,
   signal: AbortSignal,
-): Promise<FormatInfo | null> {
+): Promise<ProbeOutcome> {
+  const slot = await takeBadgeSlot(signal);
+  if (slot === "cooldown") return "cooldown";
+  if (slot === "aborted") return null;
   const args = [
     "-m",
     "yt_dlp",
@@ -92,8 +103,12 @@ async function probeFallback(
   artist: string,
   format: AudioFormat,
   signal: AbortSignal,
-): Promise<FormatInfo | null> {
+): Promise<ProbeOutcome> {
   if (!query || !title || signal.aborted) return null;
+  // The search is a YouTube request of its own, so it waits for a slot too.
+  const slot = await takeBadgeSlot(signal);
+  if (slot === "cooldown") return "cooldown";
+  if (slot === "aborted") return null;
   // "badge" like probe(): the search fallback belongs to the same cosmetic
   // work, so the next tap on a track has to kill it as well.
   const videoId = await resolveYoutubeVideoId(title, artist, undefined, signal, "badge");
@@ -143,12 +158,20 @@ export async function GET(request: NextRequest) {
   if (signal.aborted) {
     return new NextResponse(null, { status: 499 });
   }
-  const info =
-    (await probe(target, format, signal)) ??
-    (await probeFallback(query, title, artist, format, signal));
+  let info = await probe(target, format, signal);
+  if (info === null && !signal.aborted) {
+    info = await probeFallback(query, title, artist, format, signal);
+  }
   if (signal.aborted) {
     // The user moved to another track; response and result are both moot.
     return new NextResponse(null, { status: 499 });
+  }
+  if (info === "cooldown") {
+    const retryAfterMs = youtubeCooldownRemaining();
+    return NextResponse.json(
+      { code: "YOUTUBE_COOLDOWN", error: "YouTube doğrulama istedi; rozetler bir süre duraklatıldı.", retryAfterMs },
+      { status: 429, headers: { "Retry-After": String(Math.ceil(retryAfterMs / 1000)) } },
+    );
   }
   if (!info) {
     return NextResponse.json({ error: "Format bilgisi alınamadı." }, { status: 502 });

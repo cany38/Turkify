@@ -451,6 +451,7 @@ final class TurkifyMigration {
                     throw new IOException("Gecersiz kayit.");
                 }
             } catch (Exception error) {
+                TurkifyYoutubeCooldown.noteFailure(error);
                 if (TurkifyPlugin.isYoutubeEnforcement(error)) {
                     TurkifyDownloadGate.pauseForEnforcement();
                 }
