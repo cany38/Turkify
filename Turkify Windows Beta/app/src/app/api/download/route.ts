@@ -23,6 +23,7 @@ import {
 import { downloadKills } from "../../../lib/download-jobs";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { acquireServerDownloadSlot, isYoutubeEnforcementSignal, serverDownloadQueue } from "../../../lib/server-download-queue";
+import { noteYoutubeFailure } from "../../../lib/youtube-cooldown";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -111,6 +112,8 @@ function runCommand(
       done({ code: 1, stdout, stderr: stderr + String(err), timedOut, ...(opts.signal?.aborted ? { aborted: true as const } : {}) });
     });
     child.on("close", (code) => {
+      // A download that meets the bot check switches the badges off too.
+      if (code !== 0) noteYoutubeFailure(`${stdout}\n${stderr}`);
       done({ code, stdout, stderr, timedOut, ...(opts.signal?.aborted ? { aborted: true as const } : {}) });
     });
   });
