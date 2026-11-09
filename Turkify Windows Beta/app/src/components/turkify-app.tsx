@@ -18,9 +18,10 @@ import { YoutubeLinkSearch } from "./youtube-link-search";
 import { YoutubeKeyPanel } from "./youtube-key-panel";
 import { ConfirmDialog } from "./confirm-dialog";
 import { Player } from "./player";
+import { BackupKeyNotice } from "./backup-key-notice";
 import { QueuePanel } from "./queue-panel";
 import { PlaylistAddSongs, PlaylistEditForm, PlaylistPanel } from "./playlist-panel";
-import { BackIcon, CheckIcon, CloseIcon, DownloadIcon, HeartIcon, LibraryIcon, MusicIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, SearchIcon, TurkifyLogo, UploadIcon } from "./icons";
+import { BackIcon, CheckIcon, CloseIcon, DownloadIcon, HeartIcon, LibraryIcon, MusicIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, SearchIcon, TurkifyLogo, UploadIcon , SpotifyLogo, YoutubeLogo } from "./icons";
 import { useMusicSearch } from "../hooks/use-music-search";
 import { useDiskLibrary } from "../hooks/use-disk-library";
 import { useTransferWatch } from "../hooks/use-transfer-watch";
@@ -35,7 +36,7 @@ import { useSearchSuggestions } from "../hooks/use-search-suggestions";
 import { addSearchHistoryEntry, buildSearchSuggestionItems, DISMISSED_SEARCHES_STORAGE_KEY, parseDismissedSearches, parseSearchHistory, removeSearchHistoryEntry, SEARCH_HISTORY_STORAGE_KEY } from "../lib/search-history";
 import { rankFeaturedItems } from "../lib/listening-history";
 import { SMART_RECENT_MS } from "../lib/smart-queue";
-import { pushSearchRecent, readSearchRecents } from "../lib/search-recents";
+import { pushSearchRecent, readSearchRecents, removeSearchRecent } from "../lib/search-recents";
 import { resolveTrackLikeState } from "../lib/library-identity";
 import { loadListeningHistory } from "../lib/listening-history";
 import { DEFAULT_REMIX, isDefaultEq, isDefaultRemix, loadTrackRemixMap, readAdoptedTrackRemix, readStoredRemix, readTrackRemix, remapTrackRemixKeys, removeTrackRemix, sanitizeEq, sanitizeRemix, syncTrackRemixMap, writeAdoptedTrackRemix, writeTrackRemix } from "../lib/audio-effects";
@@ -62,6 +63,7 @@ import {
   pendingPlaylistDownloads,
 } from "../lib/playlist-download";
 import { inferDownloadedFormatInfo, type FormatInfo } from "../lib/format-info-cache";
+import { DEFAULT_SEARCH_SOURCES, readStoredSearchSources, writeStoredSearchSources, type SearchSources } from "../lib/search-mode";
 
 interface PlaylistBulkDownloadState {
   playlistId: string;
@@ -180,7 +182,16 @@ export function TurkifyApp() {
   const [homeFilter, setHomeFilter] = useState("");
   const [youtubeKey, setYoutubeKey] = useState<YoutubeKey | null>(null);
   const [keysReady, setKeysReady] = useState(false);
-  const [searchSources, setSearchSources] = useState({ local: true, youtube: true, spotify: true, youtubeLink: false });
+  const [searchSources, setSearchSources] = useState<SearchSources>(DEFAULT_SEARCH_SOURCES);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchSources(readStoredSearchSources("music")), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const toggleSearchSource = (source: keyof SearchSources, checked: boolean) => {
+    const next = { ...searchSources, [source]: checked };
+    setSearchSources(next);
+    writeStoredSearchSources("music", next);
+  };
   const externalSources = [searchSources.spotify ? "spotify" : "", searchSources.youtube ? "youtube" : ""].filter(Boolean).join(",");
   const musicSearch = useMusicSearch(youtubeKey, externalSources);
   // Tapped search results, newest first; shown before anything is typed.
@@ -190,6 +201,10 @@ export function TurkifyApp() {
   }, []);
   const rememberSearchTap = useCallback((track: ExternalTrack) => {
     pushSearchRecent(track);
+    setSearchRecents(readSearchRecents());
+  }, []);
+  const handleRemoveSearchRecent = useCallback((trackId: string) => {
+    removeSearchRecent(trackId);
     setSearchRecents(readSearchRecents());
   }, []);
   const codecPreference = useAudioFormat();
@@ -353,8 +368,6 @@ export function TurkifyApp() {
     downloadFeedbackTimerRef.current = window.setTimeout(() => setDownloadFeedback(null), 4000);
   }, [t, diskLibrary, reloadDisk]);
 
-  // Delete-confirm dialog: whichever service it opened for.
-  const [pendingRemoval, setPendingRemoval] = useState<"youtube" | null>(null);
   // Bulk download cancel confirmation.
   const [pendingBulkCancel, setPendingBulkCancel] = useState(false);
   // Player-menu trash; held here so a track change mid-dialog deletes the right song.
@@ -385,16 +398,15 @@ export function TurkifyApp() {
     setPendingBulkCancel(false);
   }, [playlistBulkDownload, playlistDownloader]);
 
-  const handleConfirmRemoval = useCallback(() => {
-    if (pendingRemoval === "youtube") {
-      clearYoutubeKey();
-      setYoutubeKey(null);
-    }
-    setPendingRemoval(null);
-  }, [pendingRemoval]);
 
   const handleSaveYoutubeKey = useCallback((key: YoutubeKey) => {
     if (saveYoutubeKey(key)) setYoutubeKey(key);
+  }, []);
+
+  // The backup key is optional: saving or clearing it never blocks a search.
+  const handleRemoveYoutubeKey = useCallback(() => {
+    clearYoutubeKey();
+    setYoutubeKey(null);
   }, []);
 
   // Duration is learned while playing; never stored permanently with the disk list.
@@ -1675,7 +1687,7 @@ export function TurkifyApp() {
                 <div className="mt-3 flex flex-wrap gap-4">
                   {(["local", "youtube", "spotify", "youtubeLink"] as const).map((source) => (
                     <label key={source} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
-                      <input type="checkbox" checked={searchSources[source]} onChange={(event) => setSearchSources((previous) => ({ ...previous, [source]: event.target.checked }))} className={`h-4 w-4 ${source === "youtubeLink" ? "accent-[#A855F7]" : "accent-[#1DB954]"}`} />
+                      <input type="checkbox" checked={searchSources[source]} onChange={(event) => toggleSearchSource(source, event.target.checked)} className={`h-4 w-4 ${source === "youtubeLink" ? "accent-[#A855F7]" : "accent-[#1DB954]"}`} />
                       {source === "local" ? t.search.localSource : source === "youtube" ? "YouTube" : source === "spotify" ? "Spotify" : t.externalSearch.youtubeLink}
                     </label>
                   ))}
@@ -1732,7 +1744,7 @@ export function TurkifyApp() {
                                 className="h-12 w-12 shrink-0 rounded object-cover"
                               />
                               <span className="min-w-0 flex-1">
-                                <span className="block truncate text-[15px] font-medium text-white">{track.title}<span className={`ml-2 rounded px-1.5 py-0.5 align-middle text-[11px] font-medium ${track.source === "spotify" ? "bg-[#1DB954]/20 text-[#1DB954]" : "bg-[#FF0000]/20 text-[#FF6B6B]"}`}>{track.source === "spotify" ? t.trackList.badgeSpotify : t.trackList.badgeYoutube}</span></span>
+                                <span className="block truncate text-[15px] font-medium text-white">{track.title}<span className="ml-2 inline-flex align-middle" role="img" aria-label={track.source === "spotify" ? t.trackList.badgeSpotify : t.trackList.badgeYoutube}>{track.source === "spotify" ? <SpotifyLogo className="h-4 w-4" /> : <YoutubeLogo className="h-4 w-4" />}</span></span>
                                 <span className="block truncate text-sm text-[#B3B3B3]">{track.artist}</span>
                               </span>
                             </button>
@@ -1763,6 +1775,18 @@ export function TurkifyApp() {
                                 <DownloadIcon className={`h-5 w-5 ${isRecentsDownloading ? "animate-pulse" : ""}`} />
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleRemoveSearchRecent(track.id);
+                              }}
+                              aria-label={`${t.search.clear}: ${track.title}`}
+                              title={t.search.clear}
+                              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                            >
+                              <CloseIcon className="h-5 w-5" />
+                            </button>
                           </li>
                         );
                       })}
@@ -1836,15 +1860,6 @@ export function TurkifyApp() {
                   </p>
                 )}
               </section>}
-              {(searchSources.youtube || searchSources.youtubeLink) && keysReady && (!youtubeKey || musicSearch.needsYoutubeKey) && (
-                <section aria-labelledby="youtube-key-title" className="mt-2">
-                  <YoutubeKeyPanel
-                    initialKey={youtubeKey?.apiKey ?? ""}
-                    keyFailed={youtubeKey !== null && musicSearch.needsYoutubeKey}
-                    onSave={handleSaveYoutubeKey}
-                  />
-                </section>
-              )}
             </div>
           )}
 
@@ -2301,44 +2316,6 @@ export function TurkifyApp() {
 
               <EqSettingsPanel eq={player.eq} onEq={player.setEq} />
 
-               <section aria-labelledby="settings-connections-title">
-                <h2 id="settings-connections-title" className="text-xl font-bold sm:text-2xl">
-                  {t.settings.connectionsTitle}
-                </h2>
-                <p className="mt-2 max-w-2xl text-[15px] text-[#B3B3B3]">
-                  {t.settings.connectionsDescription}
-                </p>
-                <ul className="mt-4 flex max-w-2xl flex-col gap-3">
-                  {([
-                    { key: "youtube" as const, label: t.settings.youtubeLabel, connected: youtubeKey !== null },
-                  ]).map((service) => (
-                    <li
-                      key={service.key}
-                      className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-[#181818] px-4 py-3"
-                    >
-                      <span className="flex min-w-0 flex-col">
-                        <span className="text-[15px] font-medium text-white">{service.label}</span>
-                        <span
-                          className={`text-sm ${service.connected ? "text-[#1DB954]" : "text-[#B3B3B3]"}`}
-                        >
-                          {service.connected
-                            ? t.settings.statusConnected
-                            : t.settings.statusNotConnected}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!service.connected}
-                        onClick={() => setPendingRemoval(service.key)}
-                        className="flex min-h-[44px] items-center justify-center rounded-full bg-[#282828] px-5 text-sm font-bold text-white transition-colors hover:bg-[#E22134] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E22134] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-[#282828]"
-                      >
-                        {t.settings.removeKeys}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-               </section>
-
                 {keysReady && (
                   <SpotifyPlaylistImport
                     onImport={(name, cover, tracks, spotifyId) => library.importSpotifyPlaylist(name, cover, tracks, spotifyId)}
@@ -2355,25 +2332,21 @@ export function TurkifyApp() {
 
                 <ShareServerSettings />
 
+                {keysReady && (
+                  <YoutubeKeyPanel
+                    initialKey={youtubeKey?.apiKey ?? ""}
+                    hasKey={youtubeKey !== null}
+                    onSave={handleSaveYoutubeKey}
+                    onRemove={handleRemoveYoutubeKey}
+                  />
+                )}
+
                 <ServerSettings />
 
             </div>
           )}
         </main>
       </div>
-
-      {pendingRemoval && (
-        <ConfirmDialog
-          title={t.settings.removeConfirmTitle({
-            service: t.settings.youtubeLabel,
-          })}
-          message={t.settings.removeConfirmMessage}
-          confirmLabel={t.settings.removeConfirm}
-          cancelLabel={t.settings.removeCancel}
-          onConfirm={handleConfirmRemoval}
-          onCancel={() => setPendingRemoval(null)}
-        />
-      )}
 
       {pendingCurrentRemoval && (
         <ConfirmDialog
@@ -2454,6 +2427,7 @@ export function TurkifyApp() {
         onLeveler={player.setLeveler}
         levelerFailed={player.levelerFailed}
       />
+      <BackupKeyNotice />
     </div>
     </TrackQueueContext.Provider>
   );
