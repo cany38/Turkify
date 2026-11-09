@@ -11,6 +11,7 @@ final class TurkifyStorage {
     static let libraryFileName = ".turkify-library.json"
     static let metaFileName = ".turkify-meta.json"
     static let sharedSettingsFileName = ".turkify-shared-settings.json"
+    static let stagedSettingsFileName = ".turkify-staged-settings.json"
     static let maxLibraryBytes = 60 * 1024 * 1024
 
     let musicDirectory: URL
@@ -135,6 +136,13 @@ final class TurkifyStorage {
                         item[key] = value
                     }
                 }
+                if let height = meta["videoHeight"] as? NSNumber, height.intValue > 0 {
+                    item["videoHeight"] = height.intValue
+                    item["podcast"] = true
+                }
+                if meta["podcast"] as? Bool == true {
+                    item["podcast"] = true
+                }
                 if let previous = meta["previousFileNames"] as? [Any], !previous.isEmpty {
                     item["previousFileNames"] = previous
                 }
@@ -205,7 +213,40 @@ final class TurkifyStorage {
         if let coverFile = coverFile {
             entry["coverFile"] = coverFile
         }
+        if payload["podcast"] as? Bool == true {
+            entry["podcast"] = true
+        }
+        if payload["mode"] as? String == "video" {
+            let height = Int(payload["quality"] as? String ?? "") ?? 0
+            if height > 0 { entry["videoHeight"] = height }
+        }
         metadata[fileName] = entry
+        try writeAtomically(metaURL(), data: TurkifySupport.jsonString(metadata).data(using: .utf8) ?? Data())
+    }
+
+    /// Points an existing record at a replacement file (codec migration): the
+    /// new name gains the old record (plus the old name in
+    /// `previousFileNames`, so likes and lists survive the rename) and the old
+    /// key disappears, atomically.
+    func replaceTrackMeta(_ oldFileName: String, _ newFileName: String, _ libraryId: String) throws {
+        guard TurkifySupport.safePulledAudioFileName(oldFileName) != nil,
+              TurkifySupport.safePulledAudioFileName(newFileName) != nil else {
+            throw TurkifyError.invalidName
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        var metadata = try readMetaForWriteLocked()
+        guard let oldEntry = metadata[oldFileName] as? [String: Any],
+              (oldEntry["libraryId"] as? String ?? "") == libraryId else {
+            throw TurkifyError.notFound
+        }
+        var updated = oldEntry
+        var previous = (updated["previousFileNames"] as? [Any] ?? []).compactMap { $0 as? String }
+        if !previous.contains(oldFileName) { previous.append(oldFileName) }
+        updated["previousFileNames"] = previous
+        updated["updatedAt"] = Int64(Date().timeIntervalSince1970 * 1000)
+        metadata[newFileName] = updated
+        metadata.removeValue(forKey: oldFileName)
         try writeAtomically(metaURL(), data: TurkifySupport.jsonString(metadata).data(using: .utf8) ?? Data())
     }
 
@@ -259,8 +300,31 @@ final class TurkifyStorage {
             data: TurkifySupport.jsonString(bundle).data(using: .utf8) ?? Data())
     }
 
+    /// This phone's own snapshot, waiting to be handed to another device.
+    ///
+    /// Kept apart from the pulled bundle on purpose: writing the phone's own
+    /// offer over what a transfer brought it would erase the keys it just
+    /// adopted, which is exactly the bug the two slots exist to prevent.
+    func readStagedSettings() -> [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return readJSONLocked(stagedSettingsURL())
+    }
+
+    func writeStagedSettings(_ bundle: [String: Any]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        try writeAtomically(
+            stagedSettingsURL(),
+            data: TurkifySupport.jsonString(bundle).data(using: .utf8) ?? Data())
+    }
+
     private func sharedSettingsURL() -> URL? {
         return safeChild(TurkifyStorage.sharedSettingsFileName)
+    }
+
+    private func stagedSettingsURL() -> URL? {
+        return safeChild(TurkifyStorage.stagedSettingsFileName)
     }
 
     private func metaURL() -> URL? {

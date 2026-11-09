@@ -19,6 +19,18 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
     private lazy var searchService = TurkifySearchService()
     private lazy var verifyService = TurkifyVerify()
 
+    /// Playback and badge probes resolve before any download has run, so the
+    /// Python side is told where `cookies.txt` lives up front.
+    public override func load() {
+        TurkifyPython.setMusicDirectory(TurkifyStorage.shared.musicDirectory.path)
+    }
+
+    /// One entry per running download: where the Python side writes its
+    /// percentage, and the ids the user has asked to stop.
+    private let downloadLock = NSLock()
+    private var downloadProgressPaths: [String: String] = [:]
+    private var downloadCancelled: Set<String> = []
+
     @objc func request(_ call: CAPPluginCall) {
         let url = call.getString("url") ?? ""
         let method = (call.getString("method") ?? "GET").uppercased()
@@ -59,8 +71,13 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                     "accessMode": "local",
                     "platform": "ios",
                 ])
+            case ("/api/system-insets", "GET"):
+                systemInsets(call)
             case ("/api/search", "GET"):
                 let result = searchService.search(url, headers)
+                resolve(call, result.status, result.body, nil)
+            case ("/api/youtube/link", "GET"):
+                let result = searchService.youtubeLink(url, headers)
                 resolve(call, result.status, result.body, nil)
             case ("/api/suggest", "GET"):
                 // Fires on nearly every keystroke; off the serial queue so a
@@ -73,10 +90,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                     self.resolve(call, result.status, result.body, nil)
                 }
             case ("/api/format", "GET"):
-                // The phone cannot probe a stream (no yt-dlp here). A fixed
-                // "mp4a" answer labeled every row MP4A, Opus ones included;
-                // no info leaves the codec badge off instead.
-                resolveJson(call, 502, TurkifySupport.jsonError("Format bilgisi alınamadı."))
+                formatProbe(call, requestUrl: url)
             case ("/api/library", "GET"):
                 resolveJson(call, 200, TurkifyStorage.shared.readLibraryResponse())
             case ("/api/library", "PUT"):
@@ -95,16 +109,11 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             case ("/api/media/save", "POST"):
                 try mediaSave(call, requestUrl: url, data: bodyData)
             case ("/api/download", "GET"):
-                // No downloader lives on iOS; progress always answers zero
-                // so a stale poll cannot hang the page.
-                resolveJson(call, 200, ["percent": 0, "phase": "downloading"])
+                downloadProgress(call, requestUrl: url)
             case ("/api/download", "POST"):
-                resolveJson(call, 501, [
-                    "code": "UNSUPPORTED_ON_IOS",
-                    "error": "Telefonda indirme yok. Müziği bilgisayardan aktarın (Settings → Devices).",
-                ])
+                startDownload(call, body)
             case ("/api/download/cancel", "POST"):
-                resolveJson(call, 200, ["cancelled": true])
+                resolveJson(call, 200, ["cancelled": cancelDownloads(body)])
             case ("/api/devices", "GET"):
                 devicesGet(call)
             case ("/api/devices", "PUT"):
@@ -118,18 +127,38 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             case ("/api/youtube/verify", "POST"):
                 resolve(call, 200, verifyService.verifyYoutube(body),
                         ["Content-Type": "application/x-ndjson; charset=utf-8"])
+            case ("/api/spotify/playlist", "POST"):
+                playlistRoute(call, body, youtube: false)
+            case ("/api/spotify/similar", "GET"):
+                similarRoute(call, requestUrl: url)
+            case ("/api/youtube/playlist", "POST"):
+                playlistRoute(call, body, youtube: true)
+            case ("/api/stream/resolve", "GET"):
+                streamResolve(call, requestUrl: url)
             case ("/api/codec-migration", "GET"):
-                // Never a migration job without a downloader.
-                resolveJson(call, 200, ["job": NSNull()])
+                migrationGet(call)
             case ("/api/codec-migration", "POST"):
-                resolveJson(call, 501, [
-                    "code": "UNSUPPORTED_ON_IOS",
-                    "error": "Telefonda yeniden indirme yok. Biçimi bilgisayardan değiştirin.",
-                ])
+                migrationPost(call, body)
+            case ("/api/lan-server", "GET"):
+                resolveJson(call, 200, TurkifyLanServer.shared.status())
+            case ("/api/lan-server", "POST"):
+                lanServer(call, body)
+            case ("/api/device-keys", "PUT"):
+                // The desktop stages keys in server memory; the phone has no
+                // server to stage into, so its own bundle is written to disk
+                // through the very gate a pulled bundle passes.
+                stageSettings(call, body)
             case ("/api/device-keys", "GET"):
-                // The bundle a transfer pulled from the main device. Served to
-                // this phone's own web UI only (the bridge is WebView-bound).
-                let bundle = TurkifyStorage.shared.readSharedSettings()
+                // "?pulled=1" asks what another device gave this phone, and
+                // only the pulled slot may answer it - the phone's own staged
+                // snapshot coming back is what stopped a transfer's keys,
+                // remixes and play counts from ever being adopted. Anything
+                // else is the phone's own offer, falling back to what it
+                // received so a bundle can be passed along.
+                let wantsPulled = !Self.queryValue(url, "pulled").isEmpty
+                let pulled = TurkifyStorage.shared.readSharedSettings()
+                let staged = TurkifyStorage.shared.readStagedSettings()
+                let bundle = wantsPulled ? pulled : (staged ?? pulled)
                 resolveJson(call, 200, ["bundle": bundle ?? NSNull()])
             case ("/api/audio-output", "GET"):
                 audioOutput(call)
@@ -256,6 +285,595 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
         resolveJson(call, 200, ["ok": true])
     }
 
+    /**
+     * The home-indicator strip at the bottom of the screen, in points.
+     *
+     * The page pads its player bar by this so the bar never sits under the
+     * indicator. Android measures its navigation bar the same way; on iOS the
+     * safe-area inset already is that number.
+     */
+    private func systemInsets(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let bottom = self.bridge?.webView?.safeAreaInsets.bottom ?? 0
+            self.resolveJson(call, 200, [
+                "navigationBottom": Double(bottom),
+                "navigationBarHeight": Double(bottom),
+            ])
+        }
+    }
+
+    /// This phone's keys, audio settings and history, ready for another device
+    /// to pull. The staged slot, never the pulled one: this phone's own
+    /// snapshot must not erase what a transfer brought it.
+    private func stageSettings(_ call: CAPPluginCall, _ body: String?) {
+        let state = TurkifySupport.parseObject(body)["state"] as? [String: Any] ?? [:]
+        let cleaned = TurkifyTransfer.cleanSharedBundle(state)
+        guard !cleaned.isEmpty else {
+            resolveJson(call, 400, TurkifySupport.jsonError("Paylaşılacak geçerli anahtar ya da ayar yok."))
+            return
+        }
+        do {
+            try TurkifyStorage.shared.writeStagedSettings(cleaned)
+            resolveJson(call, 200, ["staged": true])
+        } catch {
+            resolveJson(call, 500, TurkifySupport.jsonError("Ayar kaydedilemedi."))
+        }
+    }
+
+    // MARK: - Codec migration
+
+    /**
+     * Format migration status and actions. Same contract as the desktop route
+     * (GET `{job}`, POST `{action}`), so the settings hook works unchanged;
+     * only opus is refused, with the message downloads use.
+     */
+    private func migrationGet(_ call: CAPPluginCall) {
+        do {
+            let job = try TurkifyMigration.shared.status(storage: TurkifyStorage.shared)
+            resolveJson(call, 200, ["job": job.map(TurkifyMigration.statusView) ?? NSNull()])
+        } catch {
+            resolveJson(call, 409, TurkifySupport.jsonError(Self.migrationMessage(error)))
+        }
+    }
+
+    private func migrationPost(_ call: CAPPluginCall, _ body: String?) {
+        let payload = TurkifySupport.parseObject(body)
+        let action = payload["action"] as? String ?? ""
+        do {
+            switch action {
+            case "start":
+                let format = payload["format"] as? String ?? ""
+                guard format == "aac" || format == "opus" else {
+                    resolveJson(call, 400, TurkifySupport.jsonError("Geçersiz ses formatı."))
+                    return
+                }
+                let job = try TurkifyMigration.shared.start(format: format, storage: TurkifyStorage.shared)
+                resolveJson(call, 202, ["job": TurkifyMigration.statusView(job)])
+            case "retry":
+                let job = try TurkifyMigration.shared.retry(
+                    id: payload["id"] as? String ?? "", storage: TurkifyStorage.shared)
+                resolveJson(call, 202, ["job": TurkifyMigration.statusView(job)])
+            case "dismiss":
+                try TurkifyMigration.shared.dismiss(
+                    id: payload["id"] as? String ?? "", storage: TurkifyStorage.shared)
+                resolveJson(call, 200, ["job": NSNull()])
+            default:
+                resolveJson(call, 400, TurkifySupport.jsonError("Geçersiz dönüştürme işlemi."))
+            }
+        } catch let error as TurkifyMigration.MigrationError {
+            switch error {
+            case .invalidFormat(let message):
+                resolveJson(call, 400, TurkifySupport.jsonError(message))
+            case .conflict(let message), .badState(let message):
+                resolveJson(call, 409, TurkifySupport.jsonError(message))
+            }
+        } catch {
+            resolveJson(call, 409, TurkifySupport.jsonError(Self.migrationMessage(error)))
+        }
+    }
+
+    private static func migrationMessage(_ error: Error) -> String {
+        if case let TurkifyMigration.MigrationError.conflict(message) = error { return message }
+        if case let TurkifyMigration.MigrationError.badState(message) = error { return message }
+        if case let TurkifyMigration.MigrationError.invalidFormat(message) = error { return message }
+        return "Format dönüştürme kaydı okunamadı."
+    }
+
+    // MARK: - Smart mix
+
+    /// The artist's top tracks, then those of its neighbours - the "similar"
+    /// list the player offers while a song is playing. Python-backed, the same
+    /// module Android calls.
+    private func similarRoute(_ call: CAPPluginCall, requestUrl: String) {
+        let artist = Self.queryValue(requestUrl, "artist").trimmingCharacters(in: .whitespaces)
+        let title = Self.queryValue(requestUrl, "title").trimmingCharacters(in: .whitespaces)
+        guard !artist.isEmpty else {
+            resolveJson(call, 200, ["results": []])
+            return
+        }
+        let requested = Int(Self.queryValue(requestUrl, "limit")) ?? 0
+        let limit = requested <= 0 ? 12 : min(requested, 30)
+        guard TurkifyPython.shared.start() else {
+            resolveJson(call, 502, ["results": [], "error": "Benzer parça motoru bu pakete gömülü değil."])
+            return
+        }
+        switch TurkifyPython.shared.spotifySimilar(artist: artist, title: title, limit: limit) {
+        case .ok(let json):
+            var answer = TurkifySupport.parseObject(json)
+            if answer["results"] == nil { answer["results"] = [] }
+            resolveJson(call, answer["error"] == nil ? 200 : 502, answer)
+        case .failed(let message):
+            resolveJson(call, 502, ["results": [], "error": message])
+        }
+    }
+
+    // MARK: - LAN server
+
+    /**
+     * Turns phone-to-phone sharing on or off. The listener is opened first and
+     * the settings screen renders whatever the server reports, so a port that
+     * cannot be bound surfaces as an error on the switch instead of a state
+     * that says on and serves nothing.
+     *
+     * iOS keeps the socket alive only while the app is in front: the platform
+     * suspends a backgrounded app and closes its listeners, so a transfer has
+     * to happen with both phones on this screen.
+     */
+    private func lanServer(_ call: CAPPluginCall, _ body: String?) {
+        let wanted = TurkifySupport.parseObject(body)["enabled"] as? Bool ?? false
+        do {
+            let status = try TurkifyLanServer.shared.setEnabled(wanted, storage: TurkifyStorage.shared)
+            resolveJson(call, 200, status)
+        } catch {
+            resolveJson(call, 503, TurkifySupport.jsonError(
+                "Paylaşım açılamadı: \(error.localizedDescription)"))
+        }
+    }
+
+    // MARK: - Downloader
+
+    /**
+     * Runs the shared Python downloader off the work queue.
+     *
+     * The work queue is serial and a download takes seconds, so it goes to a
+     * global queue and answers the call when it lands - the same shape as the
+     * Android build, where Chaquopy runs it on its own thread.
+     */
+    private func startDownload(_ call: CAPPluginCall, _ body: String?) {
+        let payload = TurkifySupport.parseObject(body)
+        let progressId = payload["progressId"] as? String ?? UUID().uuidString
+        let source = payload["source"] as? String ?? ""
+        let title = payload["title"] as? String ?? "Downloaded track"
+        let format = payload["format"] as? String ?? "aac"
+
+        guard format == "aac" || format == "opus" else {
+            resolveJson(call, 422, [
+                "code": "FORMAT_UNAVAILABLE",
+                "error": "iOS paketi yalnızca AAC/M4A veya Opus indirebilir.",
+            ])
+            return
+        }
+        // A video podcast picks a quality: audio only, or a video capped at a
+        // height, whose picture and sound TurkifyVideoMerger joins into one file.
+        var videoHeight = 0
+        if payload["mode"] as? String == "video" {
+            videoHeight = Int(payload["quality"] as? String ?? "") ?? 0
+            guard [144, 360, 480, 720, 1080].contains(videoHeight) else {
+                resolveJson(call, 400, TurkifySupport.jsonError("Geçersiz video kalitesi."))
+                return
+            }
+        }
+        guard TurkifyPython.shared.start() else {
+            resolveJson(call, 503, [
+                "code": "DOWNLOADER_UNAVAILABLE",
+                "error": "İndirici bu pakete gömülü değil.",
+            ])
+            return
+        }
+
+        let directory = TurkifyStorage.shared.musicDirectory.path
+        let progressPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("turkify-dl-\(progressId)").path
+        try? FileManager.default.removeItem(atPath: progressPath)
+        try? FileManager.default.removeItem(atPath: progressPath + ".cancel")
+
+        downloadLock.lock()
+        downloadProgressPaths[progressId] = progressPath
+        downloadCancelled.remove(progressId)
+        downloadLock.unlock()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self = self else { return }
+            var outcome = self.runDownloader(
+                payload: payload, source: source, title: title, format: format,
+                directory: directory, progressPath: progressPath,
+                videoHeight: videoHeight)
+
+            // Joined while the id is alive, so the progress bar stays at its
+            // last value instead of falling back to zero during the join.
+            if case .ok(let json) = outcome, !self.isCancelled(progressId),
+               let failure = self.joinVideoParts(json) {
+                outcome = .failed(failure)
+            }
+
+            // Checked before the id is dropped: a cancel that arrived while the
+            // downloader was finishing still counts.
+            let cancelled = self.isCancelled(progressId)
+            self.finishDownload(progressId)
+
+            if cancelled {
+                if case .ok(let json) = outcome { self.discardDownload(json) }
+                self.resolveJson(call, 499, TurkifySupport.jsonError("İndirme iptal edildi."))
+                return
+            }
+            switch outcome {
+            case .failed(let message):
+                self.resolveJson(call, 502, TurkifySupport.jsonError(message))
+            case .ok(let json):
+                self.finishDownloadWithFile(call, json: json, payload: payload, title: title)
+            }
+        }
+    }
+
+    /// Picks the downloader call the payload asks for.
+    private func runDownloader(payload: [String: Any], source: String, title: String,
+                               format: String, directory: String,
+                               progressPath: String, videoHeight: Int) -> TurkifyPython.Outcome {
+        if source == "youtube" {
+            let videoId = payload["videoId"] as? String ?? ""
+            guard videoId.range(of: "^[A-Za-z0-9_-]{6,20}$", options: .regularExpression) != nil else {
+                return .failed("Geçersiz YouTube video kimliği.")
+            }
+            return TurkifyPython.shared.downloadAudio(
+                url: "https://www.youtube.com/watch?v=\(videoId)",
+                title: title, directory: directory,
+                progressPath: progressPath, format: format,
+                videoHeight: videoHeight)
+        }
+        if source == "spotify" {
+            let artist = payload["artist"] as? String ?? ""
+            let query = "\(title) \(artist)".trimmingCharacters(in: .whitespaces)
+            return TurkifyPython.shared.downloadSearch(
+                query: query, title: title, directory: directory,
+                progressPath: progressPath, format: format,
+                expectedDuration: Self.durationSeconds(payload["duration"] as? String),
+                videoHeight: videoHeight)
+        }
+        return .failed("Desteklenmeyen müzik kaynağı.")
+    }
+
+    /// The picture and sound files a video still has to be joined from.
+    private func videoParts(_ result: [String: Any]) -> [URL] {
+        ["mergeVideo", "mergeAudio"].compactMap { key in
+            (result[key] as? String).map { URL(fileURLWithPath: $0) }
+        }
+    }
+
+    /// Nil when there was nothing to join or it worked, otherwise why it did not.
+    private func joinVideoParts(_ json: String) -> String? {
+        let result = TurkifySupport.parseObject(json)
+        let parts = videoParts(result)
+        guard parts.count == 2, let output = result["path"] as? String else { return nil }
+        let failure = TurkifyVideoMerger.merge(
+            video: parts[0], audio: parts[1], output: URL(fileURLWithPath: output))
+        parts.forEach { try? FileManager.default.removeItem(at: $0) }
+        return failure.map { "Video ve ses birleştirilemedi: \($0)" }
+    }
+
+    /// Removes what a download cancelled at the last moment had already written.
+    private func discardDownload(_ json: String) {
+        let result = TurkifySupport.parseObject(json)
+        var files = videoParts(result)
+        if let path = result["path"] as? String { files.append(URL(fileURLWithPath: path)) }
+        files.forEach { try? FileManager.default.removeItem(at: $0) }
+    }
+
+    /**
+     * The downloader returned a file: keep its cover and write the metadata
+     * record, then answer the way the Android build does - the headers carry
+     * everything the page needs to list the track.
+     */
+    private func finishDownloadWithFile(_ call: CAPPluginCall, json: String,
+                                        payload: [String: Any], title: String) {
+        let result = TurkifySupport.parseObject(json)
+        guard let safeName = TurkifySupport.safeAudioFileName(result["fileName"] as? String),
+              let audio = TurkifyStorage.shared.safeChild(safeName),
+              FileManager.default.fileExists(atPath: audio.path) else {
+            resolveJson(call, 502, TurkifySupport.jsonError("İndirilen dosya bulunamadı."))
+            return
+        }
+
+        let libraryId = UUID().uuidString
+        var coverFile: String?
+        do {
+            let stem = String(safeName[..<(safeName.lastIndex(of: ".") ?? safeName.endIndex)])
+            coverFile = saveCover(payload["cover"] as? String ?? "", stem: stem)
+            try TurkifyStorage.shared.saveTrackMetadata(safeName, payload, coverFile, libraryId)
+        } catch {
+            // Audio without its record would list as a nameless track; drop the
+            // file (and cover) and report the failure instead.
+            try? FileManager.default.removeItem(at: audio)
+            if let coverFile = coverFile, let cover = TurkifyStorage.shared.safeChild(coverFile) {
+                try? FileManager.default.removeItem(at: cover)
+            }
+            resolveJson(call, 500, TurkifySupport.jsonError("Kayıt yazılamadı: \(error.localizedDescription)"))
+            return
+        }
+
+        let size = (try? FileManager.default.attributesOfItem(atPath: audio.path)[.size] as? Int) ?? 0
+        let lower = safeName.lowercased()
+        let videoMode = payload["mode"] as? String == "video"
+        let contentType: String
+        if lower.hasSuffix(".mp4") || lower.hasSuffix(".m4v") { contentType = "video/mp4" }
+        else if lower.hasSuffix(".webm") { contentType = videoMode ? "video/webm" : "audio/webm" }
+        else if lower.hasSuffix(".mkv") { contentType = "video/x-matroska" }
+        else if lower.hasSuffix(".mov") { contentType = "video/quicktime" }
+        else if lower.hasSuffix(".3gp") { contentType = "video/3gpp" }
+        else { contentType = "audio/mp4" }
+        var headers: [String: String] = [
+            "Content-Type": contentType,
+            "Content-Length": String(size),
+            "X-Saved-File": Self.urlEncode(safeName),
+            "X-Library-Id": libraryId,
+            "X-Native-Path": Self.urlEncode(audio.path),
+            "X-Track-Title": Self.urlEncode(title),
+            "X-Track-Artist": Self.urlEncode(payload["artist"] as? String ?? ""),
+            "X-Track-Album": Self.urlEncode(payload["album"] as? String ?? ""),
+        ]
+        if let cover = payload["cover"] as? String, !cover.isEmpty {
+            headers["X-Track-Cover"] = Self.urlEncode(cover)
+        }
+        if let coverFile = coverFile, let cover = TurkifyStorage.shared.safeChild(coverFile) {
+            headers["X-Cover-Native-Path"] = Self.urlEncode(cover.path)
+        }
+        resolve(call, 200, "", headers)
+    }
+
+    /// The percentage the Python side last wrote for this download.
+    private func downloadProgress(_ call: CAPPluginCall, requestUrl: String) {
+        let progressId = Self.queryValue(requestUrl, "id")
+        downloadLock.lock()
+        let path = downloadProgressPaths[progressId]
+        downloadLock.unlock()
+
+        var percent = 0
+        if let path = path,
+           let text = try? String(contentsOfFile: path, encoding: .utf8),
+           let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            percent = max(0, min(99, value))
+        }
+        resolveJson(call, 200, ["percent": percent, "phase": "downloading"])
+    }
+
+    /**
+     * Marks downloads as cancelled. The downloader asks at every progress step
+     * and stops there, so the cancel lands on the next chunk rather than being
+     * acknowledged and ignored.
+     */
+    private func cancelDownloads(_ body: String?) -> Int {
+        let request = TurkifySupport.parseObject(body)
+        var ids: [String] = []
+        if let many = request["progressIds"] as? [Any] {
+            ids.append(contentsOf: many.compactMap { $0 as? String })
+        }
+        if let one = request["progressId"] as? String, !one.isEmpty { ids.append(one) }
+
+        var cancelled = 0
+        downloadLock.lock()
+        for id in ids where id.range(of: "^[A-Za-z0-9-]{1,80}$", options: .regularExpression) != nil {
+            downloadCancelled.insert(id)
+            if let path = downloadProgressPaths[id] {
+                FileManager.default.createFile(atPath: path + ".cancel", contents: Data())
+                cancelled += 1
+            }
+        }
+        downloadLock.unlock()
+        return cancelled
+    }
+
+    private func finishDownload(_ progressId: String) {
+        downloadLock.lock()
+        downloadProgressPaths.removeValue(forKey: progressId)
+        downloadCancelled.remove(progressId)
+        downloadLock.unlock()
+    }
+
+    private func isCancelled(_ progressId: String) -> Bool {
+        downloadLock.lock()
+        defer { downloadLock.unlock() }
+        return downloadCancelled.contains(progressId)
+    }
+
+    // MARK: - Codec badge
+
+    /// What the chosen stream really arrives as. The same yt-dlp match the
+    /// downloader uses, so the badge shows what the user would actually get.
+    private func formatProbe(_ call: CAPPluginCall, requestUrl: String) {
+        let format = Self.queryValue(requestUrl, "format")
+        guard format == "aac" || format == "opus" else {
+            resolveJson(call, 400, TurkifySupport.jsonError("Geçersiz ses formatı."))
+            return
+        }
+        let videoId = Self.queryValue(requestUrl, "v").trimmingCharacters(in: .whitespaces)
+        let query = Self.queryValue(requestUrl, "q").trimmingCharacters(in: .whitespaces)
+        guard !videoId.isEmpty || (query.count >= 2 && query.count <= 200) else {
+            resolveJson(call, 400, TurkifySupport.jsonError("Kaynak belirtilmedi."))
+            return
+        }
+        guard TurkifyPython.shared.start() else {
+            resolveJson(call, 502, TurkifySupport.jsonError("Format bilgisi alınamadı."))
+            return
+        }
+
+        let source = videoId.isEmpty ? "spotify" : "youtube"
+        let value = videoId.isEmpty ? query : videoId
+        switch TurkifyPython.shared.probeFormat(source: source, value: value, format: format) {
+        case .ok(let json) where json != "null":
+            resolve(call, 200, json, nil)
+        case .ok:
+            // The downloader answers "null" when nothing matches the format;
+            // that is the badge staying off, not a server failure.
+            resolveJson(call, 502, TurkifySupport.jsonError("Format bilgisi alınamadı."))
+        case .failed:
+            resolveJson(call, 502, TurkifySupport.jsonError("Format bilgisi alınamadı."))
+        }
+    }
+
+    // MARK: - Playlist import
+
+    private func playlistRoute(_ call: CAPPluginCall, _ body: String?, youtube: Bool) {
+        guard TurkifyPython.shared.start() else {
+            resolveJson(call, 501, [
+                "code": "UNSUPPORTED_ON_IOS",
+                "error": "Playlist aktarma bu pakete gömülü değil.",
+            ])
+            return
+        }
+        let url = Self.playlistUrl(body)
+        guard !url.isEmpty else {
+            resolveJson(call, 400, TurkifySupport.jsonError("Playlist bağlantısı gerekli."))
+            return
+        }
+        let outcome = youtube
+            ? TurkifyPython.shared.youtubePlaylist(url: url, podcast: Self.playlistPodcast(body))
+            : TurkifyPython.shared.spotifyPlaylist(url: url)
+        switch outcome {
+        case .ok(let json):
+            resolve(call, 200, json, nil)
+        case .failed(let message):
+            resolveJson(call, 502, TurkifySupport.jsonError(message))
+        }
+    }
+
+    /// The playlist address from the request body, under either key the page
+    /// has used for it.
+    private static func playlistUrl(_ body: String?) -> String {
+        let payload = TurkifySupport.parseObject(body)
+        for key in ["url", "playlistUrl", "link"] {
+            if let value = payload[key] as? String,
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return value.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return ""
+    }
+
+    /// Whether the import should tag its tracks as videos instead of music.
+    private static func playlistPodcast(_ body: String?) -> Bool {
+        TurkifySupport.parseObject(body)["podcast"] as? Bool ?? false
+    }
+
+    // MARK: - Stream resolution
+
+    /**
+     * Resolves a stream address ahead of the element asking for it, so the
+     * bytes start flowing at once instead of after a yt-dlp run. The resolved
+     * address is cached for the scheme handler, which is what actually serves
+     * the audio - the bridge cannot hand bytes to an `<audio>` element.
+     */
+    private func streamResolve(_ call: CAPPluginCall, requestUrl: String) {
+        guard let query = requestUrl.split(separator: "?", maxSplits: 1).last.map(String.init) else {
+            resolveJson(call, 400, TurkifySupport.jsonError("Geçersiz akış isteği."))
+            return
+        }
+        guard TurkifyPython.shared.start() else {
+            resolveJson(call, 502, TurkifySupport.jsonError("Akış çözücü bu pakete gömülü değil."))
+            return
+        }
+        let videoId = Self.queryValue(requestUrl, "v").trimmingCharacters(in: .whitespaces)
+        let queryText = Self.queryValue(requestUrl, "q").trimmingCharacters(in: .whitespaces)
+        let format = Self.queryValue(requestUrl, "format")
+        let source = videoId.isEmpty ? "spotify" : "youtube"
+        let value = videoId.isEmpty ? queryText : videoId
+
+        let outcome = TurkifyPython.shared.resolveStream(
+            source: source, value: value,
+            format: format.isEmpty ? "aac" : format,
+            expectedDuration: Self.durationSeconds(Self.queryValue(requestUrl, "duration")),
+            videoHeight: Int(Self.queryValue(requestUrl, "video")) ?? 0)
+        switch outcome {
+        case .failed(let message):
+            resolveJson(call, 502, TurkifySupport.jsonError(message))
+        case .ok(let json):
+            let resolved = TurkifySupport.parseObject(json)
+            guard let url = resolved["url"] as? String, !url.isEmpty else {
+                resolveJson(call, 502, TurkifySupport.jsonError(resolved["error"] as? String ?? "Akış bulunamadı."))
+                return
+            }
+            TurkifyStreamCache.store(query, url: url)
+            resolveJson(call, 200, ["ok": true])
+        }
+    }
+
+    // MARK: - Small helpers
+
+    /// Downloads a cover next to its track. Only https, only images, capped
+    /// at 5 MB; anything else leaves the track with the default artwork.
+    private func saveCover(_ coverUrl: String, stem: String) -> String? {
+        guard coverUrl.hasPrefix("https://"),
+              let target = TurkifyStorage.shared.safeChild(stem + ".jpg"),
+              let url = URL(string: coverUrl) else {
+            return nil
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+
+        let semaphore = DispatchSemaphore(value: 0)
+        let outcome = CoverOutcome()
+        URLSession.shared.downloadTask(with: request) { location, response, _ in
+            defer { semaphore.signal() }
+            guard let location = location,
+                  let status = (response as? HTTPURLResponse)?.statusCode,
+                  (200..<300).contains(status),
+                  let size = try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int,
+                  size > 0, size <= 5 * 1024 * 1024 else { return }
+            do {
+                try? FileManager.default.removeItem(at: target)
+                try FileManager.default.moveItem(at: location, to: target)
+                outcome.written = true
+            } catch {
+                // A cover is decoration; a failure here must not fail the track.
+            }
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 15)
+        return outcome.written ? target.lastPathComponent : nil
+    }
+
+    /// Query parameter from a relative request path, percent-decoded.
+    private static func queryValue(_ requestUrl: String, _ key: String) -> String {
+        guard let mark = requestUrl.firstIndex(of: "?") else { return "" }
+        let query = requestUrl[requestUrl.index(after: mark)...]
+        for pair in query.split(separator: "&") {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let name = parts.first.map(String.init) else { continue }
+            let decodedName = name.removingPercentEncoding ?? name
+            if decodedName == key {
+                guard parts.count > 1 else { return "" }
+                let raw = String(parts[1]).replacingOccurrences(of: "+", with: " ")
+                return raw.removingPercentEncoding ?? raw
+            }
+        }
+        return ""
+    }
+
+    private static func urlEncode(_ value: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    /// "3:45" or "1:02:33" to seconds; 0 when unreadable.
+    private static func durationSeconds(_ value: String?) -> Int {
+        guard let value = value, !value.isEmpty else { return 0 }
+        var total = 0
+        for part in value.split(separator: ":") {
+            guard let number = Int(part) else { return 0 }
+            total = total * 60 + number
+        }
+        return total
+    }
+
     /// Writes a track picked on the phone into the `Musics` folder - the
     /// Swift twin of the desktop's /api/media/save. Same size cap, same
     /// same-name-same-size skip, same unique-name fallback.
@@ -371,4 +989,43 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
         ]
         call.resolve(response)
     }
+}
+
+/// Resolved googlevideo addresses, keyed by the `/api/stream` query that asked
+/// for them.
+///
+/// The bridge cannot hand bytes to an `<audio>` element, so the element asks
+/// the `turkifystream://` scheme handler instead. Resolving ahead of that
+/// request is what keeps the wait off the element: by the time it asks, the
+/// address is already here.
+enum TurkifyStreamCache {
+
+    private static let lock = NSLock()
+    private static var entries: [String: (url: String, expires: Date)] = [:]
+
+    /// Addresses expire the way YouTube's own signed URLs do; four hours is
+    /// comfortably inside the shortest lifetime seen.
+    static func store(_ key: String, url: String, ttl: TimeInterval = 4 * 3600) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries[key] = (url, Date().addingTimeInterval(ttl))
+        if entries.count > 64 {
+            let now = Date()
+            entries = entries.filter { $0.value.expires > now }
+        }
+    }
+
+    static func take(_ key: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[key], entry.expires > Date() else { return nil }
+        return entry.url
+    }
+}
+
+/// One slot a cover download's completion fills before the semaphore lets the
+/// caller read it. A captured `var` would do the same job, but the completion
+/// runs on a URLSession queue and the compiler is right to complain about it.
+private final class CoverOutcome {
+    var written = false
 }

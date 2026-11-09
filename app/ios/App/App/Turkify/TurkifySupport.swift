@@ -66,11 +66,12 @@ enum TurkifySupport {
 
     static let audioExtensions: Set<String> = [
         ".m4a", ".opus", ".mp3", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac",
+        ".mp4", ".m4v", ".mkv", ".mov", ".3gp",
     ]
     static let imageExtensions: Set<String> = [".jpg", ".jpeg", ".png", ".webp"]
 
     private static let audioFileNameRegex = try? NSRegularExpression(
-        pattern: "^[a-z0-9][a-z0-9._-]{0,126}\\.(m4a|opus|mp3|ogg|oga|webm|wav|flac|aac)$")
+        pattern: "^[a-z0-9][a-z0-9._-]{0,126}\\.(m4a|opus|mp3|ogg|oga|webm|wav|flac|aac|mp4|m4v|mkv|mov|3gp)$")
     private static let tokenRegex = try? NSRegularExpression(pattern: "^[A-Za-z0-9_-]{16,256}$")
     private static let idRegex = try? NSRegularExpression(pattern: "^[A-Za-z0-9_-]{1,64}$")
 
@@ -196,5 +197,54 @@ enum TurkifyRuntime {
             return nil
         }
         return url
+    }
+}
+
+/// Joins the picture and sound a video download arrives as, without re-encoding.
+enum TurkifyVideoMerger {
+
+    /// Blocks until the join ends: nil when it worked, otherwise the reason.
+    static func merge(video: URL, audio: URL, output: URL) -> String? {
+        let options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        let videoAsset = AVURLAsset(url: video, options: options)
+        let audioAsset = AVURLAsset(url: audio, options: options)
+        guard let picture = videoAsset.tracks(withMediaType: .video).first else {
+            return "Görüntü izi okunamadı."
+        }
+        guard let sound = audioAsset.tracks(withMediaType: .audio).first else {
+            return "Ses izi okunamadı."
+        }
+
+        let composition = AVMutableComposition()
+        guard let pictureOut = composition.addMutableTrack(
+                withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let soundOut = composition.addMutableTrack(
+                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            return "İzler hazırlanamadı."
+        }
+        do {
+            try pictureOut.insertTimeRange(picture.timeRange, of: picture, at: .zero)
+            try soundOut.insertTimeRange(sound.timeRange, of: sound, at: .zero)
+        } catch {
+            return error.localizedDescription
+        }
+        pictureOut.preferredTransform = picture.preferredTransform
+
+        guard let export = AVAssetExportSession(
+                asset: composition, presetName: AVAssetExportPresetPassthrough) else {
+            return "Bu dosyalar birleştirilemiyor."
+        }
+        try? FileManager.default.removeItem(at: output)
+        export.outputURL = output
+        export.outputFileType = .mp4
+        let finished = DispatchSemaphore(value: 0)
+        export.exportAsynchronously { finished.signal() }
+        finished.wait()
+
+        guard export.status == .completed else {
+            try? FileManager.default.removeItem(at: output)
+            return export.error?.localizedDescription ?? "Birleştirme tamamlanamadı."
+        }
+        return nil
     }
 }
