@@ -64,7 +64,9 @@ final class TurkifyStorage {
         String ext = lowerName.substring(dot);
         return ext.equals(".m4a") || ext.equals(".opus") || ext.equals(".mp3") || ext.equals(".ogg")
                 || ext.equals(".oga") || ext.equals(".webm") || ext.equals(".wav")
-                || ext.equals(".flac") || ext.equals(".aac");
+                || ext.equals(".flac") || ext.equals(".aac")
+                || ext.equals(".mp4") || ext.equals(".m4v") || ext.equals(".mkv")
+                || ext.equals(".mov") || ext.equals(".3gp");
     }
 
     /**
@@ -120,6 +122,13 @@ final class TurkifyStorage {
                 if (item.has("externalId")) {
                     item.put("externalId", normalizeExternalId(item.optString("externalId", "")));
                 }
+                if (meta.has("videoHeight")) {
+                    item.put("videoHeight", meta.optInt("videoHeight", 0));
+                }
+                // Videos saved before the flag was written still carry a height.
+                if (meta.optBoolean("podcast", false) || meta.optInt("videoHeight", 0) > 0) {
+                    item.put("podcast", true);
+                }
                 copyOptional(meta, item, "libraryId");
                 // Ids a transfer replaced: the page maps them to this song.
                 JSONArray previousIds = meta.optJSONArray("previousLibraryIds");
@@ -161,6 +170,16 @@ final class TurkifyStorage {
                 : normalizeExternalId("spotify-" + payload.optString("spotifyId", ""));
         if (!externalId.endsWith("-")) entry.put("externalId", externalId);
         if (coverFile != null) entry.put("coverFile", coverFile);
+        if (payload.optBoolean("podcast", false)) entry.put("podcast", true);
+        if ("video".equals(payload.optString("mode", ""))) {
+            int height = 0;
+            try {
+                height = Integer.parseInt(payload.optString("quality", "").trim());
+            } catch (NumberFormatException ignored) {
+                height = 0;
+            }
+            if (height > 0) entry.put("videoHeight", height);
+        }
         entry.put("libraryId", libraryId);
         entry.put("updatedAt", System.currentTimeMillis());
         metadata.put(fileName, entry);

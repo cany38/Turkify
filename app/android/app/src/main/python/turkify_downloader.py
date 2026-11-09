@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable
@@ -7,6 +8,8 @@ from uuid import uuid4
 
 
 MAX_AUDIO_BYTES = 80 * 1024 * 1024
+# A video podcast runs far larger than a song; the cap only stops runaway files.
+MAX_VIDEO_BYTES = 4096 * 1024 * 1024
 M4A_SELECTOR = "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]"
 # YouTube serves Opus inside a WebM container. The phone has no ffmpeg, so
 # only native streams are downloadable and nothing is transcoded here.
@@ -18,6 +21,7 @@ FORMAT_SUFFIXES = {"aac": (".m4a",), "opus": (".webm", ".opus")}
 
 DURATION_TOLERANCE_SECONDS = 3
 MATCH_CANDIDATES = 5
+ALTERNATE_CANDIDATES = 5
 VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 
 # Telefonda JS çalıştırıcısı yok; yt-dlp bu durumda JS istemeyen varsayılan
@@ -27,24 +31,139 @@ VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 # ve arama sıfır sonuç dönüyor; yt-dlp her istemciye uygun başlığı kendisi koyuyor.
 YT_PLAYER_CLIENTS = ["default"]
 
+# YouTube'un oturum duvarına karşı iki cevap.
+#
+# 2026'dan beri YouTube anonim isteklerin artan bir kısmına "Please sign in"
+# (bot koruması) ya da "Sign in to confirm your age" (yaş kısıtlı video)
+# diyor. İkisi de extractor bozukmuş gibi görünüyor, değil: birincisi gömülü
+# oynatıcıdan sorunca geçiyor, ikincisi gerçek bir oturum istiyor.
+#
+# Gömülü istemci yalnızca yedek: her istekte zorlanırsa videoların önemli bir
+# kısmında yerel Opus akışı kayboluyor ("Requested format is not available"),
+# o yüzden varsayılan istemci ilk hakkı koruyor.
+FALLBACK_PLAYER_CLIENTS = ["web_embedded"]
+
+# Kullanıcının bir kez dışa aktardığı Netscape biçimli cookie dosyası.
+COOKIES_ENV = "TURKIFY_COOKIES"
+COOKIES_FILE_NAME = "cookies.txt"
+
+SIGN_IN_RE = re.compile(r"please sign in|sign in to confirm|not a bot|confirm your age", re.I)
+AGE_GATE_RE = re.compile(r"confirm your age|age.?restricted", re.I)
+
+
+def cookies_path(music_directory: str | None = None) -> str | None:
+    """yt-dlp'ye verilecek cookie dosyası, yoksa None.
+
+    Sırayla: `TURKIFY_COOKIES`, sonra verilen müzik klasörü, sonra uygulamanın
+    bildirdiği varsayılan klasör. Dosyanın olmaması hata değil - videoların
+    çoğu cookiesiz çalıyor.
+    """
+    override = os.environ.get(COOKIES_ENV, "").strip()
+    if override and Path(override).is_file():
+        return override
+    for directory in (music_directory, _MUSIC_DIRECTORY):
+        if not directory:
+            continue
+        candidate = Path(directory) / COOKIES_FILE_NAME
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+# Uygulamanın müzik klasörü. Bir indirme her seferinde tazeler; ayrıca
+# uygulama açılışta bir kez bildirir, böylece indirmeden önce akış isteyen
+# bir çağrı da cookie dosyasını bulur.
+_MUSIC_DIRECTORY: str | None = None
+
+
+def set_music_directory(directory: str) -> None:
+    """cookie.txt'nin aranacağı klasörü bildirir (uygulamanın müzik klasörü)."""
+    global _MUSIC_DIRECTORY
+    _MUSIC_DIRECTORY = directory or None
+
+
+def _is_sign_in_required(error: Exception) -> bool:
+    return bool(SIGN_IN_RE.search(str(error)))
+
+
+def _is_age_gated(error: Exception) -> bool:
+    return bool(AGE_GATE_RE.search(str(error)))
+
+
+def _alternate_entry(
+    query: str,
+    selector: str,
+    music_directory: str | None,
+    ydl_factory: Callable[[dict[str, Any]], Any],
+) -> dict[str, Any] | None:
+    """Aynı şarkının bir sonraki yüklemesi, yoksa None.
+
+    Bazı yüklemeler yaş kısıtlı, bazıları değil; kilit oturum olmadan
+    açılmıyor. Aynı şarkı genelde birkaç kez var: beş sonuç istenir,
+    açılamayanlar `ignoreerrors` ile atlanır ve ilk açılan döndürülür.
+    """
+    cleaned = " ".join((query or "").split())[:200]
+    if len(cleaned) < 2:
+        return None
+    options = {
+        **_yt_base_options(music_directory),
+        "format": selector,
+        "skip_download": True,
+        "ignoreerrors": True,
+        "socket_timeout": 20,
+    }
+    try:
+        with ydl_factory(options) as downloader:
+            info = downloader.extract_info(
+                _search_target(ALTERNATE_CANDIDATES, cleaned), download=False
+            )
+    except Exception:
+        return None
+    for entry in (info or {}).get("entries") or []:
+        if entry and entry.get("url"):
+            return entry
+    return None
+
+
 BOT_BLOCK_MESSAGE = (
-    "YouTube bu ağı geçici blokladı. Uçak modunu aç-kapat ya da WiFi değiştirip "
-    "1-2 dakika sonra tekrar dene."
+    "YouTube bu bağlantıyı geçici olarak engelledi. Uçak modunu aç-kapat ya da "
+    "WiFi değiştirip 1-2 dakika sonra tekrar dene."
+)
+
+AGE_GATE_MESSAGE = (
+    "Bu parça YouTube'da yaş kısıtına takıldı ve başka bir yüklemesi bulunamadı."
 )
 
 
-def _yt_base_options() -> dict[str, Any]:
-    return {
+def _yt_base_options(
+    music_directory: str | None = None, fallback: bool = False
+) -> dict[str, Any]:
+    options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
-        "extractor_args": {"youtube": {"player_client": list(YT_PLAYER_CLIENTS)}},
+        "extractor_args": {
+            "youtube": {
+                "player_client": list(
+                    FALLBACK_PLAYER_CLIENTS if fallback else YT_PLAYER_CLIENTS
+                )
+            }
+        },
     }
+    cookies = cookies_path(music_directory)
+    if cookies:
+        options["cookiefile"] = cookies
+    return options
 
 
 def _friendly_yt_error(error: Exception) -> Exception:
     text = str(error)
     lowered = text.lower()
-    if "sign in to confirm" in lowered or "not a bot" in lowered:
+    # Yaş kapısı bot kontrolünden önce: ikisi de "sign in to confirm" ile
+    # başlıyor, ama çaresi farklı ve kullanıcıya yanlış olanı söylemek
+    # "ağı değiştir" dedirtiyor.
+    if AGE_GATE_RE.search(lowered):
+        return ValueError(AGE_GATE_MESSAGE)
+    if "sign in to confirm" in lowered or "not a bot" in lowered or "please sign in" in lowered:
         return ValueError(f"Parça çalınamadı: {BOT_BLOCK_MESSAGE}")
     if "http error 429" in lowered or "too many requests" in lowered:
         return ValueError("Parça çalınamadı: YouTube hız limiti koydu, 1-2 dakika sonra tekrar dene.")
@@ -79,7 +198,10 @@ def pick_by_duration(candidates: list[tuple[str, int | None]], expected: int) ->
 
 
 def match_by_duration(
-    query: str, expected: int, ydl_factory: Callable[[dict[str, Any]], Any]
+    query: str,
+    expected: int,
+    ydl_factory: Callable[[dict[str, Any]], Any],
+    music_directory: str | None = None,
 ) -> str | None:
     """Video id of the search hit whose length fits the Spotify track.
 
@@ -88,7 +210,7 @@ def match_by_duration(
     without opening each video. None when the search itself fails.
     """
     options = {
-        **_yt_base_options(),
+        **_yt_base_options(music_directory),
         "extract_flat": "in_playlist",
         "skip_download": True,
         "socket_timeout": 15,
@@ -157,6 +279,11 @@ TOO_LARGE_MESSAGE = (
     "Saatlik derleme videoları yerine tek şarkıyı seç."
 )
 
+VIDEO_TOO_LARGE_MESSAGE = (
+    f"Video telefon için çok büyük ({MAX_VIDEO_BYTES // (1024 * 1024)} MB üstü). "
+    "Daha düşük bir kalite seç."
+)
+
 
 def _expected_size(info: dict[str, Any]) -> int:
     """Size yt-dlp announced for the chosen stream, 0 when unknown."""
@@ -165,6 +292,13 @@ def _expected_size(info: dict[str, Any]) -> int:
         if isinstance(size, (int, float)) and size > 0:
             return int(size)
     return 0
+
+
+def _missing_stream(info: dict[str, Any], label: str) -> ValueError:
+    """yt-dlp stops at max_filesize without raising, so the file is just absent."""
+    if _expected_size(info) > MAX_VIDEO_BYTES:
+        return ValueError(VIDEO_TOO_LARGE_MESSAGE)
+    return ValueError(f"{label} akışı indirilemedi.")
 
 
 def _first_entry(info: Any) -> dict[str, Any] | None:
@@ -193,6 +327,275 @@ def _downloaded_path(info: dict[str, Any], root: Path) -> Path:
     return candidate
 
 
+def video_track_selector(height: int) -> str:
+    """Video stream selector (H.264/HEVC mp4 strictly required for hardware decoding and MP4 muxing)."""
+    cap = max(144, height)
+    return "/".join(
+        (
+            f"bv*[height<={cap}][ext=mp4][vcodec^=avc1]",
+            f"bv*[height<={cap}][vcodec^=avc1]",
+            f"bv*[height<={cap}][vcodec^=h264]",
+            f"bv*[height<={cap}][vcodec^=hev1]",
+            f"bv*[height<={cap}][vcodec^=hvc1]",
+            f"bv*[ext=mp4][vcodec^=avc1]",
+            f"bv*[vcodec^=avc1]",
+            f"b[height<={cap}][ext=mp4][vcodec^=avc1]",
+            f"b[ext=mp4][vcodec^=avc1]",
+        )
+    )
+
+
+def audio_track_selector() -> str:
+    """Audio stream selector (AAC/M4A strictly required for MP4 container muxing)."""
+    return "/".join(
+        (
+            "ba[ext=m4a][acodec^=mp4a]",
+            "ba[ext=m4a]",
+            "ba[acodec^=mp4a]",
+            "ba[acodec^=aac]",
+        )
+    )
+
+
+# iOS has no Java muxer: its bridge turns this on and Swift joins the two files
+# with AVFoundation once the download call has returned.
+DEFER_VIDEO_MERGE = False
+
+
+def _merge_streams(video: Path, audio: Path, output: Path, progress: Any = None) -> None:
+    """Joins picture and sound with the phone's own muxer, without re-encoding."""
+    from com.cany38.turkify import TurkifyMediaMuxer
+
+    try:
+        TurkifyMediaMuxer.mux(str(video), str(audio), str(output), progress)
+    except Exception as error:
+        reason = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
+        raise ValueError(f"Video ve ses birleştirilemedi: {reason}") from error
+
+
+def _download_video(
+    target: str,
+    title: str,
+    root: Path,
+    file_id: str,
+    video_height: int,
+    music_directory: str,
+    progress: Any = None,
+    ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+    default_search: str | None = None,
+) -> dict[str, Any]:
+    if ydl_factory is None:
+        from yt_dlp import YoutubeDL
+
+        ydl_factory = YoutubeDL
+
+    v_selector = video_track_selector(video_height)
+    a_selector = audio_track_selector()
+
+    def v_progress(event: dict[str, Any]) -> None:
+        if progress is None:
+            return
+        if _cancel_requested(progress):
+            from yt_dlp.utils import DownloadCancelled
+
+            raise DownloadCancelled("Download cancelled")
+        if event.get("status") != "downloading":
+            return
+        total = event.get("total_bytes") or event.get("total_bytes_estimate") or 0
+        downloaded = event.get("downloaded_bytes") or 0
+        if total > 0:
+            pct = max(0, min(55, round((downloaded * 55) / total)))
+            try:
+                progress.onProgress(pct)
+            except Exception:
+                pass
+
+    def a_progress(event: dict[str, Any]) -> None:
+        if progress is None:
+            return
+        if _cancel_requested(progress):
+            from yt_dlp.utils import DownloadCancelled
+
+            raise DownloadCancelled("Download cancelled")
+        if event.get("status") != "downloading":
+            return
+        total = event.get("total_bytes") or event.get("total_bytes_estimate") or 0
+        downloaded = event.get("downloaded_bytes") or 0
+        if total > 0:
+            pct = max(55, min(70, 55 + round((downloaded * 15) / total)))
+            try:
+                progress.onProgress(pct)
+            except Exception:
+                pass
+
+    v_template = str(root / f"{file_id}_v.%(ext)s")
+    v_options = {
+        **_yt_base_options(music_directory),
+        "format": v_selector,
+        "outtmpl": v_template,
+        "noplaylist": True,
+        "max_filesize": MAX_VIDEO_BYTES,
+        "retries": 5,
+        "fragment_retries": 5,
+        "socket_timeout": 30,
+        "progress_hooks": [v_progress],
+    }
+    if default_search is not None:
+        v_options["default_search"] = default_search
+
+    final_path = root / f"{file_id}.mp4"
+    try:
+        # Step 1: Download video stream with retries & fallbacks
+        attempt = 0
+        used_fallback = False
+        used_alternate = False
+        alternate_query = target if default_search else title
+        while True:
+            try:
+                with ydl_factory(v_options) as downloader:
+                    info = downloader.extract_info(target, download=True)
+                break
+            except Exception as error:
+                if _is_stream_refused(error) and attempt < STREAM_REFUSED_RETRIES:
+                    attempt += 1
+                    for leftover in root.glob(f"{file_id}_v*"):
+                        leftover.unlink(missing_ok=True)
+                    continue
+                if not used_fallback and _is_sign_in_required(error):
+                    used_fallback = True
+                    attempt = 0
+                    v_options = {**v_options, **_yt_base_options(music_directory, True)}
+                    for leftover in root.glob(f"{file_id}_v*"):
+                        leftover.unlink(missing_ok=True)
+                    continue
+                if not used_alternate and _is_age_gated(error):
+                    used_alternate = True
+                    entry = _alternate_entry(
+                        alternate_query, v_selector, music_directory, ydl_factory
+                    )
+                    video_id = str((entry or {}).get("id") or "")
+                    if entry is None or not VIDEO_ID_RE.fullmatch(video_id):
+                        raise
+                    target = f"https://www.youtube.com/watch?v={video_id}"
+                    attempt = 0
+                    v_options.pop("default_search", None)
+                    for leftover in root.glob(f"{file_id}_v*"):
+                        leftover.unlink(missing_ok=True)
+                    continue
+                raise
+
+        info = _first_entry(info) or {}
+        v_path = _downloaded_path(info, root)
+        if not v_path.is_file():
+            candidates = [
+                c for c in root.glob(f"{file_id}_v.*")
+                if c.is_file() and not c.name.endswith(".part") and not c.name.endswith(".ytdl")
+            ]
+            if candidates:
+                v_path = candidates[0]
+            else:
+                raise _missing_stream(info, "Video")
+
+        a_codec = info.get("acodec") or ""
+        real_video_id = str(info.get("id") or "")
+
+        # If already muxed (has audio stream)
+        if a_codec and a_codec != "none":
+            v_path.replace(final_path)
+        else:
+            # Step 2: Download separate audio stream
+            a_target = f"https://www.youtube.com/watch?v={real_video_id}" if real_video_id else target
+            a_template = str(root / f"{file_id}_a.%(ext)s")
+            a_options = {
+                **_yt_base_options(music_directory, used_fallback),
+                "format": a_selector,
+                "outtmpl": a_template,
+                "noplaylist": True,
+                # Not the song cap: two and a half hours of AAC is ~140 MB.
+                "max_filesize": MAX_VIDEO_BYTES,
+                "retries": 5,
+                "fragment_retries": 5,
+                "socket_timeout": 30,
+                "progress_hooks": [a_progress],
+            }
+            attempt = 0
+            while True:
+                try:
+                    with ydl_factory(a_options) as downloader:
+                        a_info = downloader.extract_info(a_target, download=True)
+                    break
+                except Exception as a_error:
+                    if _is_stream_refused(a_error) and attempt < STREAM_REFUSED_RETRIES:
+                        attempt += 1
+                        for leftover in root.glob(f"{file_id}_a*"):
+                            leftover.unlink(missing_ok=True)
+                        continue
+                    raise
+
+            a_info = _first_entry(a_info) or {}
+            a_path = _downloaded_path(a_info, root)
+            if not a_path.is_file():
+                candidates = [
+                    c for c in root.glob(f"{file_id}_a.*")
+                    if c.is_file() and not c.name.endswith(".part") and not c.name.endswith(".ytdl")
+                ]
+                if candidates:
+                    a_path = candidates[0]
+                else:
+                    v_path.unlink(missing_ok=True)
+                    raise _missing_stream(a_info, "Ses")
+
+            # Step 3: Mux using TurkifyMediaMuxer
+            if progress is not None:
+                try:
+                    progress.onProgress(70)
+                except Exception:
+                    pass
+
+            if DEFER_VIDEO_MERGE:
+                return {
+                    "path": str(final_path),
+                    "fileName": final_path.name,
+                    "extension": "mp4",
+                    "size": v_path.stat().st_size + a_path.stat().st_size,
+                    "title": (title or "Downloaded track")[:80],
+                    "mergeVideo": str(v_path),
+                    "mergeAudio": str(a_path),
+                }
+
+            _merge_streams(v_path, a_path, final_path, progress)
+            v_path.unlink(missing_ok=True)
+            a_path.unlink(missing_ok=True)
+
+            if not final_path.is_file() or final_path.stat().st_size < 1024:
+                final_path.unlink(missing_ok=True)
+                raise ValueError("Video ve ses birleştirilemedi.")
+
+        size = final_path.stat().st_size
+    except BaseException as error:
+        for leftover in root.glob(f"{file_id}*"):
+            leftover.unlink(missing_ok=True)
+        if isinstance(error, (ValueError, KeyboardInterrupt, SystemExit)):
+            raise
+        if type(error).__name__ == "DownloadCancelled":
+            raise
+        raise _friendly_yt_error(error) from error
+
+    if progress is not None:
+        try:
+            progress.onProgress(100)
+        except Exception:
+            pass
+
+    return {
+        "path": str(final_path),
+        "fileName": final_path.name,
+        "extension": "mp4",
+        "size": size,
+        "title": (title or "Downloaded track")[:80],
+    }
+
+
 def _download(
     target: str,
     title: str,
@@ -201,15 +604,37 @@ def _download(
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
     default_search: str | None = None,
     audio_format: str = "aac",
+    video_height: int = 0,
 ) -> dict[str, Any]:
     root = Path(music_directory).resolve()
     root.mkdir(parents=True, exist_ok=True)
+    set_music_directory(str(root))
     file_id = uuid4().hex
-    output_template = str(root / f"{file_id}.%(ext)s")
 
+    if ydl_factory is None:
+        from yt_dlp import YoutubeDL
+
+        ydl_factory = YoutubeDL
+
+    if video_height > 0:
+        return _download_video(
+            target=target,
+            title=title,
+            root=root,
+            file_id=file_id,
+            video_height=video_height,
+            music_directory=music_directory,
+            progress=progress,
+            ydl_factory=ydl_factory,
+            default_search=default_search,
+        )
+
+    output_template = str(root / f"{file_id}.%(ext)s")
     selector = FORMAT_SELECTORS.get(audio_format)
     if selector is None:
         raise ValueError("Unsupported download format")
+    allowed_suffixes = FORMAT_SUFFIXES[audio_format]
+    size_limit = MAX_AUDIO_BYTES
 
     if ydl_factory is None:
         from yt_dlp import YoutubeDL
@@ -217,11 +642,11 @@ def _download(
         ydl_factory = YoutubeDL
 
     options = {
-        **_yt_base_options(),
+        **_yt_base_options(music_directory),
         "format": selector,
         "outtmpl": output_template,
         "noplaylist": True,
-        "max_filesize": MAX_AUDIO_BYTES,
+        "max_filesize": size_limit,
         "retries": 3,
         "fragment_retries": 3,
         "socket_timeout": 20,
@@ -232,6 +657,11 @@ def _download(
 
     try:
         attempt = 0
+        used_fallback = False
+        used_alternate = False
+        # What to search with when the video itself is walled: the query for a
+        # search download, otherwise the track title the caller passed.
+        alternate_query = target if default_search else title
         while True:
             try:
                 with ydl_factory(options) as downloader:
@@ -240,25 +670,51 @@ def _download(
             except Exception as error:
                 # YouTube now and then refuses one signed stream URL with a
                 # 403; a fresh extraction gets a new URL that usually works.
-                if attempt >= STREAM_REFUSED_RETRIES or not _is_stream_refused(error):
-                    raise
-                attempt += 1
-                for leftover in root.glob(f"{file_id}.*"):
-                    leftover.unlink(missing_ok=True)
+                if _is_stream_refused(error) and attempt < STREAM_REFUSED_RETRIES:
+                    attempt += 1
+                    for leftover in root.glob(f"{file_id}.*"):
+                        leftover.unlink(missing_ok=True)
+                    continue
+                # The sign-in wall: the embedded player answers it, and a
+                # download is far too expensive to give up on the first try.
+                if not used_fallback and _is_sign_in_required(error):
+                    used_fallback = True
+                    attempt = 0
+                    options = {**options, **_yt_base_options(music_directory, True)}
+                    for leftover in root.glob(f"{file_id}.*"):
+                        leftover.unlink(missing_ok=True)
+                    continue
+                # The age gate is answered by nothing but a session, so the
+                # next road is the next upload of the same song.
+                if not used_alternate and _is_age_gated(error):
+                    used_alternate = True
+                    entry = _alternate_entry(
+                        alternate_query, selector, music_directory, ydl_factory
+                    )
+                    video_id = str((entry or {}).get("id") or "")
+                    if entry is None or not VIDEO_ID_RE.fullmatch(video_id):
+                        raise
+                    target = f"https://www.youtube.com/watch?v={video_id}"
+                    attempt = 0
+                    options.pop("default_search", None)
+                    for leftover in root.glob(f"{file_id}.*"):
+                        leftover.unlink(missing_ok=True)
+                    continue
+                raise
 
         # A search ("ytsearch1") answers a playlist; the downloaded file is
         # described on its entry, not on the wrapper.
         info = _first_entry(info) or {}
         path = _downloaded_path(info, root)
-        if path.suffix.lower() not in FORMAT_SUFFIXES[audio_format] or not path.is_file():
+        if path.suffix.lower() not in allowed_suffixes or not path.is_file():
             # yt-dlp skips a file over max_filesize without raising; say so
             # instead of blaming the stream.
-            if _expected_size(info) > MAX_AUDIO_BYTES:
+            if _expected_size(info) > size_limit:
                 raise ValueError(TOO_LARGE_MESSAGE)
             raise ValueError("A compatible audio stream was not available")
         size = path.stat().st_size
-        if size < 1024 or size > MAX_AUDIO_BYTES:
-            raise ValueError("Downloaded audio file size is invalid")
+        if size < 1024 or size > size_limit:
+            raise ValueError("Downloaded file size is invalid")
     except BaseException as error:
         # However a download ends badly (no match, 403, dropped connection,
         # cancel), nothing of it stays in Musics: an audio file without a
@@ -289,10 +745,11 @@ def download_audio(
     progress: Any = None,
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
     audio_format: str = "aac",
+    video_height: int = 0,
 ) -> dict[str, Any]:
     if not _is_youtube_url(url):
         raise ValueError("Only HTTPS YouTube URLs are supported")
-    return _download(url, title, music_directory, progress, ydl_factory, audio_format=audio_format)
+    return _download(url, title, music_directory, progress, ydl_factory, audio_format=audio_format, video_height=video_height)
 
 
 def download_audio_json(
@@ -302,9 +759,10 @@ def download_audio_json(
     progress: Any = None,
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
     audio_format: str = "aac",
+    video_height: int = 0,
 ) -> str:
     return json.dumps(
-        download_audio(url, title, music_directory, progress, ydl_factory, audio_format),
+        download_audio(url, title, music_directory, progress, ydl_factory, audio_format, video_height),
         ensure_ascii=False,
     )
 
@@ -317,6 +775,7 @@ def download_search(
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
     audio_format: str = "aac",
     expected_duration: int = 0,
+    video_height: int = 0,
 ) -> dict[str, Any]:
     cleaned = " ".join((query or "").split())[:200]
     if len(cleaned) < 2:
@@ -328,10 +787,10 @@ def download_search(
             from yt_dlp import YoutubeDL
 
             factory = YoutubeDL
-        matched = match_by_duration(cleaned, expected_duration, factory)
+        matched = match_by_duration(cleaned, expected_duration, factory, music_directory)
         if matched:
             target = f"https://www.youtube.com/watch?v={matched}"
-    return _download(target, title, music_directory, progress, ydl_factory, "ytsearch1", audio_format)
+    return _download(target, title, music_directory, progress, ydl_factory, "ytsearch1", audio_format, video_height)
 
 
 def download_search_json(
@@ -342,9 +801,10 @@ def download_search_json(
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
     audio_format: str = "aac",
     expected_duration: int = 0,
+    video_height: int = 0,
 ) -> str:
     return json.dumps(
-        download_search(query, title, music_directory, progress, ydl_factory, audio_format, expected_duration),
+        download_search(query, title, music_directory, progress, ydl_factory, audio_format, expected_duration, video_height),
         ensure_ascii=False,
     )
 
@@ -352,6 +812,7 @@ def download_search_json(
 def search_youtube(
     query: str,
     limit: int = 10,
+    podcast: bool = False,
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
     cleaned = " ".join((query or "").split())[:200]
@@ -390,16 +851,38 @@ def search_youtube(
                 "source": "youtube",
                 "videoId": video_id,
                 "externalUrl": f"https://www.youtube.com/watch?v={video_id}",
+                # A podcast row keeps its videos out of the music lists.
+                **({"podcast": True} if podcast else {}),
             }
         )
     return {"source": "mixed", "query": cleaned, "results": results}
 
 
-def search_youtube_json(query: str, limit: int = 10) -> str:
-    return json.dumps(search_youtube(query, limit), ensure_ascii=False)
+def search_youtube_json(query: str, limit: int = 10, podcast: bool = False) -> str:
+    return json.dumps(search_youtube(query, limit, podcast), ensure_ascii=False)
 
 
 STREAM_MIME_TYPES = {"m4a": "audio/mp4", "mp4": "audio/mp4", "webm": "audio/webm", "opus": "audio/ogg"}
+VIDEO_MIME_TYPES = {"mp4": "video/mp4", "webm": "video/webm"}
+
+
+def video_stream_selector(height: int) -> str:
+    """The picture of a video podcast, H.264 first: every phone decodes it.
+
+    Plain https only. An HLS playlist cannot pass through the app's byte proxy.
+    """
+    cap = max(144, height)
+    https = "[protocol=https]"
+    return "/".join(
+        (
+            f"bv*[height<={cap}][vcodec^=avc1]{https}",
+            f"b[height<={cap}][vcodec^=avc1]{https}",
+            f"bv*[height<={cap}]{https}",
+            f"b[height<={cap}]{https}",
+            f"wv*{https}",
+            f"w{https}",
+        )
+    )
 
 
 def resolve_stream(
@@ -408,9 +891,14 @@ def resolve_stream(
     audio_format: str = "aac",
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
     expected_duration: int = 0,
+    music_directory: str = "",
+    video_height: int = 0,
 ) -> dict[str, Any]:
-    """Direct audio address for playing a hit without writing anything to Musics."""
-    selector = FORMAT_SELECTORS.get(audio_format)
+    """Direct address for playing a hit without writing anything to Musics.
+
+    A `video_height` above zero asks for the picture instead of the sound.
+    """
+    selector = video_stream_selector(video_height) if video_height > 0 else FORMAT_SELECTORS.get(audio_format)
     if selector is None:
         raise ValueError("Unsupported stream format")
     default_search = None
@@ -433,12 +921,12 @@ def resolve_stream(
 
     if source != "youtube" and expected_duration > 0:
         # Same pick as download_search, so a later download gets this video.
-        matched = match_by_duration(query, expected_duration, ydl_factory)
+        matched = match_by_duration(query, expected_duration, ydl_factory, music_directory)
         if matched:
             target = f"https://www.youtube.com/watch?v={matched}"
 
     options = {
-        **_yt_base_options(),
+        **_yt_base_options(music_directory),
         "format": selector,
         "noplaylist": True,
         "skip_download": True,
@@ -451,7 +939,21 @@ def resolve_stream(
         with ydl_factory(options) as downloader:
             info = downloader.extract_info(target, download=False)
     except Exception as error:
-        raise _friendly_yt_error(error) from error
+        # The sign-in wall: the very same video plays through the embedded
+        # player, and the user is waiting for sound, not for an error.
+        if not _is_sign_in_required(error):
+            raise _friendly_yt_error(error) from error
+        fallback_options = {**options, **_yt_base_options(music_directory, True)}
+        try:
+            with ydl_factory(fallback_options) as downloader:
+                info = downloader.extract_info(target, download=False)
+        except Exception as retry_error:
+            # The age gate is answered by nothing but a session, so the next
+            # road is the next upload of the same song.
+            alternate = _alternate_entry(query, selector, music_directory, ydl_factory)
+            if alternate is None:
+                raise _friendly_yt_error(retry_error) from retry_error
+            info = alternate
 
     info = _first_entry(info)
     if not info:
@@ -467,7 +969,7 @@ def resolve_stream(
     return {
         "url": url,
         "ext": ext,
-        "mimeType": STREAM_MIME_TYPES.get(ext, "audio/mp4"),
+        "mimeType": VIDEO_MIME_TYPES.get(ext, "video/mp4") if video_height > 0 else STREAM_MIME_TYPES.get(ext, "audio/mp4"),
         "headers": {str(key): str(item) for key, item in headers.items()},
         "videoId": str(info.get("id") or ""),
         "duration": int(info.get("duration") or 0),
@@ -477,8 +979,18 @@ def resolve_stream(
     }
 
 
-def resolve_stream_json(source: str, value: str, audio_format: str = "aac", expected_duration: int = 0) -> str:
-    return json.dumps(resolve_stream(source, value, audio_format, None, expected_duration), ensure_ascii=False)
+def resolve_stream_json(
+    source: str,
+    value: str,
+    audio_format: str = "aac",
+    expected_duration: int = 0,
+    music_directory: str = "",
+    video_height: int = 0,
+) -> str:
+    return json.dumps(
+        resolve_stream(source, value, audio_format, None, expected_duration, music_directory, video_height),
+        ensure_ascii=False,
+    )
 
 
 def probe_format(
@@ -486,13 +998,14 @@ def probe_format(
     value: str,
     audio_format: str = "aac",
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+    music_directory: str = "",
 ) -> dict[str, Any] | None:
     """Codec badge: what the chosen format really arrives as (desktop `/api/format` contract).
 
     Same yt-dlp match as playback and download, so the badge shows what the
     user gets. None when nothing matching the requested format is available.
     """
-    stream = resolve_stream(source, value, audio_format, ydl_factory)
+    stream = resolve_stream(source, value, audio_format, ydl_factory, 0, music_directory)
     codec = stream["acodec"].lower()
     ext = stream["ext"]
     wanted_opus = audio_format == "opus"
@@ -512,5 +1025,7 @@ def probe_format(
     }
 
 
-def probe_format_json(source: str, value: str, audio_format: str = "aac") -> str:
-    return json.dumps(probe_format(source, value, audio_format), ensure_ascii=False)
+def probe_format_json(
+    source: str, value: str, audio_format: str = "aac", music_directory: str = ""
+) -> str:
+    return json.dumps(probe_format(source, value, audio_format, None, music_directory), ensure_ascii=False)

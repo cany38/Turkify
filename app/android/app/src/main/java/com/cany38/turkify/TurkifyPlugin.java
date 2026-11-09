@@ -96,6 +96,9 @@ public class TurkifyPlugin extends Plugin {
         storage = new TurkifyStorage(getContext());
         searchService = new TurkifySearchService();
         deviceStore = new TurkifyDeviceStore(getContext());
+        // Playback and badge probes resolve before any download has run, so the
+        // Python side is told where `cookies.txt` lives up front.
+        TurkifyStreamProxy.setMusicDirectory(storage.musicDirectory().getAbsolutePath());
         WORKERS.execute(this::deleteLeftoverIphoneArchives);
     }
 
@@ -161,17 +164,52 @@ public class TurkifyPlugin extends Plugin {
                         .put("platform", "android"));
             } else if (route.equals("/api/system-insets") && method.equals("GET")) {
                 systemInsets(call);
+            } else if (route.equals("/api/pip") && method.equals("POST")) {
+                // The web grows its video to fill the screen, then asks for the
+                // system's floating window; the whole app shrinks into it.
+                if (getActivity() instanceof MainActivity && ((MainActivity) getActivity()).enterPip()) {
+                    resolveJson(call, 200, new JSONObject().put("ok", true));
+                } else {
+                    resolveJson(call, 501, jsonError("Küçük pencere bu cihazda yok."));
+                }
+            } else if (route.equals("/api/pip/arm") && method.equals("POST")) {
+                // The page reports whether a video is on screen, so leaving the
+                // app can float it into the system window by itself.
+                boolean armed = false;
+                try {
+                    armed = new JSONObject(body == null ? "{}" : body).optBoolean("enabled", false);
+                } catch (Exception ignored) {
+                    // A malformed body simply leaves the picture unarmed.
+                }
+                if (getActivity() instanceof MainActivity) {
+                    ((MainActivity) getActivity()).setPipArmed(armed);
+                }
+                resolveJson(call, 200, new JSONObject().put("ok", true));
+            } else if (route.equals("/api/video-mode") && method.equals("POST")) {
+                // Turning the screen, the system bars and the back key live here;
+                // the page only reports how big its picture is.
+                JSONObject request = new JSONObject();
+                try {
+                    request = new JSONObject(body == null ? "{}" : body);
+                } catch (Exception ignored) {
+                    // A malformed body leaves the picture at its corner size.
+                }
+                if (getActivity() instanceof MainActivity) {
+                    ((MainActivity) getActivity()).setVideoMode(
+                            request.optString("mode", "corner"), request.optBoolean("landscape", true));
+                }
+                resolveJson(call, 200, new JSONObject().put("ok", true));
             } else if (route.equals("/api/youtube/link") && method.equals("GET")) {
                 TurkifySearchService.Result result = searchService.youtubeLink(requestUrl, headers);
                 resolve(call, result.status, result.body, null);
             } else if (route.equals("/api/search") && method.equals("GET")) {
                 TurkifySearchService.Result result = searchService.search(requestUrl, headers);
                 String sources = queryValue(requestUrl, "sources");
-                if (result.status == 503 && (sources.isBlank() || sources.contains("youtube"))) {
+                if (result.status == 503 && (sources.isBlank() || sources.contains("youtube") || sources.contains("podcast"))) {
                     String query = queryValue(requestUrl, "q");
                     PyObject fallback = Python.getInstance()
                             .getModule("turkify_downloader")
-                            .callAttr("search_youtube_json", query, 10);
+                            .callAttr("search_youtube_json", query, 10, sources.contains("podcast"));
                     resolve(call, 200, fallback.toString(), null);
                 } else {
                     resolve(call, result.status, result.body, null);
@@ -187,7 +225,7 @@ public class TurkifyPlugin extends Plugin {
             } else if (route.equals("/api/youtube/playlist") && method.equals("POST")) {
                 PyObject result = Python.getInstance()
                         .getModule("turkify_playlists")
-                        .callAttr("youtube_playlist_json", playlistUrl(body));
+                        .callAttr("youtube_playlist_json", playlistUrl(body), playlistPodcast(body));
                 resolvePythonRoute(call, result.toString());
             } else if (route.equals("/api/suggest") && method.equals("GET")) {
                 TurkifySearchService.Result result = searchService.suggest(requestUrl);
@@ -279,6 +317,7 @@ public class TurkifyPlugin extends Plugin {
             }
         } catch (Exception error) {
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+            android.util.Log.e("TurkifyPlugin", "Bridge call error on " + route + ": " + message, error);
             boolean enforcement = isYoutubeEnforcement(error);
             TurkifyYoutubeCooldown.noteFailure(error);
             JSONObject errorBody = jsonError("Android işlemi başarısız: " + truncate(message, 320));
@@ -621,14 +660,15 @@ public class TurkifyPlugin extends Plugin {
         // and refused outright while a bot check is fresh (TurkifyYoutubeCooldown).
         if (!takeBadgeSlot(call, generation)) return;
         PyObject module = Python.getInstance().getModule("turkify_downloader");
+        String musicDirectory = storage.musicDirectory().getAbsolutePath();
         String info = videoId.isEmpty()
-                ? probeFormat(module, "spotify", query, format)
-                : probeFormat(module, "youtube", videoId, format);
+                ? probeFormat(module, "spotify", query, format, musicDirectory)
+                : probeFormat(module, "youtube", videoId, format, musicDirectory);
         if (info == null && videoId.isEmpty()) {
             String title = queryValue(requestUrl, "title").trim();
             if (title.length() >= 2 && !title.equals(query)) {
                 if (!takeBadgeSlot(call, generation)) return;
-                info = probeFormat(module, "spotify", title, format);
+                info = probeFormat(module, "spotify", title, format, musicDirectory);
             }
         }
         if (aborted(generation)) {
@@ -723,9 +763,9 @@ public class TurkifyPlugin extends Plugin {
     }
 
     /** JSON of the probe, or null when nothing in that format was found. */
-    private static String probeFormat(PyObject module, String source, String value, String format) {
+    private static String probeFormat(PyObject module, String source, String value, String format, String musicDirectory) {
         try {
-            PyObject result = module.callAttr("probe_format_json", source, value, format);
+            PyObject result = module.callAttr("probe_format_json", source, value, format, musicDirectory);
             String text = result == null ? "null" : result.toString();
             return "null".equals(text) ? null : text;
         } catch (Exception error) {
@@ -825,6 +865,21 @@ public class TurkifyPlugin extends Plugin {
                     .put("error", "Android paketi yalnizca AAC/M4A veya Opus indirebilir."));
             return;
         }
+        // A video podcast picks a quality: audio only, or a video capped at a
+        // height, whose picture and sound TurkifyMediaMuxer joins into one file.
+        boolean videoMode = "video".equals(payload.optString("mode", ""));
+        int videoHeight = 0;
+        if (videoMode) {
+            try {
+                videoHeight = Integer.parseInt(payload.optString("quality", "").trim());
+            } catch (NumberFormatException ignored) {
+                videoHeight = 0;
+            }
+            if (videoHeight != 144 && videoHeight != 360 && videoHeight != 480 && videoHeight != 720 && videoHeight != 1080) {
+                resolveJson(call, 400, jsonError("Geçersiz video kalitesi."));
+                return;
+            }
+        }
 
         PyObject result;
         TurkifyDownloadGate.ExternalIdLease externalIdLease = null;
@@ -874,13 +929,14 @@ public class TurkifyPlugin extends Plugin {
                             storage.musicDirectory().getAbsolutePath(),
                             reporter,
                             null,
-                            format
+                            format,
+                            videoHeight
                     );
                 } else if (source.equals("spotify")) {
                     String query = (title + " " + payload.optString("artist", "")).trim();
                     // Spotify's length picks the right-length YouTube upload, same as playback.
                     int expectedDuration = TurkifyStreamProxy.durationSeconds(payload.optString("duration", ""));
-                    result = module.callAttr("download_search_json", query, title, storage.musicDirectory().getAbsolutePath(), reporter, null, format, expectedDuration);
+                    result = module.callAttr("download_search_json", query, title, storage.musicDirectory().getAbsolutePath(), reporter, null, format, expectedDuration, videoHeight);
                 } else {
                     throw new IllegalArgumentException("Desteklenmeyen müzik kaynağı.");
                 }
@@ -891,6 +947,7 @@ public class TurkifyPlugin extends Plugin {
                     resolveJson(call, 499, jsonError("İndirme iptal edildi."));
                     return;
                 }
+                android.util.Log.e("TurkifyDownload", "Download execution failed for '" + title + "' (source=" + source + ", videoHeight=" + videoHeight + "): " + error.getMessage(), error);
                 if (isYoutubeEnforcement(error)) TurkifyDownloadGate.pauseForEnforcement();
                 TurkifyYoutubeCooldown.noteFailure(error);
                 throw error;
@@ -919,7 +976,7 @@ public class TurkifyPlugin extends Plugin {
         PROGRESS.put(progressId, 100);
 
         JSObject responseHeaders = new JSObject();
-        responseHeaders.put("Content-Type", "audio/mp4");
+        responseHeaders.put("Content-Type", contentTypeFor(safeName, videoMode));
         responseHeaders.put("Content-Length", String.valueOf(audio.length()));
         responseHeaders.put("X-Saved-File", urlEncode(safeName));
         responseHeaders.put("X-Library-Id", libraryId);
@@ -940,6 +997,20 @@ public class TurkifyPlugin extends Plugin {
             PROGRESS.remove(progressId);
             IN_FLIGHT.remove(progressId);
         }
+    }
+
+    /**
+     * The real content type of a downloaded file, read from its extension. A
+     * video podcast lands as muxed mp4/webm; a song stays audio.
+     */
+    private static String contentTypeFor(String fileName, boolean videoMode) {
+        String lower = fileName.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".mp4") || lower.endsWith(".m4v")) return "video/mp4";
+        if (lower.endsWith(".webm")) return videoMode ? "video/webm" : "audio/webm";
+        if (lower.endsWith(".mkv")) return "video/x-matroska";
+        if (lower.endsWith(".mov")) return "video/quicktime";
+        if (lower.endsWith(".3gp")) return "video/3gpp";
+        return "audio/mp4";
     }
 
     /**
@@ -1037,6 +1108,10 @@ public class TurkifyPlugin extends Plugin {
 
     private static String playlistUrl(String body) throws JSONException {
         return new JSONObject(body == null || body.isBlank() ? "{}" : body).optString("url", "");
+    }
+
+    private static boolean playlistPodcast(String body) throws JSONException {
+        return new JSONObject(body == null || body.isBlank() ? "{}" : body).optBoolean("podcast", false);
     }
 
     /** turkify_playlists answers {"status", "body"} with the desktop route's contract. */

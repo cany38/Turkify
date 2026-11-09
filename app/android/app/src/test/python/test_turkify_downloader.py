@@ -1,8 +1,11 @@
+import contextlib
 import json
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 PYTHON_SOURCE = Path(__file__).parents[2] / "main" / "python"
@@ -109,6 +112,47 @@ class FakeRecordingYoutubeDL(FakeYoutubeDL):
     def extract_info(self, url, download):
         FakeRecordingYoutubeDL.last_url = url
         return super().extract_info(url, download)
+
+
+class FakeTwoStreamYoutubeDL(FakeYoutubeDL):
+    """A DASH video: the first call is the picture, the second the sound."""
+
+    options_seen = []
+    skip_sound = False
+
+    def __init__(self, options):
+        super().__init__(options)
+        FakeTwoStreamYoutubeDL.options_seen.append(options)
+
+    def extract_info(self, url, download):
+        template = self.last_options["outtmpl"]
+        is_picture = "_v." in template
+        output = Path(template.replace("%(ext)s", "mp4" if is_picture else "m4a"))
+        info = {
+            "id": "abcdefghijk",
+            "ext": output.suffix[1:],
+            "acodec": "none" if is_picture else "mp4a.40.2",
+            "requested_downloads": [{"filepath": str(output), "filesize": 5 * 1024 * 1024 * 1024}],
+        }
+        if is_picture or not self.skip_sound:
+            output.write_bytes(b"m" * 4096)
+        return info
+
+
+@contextlib.contextmanager
+def fake_java_muxer(mux):
+    """Stands in for the `com.cany38.turkify` package Chaquopy imports from Java."""
+    leaf = types.ModuleType("com.cany38.turkify")
+    leaf.TurkifyMediaMuxer = types.SimpleNamespace(mux=mux)
+    modules = {"com": types.ModuleType("com"), "com.cany38": types.ModuleType("com.cany38"), "com.cany38.turkify": leaf}
+    for module in modules.values():
+        module.__path__ = []
+    with mock.patch.dict(sys.modules, modules):
+        yield
+
+
+def write_muxed_file(video, audio, output, progress):
+    Path(output).write_bytes(b"v" * 8192)
 
 
 class DownloaderTest(unittest.TestCase):
@@ -223,6 +267,11 @@ class DownloaderTest(unittest.TestCase):
                 ydl_factory=FakeDurationSearchYoutubeDL, expected_duration=200,
             )
         self.assertEqual("https://www.youtube.com/watch?v=lyrics00001", FakeDurationSearchYoutubeDL.urls[-1])
+
+    def test_a_video_height_asks_for_the_picture(self):
+        selector = turkify_downloader.video_stream_selector(480)
+        self.assertTrue(selector.startswith("bv*[height<=480][vcodec^=avc1][protocol=https]/"))
+        self.assertEqual(144, int(turkify_downloader.video_stream_selector(10).split("height<=")[1].split("]")[0]))
 
     def test_titles_with_a_colon_are_searched_not_opened_as_urls(self):
         query = "Mozart: Requiem - Lacrimosa Wolfgang Amadeus Mozart"
@@ -346,6 +395,59 @@ class DownloaderTest(unittest.TestCase):
                 )
             self.assertIn("80 MB", str(raised.exception))
 
+    def download_two_stream_video(self, directory):
+        FakeTwoStreamYoutubeDL.options_seen = []
+        return turkify_downloader.download_audio(
+            "https://www.youtube.com/watch?v=abcdefghijk",
+            "Long Episode",
+            directory,
+            ydl_factory=FakeTwoStreamYoutubeDL,
+            video_height=720,
+        )
+
+    def test_video_sound_is_not_held_to_the_song_cap(self):
+        with tempfile.TemporaryDirectory() as directory, fake_java_muxer(write_muxed_file):
+            result = self.download_two_stream_video(directory)
+
+            self.assertEqual(
+                [turkify_downloader.MAX_VIDEO_BYTES] * 2,
+                [options["max_filesize"] for options in FakeTwoStreamYoutubeDL.options_seen],
+            )
+            self.assertEqual([result["fileName"]], [item.name for item in Path(directory).iterdir()])
+            self.assertTrue(result["fileName"].endswith(".mp4"))
+
+    def test_a_muxer_failure_shows_its_reason_and_leaves_nothing(self):
+        def refuse(video, audio, output, progress):
+            raise RuntimeError("java.io.IOException: İz bulunamadı\n\tat com.cany38.turkify.TurkifyMediaMuxer.mux")
+
+        with tempfile.TemporaryDirectory() as directory, fake_java_muxer(refuse):
+            with self.assertRaises(ValueError) as raised:
+                self.download_two_stream_video(directory)
+
+            self.assertEqual("Video ve ses birleştirilemedi: java.io.IOException: İz bulunamadı", str(raised.exception))
+            self.assertEqual([], list(Path(directory).iterdir()))
+
+    def test_ios_gets_both_files_back_to_join_itself(self):
+        with mock.patch.object(turkify_downloader, "DEFER_VIDEO_MERGE", True):
+            with tempfile.TemporaryDirectory() as directory:
+                result = self.download_two_stream_video(directory)
+
+                self.assertTrue(Path(result["mergeVideo"]).is_file())
+                self.assertTrue(Path(result["mergeAudio"]).is_file())
+                self.assertEqual(8192, result["size"])
+                self.assertFalse(Path(result["path"]).exists())
+
+    def test_a_stream_over_the_video_cap_says_so(self):
+        FakeTwoStreamYoutubeDL.skip_sound = True
+        self.addCleanup(setattr, FakeTwoStreamYoutubeDL, "skip_sound", False)
+
+        with tempfile.TemporaryDirectory() as directory, fake_java_muxer(write_muxed_file):
+            with self.assertRaises(ValueError) as raised:
+                self.download_two_stream_video(directory)
+
+            self.assertIn("4096 MB", str(raised.exception))
+            self.assertEqual([], list(Path(directory).iterdir()))
+
     def test_format_probe_reports_the_matching_codec_only(self):
         opus = turkify_downloader.probe_format("spotify", "My Song My Artist", "opus", ydl_factory=FakeProbeYoutubeDL)
         aac = turkify_downloader.probe_format("spotify", "My Song My Artist", "aac", ydl_factory=FakeProbeYoutubeDL)
@@ -360,6 +462,17 @@ class DownloaderTest(unittest.TestCase):
         self.assertEqual("youtube-video-2", response["results"][0]["id"])
         self.assertEqual("video-2", response["results"][0]["videoId"])
         self.assertEqual(184, response["results"][0]["duration"])
+
+    def test_podcast_search_tags_every_result(self):
+        response = turkify_downloader.search_youtube("Long Episode", podcast=True, ydl_factory=FakeYoutubeDL)
+
+        self.assertTrue(response["results"])
+        self.assertTrue(all(track.get("podcast") is True for track in response["results"]))
+
+    def test_music_search_has_no_podcast_tag(self):
+        response = turkify_downloader.search_youtube("Result Song", ydl_factory=FakeYoutubeDL)
+
+        self.assertNotIn("podcast", response["results"][0])
 
 
 if __name__ == "__main__":
