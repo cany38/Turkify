@@ -70,6 +70,7 @@ export function cleanExternalTracks(value: unknown): ExternalTrack[] {
         source: "youtube",
         videoId: item.videoId,
         externalUrl: typeof item.externalUrl === "string" ? item.externalUrl : `https://www.youtube.com/watch?v=${item.videoId}`,
+        ...(item.podcast === true ? { podcast: true } : {}),
       });
     } else {
       out.push({

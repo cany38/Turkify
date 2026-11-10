@@ -5,7 +5,8 @@ import Image from "next/image";
 import type { ExternalTrack, LocalTrack, Playlist } from "../lib/types";
 import { formatDuration } from "../data/tracks";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
-import { CheckIcon, CloseIcon, HeartIcon, PlusIcon } from "./icons";
+import { CheckIcon, CloseIcon, HeartIcon, PlusIcon , PodcastBadge, SpotifyLogo, YoutubeLogo } from "./icons";
+import { CodecBadge, VideoQualityBadge } from "./quality-badge";
 import { useI18n } from "./locale-provider";
 import type { DownloadState } from "../hooks/use-download";
 import { YoutubeBlockHint } from "./youtube-block-hint";
@@ -13,6 +14,7 @@ import { useFormatInfo } from "../hooks/use-format-info";
 import { decodeHtmlEntities } from "../lib/html-entities";
 import type { AudioFormat } from "../lib/audio-format";
 import type { FormatInfo } from "../lib/format-info-cache";
+import { PODCAST_QUALITIES, DEFAULT_PODCAST_QUALITY, type PodcastQuality } from "../lib/podcast";
 import { TrackActionMenu, useTrackActionMenu, useTrackQueue } from "./track-action-menu";
 
 interface ExternalResultsProps {
@@ -34,7 +36,12 @@ interface ExternalResultsProps {
   downloadedStems?: string[];
   /** Real format of downloaded rows, derived instantly from the Musics file. */
   downloadedFormats?: Record<string, FormatInfo>;
+  /** Video height per external id of a downloaded video podcast. */
+  downloadedVideoHeights?: Record<string, number>;
   audioFormat: AudioFormat;
+  /** Podcast rows default their quality menu to this; picking one updates it. */
+  podcastQuality?: PodcastQuality;
+  onPodcastQualityChange?: (quality: PodcastQuality) => void;
   /** YouTube 429: a short red quota warning replaces the raw error. */
   youtubeQuotaExceeded?: boolean;
   /** Like state reads from the row heart; no download needed. */
@@ -53,6 +60,7 @@ interface ExternalResultsProps {
     track: ExternalTrack,
     onSaved: (local: LocalTrack) => void,
     formatOverride?: AudioFormat,
+    podcastQuality?: PodcastQuality,
   ) => Promise<boolean>;
   onClearDownloadTrackError: (trackId: string) => void;
   downloadsEnabled?: boolean;
@@ -62,16 +70,20 @@ interface ExternalResultsProps {
 
 function SpotifyBadge({ label }: { label: string }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-[#1DB954] px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-black">
-      <span aria-hidden>♫</span> {label}
+    <span className="inline-flex items-center" role="img" aria-label={label}>
+      <SpotifyLogo className="h-4 w-4" />
     </span>
   );
 }
 
 function YoutubeBadge({ label, purple = false }: { label: string; purple?: boolean }) {
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-white ${purple ? "bg-[#932FB1]" : "bg-[#FF0000]"}`}>
-      <span aria-hidden>▶</span> {label}
+    <span
+      className={`inline-flex items-center ${purple ? "rounded-full bg-[#932FB1] px-1.5 py-0.5" : ""}`}
+      role="img"
+      aria-label={label}
+    >
+      <YoutubeLogo className="h-4 w-4" />
     </span>
   );
 }
@@ -112,9 +124,11 @@ function hoursUntilQuotaReset(now = new Date()): number {
   }
 }
 
-export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, audioFormat, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError, accent: accentMode = "default" }: ExternalResultsProps) {
+export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, downloadedVideoHeights, audioFormat, podcastQuality = DEFAULT_PODCAST_QUALITY, onPodcastQualityChange, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError, accent: accentMode = "default" }: ExternalResultsProps) {
   const { t } = useI18n();
   const [pickerFor, setPickerFor] = useState<string | null>(null);
+  // Podcast rows open a quality menu instead of downloading straight away.
+  const [qualityMenuFor, setQualityMenuFor] = useState<string | null>(null);
   // Long press (phones) or right click (computers) opens the song's menu.
   const queue = useTrackQueue();
   const trackMenu = useTrackActionMenu<ExternalTrack>();
@@ -245,14 +259,21 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
       <ul ref={listRef} className="flex flex-col" aria-label={t.trackList.listLabel}>
         {visibleTracks.map((track, index) => {
           const isSpotify = track.source === "spotify";
-          const isLinkYoutube = accentMode === "purple" && !isSpotify;
-          const badgeLabel = isSpotify ? t.externalSearch.badgeSpotify : t.externalSearch.badgeYoutube;
+          const isPodcast = track.source === "youtube" && track.podcast === true;
+          const isLinkYoutube = accentMode === "purple" && !isSpotify && !isPodcast;
+          const badgeLabel = isPodcast
+            ? t.externalSearch.badgePodcast
+            : isSpotify
+              ? t.externalSearch.badgeSpotify
+              : t.externalSearch.badgeYoutube;
           // The Download button wears the badge color: green Spotify, red YouTube.
           const accent = isSpotify
             ? { fill: "bg-[#1DB954] text-black", ring: "focus-visible:outline-[#1DB954]" }
             : isLinkYoutube
               ? { fill: "bg-[#932FB1] text-white", ring: "focus-visible:outline-[#932FB1]" }
               : { fill: "bg-[#FF0000] text-white", ring: "focus-visible:outline-[#FF0000]" };
+          const qualityMenuOpen = qualityMenuFor === track.id;
+          const videoHeight = downloadedVideoHeights?.[track.id];
           const st = states[track.id];
           const isDownloading = st?.stage === "downloading";
           const isDone = st?.stage === "done";
@@ -274,7 +295,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
               data-format-track-id={track.id}
               {...(queue ? trackMenu.triggerProps(track) : {})}
             >
-              <div className="relative flex min-h-[72px] min-w-0 basis-full items-center gap-3 rounded-lg px-2 py-2 sm:gap-4 sm:px-4">
+              <div className={`relative flex min-h-[72px] min-w-0 basis-full items-center gap-3 rounded-lg px-2 py-2 sm:gap-4 sm:px-4 ${qualityMenuOpen ? "z-30" : ""}`}>
               {/* Cover button: the whole row plays, no download waited for. */}
               <button
                 type="button"
@@ -314,27 +335,31 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                   </span>
                 )}
               </span>
-              <span className="pointer-events-none relative z-10 hidden shrink-0 text-xs text-[#8A8A8A] sm:block">
+              {!isPodcast && (
+              <span className="pointer-events-none relative z-10 hidden shrink-0 sm:block">
                 {(() => {
                   const fmt = downloadedFormats?.[track.id] ?? formats[track.id];
-                  if (fmt === undefined) return <span className="opacity-50">…</span>;
+                  if (fmt === undefined) return <span className="text-xs text-[#8A8A8A] opacity-50">…</span>;
                   if (fmt === null) return null;
-                  const codec = fmt.codec.split(".")[0]?.toUpperCase() ?? "";
                   return (
-                    <span
-                      className="rounded border border-[#3E3E3E] px-1.5 py-0.5"
+                    <CodecBadge
+                      codec={fmt.codec}
+                      bitrate={fmt.bitrate}
                       title={t.externalSearch.codecTitle({
                         codec: fmt.codec,
                         ext: fmt.ext || "-",
                         rate: fmt.sampleRate ? `${Math.round(fmt.sampleRate / 1000)} kHz` : "-",
                       })}
-                    >
-                      {codec}
-                      {fmt.bitrate ? ` ${fmt.bitrate}k` : ""}
-                    </span>
+                    />
                   );
                 })()}
               </span>
+              )}
+              {isPodcast && videoHeight ? (
+                <span className="pointer-events-none relative z-10 hidden shrink-0 sm:block">
+                  <VideoQualityBadge height={videoHeight} />
+                </span>
+              ) : null}
               <span className="pointer-events-none relative z-10 hidden shrink-0 text-sm tabular-nums text-[#B3B3B3] sm:block">
                 {formatDuration(track.duration)}
               </span>
@@ -367,10 +392,72 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
               >
                 <PlusIcon className="h-5 w-5" />
               </button>
-              <span className="relative z-10 flex shrink-0 flex-col items-end gap-2">
-                {isSpotify ? <SpotifyBadge label={badgeLabel} /> : <YoutubeBadge label={badgeLabel} purple={isLinkYoutube} />}
-                {downloadsEnabled && <span className="flex items-center gap-1">
-                {canRetryAsAac ? (
+              <span className={`relative flex shrink-0 flex-col items-end gap-2 ${qualityMenuOpen ? "z-40" : ""}`}>
+                {isPodcast ? (
+                  <span className="inline-flex items-center" role="img" aria-label={badgeLabel}>
+                    <PodcastBadge className="h-4 w-4" />
+                  </span>
+                ) : isSpotify ? (
+                  <SpotifyBadge label={badgeLabel} />
+                ) : (
+                  <YoutubeBadge label={badgeLabel} purple={isLinkYoutube} />
+                )}
+                {downloadsEnabled && <span className="relative flex items-center gap-1">
+                {isPodcast ? (
+                  alreadyDownloaded || isDone ? (
+                    <button
+                      type="button"
+                      disabled
+                      aria-label={`${t.download.done}: ${track.title}`}
+                      className="cursor-default rounded-full bg-[#3A3A3A] px-4 py-2 text-xs font-bold text-[#B3B3B3]"
+                    >
+                      {t.download.done}
+                    </button>
+                  ) : isDownloading ? (
+                    <div role="progressbar" aria-label={t.download.downloading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.percent ?? 0} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
+                      <span className="absolute inset-y-0 left-0 bg-[#F5C518] transition-[width]" style={{ width: `${st.percent ?? 0}%` }} />
+                      <span className="relative">{st.percent ?? 0}%</span>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setQualityMenuFor(qualityMenuOpen ? null : track.id)}
+                        aria-expanded={qualityMenuOpen}
+                        aria-label={`${t.download.action} ${track.title}`}
+                        title={t.externalSearch.downloadQuality}
+                        className="flex min-h-[36px] items-center justify-center rounded-full bg-[#F5C518] px-4 text-xs font-bold text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5C518]"
+                      >
+                        {t.download.action}
+                      </button>
+                      {qualityMenuOpen && (
+                        <ul className="absolute right-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
+                          {PODCAST_QUALITIES.map((q) => (
+                            <li key={q}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQualityMenuFor(null);
+                                  onPodcastQualityChange?.(q);
+                                  void download(track, (local) => {
+                                    onDownloaded?.(local);
+                                    onFeedback?.(t.download.added({ title: local.title }));
+                                  }, undefined, q);
+                                }}
+                                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-white transition-colors hover:bg-[#383838] focus-visible:outline-2 focus-visible:outline-[#F5C518]"
+                              >
+                                <span>{q === "audio" ? t.externalSearch.audioOnly : t.externalSearch.videoQuality({ height: q })}</span>
+                                {q === podcastQuality && (
+                                  <span className="shrink-0 text-[10px] font-bold text-[#F5C518]">{t.externalSearch.defaultQualityTag}</span>
+                                )}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </>
+                  )
+                ) : canRetryAsAac ? (
                   <div className="flex max-w-[25rem] items-center gap-2">
                     <div
                       role="progressbar"

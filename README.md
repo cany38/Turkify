@@ -28,7 +28,7 @@ When setup finishes, double-click the generated `Turkify.app`. If you move the f
 
 ## Starting and stopping
 
-Open `Turkify.app` or run `bash Launcher.command`. Your browser opens at `http://127.0.0.1:3401`, and Terminal does not stay open. To reach Turkify from a phone on the same Wi-Fi, run `bash Lan.command` instead. It prints a pairing URL for the phone; the iPhone steps live in the `turkify ios` folder.
+Open `Turkify.app` or run `bash Launcher.command`. Your browser opens at `http://127.0.0.1:3401`, and Terminal does not stay open. To reach Turkify from a phone on the same Wi-Fi, open Settings and turn on the sharing switch: it starts a read-only gateway and shows the pairing URL; the iPhone steps live in the `turkify ios` folder.
 
 To stop the server, use `Stop.command` or `bash Stop.command`. Closing the browser tab leaves it running. If port 3401 is occupied, the launcher leaves the other process alone, so close the previous Turkify instance or the app using that port before trying again.
 

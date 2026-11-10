@@ -29,6 +29,9 @@ interface DiskListItem {
   coverFile?: string;
   externalId?: string;
   libraryId?: string;
+  podcast?: true;
+  videoHeight?: number;
+  video?: true;
   previousFileNames?: string[];
   previousLibraryIds?: string[];
   size: number;
@@ -39,6 +42,10 @@ interface UseDiskLibraryResult {
   tracks: LocalTrack[];
   /** Search ids from the info file; the row button greys out from here. */
   downloadedExternalIds: string[];
+  /** External ids downloaded as podcasts; search rows wear the yellow badge. */
+  podcastExternalIds: string[];
+  /** Video height per external id of a downloaded video podcast. */
+  videoHeightsByExternalId: Record<string, number>;
   /** File-name stems in the folder; for old downloads without a record. */
   downloadedStems: string[];
   /** Moves legacy file-name ids to extension-independent ids. */
@@ -99,6 +106,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
   const { t } = useI18n();
   const [tracks, setTracks] = useState<LocalTrack[]>([]);
   const [downloadedExternalIds, setDownloadedExternalIds] = useState<string[]>([]);
+  const [podcastExternalIds, setPodcastExternalIds] = useState<string[]>([]);
+  const [videoHeightsByExternalId, setVideoHeightsByExternalId] = useState<Record<string, number>>({});
   const [downloadedStems, setDownloadedStems] = useState<string[]>([]);
   const [legacyIdMapping, setLegacyIdMapping] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(true);
@@ -107,6 +116,11 @@ export function useDiskLibrary(): UseDiskLibraryResult {
   // Monotonic read id: overlapping reloads resolve out of order, only the
   // latest may paint so a slow earlier read never hides fresh downloads.
   const requestIdRef = useRef(0);
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => { unmountedRef.current = true; };
+  }, []);
 
   const reload = useCallback(async () => {
     const requestId = (requestIdRef.current += 1);
@@ -153,13 +167,26 @@ export function useDiskLibrary(): UseDiskLibraryResult {
         fileSize: item.size,
         ...(item.origin ? { origin: item.origin } : {}),
         ...(item.externalId ? { externalId: item.externalId } : {}),
-        };});
+        ...(item.podcast ? { podcast: true } : {}),
+        ...(item.videoHeight ? { videoHeight: item.videoHeight } : {}),
+        ...(item.video ? { hasVideo: true } : {}),
+      };});
       if (requestIdRef.current !== requestId) return;
       setTracks(mapped);
       tracksRef.current = mapped;
       setLegacyIdMapping(nextMapping);
       setDownloadedExternalIds(
         data.map((item) => item.externalId).filter((id): id is string => !!id),
+      );
+      setPodcastExternalIds(
+        data.filter((item) => item.podcast).map((item) => item.externalId).filter((id): id is string => !!id),
+      );
+      setVideoHeightsByExternalId(
+        Object.fromEntries(
+          data
+            .filter((item) => item.videoHeight && item.externalId)
+            .map((item) => [item.externalId as string, item.videoHeight as number]),
+        ),
       );
       setDownloadedStems(data.map((item) => diskStem(item.fileName)));
     } catch (err) {
@@ -179,6 +206,7 @@ export function useDiskLibrary(): UseDiskLibraryResult {
   // lag); watch briefly so the user never has to refresh. Bounded attempts.
   const reloadUntilVisible = useCallback(async (fileName: string): Promise<boolean> => {
     for (let attempt = 0; attempt < 4; attempt++) {
+      if (unmountedRef.current) return false;
       await reload();
       if (tracksRef.current.some((track) => track.fileName === fileName)) return true;
       await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -210,6 +238,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
   return {
     tracks,
     downloadedExternalIds,
+    podcastExternalIds,
+    videoHeightsByExternalId,
     downloadedStems,
     legacyIdMapping,
     isLoading,

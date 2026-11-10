@@ -7,7 +7,6 @@ update.command
 Setup.command
 Launcher.command
 Stop.command
-Lan.command
 requirements.txt
 requirements-lock.txt
 scripts/launcher.py

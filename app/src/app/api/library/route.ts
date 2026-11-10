@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { readLibraryRecord, withLibraryLock, writeLibraryFile } from "../../../lib/library-store";
+import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
+import { readBodyWithinLimit } from "../../../lib/body-limit";
 
 export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" };
+
+/** The whole library state; a save this large means something is wrong. */
+const MAX_BODY_BYTES = 8 * 1024 * 1024;
+
 
 /**
  * Library state (likes, lists) is stored on the server; even when browser
@@ -24,9 +30,15 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   let body: unknown;
   try {
-    body = await request.json();
+    const raw = await readBodyWithinLimit(request, MAX_BODY_BYTES);
+    if (raw === null) {
+      return NextResponse.json({ error: "Istek govdesi cok buyuk." }, { status: 413 });
+    }
+    body = JSON.parse(raw);
   } catch {
     return NextResponse.json({ error: "Gecersiz istek govdesi." }, { status: 400 });
   }

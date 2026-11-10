@@ -2,7 +2,7 @@
 
 import type { MainView, Playlist } from "../lib/types";
 import { formatTotalDuration } from "../data/tracks";
-import { HomeIcon, SearchIcon, LibraryIcon, HeartIcon, PauseIcon, PlayIcon, SettingsIcon, TurkifyLogo } from "./icons";
+import { HomeIcon, SearchIcon, LibraryIcon, PodcastIcon, HeartIcon, PauseIcon, PlayIcon, SettingsIcon, TurkifyLogo } from "./icons";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import { useI18n } from "./locale-provider";
 
@@ -58,6 +58,7 @@ export function Navigation({
     { id: "home", label: t.nav.home, mobileLabel: t.nav.mobileShort.home, Icon: HomeIcon },
     { id: "search", label: t.nav.search, mobileLabel: t.nav.mobileShort.search, Icon: SearchIcon },
     { id: "library", label: t.nav.library, mobileLabel: t.nav.mobileShort.library, Icon: LibraryIcon },
+    { id: "podcasts", label: t.nav.podcasts, mobileLabel: t.nav.mobileShort.podcasts, Icon: PodcastIcon },
     { id: "liked", label: t.nav.liked, mobileLabel: t.nav.mobileShort.liked, Icon: HeartIcon },
     { id: "settings", label: t.nav.settings, mobileLabel: t.nav.mobileShort.settings, Icon: SettingsIcon },
   ];
@@ -73,7 +74,7 @@ export function Navigation({
           <span className="whitespace-nowrap">Turkify</span>
         </p>
         <ul className="flex shrink-0 flex-col gap-1">
-          {/* Liked lives on the home page's tabs; the phone bar still has it. */}
+          {/* Liked lives on the home page's tabs; no nav entry on any size. */}
           {mainItems.filter(({ id }) => id !== "liked").map(({ id, label, Icon }) => {
             const active = view === id;
             return (
@@ -174,7 +175,7 @@ export function Navigation({
         className="fixed inset-x-0 bottom-0 z-30 box-border h-[57px] border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
       >
         <ul className="grid grid-cols-5">
-          {mainItems.map(({ id, mobileLabel, Icon }) => {
+          {mainItems.filter(({ id }) => id !== "liked").map(({ id, mobileLabel, Icon }) => {
             const active = view === id;
             return (
               <li key={id}>

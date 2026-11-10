@@ -3,6 +3,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$env:PYTHONDONTWRITEBYTECODE = '1'
 $root = $PSScriptRoot
 $rootFull = [IO.Path]::GetFullPath($root).TrimEnd([IO.Path]::DirectorySeparatorChar)
 if (-not $Destination) { $Destination = Join-Path $root 'Turkify Mac' }
@@ -42,10 +43,16 @@ foreach ($relative in $files) {
         throw "Content mismatch: $relative"
     }
 }
-& python (Join-Path $root 'scripts/assemble-vendor.py') $root $destination darwin-x64 darwin-arm64
+& python -B (Join-Path $root 'scripts/assemble-vendor.py') $root $destination darwin-x64 darwin-arm64
 if ($LASTEXITCODE -ne 0) { throw 'Bundled dependency copy failed' }
-& python (Join-Path $destination 'scripts/offline-setup.py') --verify-only
+& python -B (Join-Path $destination 'scripts/offline-setup.py') --verify-only
 if ($LASTEXITCODE -ne 0) { throw 'Bundled dependency verification failed' }
+
+# Clean up any transient compiler or file manager artifacts
+Get-ChildItem -LiteralPath $destination -Recurse -Force | Where-Object {
+    $_.Name -eq '__pycache__' -or $_.Extension -eq '.pyc' -or $_.Name -eq '.DS_Store'
+} | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
 $unexpected = @(Get-ChildItem -LiteralPath $destination -Recurse -Force -File | Where-Object {
     $relative = $_.FullName.Substring($destination.Length + 1).Replace('\', '/')
     $relative -match $forbidden -and $relative -notin $brandImages

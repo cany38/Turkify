@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
   }
   if (!outcome.url) {
     return NextResponse.json(
-      { error: `Ses akışı bulunamadı. ${outcome.error}`.trim() },
+      { error: outcome.error || "Ses akışı bulunamadı." },
       { status: 502 },
     );
   }
@@ -71,11 +71,12 @@ export async function GET(request: NextRequest) {
   }
 
   const headers = new Headers();
-  headers.set(
-    "Content-Type",
-    upstream.headers.get("content-type") ??
-      (spec.value.format === "opus" ? "audio/webm" : "audio/mp4"),
-  );
+  const fallbackType = spec.value.videoHeight
+    ? "video/mp4"
+    : spec.value.format === "opus"
+      ? "audio/webm"
+      : "audio/mp4";
+  headers.set("Content-Type", upstream.headers.get("content-type") ?? fallbackType);
   headers.set("Accept-Ranges", "bytes");
   headers.set("Cache-Control", "no-store");
   const len = upstream.headers.get("content-length");

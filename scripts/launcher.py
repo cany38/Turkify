@@ -8,6 +8,7 @@ from pathlib import Path
 import plistlib
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -23,16 +24,22 @@ def open_ui(url):
     subprocess.run(['/usr/bin/open', url], check=True)
 
 
-def check_port(port):
-    with socket.socket() as probe:
-        try:
-            # Without SO_REUSEADDR a connection the stopped server left in
-            # TIME_WAIT (a browser keep-alive being closed) fails bind() for
-            # ~60s even though the port itself is free.
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            probe.bind(('127.0.0.1', port))
-        except OSError as exc:
-            raise RuntimeError(f'Port {port} is busy. Close the other application or stop the previous Turkify instance.') from exc
+def check_port(port, retries=1, delay=0.5):
+    last_exc = None
+    for attempt in range(max(1, retries)):
+        with socket.socket() as probe:
+            try:
+                # Without SO_REUSEADDR a connection the stopped server left in
+                # TIME_WAIT (a browser keep-alive being closed) fails bind() for
+                # ~60s even though the port itself is free.
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind(('127.0.0.1', port))
+                return
+            except OSError as exc:
+                last_exc = exc
+                if attempt < retries - 1:
+                    time.sleep(delay)
+    raise RuntimeError(f'Port {port} is busy. Close the other application or stop the previous Turkify instance.') from last_exc
 
 
 def lan_ip():
@@ -96,14 +103,24 @@ def lan_token(state):
     return token
 
 
-def job_plist(root, node, search_path, instance, label, lan, token, host):
+def resolve_python(root):
+    """Find the Python binary in the local virtual environment."""
+    for cand in (root / '.venv/bin/python3', root / '.venv/bin/python'):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand
+    if sys.prefix != sys.base_prefix and Path(sys.executable).is_file():
+        return Path(sys.executable)
+    return root / '.venv/bin/python3'
+
+
+def job_plist(root, node, search_path, instance, label, lan=False, token='', host='', stdout_path=None, stderr_path=None):
     env = {
         'PATH': search_path,
         'HOME': str(Path.home()),
         'NODE_ENV': 'production',
         'NEXT_TELEMETRY_DISABLED': '1',
-        'TURKIFY_PYTHON': str(root / '.venv/bin/python3'),
-        'TURKIFY_TOOLS_DIR': str(root / 'vendor' / ('darwin-arm64' if platform.machine() == 'arm64' else 'darwin-x64') / 'bin'),
+        'TURKIFY_PYTHON': str(resolve_python(root)),
+        'TURKIFY_TOOLS_DIR': str(root / 'vendor' / ('darwin-arm64' if platform.machine() in ('arm64', 'aarch64') else 'darwin-x64') / 'bin'),
         'TURKIFY_DATA_DIR': str(Path.home() / 'Library/Application Support/Turkify'),
         'TURKIFY_SCRIPTS_DIR': str(root / 'app/scripts'),
         'TURKIFY_INSTANCE': instance,
@@ -118,8 +135,8 @@ def job_plist(root, node, search_path, instance, label, lan, token, host):
         'EnvironmentVariables': env,
         'RunAtLoad': True,
         'KeepAlive': False,
-        'StandardOutPath': '/dev/null',
-        'StandardErrorPath': '/dev/null',
+        'StandardOutPath': stdout_path if stdout_path is not None else '/dev/null',
+        'StandardErrorPath': stderr_path if stderr_path is not None else '/dev/null',
     })
 
 
@@ -139,7 +156,7 @@ def print_pairing(port, token):
 
 
 def launchctl_job(target):
-    """(loaded, running) of the launchd job.
+    """(loaded, running, pid) of the launchd job.
 
     `launchctl print` keeps returning 0 for a job that is still in the domain
     after its process exited, so the return code alone cannot tell a live server
@@ -149,15 +166,80 @@ def launchctl_job(target):
     """
     out = subprocess.run(['/bin/launchctl', 'print', target], capture_output=True, text=True)
     if out.returncode != 0:
-        return False, False
+        return False, False, None
     state, pid = None, None
     for line in out.stdout.splitlines():
         key, _, value = line.strip().partition(' = ')
         if key == 'state':
             state = value.strip()
         elif key == 'pid':
-            pid = value.strip()
-    return True, state == 'running' or (state is None and pid is not None)
+            try:
+                pid = int(value.strip())
+            except ValueError:
+                pass
+    return True, state == 'running' or (state is None and pid is not None), pid
+
+
+def cleanup_process_tree(root, main_pid=None):
+    """Clean up any process group or orphaned yt-dlp, ffmpeg, python, node processes
+    spawned by Turkify on macOS to prevent them from becoming orphans under PID 1."""
+    root_str = str(root)
+    pids_to_kill = set()
+
+    if main_pid:
+        try:
+            pgid = os.getpgid(main_pid)
+            if pgid == main_pid:
+                try:
+                    os.killpg(pgid, signal.SIGTERM)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    try:
+        out = subprocess.run(['/bin/ps', '-eo', 'pid,ppid,command'], capture_output=True, text=True)
+        if out.returncode == 0:
+            target_binaries = ('yt-dlp', 'ffmpeg', 'python', 'node')
+            for line in out.stdout.splitlines()[1:]:
+                parts = line.strip().split(None, 2)
+                if len(parts) < 3:
+                    continue
+                try:
+                    p = int(parts[0])
+                    pp = int(parts[1])
+                    cmd = parts[2]
+                except ValueError:
+                    continue
+
+                if p == os.getpid():
+                    continue
+
+                if main_pid and (pp == main_pid or pp in pids_to_kill):
+                    pids_to_kill.add(p)
+                    continue
+
+                if root_str in cmd:
+                    for b in target_binaries:
+                        if b in cmd.lower():
+                            pids_to_kill.add(p)
+                            break
+    except Exception:
+        pass
+
+    for p in pids_to_kill:
+        try:
+            os.kill(p, signal.SIGTERM)
+        except OSError:
+            pass
+
+    if pids_to_kill:
+        time.sleep(0.5)
+        for p in pids_to_kill:
+            try:
+                os.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
 
 
 def control(action, lan=False):
@@ -171,26 +253,40 @@ def control(action, lan=False):
     state.mkdir(mode=0o700, exist_ok=True)
     ticket = state / 'instance'
     mode_file = state / 'mode'
-    loaded, running = launchctl_job(target)
+    loaded, running, main_pid = launchctl_job(target)
     if loaded and not running:
         # The job is loaded but its server is gone. Nothing is going to answer
         # /api/server from here, so taking it out and loading it again is the
         # whole recovery; without this the launcher waited its 60 seconds and
         # then blamed a Setup that was never the problem.
         subprocess.run(['/bin/launchctl', 'bootout', target], check=False, capture_output=True)
+        cleanup_process_tree(root, main_pid)
         loaded = False
     if action == 'stop':
         if loaded:
-            subprocess.run(['/bin/launchctl', 'bootout', target], check=True, capture_output=True)
+            cleanup_process_tree(root, main_pid)
+            res = subprocess.run(['/bin/launchctl', 'bootout', target], capture_output=True, text=True)
+            if res.returncode != 0 and 'No such process' not in res.stderr and 'Domain does not support' not in res.stderr:
+                print(f"Notice: launchctl bootout: {res.stderr.strip()}", file=sys.stderr)
+            for _ in range(30):
+                loaded_now, running_now, _ = launchctl_job(target)
+                if not loaded_now and not running_now:
+                    break
+                time.sleep(0.1)
+            cleanup_process_tree(root)
+        else:
+            cleanup_process_tree(root)
         ticket.unlink(missing_ok=True)
         mode_file.unlink(missing_ok=True)
+        (state / 'server.plist').unlink(missing_ok=True)
         return
     if not (root / 'app/.next/BUILD_ID').is_file():
         raise RuntimeError('Run Setup.command first.')
-    tools = root / 'vendor' / ('darwin-arm64' if platform.machine() == 'arm64' else 'darwin-x64') / 'bin'
+    tools = root / 'vendor' / ('darwin-arm64' if platform.machine() in ('arm64', 'aarch64') else 'darwin-x64') / 'bin'
     search_path = f'{tools}:{root}/.venv/bin:/opt/homebrew/bin:/opt/homebrew/opt/node@22/bin:/usr/local/bin:/usr/local/opt/node@22/bin:/usr/bin:/bin:/usr/sbin:/sbin'
     node = shutil.which('node', path=search_path)
-    if not node or not (root / '.venv/bin/python3').is_file():
+    python_bin = resolve_python(root)
+    if not node or not python_bin.is_file():
         raise RuntimeError('Node or the Python environment is missing. Run Setup.command.')
     if loaded:
         running_mode = mode_file.read_text().strip() if mode_file.is_file() else 'local'
@@ -200,16 +296,22 @@ def control(action, lan=False):
             raise RuntimeError('Launcher state missing. Use Stop.command, then start again.')
         instance = ticket.read_text().strip()
     else:
-        check_port(PORT)
+        check_port(PORT, retries=6, delay=0.5)
         instance = uuid.uuid4().hex
         ticket.write_text(instance)
         mode_file.write_text('lan' if lan else 'local')
         token = lan_token(state) if lan else ''
         host = host_token()
         plist = state / 'server.plist'
-        plist.write_bytes(job_plist(root, node, search_path, instance, label, lan, token, host))
+        log_file = str(state / 'server.log')
+        plist.write_bytes(job_plist(root, node, search_path, instance, label, lan, token, host, stdout_path=log_file, stderr_path=log_file))
+        os.chmod(plist, 0o600)
         (Path.home() / 'Library/Application Support/Turkify').mkdir(parents=True, exist_ok=True)
-        subprocess.run(['/bin/launchctl', 'bootstrap', domain, str(plist)], check=True, capture_output=True)
+        res = subprocess.run(['/bin/launchctl', 'bootstrap', domain, str(plist)], capture_output=True, text=True)
+        plist.unlink(missing_ok=True)
+        if res.returncode != 0:
+            err = res.stderr.strip() or f'exit code {res.returncode}'
+            raise RuntimeError(f'launchctl bootstrap failed: {err}')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for _ in range(60):
         try:

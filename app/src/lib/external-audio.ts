@@ -14,6 +14,7 @@ import {
 } from "./audio-format";
 import { isYoutubeEnforcementSignal, YoutubeEnforcementError } from "./server-download-queue";
 import { noteYoutubeFailure } from "./youtube-cooldown";
+import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
 
 const AUDIO_EXTENSIONS = [".m4a", ".opus", ".webm", ".ogg", ".oga", ".aac", ".mp3", ".flac"];
 const SPOTIFY_RESOLUTION_TTL_MS = 10 * 60 * 1000;
@@ -215,13 +216,50 @@ export async function downloadTrackedAudio(input: {
       "-o",
       path.join(input.outputDir, "replacement.%(ext)s"),
     ];
+    pushCookies(args);
     const toolsDir = process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl");
     const ffmpegPath = path.join(toolsDir, "ffmpeg");
     const denoPath = path.join(toolsDir, "deno");
     if (fsSync.existsSync(ffmpegPath)) args.push("--ffmpeg-location", toolsDir);
-    if (fsSync.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
     args.push(url);
     result = await runCommand(process.env.TURKIFY_PYTHON || "python3", args, 120_000);
+    // The same sign-in wall playback meets: the embedded player answers it,
+    // and a replacement download is far too expensive to give up on first try.
+    if (
+      (result.timedOut || result.code !== 0) &&
+      isSignInRequired(`${result.stdout}\n${result.stderr}`)
+    ) {
+      const retryArgs = [...args];
+      pushFallbackClients(retryArgs);
+      // Deno only here: a JS runtime makes the default client hand back
+      // addresses that answer 403 (measured 2026-11-08), and the embedded
+      // player cannot solve YouTube's challenge without one.
+      if (fsSync.existsSync(denoPath)) retryArgs.push("--js-runtimes", `deno:${denoPath}`);
+      result = await runCommand(process.env.TURKIFY_PYTHON || "python3", retryArgs, 120_000);
+    }
+    // The age gate is answered by nothing but a session, so the next road is
+    // the next upload of the same song.
+    if (
+      (result.timedOut || result.code !== 0) &&
+      isAgeRestricted(`${result.stdout}\n${result.stderr}`)
+    ) {
+      const alternateArgs = alternateSearchArgs(input.title);
+      if (alternateArgs) {
+        const probe = await runCommand(
+          process.env.TURKIFY_PYTHON || "python3",
+          ["-m", "yt_dlp", "-f", getYtDlpSelector(input.format), ...alternateArgs],
+          60_000,
+        );
+        const alternateId = firstVideoId(probe.stdout);
+        if (alternateId) {
+          result = await runCommand(
+            process.env.TURKIFY_PYTHON || "python3",
+            [...args.slice(0, -1), `https://www.youtube.com/watch?v=${alternateId}`],
+            120_000,
+          );
+        }
+      }
+    }
   } else {
     const output = path.join(input.outputDir, `replacement${audioFormatExtension(input.format)}`);
     result = await runCommand(
@@ -425,6 +463,7 @@ export async function resolveYoutubeVideoId(
     // five candidates in ~1.5 s instead of ~8 s, durations included.
     const args = ["-m", "yt_dlp", "--no-playlist", "--flat-playlist", "--no-warnings", "--print"];
     args.push(useDuration ? "%(id)s|%(duration)s" : "id");
+    pushCookies(args);
     const denoPath = path.join(process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl"), "deno");
     if (fsSync.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
     args.push(`${useDuration ? "ytsearch5" : "ytsearch1"}:${query}`);

@@ -330,7 +330,13 @@ export function runningTransfer(): TransferJob | null {
 
 export function cancelTransfer(id: string): boolean {
   const controller = transferAborts.get(id);
-  if (!controller) return false;
+  if (!controller) {
+    // Reserved but not started yet: mark it so startTransfer never begins.
+    const reserved = transferJobs.get(id);
+    if (reserved?.state !== "running") return false;
+    releaseTransfer(id);
+    return true;
+  }
   controller.abort();
   return true;
 }
@@ -1070,6 +1076,8 @@ export function startTransfer(
     startedAt: Date.now(),
     finishedAt: null,
   };
+  // Cancelled between reserve and start: stay cancelled.
+  if (job.state === "cancelled") return job;
   job.state = "running";
   job.deviceUrl = deviceUrl;
   transferJobs.set(id, job);
