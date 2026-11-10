@@ -26,8 +26,7 @@ function isPlaylist(value: unknown): value is Playlist {
     typeof v.id === "string" &&
     typeof v.name === "string" &&
     Array.isArray(v.trackIds) &&
-    (v.trackIds as unknown[]).every((t) => typeof t === "string") &&
-    typeof v.createdAt === "number"
+    (v.trackIds as unknown[]).every((t) => typeof t === "string")
   );
 }
 
@@ -44,6 +43,7 @@ function sanitize(input: LibraryState): StoredLibrary {
     .filter((p) => isPlaylist(p))
     .map((p) => ({
       ...p,
+      createdAt: typeof p.createdAt === "number" && Number.isFinite(p.createdAt) ? p.createdAt : 0,
       name: p.name.trim().slice(0, 60),
       trackIds: p.trackIds.filter(
         (id) => typeof id === "string" && isPersistableTrackId(id),

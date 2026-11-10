@@ -1,4 +1,12 @@
-/** Shared contract for YouTube key verification: a cheap `videos.list` call instead of a quota-heavy search. */
+/**
+ * Shared contract for YouTube key verification.
+ *
+ * Same pattern as the Spotify side: one POST, an NDJSON stream, results step
+ * by step. The step list is shorter on purpose: a real search attempt on
+ * YouTube would burn 100 quota units (10,000 a day total), so verification
+ * runs a 1-unit `videos.list` call instead. Passing it means the key is
+ * valid, the API is on and quota is available.
+ */
 
 /** `format` runs client side, `key` server side. */
 export type YtVerifyStepId = "format" | "key";

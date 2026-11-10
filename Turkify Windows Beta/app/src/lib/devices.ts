@@ -51,6 +51,10 @@ export function normalizeDeviceUrl(input: unknown): string | null {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
   if (!parsed.hostname) return null;
+  // Credentials in the URL and cloud metadata / unspecified addresses are
+  // never a device. Private LAN ranges stay allowed: that is what this is for.
+  if (parsed.username || parsed.password) return null;
+  if (/^(169\.254\.|0\.0\.0\.0$|\[::\]$|\[fe80:)/i.test(parsed.hostname)) return null;
   // Path, query and hash are dropped: a device is an origin, not a page.
   return parsed.origin;
 }

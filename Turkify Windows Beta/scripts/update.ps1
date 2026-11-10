@@ -15,9 +15,9 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Source = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot)).TrimEnd('\')
 # Bu adlardan birini iceren her yol veri ya da yeniden uretilen dosyadir, kopyalanmaz.
-$ProtectedDirs = @('Musics', '.runtime', '.git', '.venv', 'node_modules', '.next', '.claude', 'test-results', 'playwright-report')
+$ProtectedDirs = @('Musics', '.runtime', '.git', '.venv', 'node_modules', '.next', '.claude', 'test-results', 'playwright-report', 'Turkify Windows Beta')
 # Veri yuruyusunde icine girilmeyen, yeniden uretilen klasorler.
-$SkipWalk = @('node_modules', '.next', '.git', '.venv', 'update-backup')
+$SkipWalk = @('node_modules', '.next', '.git', '.venv', 'update-backup', 'Turkify Windows Beta')
 
 function Say($Text) { Write-Host "  $Text" }
 function Step($Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan }
@@ -152,6 +152,7 @@ function Stop-TargetProcesses([string]$Root) {
     $byId = @{}
     foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
     $needle = $Root + '\'
+    $betaNeedle = (Join-Path $Root 'Turkify Windows Beta') + '\'
     $roots = @{}
     foreach ($p in $all) {
         if ($p.Name -notin 'node.exe', 'TurkifyHost.exe', 'msedgewebview2.exe', 'python.exe', 'ffmpeg.exe', 'deno.exe') { continue }
@@ -159,6 +160,10 @@ function Stop-TargetProcesses([string]$Root) {
         $exe = [string]$p.ExecutablePath
         if (-not ($cmd.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
                   $exe.StartsWith($needle, [StringComparison]::OrdinalIgnoreCase))) { continue }
+        if ($SourcePlatform -ne 'windows-beta') {
+            if ($cmd.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $exe.StartsWith($betaNeedle, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        }
         $top = $p
         while ($true) {
             $parent = $byId[[int]$top.ParentProcessId]
@@ -314,6 +319,7 @@ try {
     # Eski surumden kalan kaynak dosyalari derlemeyi bozmasin diye app\src aynalanir.
     foreach ($rel in Get-RelativeFiles $TargetRoot $ProtectedDirs) {
         if ($rel -notmatch '(^|\\)app\\src\\') { continue }
+        if ($rel -match '(^|\\)Turkify Windows Beta\\') { continue }
         if ($sourceSet.Contains($rel) -or (Test-Protected $rel)) { continue }
         $srcDir = Join-Path $Source ($rel.Substring(0, $rel.IndexOf('app\src\') + 7))
         if (-not (Test-Path -LiteralPath $srcDir)) { continue }
@@ -342,6 +348,7 @@ try {
     }
     $apps = @(Join-Path $TargetRoot 'app')
     foreach ($nested in Get-ChildItem -LiteralPath $TargetRoot -Directory -Force) {
+        if ($nested.Name -ieq 'Turkify Windows Beta') { continue }
         $nestedApp = Join-Path $nested.FullName 'app'
         if ((Test-Path -LiteralPath (Join-Path $nestedApp 'node_modules')) -and (Test-Path -LiteralPath (Join-Path $nestedApp 'package.json'))) { $apps += $nestedApp }
     }

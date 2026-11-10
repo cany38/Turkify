@@ -16,7 +16,7 @@ import { spawnSync, type ChildProcess } from "node:child_process";
  * survives module reload in dev mode.
  */
 
-export type ChildPurpose = "badge" | "playback" | "download";
+export type ChildPurpose = "badge" | "playback" | "download" | "playlist";
 
 interface Entry {
   child: ChildProcess;

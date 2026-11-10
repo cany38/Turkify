@@ -47,6 +47,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Validates that a pairing token is a 16-256 character alphanumeric/dash string. */
+export function isValidPairingToken(token: unknown): token is string {
+  return typeof token === "string" && /^[A-Za-z0-9_-]{16,256}$/.test(token.trim());
+}
+
+/** Validates device id format: alphanumeric, underscore, hyphen (1-64 chars). */
+export function isValidDeviceId(id: unknown): id is string {
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id.trim());
+}
+
+/** Validates that an object conforms to a full DeviceRecord structure. */
+export function isDeviceRecord(value: unknown): value is DeviceRecord {
+  if (!isRecord(value)) return false;
+  if (!isValidDeviceId(value.id)) return false;
+  if (typeof value.name !== "string" || !value.name.trim()) return false;
+  if (!normalizeDeviceUrl(value.url)) return false;
+  if (value.token !== undefined && !isValidPairingToken(value.token)) return false;
+  return true;
+}
+
 /**
  * Accepts what a person would actually type: an IP, a host:port, with or
  * without a scheme. Returns a bare origin, or null when it cannot be one.
@@ -78,6 +98,10 @@ export function normalizeDeviceUrl(input: unknown): string | null {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
   if (!parsed.hostname) return null;
+  // Credentials in the URL and cloud metadata / unspecified addresses are
+  // never a device. Private LAN ranges stay allowed: that is what this is for.
+  if (parsed.username || parsed.password) return null;
+  if (/^(169\.254\.|0\.0\.0\.0$|\[::\]$|\[fe80:)/i.test(parsed.hostname)) return null;
   // Path, query and hash are dropped: a device is an origin, not a page.
   return parsed.origin;
 }
@@ -100,13 +124,12 @@ export function sanitizeDeviceList(input: unknown): DeviceRecord[] {
     // One entry per origin; the same machine twice would only confuse.
     if (seen.has(url)) continue;
     seen.add(url);
-    const id = typeof item.id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(item.id)
-      ? item.id
+    const id = isValidDeviceId(item.id)
+      ? (item.id as string).trim()
       : url.replace(/[^A-Za-z0-9]/g, "-").slice(0, 64);
-    const token =
-      typeof item.token === "string" && /^[A-Za-z0-9_-]{16,256}$/.test(item.token.trim())
-        ? item.token.trim()
-        : undefined;
+    const token = isValidPairingToken(item.token)
+      ? item.token.trim()
+      : undefined;
     out.push({
       id,
       name: sanitizeDeviceName(item.name, url.replace(/^https?:\/\//, "")),
@@ -159,7 +182,7 @@ export function parsePairingUrl(input: unknown): { url: string; token?: string }
   const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
   try {
     const token = new URL(withScheme).searchParams.get("token")?.trim();
-    if (token && /^[A-Za-z0-9_-]{16,256}$/.test(token)) return { url, token };
+    if (isValidPairingToken(token)) return { url, token };
   } catch {
     // Not a full URL; the origin alone is still useful.
   }

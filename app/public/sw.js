@@ -42,21 +42,20 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
   if (url.pathname.startsWith("/_next/")) return;
-  if (request.headers.has("range")) return;
+  // BUG #028: Range requests bypass Cache API to prevent TypeError on partial content
+  if (request.headers && typeof request.headers.has === "function" && request.headers.has("range")) return;
 
   if (request.mode === "navigate") {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          // Only a good page may replace the offline shell: one error page
-          // cached as "/" would be served to every later offline open.
-          if (response.ok) {
+          // Only cache complete 200 responses
+          if (response.ok && response.status === 200) {
             const copy = response.clone();
             caches.open(SHELL_CACHE).then((cache) => cache.put("/", copy));
           }
           return response;
         })
-        // Offline: the cached "/" shell answers every page move.
         .catch(() => caches.match("/")),
     );
     return;
@@ -67,9 +66,14 @@ self.addEventListener("fetch", (event) => {
       (hit) =>
         hit ||
         fetch(request).then((response) => {
-          const copy = response.clone();
-          caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy));
+          // BUG #028: Check status === 200 before put to prevent Cache API TypeError
+          if (response.ok && response.status === 200) {
+            const copy = response.clone();
+            caches.open(SHELL_CACHE).then((cache) => cache.put(request, copy));
+          }
           return response;
+        }).catch((err) => {
+          return caches.match(request);
         }),
     ),
   );

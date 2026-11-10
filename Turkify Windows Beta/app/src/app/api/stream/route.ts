@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
   }
   if (!outcome.url) {
     return NextResponse.json(
-      { error: `Ses akışı bulunamadı. ${outcome.error}`.trim() },
+      { error: outcome.error || "Ses akışı bulunamadı." },
       { status: 502 },
     );
   }

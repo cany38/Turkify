@@ -41,8 +41,12 @@ export async function POST(request: NextRequest) {
   try {
     if (enabled) await startShareGateway();
     else await stopShareGateway();
-  } catch {
-    return NextResponse.json({ error: "Paylasim acilamadi." }, { status: 500 });
+  } catch (err) {
+    const message =
+      err instanceof Error && err.message
+        ? err.message
+        : "Paylaşım açılamadı.";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
   const status = await shareGatewayStatus();
   return NextResponse.json(status, { headers: NO_STORE });

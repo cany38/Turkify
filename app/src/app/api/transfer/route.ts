@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { readDevices } from "../../../lib/device-store";
+import { normalizeDeviceUrl } from "../../../lib/devices";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
 import {
@@ -47,18 +48,27 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ job: running ?? null }, { headers: NO_STORE });
   }
 
-  const deviceUrl = typeof record.url === "string" ? record.url : "";
+  const rawUrl = typeof record.url === "string" ? record.url : "";
+  const normalizedUrl = normalizeDeviceUrl(rawUrl);
+  const deviceId = typeof record.deviceId === "string" ? record.deviceId : (typeof record.id === "string" ? record.id : "");
+
+  const { devices } = await readDevices();
+  const device = devices.find((d) =>
+    (deviceId && d.id === deviceId) ||
+    (normalizedUrl && normalizeDeviceUrl(d.url) === normalizedUrl) ||
+    d.url === rawUrl
+  );
+
+  const targetUrl = device?.url ?? normalizedUrl ?? rawUrl;
 
   // Claim the slot before the first await. Checking and claiming in separate
   // turns would let two clicks arriving together both start a transfer, and
   // they would then copy the same files on top of each other.
-  const id = reserveTransfer(deviceUrl);
+  const id = reserveTransfer(targetUrl);
   if (!id) {
     return NextResponse.json({ job: runningTransfer() }, { headers: NO_STORE });
   }
 
-  const { devices } = await readDevices();
-  const device = devices.find((d) => d.url === deviceUrl);
   // A refusal stays on record as the job's error: released as "cancelled" it
   // was hidden by the page and the Transfer button seemed to do nothing.
   if (!device) {

@@ -15,7 +15,11 @@ export const dynamic = "force-dynamic";
  * The choice lives on the server, not the browser: the server writes the
  * file, and the choice survives even a cleared localStorage.
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
+  // The path names a folder on this computer, right down to the user name:
+  // only the machine that owns it reads it back.
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   const info = await readDownloadDir();
   const problem = await checkDownloadDir(info.dir);
   return NextResponse.json({ ...info, problem });

@@ -10,7 +10,7 @@ export async function uniqueTargetName(dir: string, desired: string): Promise<st
   const ext = path.extname(desired);
   const stem = desired.slice(0, desired.length - ext.length);
   let candidate = desired;
-  for (let i = 2; i < 500; i++) {
+  for (let i = 2; i <= 500; i++) {
     try {
       await fs.promises.access(path.join(dir, candidate));
     } catch {
@@ -46,7 +46,8 @@ export function truncateCodePoints(value: string, maxLength: number): string {
 
 /** Windows drops trailing dots/spaces on create ("ad." lands as "ad"). */
 function stripTrailingDots(value: string): string {
-  return value.replace(/[.\s]+$/, "");
+  // Leading dots too: a name starting with "." is a hidden file.
+  return value.replace(/^[.\s]+|[.\s]+$/g, "");
 }
 
 /** Retries for an exclusive-claim open before giving up. */

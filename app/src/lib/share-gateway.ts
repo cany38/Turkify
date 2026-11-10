@@ -70,6 +70,7 @@ const gatewayGlobal = globalThis as typeof globalThis & {
     startedAt: number;
     /** Suren acilis: ayni anda gelen ikinci "Ac" ikinci bir soket acmasin. */
     starting?: Promise<number> | null;
+    lastError?: string | null;
   };
 };
 const gatewayState = (gatewayGlobal.__turkifyShareGateway ??= {
@@ -77,6 +78,7 @@ const gatewayState = (gatewayGlobal.__turkifyShareGateway ??= {
   port: 0,
   startedAt: Date.now(),
   starting: null,
+  lastError: null,
 });
 
 export function shareGatewayPort(): number {
@@ -392,20 +394,46 @@ export function startShareGateway(preferredPort = LAN_SHARE_PORT): Promise<numbe
 async function openShareGateway(preferredPort: number): Promise<number> {
   await writeLanShareState(true);
   await ensureLanShareToken();
-  const errors: unknown[] = [];
+  const inUseErrors: NodeJS.ErrnoException[] = [];
+  const permissionErrors: NodeJS.ErrnoException[] = [];
+  const otherErrors: unknown[] = [];
+
   for (let offset = 0; offset < 8; offset++) {
     const candidate = preferredPort + offset;
     try {
-      // eslint-disable-next-line no-await-in-loop
       await listenOnce(candidate);
       gatewayState.startedAt = Date.now();
+      gatewayState.lastError = null;
       return candidate;
     } catch (error) {
-      errors.push(error);
+      const err = error as NodeJS.ErrnoException;
+      if (err?.code === "EADDRINUSE") {
+        inUseErrors.push(err);
+      } else if (err?.code === "EACCES" || err?.code === "EPERM") {
+        permissionErrors.push(err);
+      } else {
+        otherErrors.push(error);
+      }
     }
   }
+
   await writeLanShareState(false).catch(() => undefined);
-  throw errors[0] instanceof Error ? errors[0] : new Error("Port acilamadi.");
+
+  let descriptiveError: string;
+  if (inUseErrors.length > 0 && inUseErrors.length >= (8 - otherErrors.length)) {
+    descriptiveError = `Port çakışması: ${preferredPort}-${preferredPort + 7} portları başka bir uygulama veya servis tarafından kullanılıyor. Lütfen çakışan uygulamayı kapatın veya portu serbest bırakın.`;
+  } else if (permissionErrors.length > 0) {
+    descriptiveError = `Güvenlik duvarı veya yetki engeli: 0.0.0.0:${preferredPort} portu açılamadı. Windows Defender Güvenlik Duvarı izinlerini kontrol edin veya uygulamayı yönetici olarak çalıştırın.`;
+  } else {
+    const firstErr = otherErrors[0] as Error | undefined;
+    descriptiveError = firstErr?.message ? `Ağ geçidi başlatılamadı: ${firstErr.message}` : "Port açılamadı.";
+  }
+
+  gatewayState.lastError = descriptiveError;
+  const errorObj = new Error(descriptiveError);
+  if (inUseErrors.length > 0) (errorObj as NodeJS.ErrnoException).code = "EADDRINUSE";
+  else if (permissionErrors.length > 0) (errorObj as NodeJS.ErrnoException).code = "EACCES";
+  throw errorObj;
 }
 
 /** Paylasimi kapatir: soketi kapatir, bayragi dosyaya yazar. Anahtar ayni kalir. */
@@ -417,7 +445,15 @@ export async function stopShareGateway(): Promise<void> {
   gatewayState.port = 0;
   if (current) {
     await new Promise<void>((resolve) => {
-      current.close(() => resolve());
+      // One settle only: the close callback and the forced drop race, and a
+      // promise that resolves twice still has to be awaited by its caller.
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      current.close(() => done());
       // Bekleyen baglanti 1 saniyede zorla dusurulur; yoksa port acik kalir.
       setTimeout(() => {
         try {
@@ -425,7 +461,7 @@ export async function stopShareGateway(): Promise<void> {
         } catch {
           // Zaten kapali olabilir.
         }
-        resolve();
+        done();
       }, 1000).unref?.();
     });
   }
@@ -466,6 +502,7 @@ export async function shareGatewayStatus(): Promise<{
   url: string | null;
   pairingUrl: string | null;
   uptimeSeconds: number;
+  error?: string | null;
 }> {
   const state = await readLanShareState();
   // Bayrak dosyada acik ama bu process'te soket yoksa (yeniden baslatma):
@@ -487,6 +524,7 @@ export async function shareGatewayStatus(): Promise<{
     url,
     pairingUrl,
     uptimeSeconds: enabled ? Math.max(0, Math.floor((Date.now() - gatewayState.startedAt) / 1000)) : 0,
+    ...(gatewayState.lastError ? { error: gatewayState.lastError } : {}),
   };
 }
 

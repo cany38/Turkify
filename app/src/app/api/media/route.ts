@@ -16,6 +16,11 @@ const CONTENT_TYPES: Record<string, string> = {
   ".wav": "audio/wav",
   ".flac": "audio/flac",
   ".aac": "audio/aac",
+  // Video podcasts: the player reads the audio track, a future player the video.
+  ".mp4": "video/mp4",
+  ".m4v": "video/x-m4v",
+  ".mkv": "video/x-matroska",
+  ".mov": "video/quicktime",
   // Downloaded tracks' cover images sit in this folder too, same endpoint serves them.
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",

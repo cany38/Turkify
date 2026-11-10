@@ -37,13 +37,17 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
 
   const setBand = (index: number, value: number) => {
     const next = [...eqRef.current];
-    next[index] = Math.round(Math.min(EQ_MAX_DB, Math.max(-EQ_MAX_DB, value)) * 10) / 10;
+    const clamped = Number.isFinite(value)
+      ? Math.round(Math.min(EQ_MAX_DB, Math.max(-EQ_MAX_DB, value)) * 10) / 10
+      : 0;
+    next[index] = clamped;
     eqRef.current = next;
     onEq(next);
   };
 
   /** Computes band gain from vertical position (clientY); up = boost. */
   const valueFromClientY = (clientY: number): number => {
+    if (!Number.isFinite(clientY)) return 0;
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect || rect.height <= 0) return 0;
     const ratio = (rect.bottom - clientY) / rect.height;

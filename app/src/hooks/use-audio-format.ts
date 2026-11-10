@@ -29,6 +29,9 @@ export function useAudioFormat() {
   const setAudioFormat = useCallback((format: AudioFormat): boolean => {
     if (!writeStoredAudioFormat(format)) return false;
     setAudioFormatState(format);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("turkify:audio-format-changed", { detail: format }));
+    }
     return true;
   }, []);
 

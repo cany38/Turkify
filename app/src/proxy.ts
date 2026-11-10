@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { resolveAccessMode } from "./lib/access-mode";
-import { HOST_COOKIE, LAN_COOKIE } from "./lib/host-access";
+import { LAN_COOKIE } from "./lib/host-access";
 
 const PAIR_PATH = "/api/server/pair";
 
@@ -46,7 +46,20 @@ export function proxy(request: NextRequest) {
     return new NextResponse("Same-origin request required", { status: 403 });
   }
   if (unsafe && !origin) {
-    return new NextResponse("Same-origin request required", { status: 403 });
+    const referer = request.headers.get("referer");
+    let validReferer = false;
+    if (referer) {
+      try {
+        const refUrl = new URL(referer);
+        validReferer = refUrl.host === host;
+      } catch {
+        validReferer = false;
+      }
+    }
+    const secFetchSite = request.headers.get("sec-fetch-site");
+    if (!validReferer && secFetchSite !== "same-origin" && secFetchSite !== "same-site") {
+      return new NextResponse("Same-origin request required", { status: 403 });
+    }
   }
   return NextResponse.next();
 }

@@ -180,7 +180,7 @@ export function isShareableAddress(address: string): boolean {
  */
 export function isTrustedPeerAddress(address: string | null | undefined): boolean {
   if (!address) return false;
-  let bare = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const bare = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (!bare) return false;
   if (bare.startsWith("::ffff:")) {
     const embedded = bare.slice("::ffff:".length);

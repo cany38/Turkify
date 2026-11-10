@@ -432,6 +432,7 @@ export interface Messages {
     loadingMore: string;
     noMoreResults: string;
     youtubeQuota: (p: { hours: number }) => string;
+    backupKeyNotice: string;
     errorPrefix: string;
     previewNotice: string;
     playTrack: (p: { title: string }) => string;
@@ -480,14 +481,17 @@ export interface Messages {
   youtubeKey: {
     title: string;
     intro: string;
+    howToShow: string;
+    howToHide: string;
     steps: string[];
     apiKeyLabel: string;
     apiKeyPlaceholder: string;
     verifyAndSave: string;
     verifying: string;
     verifiedSaved: string;
+    savedBadge: string;
+    removeSaved: string;
     verifyTitle: string;
-    verifyNotice: string;
     stepFormat: string;
     stepKey: string;
     statusPending: string;
@@ -905,6 +909,7 @@ const TR: Messages = {
     loadingMore: "Daha fazla yükleniyor...",
     noMoreResults: "Başka sonuç yok.",
     youtubeQuota: (p) => `YouTube günlük arama kotası doldu. ${p.hours} saat sonra tekrar deneyin.`,
+    backupKeyNotice: "Anahtarsız YouTube yolu çalışmadı; kayıtlı yedek anahtar kullanıldı.",
     errorPrefix: "Arama hatası:",
     previewNotice: "Satıra tıklayınca parça hemen çalar; indirmeyi beklemen gerekmez. İndir düğmesi parçayı kütüphanene kaydeder.",
     playTrack: (p) => `${p.title} parçasını çal`,
@@ -951,8 +956,10 @@ const TR: Messages = {
     rateWarningClose: "Uyarıyı kapat",
   },
   youtubeKey: {
-    title: "YouTube bağlantısı",
-    intro: "YouTube araması için YouTube API anahtarı gerekli. Anahtar yalnız bu tarayıcıda saklanır, başka bir yere kaydedilmez.",
+    title: "YouTube yedek anahtarı",
+    intro: "Uygulama anahtarsız çalışır, bu anahtar yalnızca anahtarsız yol bir gün çalışmazsa devreye giren yedektir. Anahtar sadece cihazınızda saklanır, başka bir yere kaydedilmez.",
+    howToShow: "Nasıl alınır?",
+    howToHide: "Yönergeyi gizle",
     steps: [
       "console.cloud.google.com adresine git ve yeni bir proje oluştur.",
       "APIs & Services > Library yolunu aç.",
@@ -967,8 +974,9 @@ const TR: Messages = {
     verifyAndSave: "Doğrula ve kaydet",
     verifying: "Doğrulanıyor…",
     verifiedSaved: "Anahtar YouTube tarafından doğrulandı ve bu tarayıcıya kaydedildi.",
+    savedBadge: "Yedek anahtar kayıtlı.",
+    removeSaved: "Kaldır",
     verifyTitle: "Doğrulama",
-    verifyNotice: "Doğrulama 1 kota birimlik videos.list çağrısıyla yapılır; gerçek arama denemesi 100 birim yakacağı için bilerek atlanır.",
     stepFormat: "Biçim kontrolü",
     stepKey: "Google anahtarı kabul ediyor mu",
     statusPending: "bekliyor",
@@ -1387,6 +1395,7 @@ const EN: Messages = {
     loadingMore: "Loading more...",
     noMoreResults: "No more results.",
     youtubeQuota: (p) => `YouTube daily search quota exceeded. Try again in ${p.hours} hours.`,
+    backupKeyNotice: "The keyless YouTube road failed; the saved backup key was used.",
     errorPrefix: "Search error:",
     previewNotice: "Click a row to play it right away, no need to wait for a download. The Download button saves it to your library.",
     playTrack: (p) => `Play ${p.title}`,
@@ -1433,8 +1442,10 @@ const EN: Messages = {
     rateWarningClose: "Dismiss warning",
   },
   youtubeKey: {
-    title: "YouTube connection",
-    intro: "A YouTube API key is needed for YouTube search. The key is stored only in this browser and never saved anywhere else.",
+    title: "YouTube backup key",
+    intro: "The app works without a key; this key is only the backup, used if the keyless road ever stops working. The key is stored only on your device and never saved anywhere else.",
+    howToShow: "How do I get one?",
+    howToHide: "Hide the steps",
     steps: [
       "Go to console.cloud.google.com and create a new project.",
       "Open the APIs & Services > Library page.",
@@ -1449,8 +1460,9 @@ const EN: Messages = {
     verifyAndSave: "Verify and save",
     verifying: "Verifying…",
     verifiedSaved: "Key verified by YouTube and saved in this browser.",
+    savedBadge: "Backup key is saved.",
+    removeSaved: "Remove",
     verifyTitle: "Verification",
-    verifyNotice: "Verification uses a 1-quota-unit videos.list call; a real search trial is deliberately skipped because it would cost 100 units.",
     stepFormat: "Format check",
     stepKey: "Does Google accept the key",
     statusPending: "pending",
@@ -1853,6 +1865,7 @@ const AZ: Messages = {
     loadingMore: "Daha çox nəticə yüklənir...",
     noMoreResults: "Başqa nəticə yoxdur.",
     youtubeQuota: (p) => `YouTube-un gündəlik axtarış limiti bitib. ${p.hours} saat sonra yenidən sınayın.`,
+    backupKeyNotice: "Açarsız YouTube yolu işləmədi; saxlanılan ehtiyat açar istifadə edildi.",
     errorPrefix: "Axtarış xətası:",
     previewNotice: "Sətrə kliklədikdə mahnı dərhal oxudulur; endirməni gözləməyə ehtiyac yoxdur. Endir düyməsi mahnını kitabxananızda saxlayır.",
     playTrack: (p) => `${p.title} mahnısını oxut`,
@@ -1899,15 +1912,17 @@ const AZ: Messages = {
     rateWarningClose: "Xəbərdarlığı bağla",
   },
   youtubeKey: {
-    title: "YouTube bağlantısı",
-    intro: "YouTube axtarışı üçün YouTube API açarı tələb olunur. Açar yalnız bu brauzerdə saxlanılır və başqa yerə yazılmır.",
+    title: "YouTube ehtiyat açarı",
+    intro: "Tətbiq açarsız işləyir; bu açar yalnız açarsız yol bir gün işləməzsə istifadə olunan ehtiyatdır. Açar yalnız cihazınızda saxlanılır və başqa yerə yazılmır.",
+    howToShow: "Necə alınır?",
+    howToHide: "Təlimatı gizlət",
     steps: [
       "console.cloud.google.com ünvanına keçin və yeni layihə yaradın.",
       "APIs & Services > Library səhifəsini açın.",
       "“YouTube Data API v3” axtarın və Enable düyməsi ilə aktivləşdirin.",
       "APIs & Services > Credentials bölməsində Create credentials > API key seçin.",
       "Açılan pəncərədə ad yazın (məsələn, Turkify). “Authenticate API calls through a service account” xanasını İŞARƏLƏMƏYİN; bu seçim Vertex/Gemini üçündür və YouTube açarının işləməsinə mane olur.",
-      "API restrictions bölməsində YouTube Data API v3 seçili qalsın. Application restrictions bölməsində None seçin: sorğunu brauzer deyil, öz serveriniz göndərir; Websites seçilsə, referrer olmadığı üçün 403 xətası yaranar.",
+      "API restrictions bölməsində YouTube Data API v3 seçilmiş qalsın. Application restrictions bölməsində None seçin: sorğunu brauzer deyil, öz serveriniz göndərir; Websites seçilsə, referrer olmadığı üçün 403 xətası yaranar.",
       "Create düyməsini basın, yaradılmış açarı kopyalayın, aşağıdakı xanaya yapışdırın və Yoxla və yadda saxla düyməsini basın.",
     ],
     apiKeyLabel: "API açarı",
@@ -1915,8 +1930,9 @@ const AZ: Messages = {
     verifyAndSave: "Yoxla və yadda saxla",
     verifying: "Yoxlanılır…",
     verifiedSaved: "Açar YouTube tərəfindən yoxlanıldı və bu brauzerdə saxlanıldı.",
+    savedBadge: "Ehtiyat açar saxlanıldı.",
+    removeSaved: "Sil",
     verifyTitle: "Yoxlama",
-    verifyNotice: "Yoxlama 1 kvota vahidlik videos.list sorğusundan istifadə edir; real axtarış sınağı 100 vahid sərf etdiyi üçün məqsədli şəkildə ötürülür.",
     stepFormat: "Format yoxlaması",
     stepKey: "Google açarı qəbul edirmi",
     statusPending: "gözləyir",

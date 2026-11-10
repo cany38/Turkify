@@ -102,6 +102,18 @@ function rampFadeGain(ctx: AudioContext | null, fade: GainNode | null, target: n
   }
 }
 
+function rampVolumeGain(ctx: AudioContext | null, volNode: GainNode | null, target: number, ms = 25): void {
+  if (!ctx || !volNode) return;
+  try {
+    const now = ctx.currentTime;
+    volNode.gain.cancelScheduledValues(now);
+    volNode.gain.setValueAtTime(volNode.gain.value, now);
+    volNode.gain.linearRampToValueAtTime(target, now + ms / 1000);
+  } catch {
+    // ignore
+  }
+}
+
 /** Drops a fade-out in flight; the element keeps playing at its own volume. */
 function cancelPendingPause(pending: { current: PendingPause | null }): void {
   const current = pending.current;
@@ -436,10 +448,12 @@ export function useAudioPlayer(options: Options = {}) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolumeState] = useState(0.9);
+  const volumeRef = useRef(0.9);
   const [muted, setMuted] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
   /** Remote source address resolving: audio has not started but there is no error either. */
   const [isResolving, setIsResolving] = useState(false);
+  const isResolvingRef = useRef(false);
   // First render is always DEFAULT_REMIX (hydration safety); the stored value
   // is read async after mount and applied.
   const [remix, setRemixState] = useState<RemixSettings>(DEFAULT_REMIX);
@@ -457,6 +471,7 @@ export function useAudioPlayer(options: Options = {}) {
   const graphSuspendTimerRef = useRef<number | undefined>(undefined);
   // Last node before the speakers; user pauses fade it instead of cutting.
   const fadeGainRef = useRef<GainNode | null>(null);
+  const volumeGainRef = useRef<GainNode | null>(null);
   const pendingPauseRef = useRef<PendingPause | null>(null);
   const chainRef = useRef<RemixChain | null>(null);
   const sourceRef = useRef<MediaElementAudioSourceNode | null>(null);
@@ -466,6 +481,28 @@ export function useAudioPlayer(options: Options = {}) {
   useEffect(() => {
     errorsRef.current = t.playerErrors;
   }, [t.playerErrors]);
+
+  // Ensure AudioContext is resumed/unlocked on any user interaction if it became suspended
+  useEffect(() => {
+    const unlockContext = () => {
+      const ctx = audioCtxRef.current;
+      if (ctx && ctx.state === "suspended") {
+        void ctx.resume().then(() => {
+          if (fadeGainRef.current) {
+            rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
+          }
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener("pointerdown", unlockContext, { passive: true });
+    window.addEventListener("keydown", unlockContext, { passive: true });
+    window.addEventListener("touchstart", unlockContext, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlockContext);
+      window.removeEventListener("keydown", unlockContext);
+      window.removeEventListener("touchstart", unlockContext);
+    };
+  }, []);
 
   useEffect(() => {
     queueRef.current = queue;
@@ -503,33 +540,39 @@ export function useAudioPlayer(options: Options = {}) {
       setSimilarError({ id: similarErrorSeqRef.current, message });
     };
     void (async () => {
-      const own = await fetchSimilarTracks(seed.artist, seed.title, SMART_MAX, controller.signal);
-      if (stale()) return;
-      if (own.error) {
-        reportError(own.error);
-        return;
-      }
-      let fresh = own.tracks.map((track) => toStreamedTrack(track, format));
-      if (usableCount(fresh) === 0) {
-        // Nothing new around this artist: borrow from the next artists of the
-        // playlist, so suggestions keep the list's mood.
-        for (const artist of upcomingOtherArtists(contextTracksRef.current, seed.id, seed.artist, 2)) {
-          const borrowed = await fetchSimilarTracks(artist, "", SMART_MAX, controller.signal);
-          if (stale()) return;
-          if (borrowed.error) {
-            reportError(borrowed.error);
-            return;
+      try {
+        const own = await fetchSimilarTracks(seed.artist, seed.title, SMART_MAX, controller.signal);
+        if (stale()) return;
+        if (own.error) {
+          reportError(own.error);
+          return;
+        }
+        let fresh = own.tracks.map((track) => toStreamedTrack(track, format));
+        if (usableCount(fresh) === 0) {
+          // Nothing new around this artist: borrow from the next artists of the
+          // playlist, so suggestions keep the list's mood.
+          for (const artist of upcomingOtherArtists(contextTracksRef.current, seed.id, seed.artist, 2)) {
+            const borrowed = await fetchSimilarTracks(artist, "", SMART_MAX, controller.signal);
+            if (stale()) return;
+            if (borrowed.error) {
+              reportError(borrowed.error);
+              return;
+            }
+            fresh = [...fresh, ...borrowed.tracks.map((track) => toStreamedTrack(track, format))];
+            if (usableCount(fresh) > 0) break;
           }
-          fresh = [...fresh, ...borrowed.tracks.map((track) => toStreamedTrack(track, format))];
-          if (usableCount(fresh) > 0) break;
+        }
+        // Candidates from earlier songs of the same playlist stay as a reserve,
+        // so the 2+1 rhythm does not run dry when one artist has nothing new.
+        setSimilarPool((previous) => ({
+          contextKey,
+          tracks: mergeSimilarPools(fresh, previous.contextKey === contextKey ? previous.tracks : []),
+        }));
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          reportError(err instanceof Error ? err.message : String(err));
         }
       }
-      // Candidates from earlier songs of the same playlist stay as a reserve,
-      // so the 2+1 rhythm does not run dry when one artist has nothing new.
-      setSimilarPool((previous) => ({
-        contextKey,
-        tracks: mergeSimilarPools(fresh, previous.contextKey === contextKey ? previous.tracks : []),
-      }));
     })();
     return () => controller.abort();
   }, [currentTrack, shuffleMode, contextKey, options.similarFormat, queueActive]);
@@ -603,10 +646,17 @@ export function useAudioPlayer(options: Options = {}) {
         }
         chainRef.current = chain;
         try {
+          const volNode = ctx.createGain();
+          volNode.gain.value = volumeRef.current;
+          volumeGainRef.current = volNode;
+
           const fade = ctx.createGain();
-          fade.connect(ctx.destination);
-          chain.output.connect(fade);
+          fade.gain.value = 1;
           fadeGainRef.current = fade;
+
+          chain.output.connect(volNode);
+          volNode.connect(fade);
+          fade.connect(ctx.destination);
         } catch {
           // ignore
         }
@@ -754,6 +804,7 @@ export function useAudioPlayer(options: Options = {}) {
     // too, and the new track never queues behind it.
     resolveAbortRef.current?.abort();
     resolveAbortRef.current = null;
+    isResolvingRef.current = false;
     setIsResolving(false);
     cancelAllFormatWork();
     const url = getPlayableUrl(track);
@@ -793,10 +844,27 @@ export function useAudioPlayer(options: Options = {}) {
 
     const attachAndPlay = () => {
     try {
+      window.clearTimeout(graphSuspendTimerRef.current);
+      const ctx = audioCtxRef.current;
+      if (ctx && ctx.state === "suspended") {
+        try {
+          void ctx.resume().then(() => {
+            rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
+          }).catch(() => {
+            // resume blocked
+          });
+        } catch {
+          // ignore
+        }
+      }
       // Before switching sources the pipeline resets fully: when the old load
       // hangs half-done/stalled, the browser can silently reject the new src
       // (stuck at readyState 0). Empty src + load() drops the old state for sure.
       try {
+        if (!el.paused && ctx && fadeGainRef.current && ctx.state === "running") {
+          // Prevent pop/click: ramp gain down quickly before cutting audio stream
+          rampFadeGain(ctx, fadeGainRef.current, 0, 15);
+        }
         el.pause();
       } catch {
         // ignore
@@ -822,33 +890,53 @@ export function useAudioPlayer(options: Options = {}) {
       } catch {
         // handleLoadedMetadata applies the stored position once metadata lands.
       }
-      const promise = el.play();
-      if (promise && typeof promise.catch === "function") {
-        promise.catch((err: unknown) => {
-          // Stale event: when we already moved to another track, write no error.
-          if (requestRef.current !== myRequest) return;
-          const name = getPlayErrorName(err);
-          if (name === "AbortError") return;
-          if (name === "NotSupportedError") {
-            if (retryStreamOnceRef.current(track)) return;
+
+      const executePlay = () => {
+        const promise = el.play();
+        if (promise && typeof promise.catch === "function") {
+          promise.catch((err: unknown) => {
+            // Stale event: when we already moved to another track, write no error.
+            if (requestRef.current !== myRequest) return;
+            const name = getPlayErrorName(err);
+            if (name === "AbortError") return;
+            if (name === "NotSupportedError") {
+              if (retryStreamOnceRef.current(track)) return;
+              setIsPlaying(false);
+              setPlayerError(getUnplayableMessage(track, errorsRef.current));
+              return;
+            }
+            // A source error (handleError) already present must not be
+            // overwritten with the generic message.
+            try {
+              if (el.error) return;
+            } catch {
+              // ignore
+            }
             setIsPlaying(false);
-            setPlayerError(getUnplayableMessage(track, errorsRef.current));
-            return;
-          }
-          // A source error (handleError) already present must not be
-          // overwritten with the generic message.
-          try {
-            if (el.error) return;
-          } catch {
-            // ignore
-          }
-          setIsPlaying(false);
-          setPlayerError(
-            name === "NotAllowedError"
-              ? errorsRef.current.blocked
-              : errorsRef.current.startFailed,
-          );
-        });
+            setPlayerError(
+              name === "NotAllowedError"
+                ? errorsRef.current.blocked
+                : errorsRef.current.startFailed,
+            );
+          });
+        }
+      };
+
+      if (ctx && ctx.state === "suspended") {
+        ctx.resume()
+          .then(() => {
+            if (requestRef.current === myRequest) {
+              rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
+              executePlay();
+            }
+          })
+          .catch(() => {
+            if (requestRef.current === myRequest) {
+              executePlay();
+            }
+          });
+      } else {
+        executePlay();
       }
     } catch {
       if (requestRef.current !== myRequest) return;
@@ -872,6 +960,7 @@ export function useAudioPlayer(options: Options = {}) {
       }
       const controller = new AbortController();
       resolveAbortRef.current = controller;
+      isResolvingRef.current = true;
       setIsResolving(true);
       // Badge probes must not start new yt-dlp runs meanwhile; the user is
       // waiting for sound, not a codec label.
@@ -910,7 +999,10 @@ export function useAudioPlayer(options: Options = {}) {
         .finally(() => {
           releasePriority();
           if (resolveAbortRef.current === controller) resolveAbortRef.current = null;
-          if (requestRef.current === myRequest) setIsResolving(false);
+          if (requestRef.current === myRequest) {
+            isResolvingRef.current = false;
+            setIsResolving(false);
+          }
         });
       return;
     }
@@ -1009,12 +1101,13 @@ export function useAudioPlayer(options: Options = {}) {
     const order = orderIdsRef.current;
     const effective = queueRef.current;
     const cur = from;
-    if (!order || !cur) return;
+    if (!order || !cur || order.length <= 0 || effective.length <= 0) return;
     const pos = order.indexOf(cur.id);
     const base = pos >= 0 ? pos : orderPosRef.current;
     let nextPos = base + direction;
     if (nextPos < 0 || nextPos >= order.length) {
       if (repeatModeRef.current !== "off") {
+        if (order.length <= 0) return;
         nextPos = (nextPos + order.length) % order.length;
       } else if (direction === 1) {
         if (!tryRefill()) setIsPlaying(false);
@@ -1102,11 +1195,21 @@ export function useAudioPlayer(options: Options = {}) {
       }
     }, 1000);
 
+    let lastTimeUpdate = 0;
     const handleTimeUpdate = () => {
       const track = currentRef.current;
       if (!track) return;
-      const position = Number.isFinite(el.currentTime) ? Math.max(0, el.currentTime) : 0;
-      currentTimeRef.current = position;
+      const rawPos = Number.isFinite(el.currentTime) ? Math.max(0, el.currentTime) : 0;
+      currentTimeRef.current = rawPos;
+
+      const now = performance.now();
+      const isNearEnd = el.duration > 0 && (el.duration - rawPos) < 0.5;
+      if (!isNearEnd && (now - lastTimeUpdate < 250)) {
+        return;
+      }
+      lastTimeUpdate = now;
+
+      const position = Math.round(rawPos * 10) / 10;
       setCurrentTime(position);
       const bucket = Math.floor(position / 5);
       if (bucket !== persistedTimeBucketRef.current) {
@@ -1119,8 +1222,11 @@ export function useAudioPlayer(options: Options = {}) {
       const track = currentRef.current;
       if (!track) return;
       streamRetryRef.current = null;
-      const d = Number.isFinite(el.duration) ? el.duration : 0;
+      const rawDuration = Number.isFinite(el.duration) ? el.duration : 0;
+      const d = Math.round(rawDuration * 10) / 10;
       setDuration(d);
+      // Ensure playback speed and pitch preservation stay consistent across track switches
+      applySpeedToElement(el, remixRef.current.speed);
       const pending = pendingSeekRef.current;
       if (pending !== null) {
         const position = d > 0 ? Math.min(pending, Math.max(0, d - 0.25)) : pending;
@@ -1143,16 +1249,17 @@ export function useAudioPlayer(options: Options = {}) {
       // ensureAudioGraph: undo a suspend or a faded pause left by the last pause.
       window.clearTimeout(graphSuspendTimerRef.current);
       cancelPendingPause(pendingPauseRef);
+      // Re-apply speed and pitch setting to prevent browser resetting playbackRate
+      applySpeedToElement(el, remixRef.current.speed);
       const ctx = audioCtxRef.current;
       if (ctx && ctx.state !== "closed") {
-        try {
-          void ctx.resume().catch(() => {
-            // ignore
-          });
-        } catch {
-          // ignore
+        if (ctx.state === "suspended") {
+          void ctx.resume().then(() => {
+            rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
+          }).catch(() => {});
+        } else {
+          rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
         }
-        rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
       }
       setIsPlaying(true);
       const track = currentRef.current;
@@ -1160,6 +1267,14 @@ export function useAudioPlayer(options: Options = {}) {
     };
     const handlePause = () => {
       setIsPlaying(false);
+      // If we are currently resolving a stream track, this is an internal source switch,
+      // not a user-initiated pause; do not schedule AudioContext suspension.
+      if (isResolvingRef.current) {
+        window.clearTimeout(graphSuspendTimerRef.current);
+        const track = currentRef.current;
+        if (track) savePlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
+        return;
+      }
       // A paused element still feeds a running AudioContext, which keeps an
       // output stream open and burning CPU. Suspending closes the stream;
       // ensureAudioGraph and handlePlay resume it on the next play.
@@ -1187,9 +1302,23 @@ export function useAudioPlayer(options: Options = {}) {
         return;
       }
 
+      // Loop single: seamlessly restart current track without tearing down the audio pipeline
       if (repeatModeRef.current === "one") {
-        startPlaybackRef.current(cur, q);
-        return;
+        try {
+          el.currentTime = 0;
+          currentTimeRef.current = 0;
+          setCurrentTime(0);
+          const p = el.play();
+          if (p && typeof p.catch === "function") {
+            p.catch(() => {
+              startPlaybackRef.current(cur, q, 0);
+            });
+          }
+          return;
+        } catch {
+          startPlaybackRef.current(cur, q, 0);
+          return;
+        }
       }
 
       // The queue goes first, in its own order: no shuffle, no suggestions.
@@ -1203,6 +1332,10 @@ export function useAudioPlayer(options: Options = {}) {
 
       // Shuffled progress owns the order; never fall into natural logic.
       if (orderIdsRef.current) {
+        if (orderIdsRef.current.length <= 0 || q.length <= 0) {
+          setIsPlaying(false);
+          return;
+        }
         stepOrderedRef.current(1, listCur);
         return;
       }
@@ -1294,6 +1427,7 @@ export function useAudioPlayer(options: Options = {}) {
       }
       chainRef.current = null;
       sourceRef.current = null;
+      volumeGainRef.current = null;
       fadeGainRef.current = null;
       cancelPendingPause(pendingPauseRef);
       window.clearTimeout(graphSuspendTimerRef.current);
@@ -1692,6 +1826,7 @@ export function useAudioPlayer(options: Options = {}) {
   const setVolume = useCallback((value: number) => {
     const el = audioRef.current;
     const clamped = Math.max(0, Math.min(1, value));
+    volumeRef.current = clamped;
     setVolumeState(clamped);
     if (pendingPauseRef.current && pendingPauseRef.current.volume !== null) {
       pendingPauseRef.current.volume = clamped;
@@ -1702,6 +1837,11 @@ export function useAudioPlayer(options: Options = {}) {
         el.muted = false;
         setMuted(false);
       }
+    }
+    const ctx = audioCtxRef.current;
+    const volNode = volumeGainRef.current;
+    if (ctx && volNode && ctx.state === "running") {
+      rampVolumeGain(ctx, volNode, clamped, 25);
     }
   }, []);
 
@@ -1791,6 +1931,7 @@ export function useAudioPlayer(options: Options = {}) {
     // A finished queue hands back to the list song it interrupted.
     const from = finishQueue();
     if (orderIdsRef.current) {
+      if (orderIdsRef.current.length <= 0 || queueRef.current.length <= 0) return;
       stepOrdered(1, from);
       return;
     }
@@ -1869,6 +2010,10 @@ export function useAudioPlayer(options: Options = {}) {
       return;
     }
     if (orderIdsRef.current) {
+      if (orderIdsRef.current.length <= 0 || queueRef.current.length <= 0) {
+        seekTo(0);
+        return;
+      }
       stepOrdered(-1);
       return;
     }
@@ -2067,12 +2212,12 @@ export function useAudioPlayer(options: Options = {}) {
       session.setPositionState({
         duration: total,
         position: Math.max(0, Math.min(currentTime, total)),
-        playbackRate: remix.speed || 1,
+        playbackRate: isPlaying ? (remix.speed || 1) : 0,
       });
     } catch {
       // Some browsers do not support the full position state.
     }
-  }, [currentTime, currentTrack, duration, remix.speed]);
+  }, [currentTime, currentTrack, duration, isPlaying, remix.speed]);
 
   useEffect(() => {
     const persist = () => {
@@ -2309,12 +2454,16 @@ export function useAudioPlayer(options: Options = {}) {
       const order = orderIdsRef.current;
       const removedAt = order.indexOf(trackId);
       const nextOrder = order.filter((id) => id !== trackId);
-      // Positions after the deleted song move up by one.
-      const playingAt = nextOrder.indexOf(currentRef.current?.id ?? "");
-      const shifted = removedAt >= 0 && removedAt < orderPosRef.current
-        ? orderPosRef.current - 1
-        : orderPosRef.current;
-      applyOrder(nextOrder, playingAt >= 0 ? playingAt : Math.min(Math.max(0, shifted), Math.max(0, nextOrder.length - 1)));
+      if (nextOrder.length <= 0) {
+        applyOrder(null, 0);
+      } else {
+        // Positions after the deleted song move up by one.
+        const playingAt = nextOrder.indexOf(currentRef.current?.id ?? "");
+        const shifted = removedAt >= 0 && removedAt < orderPosRef.current
+          ? orderPosRef.current - 1
+          : orderPosRef.current;
+        applyOrder(nextOrder, playingAt >= 0 ? playingAt : Math.min(Math.max(0, shifted), Math.max(0, nextOrder.length - 1)));
+      }
     }
     const nextFallback = fallbackQueueRef.current.filter((t) => t.id !== trackId);
     fallbackQueueRef.current = nextFallback;
@@ -2330,6 +2479,7 @@ export function useAudioPlayer(options: Options = {}) {
       // A stream still resolving for it is dropped too, server side included.
       resolveAbortRef.current?.abort();
       resolveAbortRef.current = null;
+      isResolvingRef.current = false;
       setIsResolving(false);
       const el = audioRef.current;
       if (el) {
@@ -2365,7 +2515,11 @@ export function useAudioPlayer(options: Options = {}) {
       applySmartIds(smartIdsRef.current.filter((id) => id !== trackId));
       if (orderIdsRef.current) {
         const nextOrder = orderIdsRef.current.filter((id) => id !== trackId);
-        applyOrder(nextOrder, Math.min(orderPosRef.current, Math.max(0, nextOrder.length - 1)));
+        if (nextOrder.length <= 0) {
+          applyOrder(null, 0);
+        } else {
+          applyOrder(nextOrder, Math.min(orderPosRef.current, Math.max(0, nextOrder.length - 1)));
+        }
       }
     },
     [applyOrder, applySmartIds, applyPlayQueue],

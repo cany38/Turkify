@@ -22,7 +22,14 @@ const MINUTE_MS = 60_000;
 
 // The real check and plain rate limiting. A bare 403 is left out on purpose:
 // an expired stream address answers 403 too, and that is no reason to stop.
-const BOT_CHECK = /sign in to confirm|not a bot|\b429\b|too many requests/i;
+//
+// "Sign in to confirm your age" is left out too, and that one mattered: the
+// old pattern matched any "sign in to confirm", so a single age-restricted
+// video in a search result switched every codec badge off for half an hour.
+// The age gate is per video and has nothing to do with rate limiting.
+// "Please sign in. This helps protect our community." is likewise per video
+// and is answered by the embedded-player fallback, not by backing off.
+const BOT_CHECK = /not a bot|\b429\b|too many requests/i;
 
 interface LimiterState {
   starts: number[];

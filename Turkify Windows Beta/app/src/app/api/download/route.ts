@@ -24,6 +24,7 @@ import { downloadKills } from "../../../lib/download-jobs";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { acquireServerDownloadSlot, isYoutubeEnforcementSignal, serverDownloadQueue } from "../../../lib/server-download-queue";
 import { noteYoutubeFailure } from "../../../lib/youtube-cooldown";
+import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, friendlyYoutubeError, pushCookies, pushFallbackClients } from "../../../lib/yt-dlp-auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -408,7 +409,7 @@ export async function POST(request: NextRequest) {
     if (!downloadUrl) {
       return NextResponse.json({ error: "Indirilecek kaynak belirtilmedi." }, { status: 400 });
     }
-    const runYtDlp = async (downloadUrl: string): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }> => {
+    const runYtDlp = async (downloadUrl: string, fallback = false): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }> => {
       const outTemplate = path.join(workDir, `${displayBase}.%(ext)s`);
       const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
       const ffPath = path.join(os.homedir(), ".spotdl", "ffmpeg.exe");
@@ -424,15 +425,22 @@ export async function POST(request: NextRequest) {
         "-o",
         outTemplate,
       ];
+      pushCookies(ytArgs);
+      if (fallback) {
+        pushFallbackClients(ytArgs);
+        // Deno only on the fallback: a JS runtime makes the default client
+        // hand back addresses that answer 403 (measured 2026-11-08), and the
+        // embedded player cannot solve YouTube's challenge without one.
+        try {
+          if (fs.existsSync(denoPath)) {
+            ytArgs.push("--js-runtimes", `deno:${denoPath}`);
+          }
+        } catch {
+        }
+      }
       try {
         if (fs.existsSync(ffPath)) {
           ytArgs.push("--ffmpeg-location", ffDir);
-        }
-      } catch {
-      }
-      try {
-        if (fs.existsSync(denoPath)) {
-          ytArgs.push("--js-runtimes", `deno:${denoPath}`);
         }
       } catch {
       }
@@ -445,6 +453,42 @@ export async function POST(request: NextRequest) {
     };
 
     result = await runYtDlp(downloadUrl);
+
+    // YouTube's sign-in wall, the same one playback meets: the embedded
+    // player answers it, and a download is far too expensive to give up on
+    // the first try. Only paid for when the wall is actually there.
+    if (
+      result.code !== 0 &&
+      !result.aborted &&
+      isSignInRequired(`${result.stdout}\n${result.stderr}`)
+    ) {
+      console.info(`[download] retrying through the embedded player: ${displayBase}`);
+      result = await runYtDlp(downloadUrl, true);
+    }
+
+    // The age gate is answered by nothing but a session, so the next road is
+    // the next upload of the same song: list the uploads, skip the ones
+    // yt-dlp cannot open, and download the first that works.
+    if (
+      result.code !== 0 &&
+      !result.aborted &&
+      isAgeRestricted(`${result.stdout}\n${result.stderr}`)
+    ) {
+      const search = [title, artist].filter(Boolean).join(" ").trim() || query;
+      const alternateArgs = alternateSearchArgs(search);
+      if (alternateArgs) {
+        const probe = await runCommand(
+          "python",
+          ["-m", "yt_dlp", "-f", getYtDlpSelector(audioFormat), ...alternateArgs],
+          { timeoutMs: 60_000, signal: jobController.signal },
+        );
+        const alternateId = firstVideoId(probe.stdout);
+        if (alternateId) {
+          console.info(`[download] trying the next upload: ${displayBase}`);
+          result = await runYtDlp(`https://www.youtube.com/watch?v=${alternateId}`);
+        }
+      }
+    }
 
     if (
       result.code !== 0 &&
@@ -519,6 +563,10 @@ export async function POST(request: NextRequest) {
           { status: 422 },
         );
       }
+      // A wall gets the app's own sentence. Anything else keeps the log tail,
+      // because an unknown failure is only diagnosable from its own text.
+      const wall = friendlyYoutubeError(fullOutput);
+      if (wall) return NextResponse.json({ error: wall }, { status: 502 });
       const combined = fullOutput.slice(-1200);
       const hint = combined.toLowerCase().includes("ffmpeg") ? " FFmpeg bulunamadi." : "";
       return NextResponse.json({ error: `Indirme basarisiz oldu.${hint} ${combined.slice(-600)}`.trim() }, { status: 502 });

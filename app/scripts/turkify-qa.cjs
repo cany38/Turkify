@@ -64,34 +64,6 @@ function makeWavBuffer(seconds, freqHz) {
   return Buffer.concat([header, data]);
 }
 
-function makeDualToneWavBuffer(seconds, freqAHz, freqBHz, ampEach) {
-  const sampleRate = 44100;
-  const samples = Math.floor(sampleRate * seconds);
-  const data = Buffer.alloc(samples * 2);
-  for (let i = 0; i < samples; i += 1) {
-    const v =
-      ampEach * Math.sin((2 * Math.PI * freqAHz * i) / sampleRate) +
-      ampEach * Math.sin((2 * Math.PI * freqBHz * i) / sampleRate);
-    const clamped = Math.max(-1, Math.min(1, v));
-    data.writeInt16LE(Math.floor(clamped * 32767), i * 2);
-  }
-  const header = Buffer.alloc(44);
-  header.write("RIFF", 0);
-  header.writeUInt32LE(36 + data.length, 4);
-  header.write("WAVE", 8);
-  header.write("fmt ", 12);
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(1, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(sampleRate * 2, 28);
-  header.writeUInt16LE(2, 32);
-  header.writeUInt16LE(16, 34);
-  header.write("data", 36);
-  header.writeUInt32LE(data.length, 40);
-  return Buffer.concat([header, data]);
-}
-
 function writeFixture(name, buffer) {
   ensureDir(ARTIFACT_DIR);
   const filePath = path.join(ARTIFACT_DIR, name);
@@ -1163,12 +1135,6 @@ async function main() {
             await remixBtn().click();
           }
           await page.locator("#remix-speed").waitFor({ timeout: STEP_TIMEOUT });
-        };
-        const ensureMenuClosed = async () => {
-          const exp = await remixBtn().getAttribute("aria-expanded");
-          if (exp === "true") {
-            await page.keyboard.press("Escape");
-          }
         };
         const readPlayback = () => page.evaluate(() => {
           const list = globalThis.__qaAudios || [];

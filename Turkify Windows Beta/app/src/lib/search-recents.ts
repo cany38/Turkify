@@ -53,3 +53,24 @@ export function pushSearchRecent(track: ExternalTrack): void {
     // Quota full / access blocked: the recents list is cosmetic, skip.
   }
 }
+
+/** Removes a track from search recents by its id. */
+export function removeSearchRecent(trackId: string): ExternalTrack[] {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return [];
+    const rest = readSearchRecents().filter((item) => item.id !== trackId);
+    window.localStorage.setItem(SEARCH_RECENTS_KEY, JSON.stringify(rest));
+    return rest;
+  } catch {
+    return [];
+  }
+}
+
+export function clearSearchRecents(): void {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return;
+    window.localStorage.removeItem(SEARCH_RECENTS_KEY);
+  } catch {
+    // Quota full / access blocked: silently skip.
+  }
+}

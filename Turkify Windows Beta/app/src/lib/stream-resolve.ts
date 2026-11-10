@@ -3,14 +3,20 @@ import os from "os";
 import path from "path";
 import { getYtDlpSelector, parseAudioFormat } from "./audio-format";
 import { resolveYoutubeVideoId, runCommand } from "./external-audio";
+import { isSignInRequired, friendlyYoutubeError, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
 import type { AudioFormat } from "./audio-format";
 
 /** Resolving the audio stream address: yt-dlp runs on its own endpoint, so `<audio>` only attaches a ready address. */
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 /** A failed resolve is remembered briefly: a second tap on a broken track should not wait from scratch. */
-const NEGATIVE_TTL_MS = 60 * 1000;
+const NEGATIVE_TTL_MS = 10 * 1000;
 const RESOLVE_TIMEOUT_MS = 25_000;
+/**
+ * The alternate-upload search opens up to five videos instead of one, so it
+ * needs more room than a single resolve.
+ */
+const ALTERNATE_TIMEOUT_MS = 40_000;
 
 interface CacheEntry {
   url: string;
@@ -101,17 +107,24 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
   return { ok: false, error: "Çalınacak kaynak belirtilmedi.", status: 400 };
 }
 
-async function resolveDirectUrl(
+/** One yt-dlp run; `fallback` asks through the embedded player instead. */
+async function runResolve(
   target: string,
   format: AudioFormat,
   signal: AbortSignal,
+  fallback: boolean,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
   const args = ["-m", "yt_dlp", "-g", "-f", getYtDlpSelector(format)];
+  pushCookies(args);
+  if (fallback) pushFallbackClients(args);
 
   // Same JS runtime resolution as the download endpoint; some formats drop without it.
   try {
     const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
-    if (fs.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
+    // Deno only on the fallback: with a JS runtime attached the default
+    // client returns addresses that answer 403 (measured 2026-11-08), while
+    // the embedded player cannot solve YouTube's challenge without one.
+    if (fallback && fs.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
   } catch {
       // ignore
   }
@@ -145,17 +158,93 @@ async function resolveDirectUrl(
   return { url: line ?? null, error, aborted: false };
 }
 
+/**
+ * The next upload of the same song.
+ *
+ * Some uploads are age-gated and some are not, and the gate cannot be
+ * answered without a session. The same song usually exists several times, so
+ * the next road is the next upload: ask for five results, let yt-dlp skip the
+ * ones it cannot open (`--ignore-errors`), and take the first address back.
+ * Measured 2026-11-08: the age-gated first hit of "aphex twin windowlicker"
+ * is skipped and the second upload streams.
+ */
+async function runResolveAlternates(
+  query: string,
+  format: AudioFormat,
+  signal: AbortSignal,
+): Promise<{ url: string | null; error: string; aborted: boolean }> {
+  const cleaned = query.trim();
+  if (cleaned.length < 2) return { url: null, error: "", aborted: false };
+
+  const args = [
+    "-m",
+    "yt_dlp",
+    "-g",
+    "-f",
+    getYtDlpSelector(format),
+    // One locked upload must not stop the search at the first entry.
+    "--ignore-errors",
+  ];
+  pushCookies(args);
+  args.push(`ytsearch5:${cleaned}`);
+
+  const result = await runCommand("python", args, ALTERNATE_TIMEOUT_MS, signal, "playback");
+  if (result.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
+  if (result.timedOut) {
+    return { url: null, error: "Ses adresi çözülürken zaman aşımı.", aborted: false };
+  }
+  const line = result.stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l.startsWith("http"));
+  return { url: line ?? null, error: "", aborted: false };
+}
+
+/**
+ * Resolves the address, falling back to the embedded player and then to the
+ * next upload of the same song.
+ *
+ * YouTube answers a growing share of videos with "Please sign in" while the
+ * very same video plays through its embedded player. The second run is only
+ * paid for when the first came back with that wall, so ordinary videos keep
+ * the cheaper default client - and the videos that need the fallback still
+ * get the native Opus stream instead of an error.
+ */
+async function resolveDirectUrl(
+  target: string,
+  format: AudioFormat,
+  signal: AbortSignal,
+  alternateQuery: string,
+): Promise<{ url: string | null; error: string; aborted: boolean }> {
+  const first = await runResolve(target, format, signal, false);
+  if (first.url || first.aborted || signal.aborted || !isSignInRequired(first.error)) {
+    return first;
+  }
+  // The bot check is answered by the embedded player.
+  const second = await runResolve(target, format, signal, true);
+  if (second.url || second.aborted || signal.aborted) {
+    return second.url ? second : first;
+  }
+  // The age gate is answered by nothing but a session, so the next road is
+  // the next upload of the same song.
+  const alternate = await runResolveAlternates(alternateQuery, format, signal);
+  if (alternate.url || alternate.aborted) return alternate.url ? alternate : first;
+  // The first error is the more informative one when every run failed.
+  return first;
+}
+
 async function getDirectUrl(
   cacheKey: string,
   target: string,
   format: AudioFormat,
   signal: AbortSignal,
+  alternateQuery: string,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
   const now = Date.now();
   const cached = urlCache.get(cacheKey);
   if (cached && now < cached.expiresAt) return { url: cached.url, error: "", aborted: false };
 
-  const resolved = await resolveDirectUrl(target, format, signal);
+  const resolved = await resolveDirectUrl(target, format, signal, alternateQuery);
   if (resolved.url) {
     urlCache.set(cacheKey, { url: resolved.url, expiresAt: now + CACHE_TTL_MS });
   }
@@ -182,6 +271,10 @@ async function resolveFirst(
   spec: StreamTarget,
   signal: AbortSignal,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
+  // What to search with when the video itself is walled: the query when there
+  // is one, otherwise the title and artist the row carries.
+  const alternateQuery =
+    spec.query || [spec.title, spec.artist].filter(Boolean).join(" ");
   if (spec.query && spec.expectedDuration > 0) {
     const matchedId = await resolveYoutubeVideoId(
       spec.title || spec.query,
@@ -197,6 +290,7 @@ async function resolveFirst(
         `https://www.youtube.com/watch?v=${matchedId}`,
         spec.format,
         signal,
+        alternateQuery,
       );
       if (matched.url) {
         urlCache.set(spec.cacheKey, { url: matched.url, expiresAt: Date.now() + CACHE_TTL_MS });
@@ -204,7 +298,7 @@ async function resolveFirst(
       if (matched.url || matched.aborted) return matched;
     }
   }
-  return getDirectUrl(spec.cacheKey, spec.target, spec.format, signal);
+  return getDirectUrl(spec.cacheKey, spec.target, spec.format, signal, alternateQuery);
 }
 
 export interface ResolveOutcome {
@@ -254,6 +348,7 @@ export async function resolveStream(
         `https://www.youtube.com/watch?v=${fallbackId}`,
         spec.format,
         signal,
+        spec.title || spec.query,
       );
       if (fallback.aborted || signal.aborted) {
         return { url: null, error: fallback.error, aborted: true, cached: false };
@@ -270,11 +365,14 @@ export async function resolveStream(
     }
   }
 
+  // The raw yt-dlp text stays inside the resolve chain (the fallback steps
+  // read it); what leaves the module is the app's own wording.
+  const message = friendlyYoutubeError(error) ?? error;
   if (!url && !signal.aborted) {
     failCache.set(spec.cacheKey, {
-      error: error || "Ses akışı bulunamadı.",
+      error: message || "Ses akışı bulunamadı.",
       expiresAt: Date.now() + NEGATIVE_TTL_MS,
     });
   }
-  return { url, error, aborted: false, cached: false };
+  return { url, error: message, aborted: false, cached: false };
 }

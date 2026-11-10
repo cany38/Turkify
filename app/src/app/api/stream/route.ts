@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { killByPurpose } from "../../../lib/child-processes";
+import { isStreamUrlExpired } from "../../../lib/external-audio";
 import {
   forgetStreamUrl,
   readStreamTarget,
@@ -31,15 +32,27 @@ export async function GET(request: NextRequest) {
   // playback's yt-dlp, so they go first.
   killByPurpose("badge");
 
-  const outcome = await resolveStream(spec.value, request.signal);
+  let outcome = await resolveStream(spec.value, request.signal);
   if (outcome.aborted || request.signal.aborted) {
     return new NextResponse(null, { status: 499 });
   }
   if (!outcome.url) {
     return NextResponse.json(
-      { error: `Ses akışı bulunamadı. ${outcome.error}`.trim() },
+      { error: outcome.error || "Ses akışı bulunamadı." },
       { status: 502 },
     );
+  }
+
+  // BUG #090: Check if resolved URL is expired
+  if (isStreamUrlExpired(outcome.url)) {
+    forgetStreamUrl(spec.value.cacheKey);
+    outcome = await resolveStream(spec.value, request.signal);
+    if (!outcome.url || outcome.aborted) {
+      return NextResponse.json(
+        { error: outcome.error || "Ses akışı süresi doldu ve yenilenemedi." },
+        { status: 502 },
+      );
+    }
   }
 
   // Pass Range upward verbatim; seeking works because of it.
@@ -71,11 +84,12 @@ export async function GET(request: NextRequest) {
   }
 
   const headers = new Headers();
-  headers.set(
-    "Content-Type",
-    upstream.headers.get("content-type") ??
-      (spec.value.format === "opus" ? "audio/webm" : "audio/mp4"),
-  );
+  const fallbackType = spec.value.videoHeight
+    ? "video/mp4"
+    : spec.value.format === "opus"
+      ? "audio/webm"
+      : "audio/mp4";
+  headers.set("Content-Type", upstream.headers.get("content-type") ?? fallbackType);
   headers.set("Accept-Ranges", "bytes");
   headers.set("Cache-Control", "no-store");
   const len = upstream.headers.get("content-length");

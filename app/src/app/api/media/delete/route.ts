@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { MUSICS_DIR } from "../../../../lib/musics-dir";
 import { readTrackMeta, removeTrackMetaEntry } from "../../../../lib/track-meta";
+import { hostOnlyRejection } from "../../../../lib/lan-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,15 @@ const ALLOWED_EXT = new Set([
  * Body `{ fileName }`; plain file names only, no path traversal.
  */
 export async function POST(request: NextRequest) {
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
+
+  const host = request.headers.get("host") ?? "";
+  const origin = request.headers.get("origin");
+  if (origin && origin !== `http://${host}` && origin !== `https://${host}`) {
+    return NextResponse.json({ error: "Yetkisiz CSRF isteği." }, { status: 403 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();

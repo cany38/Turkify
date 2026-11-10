@@ -2,6 +2,7 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import type { AudioFormat } from "../lib/audio-format";
+import type { PodcastQuality } from "../lib/podcast";
 import type { ExternalTrack, LocalTrack, Playlist, YoutubeKey } from "../lib/types";
 import type { DownloadState } from "../hooks/use-download";
 import type { FormatInfo } from "../lib/format-info-cache";
@@ -9,6 +10,7 @@ import { parseYoutubeVideoId } from "../lib/youtube-link";
 import type { Locale } from "../lib/i18n";
 import { SearchIcon } from "./icons";
 import { useI18n } from "./locale-provider";
+import { reportBackupKey } from "../lib/backup-key-signal";
 import { ExternalResults } from "./external-results";
 
 interface YoutubeLinkStrings {
@@ -67,12 +69,16 @@ interface YoutubeLinkSearchProps {
   downloadStates: Record<string, DownloadState>;
   onDownloaded?: (track: LocalTrack) => void;
   onFeedback?: (message: string) => void;
-  onDownloadTrack: (track: ExternalTrack, onSaved: (local: LocalTrack) => void, formatOverride?: AudioFormat) => Promise<boolean>;
+  onDownloadTrack: (track: ExternalTrack, onSaved: (local: LocalTrack) => void, formatOverride?: AudioFormat, podcastQuality?: PodcastQuality) => Promise<boolean>;
   onClearDownloadTrackError: (trackId: string) => void;
   notice?: string;
+  /** Video mode: the fetched link is treated as a video, not a song. */
+  podcast?: boolean;
+  podcastQuality?: PodcastQuality;
+  onPodcastQualityChange?: (quality: PodcastQuality) => void;
 }
 
-export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloadedIds, downloadedStems, downloadedFormats, likedIds, playlists, onToggleLike, onAddToPlaylist, onPlay, downloadsEnabled = true, downloadStates, onDownloaded, onFeedback, onDownloadTrack, onClearDownloadTrackError, notice }: YoutubeLinkSearchProps) {
+export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloadedIds, downloadedStems, downloadedFormats, likedIds, playlists, onToggleLike, onAddToPlaylist, onPlay, downloadsEnabled = true, downloadStates, onDownloaded, onFeedback, onDownloadTrack, onClearDownloadTrackError, notice, podcast = false, podcastQuality, onPodcastQualityChange }: YoutubeLinkSearchProps) {
   const { locale } = useI18n();
   const t = STRINGS[locale];
   const [value, setValue] = useState("");
@@ -97,15 +103,18 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
     }
     setIsLoading(true);
     try {
+      // The backup key rides along when one is stored; the route only dials it
+      // if the keyless road fails, so sending it costs nothing.
       const headers: Record<string, string> = {};
       if (youtubeKey?.apiKey) headers["x-youtube-api-key"] = youtubeKey.apiKey;
       const response = await fetch(`/api/youtube/link?url=${encodeURIComponent(raw)}`, { headers });
-      const data = await response.json().catch(() => ({})) as { track?: ExternalTrack; error?: string };
+      const data = await response.json().catch(() => ({})) as { track?: ExternalTrack; error?: string; usedBackupKey?: boolean };
       if (requestIdRef.current !== requestId) return;
+      reportBackupKey(data.usedBackupKey === true);
       if (!response.ok || !data.track || data.track.source !== "youtube") {
         throw new Error(t.fetchError);
       }
-      setTrack(data.track);
+      setTrack(podcast ? { ...data.track, podcast: true } : data.track);
     } catch (err) {
       if (requestIdRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : t.fetchError);
@@ -154,6 +163,8 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
             downloadedStems={downloadedStems}
             downloadedFormats={downloadedFormats}
             audioFormat={audioFormat}
+            podcastQuality={podcastQuality}
+            onPodcastQualityChange={onPodcastQualityChange}
             likedIds={likedIds}
             playlists={playlists}
             onToggleLike={onToggleLike}

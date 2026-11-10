@@ -39,6 +39,9 @@ export function gainColor(db: number, alpha = 1): string {
 
 /** Fits band gain onto a 0..1 position (for slider fill ratios). */
 export function gainPosition(db: number): number {
+  // A band value that is not a number would reach CSS as "NaN%"; the centre
+  // of the track keeps the row drawn while the real value comes back.
+  if (!Number.isFinite(db)) return 0.5;
   return Math.min(1, Math.max(0, (db + EQ_MAX_DB) / (EQ_MAX_DB * 2)));
 }
 

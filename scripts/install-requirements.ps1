@@ -32,7 +32,6 @@ $Deno = @{
     Url = 'https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-pc-windows-msvc.zip'
     Sha = 'a0c3101b4158d1dfb7d6a78a7bf0f3de80c96bb423c152beec8beb22786f2238'
 }
-$WebView2Url = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
 $PipPackages = @('yt-dlp[default]', 'spotdl>=4.4,<5', 'spotapi[pymongo]>=1,<2')
 
 $Report = New-Object System.Collections.Generic.List[object]
@@ -43,7 +42,13 @@ function Step($Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cya
 function Update-SessionPath {
     $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = (@($machine, $user) | Where-Object { $_ }) -join ';'
+    $parts = @($machine -split ';', $user -split ';', $ToolsDir) | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim().Trim('"') }
+    $env:Path = ($parts | Select-Object -Unique) -join ';'
+    $userParts = @($user -split ';') | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim().Trim('"') }
+    if ($userParts -notcontains $ToolsDir) {
+        $newUserPath = (@($userParts, $ToolsDir) | Where-Object { $_ }) -join ';'
+        [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
+    }
 }
 
 function Get-Download($Spec, $FileName) {
@@ -82,10 +87,26 @@ function Expand-ZipEntries($Zip, $Names, $Destination) {
     }
 }
 
-function Invoke-Installer($File, $Arguments) {
-    $process = Start-Process -FilePath $File -ArgumentList $Arguments -Wait -PassThru
-    if ($process.ExitCode -eq 1602) { throw 'Kurulum iptal edildi.' }
-    if ($process.ExitCode -notin 0, 3010) { throw "Kurulum hata koduyla bitti: $($process.ExitCode)" }
+function Invoke-Installer($File, $Arguments, [switch]$Elevate) {
+    $argList = ($Arguments | ForEach-Object { if ($_ -match '\s' -and $_ -notmatch '^".*"$') { "`"$_`"" } else { $_ } }) -join ' '
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $File
+    $psi.Arguments = $argList
+    if ($Elevate) { $psi.Verb = 'RunAs' }
+    try {
+        $process = [System.Diagnostics.Process]::Start($psi)
+        $process.WaitForExit()
+        if ($process.ExitCode -eq 1602) { throw 'Kurulum iptal edildi.' }
+        if ($process.ExitCode -notin 0, 3010) {
+            if ($process.ExitCode -eq 1603 -and -not $Elevate) {
+                Say 'Yonetici izni gerekiyor, yetki yukseltmesi (UAC) deneniyor...'
+                return Invoke-Installer $File $Arguments -Elevate
+            }
+            throw "Kurulum hata koduyla bitti: $($process.ExitCode)"
+        }
+    } catch [System.ComponentModel.Win32Exception] {
+        throw 'Kurulum yonetici izni (UAC) saglanamadigi icin tamamlanamadi.'
+    }
 }
 
 # Windows PowerShell 5.1'de stderr yonlendirmesi Stop modunda hata firlatir;
@@ -93,7 +114,13 @@ function Invoke-Installer($File, $Arguments) {
 function Get-NodeMajor {
     $ErrorActionPreference = 'Continue'
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) { return 0 }
-    try { return [int](& node -p "process.versions.node.split('.')[0]" 2>$null) } catch { return 0 }
+    try {
+        $raw = (& node -v 2>$null)
+        if ($raw -match '^v?(\d+)') {
+            return [int]$matches[1]
+        }
+        return [int](& node -p "process.versions.node.split('.')[0]" 2>$null)
+    } catch { return 0 }
 }
 
 # Windows'un "python" magaza kisayolu cikti vermeden 9009 ile doner; gercek surumu sorariz.
@@ -119,25 +146,14 @@ function Test-Tool($Name) {
     return [bool](Get-Command "$Name.exe" -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $ToolsDir "$Name.exe"))
 }
 
-function Test-WebView2 {
-    $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-    foreach ($key in "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id",
-                     "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$id",
-                     "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$id") {
-        $pv = (Get-ItemProperty -Path $key -Name pv -ErrorAction SilentlyContinue).pv
-        if ($pv -and $pv -ne '0.0.0.0') { return $true }
-    }
-    return $false
-}
-
 Write-Host 'Turkify gereksinim kontrolu' -ForegroundColor Green
 if ($CheckOnly) { Write-Host '(yalnizca kontrol: hicbir sey kurulmayacak)' }
 Update-SessionPath
 
 try {
-    Step 'Node.js 22+'
+    Step 'Node.js 20+ / 22+'
     $major = Get-NodeMajor
-    if ($major -ge 22) {
+    if ($major -ge 20) {
         Say "Hazir (v$major)."; Add-Report 'Node.js' "hazir (v$major)"
     } elseif ($CheckOnly) {
         Say 'Eksik.'; Add-Report 'Node.js' 'EKSIK'
@@ -146,7 +162,7 @@ try {
         Invoke-Installer 'msiexec.exe' @('/i', "`"$(Get-Download $Node 'node-v22.23.2-x64.msi')`"", '/passive', '/norestart')
         Update-SessionPath
         $major = Get-NodeMajor
-        if ($major -lt 22) { throw 'Node.js kuruldu ama bulunamadi. Bilgisayari yeniden baslatip tekrar dene.' }
+        if ($major -lt 20) { throw 'Node.js kuruldu ama bulunamadi. Bilgisayari yeniden baslatip tekrar dene.' }
         Say "Kuruldu (v$major)."; Add-Report 'Node.js' "kuruldu (v$major)"
     }
 
@@ -205,27 +221,6 @@ try {
     } else {
         Expand-ZipEntries (Get-Download $Deno 'deno-2.9.7.zip') @('deno.exe') $ToolsDir
         Say "Kuruldu: $ToolsDir"; Add-Report 'Deno' 'kuruldu (2.9.7)'
-    }
-
-    Step 'WebView2 (yerel pencere icin, yoksa tarayicida acilir)'
-    if (Test-WebView2) {
-        Say 'Hazir.'; Add-Report 'WebView2' 'hazir'
-    } elseif ($CheckOnly) {
-        Say 'Eksik.'; Add-Report 'WebView2' 'EKSIK (istege bagli)'
-    } else {
-        try {
-            New-Item -ItemType Directory -Force -Path $Work | Out-Null
-            $setup = Join-Path $Work 'MicrosoftEdgeWebview2Setup.exe'
-            Invoke-WebRequest -UseBasicParsing -Uri $WebView2Url -OutFile $setup
-            $signature = Get-AuthenticodeSignature -FilePath $setup
-            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
-                throw 'WebView2 kurulum dosyasinin Microsoft imzasi dogrulanamadi.'
-            }
-            Invoke-Installer $setup @('/silent', '/install')
-            Say 'Kuruldu.'; Add-Report 'WebView2' 'kuruldu'
-        } catch {
-            Say "Kurulamadi, Turkify tarayicida acilir: $($_.Exception.Message)"; Add-Report 'WebView2' 'kurulamadi (istege bagli)'
-        }
     }
 
     Step 'Uygulama paketleri (npm)'

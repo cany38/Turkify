@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExternalTrack, LocalTrack, Playlist, Track } from "../lib/types";
 import { formatDuration } from "../data/tracks";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
-import { CheckIcon, DownloadIcon, HeartIcon, PlusIcon, TrashIcon } from "./icons";
+import { CheckIcon, DownloadIcon, HeartIcon, PlusIcon, TrashIcon , SpotifyLogo, YoutubeLogo } from "./icons";
 import { useI18n } from "./locale-provider";
 import { ConfirmDialog } from "./confirm-dialog";
 import { useFormatInfo } from "../hooks/use-format-info";
@@ -211,15 +211,13 @@ export function TrackList({
                   <span className="min-w-0 truncate">{track.title}</span>
                   {track.source === "local" && track.origin && (
                     <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                        track.origin === "spotify"
-                          ? "bg-[#1DB954]/20 text-[#1DB954]"
-                          : "bg-[#FF0000]/20 text-[#FF6B6B]"
-                      }`}
+                      className="shrink-0"
+                      role="img"
+                      aria-label={track.origin === "spotify" ? t.trackList.badgeSpotify : t.trackList.badgeYoutube}
                     >
                       {track.origin === "spotify"
-                        ? t.trackList.badgeSpotify
-                        : t.trackList.badgeYoutube}
+                        ? <SpotifyLogo className="h-4 w-4" />
+                        : <YoutubeLogo className="h-4 w-4" />}
                     </span>
                   )}
                 </span>

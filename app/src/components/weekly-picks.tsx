@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import type { DownloadState } from "../hooks/use-download";
 import type { WeeklyPicksState } from "../hooks/use-weekly-picks";
 import type { AudioFormat } from "../lib/audio-format";
@@ -17,10 +18,10 @@ interface WeeklyPicksProps {
   /** The playing song's id, matched against the picks. */
   playingId: string | null;
   isPlaying: boolean;
-  likedIds: string[];
-  downloadedIds: string[];
-  downloadStates: Record<string, DownloadState>;
-  downloadsEnabled: boolean;
+  likedIds?: string[];
+  downloadedIds?: string[];
+  downloadStates?: Record<string, DownloadState>;
+  downloadsEnabled?: boolean;
   onPlay: (track: ExternalTrack) => void;
   /** Starts the list, or pauses and resumes it once one of its songs plays. */
   onPlayAll: () => void;
@@ -33,17 +34,19 @@ interface WeeklyPicksProps {
   touch?: boolean;
 }
 
-/** Shown while the first answers are on their way; the same footprint as the list. */
+/** Shown while the first answers are on their way; the exact same footprint as the real list to prevent layout shifts. */
 function PlaceholderTiles({ cover, columns }: { cover: string; columns: string }) {
   return (
     <ul aria-hidden="true" className={`mt-4 grid ${columns} gap-x-3 gap-y-1`}>
       {Array.from({ length: 8 }, (_, index) => (
-        <li key={index} className="flex items-center gap-3 p-2">
-          <span className={`${cover} shrink-0 animate-pulse rounded bg-[#282828]`} />
-          <span className="flex min-w-0 flex-1 flex-col gap-2">
-            <span className="h-3.5 w-3/4 animate-pulse rounded-full bg-[#282828]" />
-            <span className="h-3 w-1/2 animate-pulse rounded-full bg-[#202020]" />
-          </span>
+        <li key={index} className="min-w-0">
+          <div className="flex min-h-[64px] min-w-0 items-center gap-3 rounded-md p-2">
+            <span className={`${cover} shrink-0 animate-pulse rounded bg-[#282828]`} />
+            <span className="flex min-w-0 flex-1 flex-col gap-2">
+              <span className="h-4 w-44 max-w-[80%] animate-pulse rounded bg-[#282828]" />
+              <span className="h-3 w-28 max-w-[50%] animate-pulse rounded bg-[#202020]" />
+            </span>
+          </div>
         </li>
       ))}
     </ul>
@@ -60,10 +63,10 @@ export function WeeklyPicks({
   onRetry,
   playingId,
   isPlaying,
-  likedIds,
-  downloadedIds,
-  downloadStates,
-  downloadsEnabled,
+  likedIds = [],
+  downloadedIds = [],
+  downloadStates = {},
+  downloadsEnabled = true,
   onPlay,
   onPlayAll,
   onToggleLike,
@@ -76,19 +79,40 @@ export function WeeklyPicks({
   const columns = touch ? "grid-cols-2" : "grid-cols-1 sm:grid-cols-2 xl:grid-cols-4";
   const queue = useTrackQueue();
   const trackMenu = useTrackActionMenu<ExternalTrack>();
-  if (state.status === "hidden") return null;
 
-  const picks = state.status === "ready" ? state.tracks : [];
-  const listPlaying = playingId !== null && picks.some((track) => track.id === playingId);
-  const subtitle =
-    state.status === "loading"
-      ? t.weeklyPicks.loading
-      : state.status === "ready" && picks.length > 0 && state.seeds.length > 0
-        ? `${t.weeklyPicks.because({ artists: state.seeds.slice(0, 3).map(seedDisplayName) })}. ${t.weeklyPicks.refreshes}`
-        : null;
+  const picks = useMemo(
+    () => (state?.status === "ready" && Array.isArray(state.tracks) ? state.tracks : []),
+    [state],
+  );
+  const formattedPicks = useMemo(
+    () =>
+      picks.map((track) => ({
+        ...track,
+        displayTitle: decodeHtmlEntities(track.title || ""),
+        displayArtist: decodeHtmlEntities(track.artist || ""),
+      })),
+    [picks],
+  );
+  const listPlaying = useMemo(
+    () => Boolean(playingId !== null && picks.some((track) => track.id === playingId)),
+    [playingId, picks],
+  );
+  const likedIdSet = useMemo(() => new Set(likedIds ?? []), [likedIds]);
+  const downloadedIdSet = useMemo(() => new Set(downloadedIds ?? []), [downloadedIds]);
+
+  const subtitle = useMemo(() => {
+    if (!state) return null;
+    if (state.status === "loading") return t.weeklyPicks.loading;
+    if (state.status === "ready" && picks.length > 0 && state.seeds?.length > 0) {
+      return `${t.weeklyPicks.because({ artists: state.seeds.slice(0, 3).map(seedDisplayName) })}. ${t.weeklyPicks.refreshes}`;
+    }
+    return null;
+  }, [state, picks.length, t]);
+
+  if (!state || state.status === "hidden") return null;
 
   return (
-    <section aria-labelledby="weekly-picks-title" aria-busy={state.status === "loading"}>
+    <section aria-labelledby="weekly-picks-title" aria-busy={state.status === "loading"} className="min-h-[220px] transition-opacity duration-200">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <h2 id="weekly-picks-title" className="text-xl font-bold sm:text-2xl">
           {t.weeklyPicks.title}
@@ -97,10 +121,12 @@ export function WeeklyPicks({
           <button
             type="button"
             onClick={onPlayAll}
+            aria-label={listPlaying && isPlaying ? t.player.pause : t.weeklyPicks.playAll}
+            title={listPlaying && isPlaying ? t.player.pause : t.weeklyPicks.playAll}
             className="flex h-9 shrink-0 items-center gap-2 rounded-full bg-[#A855F7] pr-4 pl-3 text-sm font-bold text-black transition-[background-color,transform] duration-150 hover:scale-[1.03] hover:bg-[#B97BFA] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#A855F7]"
           >
             {listPlaying && isPlaying ? <PauseIcon className="h-5 w-5" /> : <PlayIcon className="h-5 w-5" />}
-            {listPlaying && isPlaying ? t.player.pause : t.weeklyPicks.playAll}
+            <span>{listPlaying && isPlaying ? t.player.pause : t.weeklyPicks.playAll}</span>
           </button>
         )}
       </div>
@@ -121,6 +147,8 @@ export function WeeklyPicks({
           <button
             type="button"
             onClick={onRetry}
+            aria-label={t.weeklyPicks.retry}
+            title={t.weeklyPicks.retry}
             className="h-9 rounded-full border border-[#727272] px-4 text-sm font-bold text-white transition-colors hover:border-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#A855F7]"
           >
             {t.weeklyPicks.retry}
@@ -128,22 +156,22 @@ export function WeeklyPicks({
         </div>
       )}
 
-      {picks.length > 0 && (
+      {formattedPicks.length > 0 && (
         <ul className={`mt-4 grid ${columns} gap-x-3 gap-y-1`}>
-          {picks.map((track) => {
-            const title = decodeHtmlEntities(track.title);
-            const artist = decodeHtmlEntities(track.artist);
+          {formattedPicks.map((track) => {
+            const title = track.displayTitle;
+            const artist = track.displayArtist;
             const current = track.id === playingId;
-            const liked = likedIds.includes(track.id);
+            const liked = likedIdSet.has(track.id);
             const download = downloadStates[track.id];
-            const downloaded = downloadedIds.includes(track.id) || download?.stage === "done";
+            const downloaded = downloadedIdSet.has(track.id) || download?.stage === "done";
             const downloading = download?.stage === "downloading";
             const downloadFailed = download?.stage === "error" || download?.stage === "needs-aac-confirmation";
             return (
-              <li key={track.id}>
+              <li key={track.id} className="min-w-0">
                 <div
                   {...(queue ? trackMenu.triggerProps(track) : {})}
-                  className={`group relative rounded-md p-2 transition-colors ${
+                  className={`group relative min-w-0 rounded-md p-2 transition-colors ${
                     current ? "bg-[#A855F7]/10" : "hover:bg-[#282828]/70"
                   }`}
                 >
@@ -165,9 +193,9 @@ export function WeeklyPicks({
                       </span>
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className={`truncate text-[15px] text-white ${current ? "font-bold" : "font-medium"}`}>{title}</span>
+                      <span className={`block truncate text-[15px] text-white ${current ? "font-bold" : "font-medium"}`}>{title || "—"}</span>
                       {/* The buttons sit on this line, so the title keeps the full width. */}
-                      <span className={`truncate text-[13px] text-[#B3B3B3] ${touch ? "" : downloadsEnabled ? "pr-[5.25rem]" : "pr-11"}`}>{artist}</span>
+                      <span className={`block truncate text-[13px] text-[#B3B3B3] ${touch ? "" : downloadsEnabled ? "pr-[5.25rem]" : "pr-11"}`}>{artist || ""}</span>
                     </span>
                   </button>
                   {!touch && (
@@ -189,8 +217,8 @@ export function WeeklyPicks({
                           type="button"
                           disabled={downloaded || downloading}
                           onClick={() => onDownload(track, download?.stage === "needs-aac-confirmation" ? "aac" : undefined)}
-                          aria-label={downloaded ? `${t.download.done}: ${title}` : `${t.download.action} ${title}`}
-                          title={downloadFailed ? download?.message ?? t.download.action : downloaded ? t.download.done : t.download.action}
+                          aria-label={downloaded ? `${t.download.done}: ${title}` : downloading ? `${t.download.downloading}: ${title}` : `${t.download.action} ${title}`}
+                          title={downloadFailed ? download?.message ?? t.download.action : downloaded ? t.download.done : downloading ? t.download.downloading : t.download.action}
                           className={`h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#A855F7] ${
                             downloadFailed
                               ? "flex text-[#FF6B6B]"
@@ -215,7 +243,7 @@ export function WeeklyPicks({
 
       {trackMenu.menu && queue && (() => {
         const track = trackMenu.menu.item;
-        const liked = likedIds.includes(track.id);
+        const liked = likedIdSet.has(track.id);
         return (
           <TrackActionMenu
             x={trackMenu.menu.x}

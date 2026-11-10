@@ -13,7 +13,8 @@ export const maxDuration = 60;
  * `fetch`. The browser never has to tear down a half-open media download,
  * which was the real wait all along.
  *
- * On request cancel, `request.signal` reaches down to yt-dlp and the process dies.
+ * Concurrent requests for the same track share a single in-flight resolution
+ * to prevent duplicate yt-dlp processes (BUG #092).
  */
 export async function GET(request: NextRequest) {
   const spec = readStreamTarget(request.nextUrl.searchParams);

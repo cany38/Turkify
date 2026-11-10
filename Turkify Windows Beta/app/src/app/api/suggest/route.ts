@@ -20,7 +20,7 @@ export async function GET(request: NextRequest) {
   if (hit && hit.expires > Date.now()) return NextResponse.json({ suggestions: hit.values });
   try {
     const url = new URL("https://suggestqueries.google.com/complete/search");
-    url.search = new URLSearchParams({ client: "firefox", ds: "yt", hl: "tr", gl: "TR", q }).toString();
+    url.search = new URLSearchParams({ client: "firefox", ds: "yt", hl: "tr", gl: "TR", oe: "utf-8", q }).toString();
     const response = await fetch(url, { signal: AbortSignal.timeout(2500) });
     if (!response.ok) throw new Error("Suggestion service unavailable");
     const data: unknown = JSON.parse(decodeSuggestBody(await response.arrayBuffer()));

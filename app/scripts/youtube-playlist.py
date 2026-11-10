@@ -52,10 +52,16 @@ def best_image_url(images):
     candidates = [image for image in images if isinstance(image, dict) and image.get("url")]
     if not candidates:
         return ""
-    selected = max(
-        candidates,
-        key=lambda image: (image.get("width") or 0) * (image.get("height") or 0),
-    )
+
+    def area(image):
+        # Genislik/yukseklik bazen metin geldigi icin carpim once sayiya cevirilir.
+        def number(key):
+            value = image.get(key) or 0
+            return float(value) if isinstance(value, (int, float)) else 0.0
+
+        return number("width") * number("height")
+
+    selected = max(candidates, key=area)
     return str(selected["url"])
 
 
@@ -148,7 +154,12 @@ def main():
 
         tracks = []
         for entry in entries:
-            track = as_track_dict(entry)
+            # Bozuk bir satir tum listeyi dusurmesin: haritalama try
+            # blogunun icinde, olmayan parca atlanir.
+            try:
+                track = as_track_dict(entry)
+            except Exception:
+                track = None
             if track is None:
                 continue
             tracks.append(track)

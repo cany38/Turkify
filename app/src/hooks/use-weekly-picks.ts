@@ -46,10 +46,18 @@ export function useWeeklyPicks({ ready, tracks, history }: Options): {
   state: WeeklyPicksState;
   retry: () => void;
 } {
+  const [hydrated, setHydrated] = useState(false);
   const [week, setWeek] = useState(() => weekKey(new Date()));
-  const [stored, setStored] = useState<StoredWeeklyPicks | null>(() => loadWeeklyPicks());
+  const [stored, setStored] = useState<StoredWeeklyPicks | null>(null);
   const [failure, setFailure] = useState<{ week: string; error: string } | null>(null);
   const inFlightRef = useRef<string | null>(null);
+
+  // Hydrate after mount to prevent SSR / client mismatch warnings
+  useEffect(() => {
+    setHydrated(true);
+    setWeek(weekKey(new Date()));
+    setStored(loadWeeklyPicks());
+  }, []);
 
   // A new week starts at local midnight; the page may be open across it, and
   // a computer that slept wakes up with the timer late, so focus checks too.
@@ -83,28 +91,34 @@ export function useWeeklyPicks({ ready, tracks, history }: Options): {
     inFlightRef.current = week;
     const controller = new AbortController();
     void (async () => {
-      const { tracks: library, history: listened, stored: before } = latestRef.current;
-      const weekSeeds = pickWeeklySeeds(library, listened, Date.now());
-      const answers = await Promise.all(
-        weekSeeds.map((seed) => fetchSimilarTracks(seed.artist, seed.title, ANSWER_SIZE, controller.signal)),
-      );
-      if (controller.signal.aborted) return;
-      inFlightRef.current = null;
-      const errors = answers.flatMap((answer) => (answer.error ? [answer.error] : []));
-      // One seed failing leaves the others; only a full failure is an error.
-      if (errors.length === answers.length) {
-        setFailure({ week, error: errors[0] });
-        return;
+      try {
+        const { tracks: library, history: listened, stored: before } = latestRef.current;
+        const weekSeeds = pickWeeklySeeds(library, listened, Date.now());
+        const answers = await Promise.all(
+          weekSeeds.map((seed) => fetchSimilarTracks(seed.artist, seed.title, ANSWER_SIZE, controller.signal)),
+        );
+        if (controller.signal.aborted) return;
+        inFlightRef.current = null;
+        const errors = answers.flatMap((answer) => (answer.error ? [answer.error] : []));
+        // One seed failing leaves the others; only a full failure is an error.
+        if (errors.length === answers.length) {
+          setFailure({ week, error: errors[0] });
+          return;
+        }
+        const picks = composeWeeklyPicks(
+          answers.map((answer) => answer.tracks),
+          library,
+          rememberedWeeklySongs(before, week),
+          week,
+        );
+        const next = nextStoredWeeklyPicks(before, week, weekSeeds.map((seed) => seed.artist), picks);
+        saveWeeklyPicks(next);
+        setStored(next);
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          setFailure({ week, error: err instanceof Error ? err.message : String(err) });
+        }
       }
-      const picks = composeWeeklyPicks(
-        answers.map((answer) => answer.tracks),
-        library,
-        rememberedWeeklySongs(before, week),
-        week,
-      );
-      const next = nextStoredWeeklyPicks(before, week, weekSeeds.map((seed) => seed.artist), picks);
-      saveWeeklyPicks(next);
-      setStored(next);
     })();
     return () => {
       controller.abort();
@@ -115,7 +129,7 @@ export function useWeeklyPicks({ ready, tracks, history }: Options): {
   const retry = useCallback(() => setFailure(null), []);
 
   let state: WeeklyPicksState;
-  if (!ready) state = { status: "hidden" };
+  if (!hydrated || !ready) state = { status: "loading" };
   else if (current) state = { status: "ready", tracks: current.tracks, seeds: current.seeds };
   else if (failed) state = { status: "error", error: failed };
   else if (!enough) state = { status: "few-listens" };

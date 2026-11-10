@@ -116,8 +116,13 @@ html {
   scrollbar-color: #3a3a3a transparent;
 }
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
@@ -143,7 +148,12 @@ html {
   scrollbar-color: #3a3a3a transparent;
 }
 .plk-scroll::-webkit-scrollbar {
-  width: 10px;
+  width: 8px;
+}
+.plk-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 .plk-scroll::-webkit-scrollbar-track {
   background: transparent;
@@ -151,48 +161,36 @@ html {
 .plk-scroll::-webkit-scrollbar-thumb {
   background: #3a3a3a;
   border-radius: 8px;
-  border: 2px solid #181818;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 .plk-scroll::-webkit-scrollbar-thumb:hover {
   background: #1db954;
 }
 
-/* Sira paneli: ince koyu ray uzerinde mor kapsul. Genel `*` kurali
-   scrollbar-color verdigi icin Chromium -webkit- stillerini yok sayar; burada
-   auto'ya cekilir ki kapsul cizilebilsin. Firefox ince mor cubuga duser. */
+/* Sira paneli: ince koyu ray uzerinde mor kapsul. */
 .queue-scroll {
-  scrollbar-width: auto;
-  scrollbar-color: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #9333ea #181818;
 }
 .queue-scroll::-webkit-scrollbar {
-  width: 12px;
+  width: 8px;
 }
 .queue-scroll::-webkit-scrollbar-button {
   display: none;
+  width: 0;
   height: 0;
 }
 .queue-scroll::-webkit-scrollbar-track {
   margin: 4px 0;
-  background: #1f1f1f;
-  border: 4px solid #000;
+  background: #181818;
   border-radius: 9999px;
-  background-clip: padding-box;
 }
 .queue-scroll::-webkit-scrollbar-thumb {
-  min-height: 36px;
+  min-height: 32px;
   background: linear-gradient(180deg, #c084fc, #7c3aed);
-  border: 3px solid #000;
   border-radius: 9999px;
-  background-clip: padding-box;
 }
 .queue-scroll::-webkit-scrollbar-thumb:hover {
   background: linear-gradient(180deg, #d8b4fe, #a855f7);
-  border: 3px solid #000;
-  background-clip: padding-box;
-}
-@supports not selector(::-webkit-scrollbar) {
-  .queue-scroll {
-    scrollbar-width: thin;
-    scrollbar-color: #a855f7 transparent;
-  }
 }

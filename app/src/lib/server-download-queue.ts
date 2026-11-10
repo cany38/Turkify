@@ -70,6 +70,19 @@ export class DownloadServerQueue {
     });
   }
 
+  async run<T>(
+    priority: ServerDownloadPriority,
+    action: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const release = await this.acquire(priority, signal);
+    try {
+      return await action();
+    } finally {
+      release();
+    }
+  }
+
   pauseFor(milliseconds: number): void {
     this.paused = true;
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
@@ -119,11 +132,15 @@ export class DownloadServerQueue {
         this.lastFinishedAt = this.now();
         this.pump();
       };
+      if (slot.signal) {
+        slot.signal.addEventListener("abort", () => release(), { once: true });
+      }
       slot.resolve(release);
       return;
     } catch (error) {
       slot.reject(error);
       this.active = false;
+      this.pump();
     }
   }
 }
@@ -136,6 +153,14 @@ export function acquireServerDownloadSlot(
   signal?: AbortSignal,
 ): Promise<() => void> {
   return serverDownloadQueue.acquire(priority, signal);
+}
+
+export function runWithServerDownloadSlot<T>(
+  priority: ServerDownloadPriority,
+  action: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  return serverDownloadQueue.run(priority, action, signal);
 }
 
 export function isYoutubeEnforcementSignal(output: string): boolean {

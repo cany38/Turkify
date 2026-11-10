@@ -43,7 +43,7 @@ const MAX_COVER_BYTES = 5 * 1024 * 1024;
 const MAX_SETTINGS_ENTRIES = 500;
 const MAX_ID_LENGTH = 200;
 const BLOCK = 512;
-const READ_CHUNK = 1024 * 1024;
+const READ_CHUNK = 256 * 1024;
 const DURATIONS_FILE = ".turkify-durations.json";
 
 const AUDIO_EXTENSIONS = new Set([".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac"]);
@@ -321,7 +321,7 @@ export function tarHeader(name: string, size: number, mtimeSeconds: number): Uin
   writeOctal(header, 136, 12, mtimeSeconds);
   header.fill(0x20, 148, 156);
   header[156] = 0x30;
-  header.set(Buffer.from("ustar 00", "ascii"), 257);
+  header.set(Buffer.from("ustar 00", "ascii"), 257);
   let checksum = 0;
   for (const byte of header) checksum += byte;
   header.set(Buffer.from(`${checksum.toString(8).padStart(6, "0")}\0 `, "ascii"), 148);
@@ -354,11 +354,12 @@ async function* fileBytes(file: ArchiveFile): AsyncGenerator<Uint8Array> {
   }
   try {
     while (handle && remaining > 0) {
-      const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK, remaining));
+      const chunkSize = Math.min(READ_CHUNK, remaining);
+      const buffer = Buffer.alloc(chunkSize);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
       if (bytesRead === 0) break;
       remaining -= bytesRead;
-      yield buffer.subarray(0, bytesRead);
+      yield new Uint8Array(buffer.subarray(0, bytesRead));
     }
   } finally {
     await handle?.close().catch(() => undefined);
@@ -385,34 +386,74 @@ async function* archiveChunks(plan: TransferArchivePlan, manifest: Uint8Array, m
 /** Streams the archive from disk; `size` is exact, so the browser shows real progress. */
 export function createTransferArchiveStream(
   plan: TransferArchivePlan,
-  settings: TransferSettings,
+  settings: TransferSettings = {},
   createdAt: number = Date.now(),
 ): { stream: ReadableStream<Uint8Array>; size: number } {
-  const manifest = Buffer.from(JSON.stringify({
-    format: TRANSFER_ARCHIVE_FORMAT,
-    version: TRANSFER_ARCHIVE_VERSION,
-    createdAt,
-    tracks: plan.tracks,
-    library: plan.library,
-    settings,
-  }), "utf8");
-  const size = BLOCK + paddedSize(manifest.length)
-    + plan.files.reduce((total, file) => total + BLOCK + paddedSize(file.size), 0)
-    + BLOCK * 2;
-  const chunks = archiveChunks(plan, manifest, Math.floor(createdAt / 1000));
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const next = await chunks.next();
-        if (next.done) controller.close();
-        else controller.enqueue(next.value);
-      } catch (error) {
-        controller.error(error);
+  // Strip huge embedded cover data urls from manifest to prevent V8 512MB string limit crash
+  const sanitizedLibrary = plan.library
+    ? {
+        ...plan.library,
+        playlists: plan.library.playlists?.map((p) => {
+          if (p.cover && p.cover.startsWith("data:") && p.cover.length > 200_000) {
+            const { cover: _cover, ...rest } = p;
+            return rest;
+          }
+          return p;
+        }),
       }
+    : null;
+
+  const manifest = Buffer.from(
+    JSON.stringify({
+      format: TRANSFER_ARCHIVE_FORMAT,
+      version: TRANSFER_ARCHIVE_VERSION,
+      createdAt,
+      tracks: plan.tracks,
+      library: sanitizedLibrary,
+      settings,
+    }),
+    "utf8",
+  );
+  const size =
+    BLOCK +
+    paddedSize(manifest.length) +
+    plan.files.reduce((total, file) => total + BLOCK + paddedSize(file.size), 0) +
+    BLOCK * 2;
+  const chunks = archiveChunks(plan, manifest, Math.floor(createdAt / 1000));
+  let isClosed = false;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (isClosed) return;
+        // Backpressure control: if downstream consumer's buffer is saturated, do not pull more
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+          return;
+        }
+        try {
+          const next = await chunks.next();
+          if (next.done) {
+            isClosed = true;
+            controller.close();
+          } else {
+            controller.enqueue(next.value);
+          }
+        } catch (error) {
+          isClosed = true;
+          controller.error(error);
+        }
+      },
+      async cancel() {
+        isClosed = true;
+        await chunks.return(undefined);
+      },
     },
-    async cancel() {
-      await chunks.return(undefined);
+    {
+      // High water mark capped to prevent memory accumulation while backpressure resolves
+      highWaterMark: 2,
+      size() {
+        return 1;
+      },
     },
-  });
+  );
   return { stream, size };
 }

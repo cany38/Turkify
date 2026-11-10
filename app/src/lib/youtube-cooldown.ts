@@ -22,7 +22,11 @@ const MINUTE_MS = 60_000;
 
 // The real check and plain rate limiting. A bare 403 is left out on purpose:
 // an expired stream address answers 403 too, and that is no reason to stop.
-const BOT_CHECK = /sign in to confirm|not a bot|\b429\b|too many requests/i;
+//
+// 429 is bounded to HTTP response / status / error contexts so that durations
+// (e.g. 04:29), bitrates, or byte counts never lock YouTube badges for 30 minutes.
+const BOT_CHECK =
+  /(?:not a bot|too many requests|(?:HTTP(?:\s+Error)?|status(?:\s+code)?|code|error|returned)\s*:?\s*429\b|\b429\s+Too Many Requests\b)/i;
 
 interface LimiterState {
   starts: number[];

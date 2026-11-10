@@ -39,36 +39,88 @@ if (-not (Test-Path $app)) { throw "app folder not found next to this script: $a
 # python/yt-dlp/ffmpeg as the server's own descendants, so the server looked
 # stopped while the helper kept the CPU, the network and the Musics folder busy.
 # /T walks the tree, the pattern update.ps1 already uses.
+function Ensure-FirewallRule([int]$RulePort) {
+    $ruleName = "Turkify LAN Server ($RulePort)"
+    try {
+        $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+        if ($existing) {
+            Write-Step "Guvenlik duvari kurali aktif ($ruleName)."
+            return
+        }
+
+        $matched = Get-NetFirewallPortFilter -ErrorAction SilentlyContinue |
+            Where-Object { $_.LocalPort -contains [string]$RulePort }
+        if ($matched) {
+            Write-Step "Guvenlik duvari port $RulePort icin izin veriyor."
+            return
+        }
+
+        $isAdmin = $false
+        try {
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+            $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch { }
+
+        if ($isAdmin) {
+            New-NetFirewallRule -Name "Turkify-LAN-$RulePort" `
+                -DisplayName $ruleName `
+                -Direction Inbound `
+                -Action Allow `
+                -Protocol TCP `
+                -LocalPort $RulePort `
+                -Profile Any `
+                -Description "Turkify LAN mode phone streaming and pairing access" `
+                -ErrorAction SilentlyContinue | Out-Null
+            Write-Step "Guvenlik duvari kurali basariyla olusturuldu ($ruleName)."
+        } else {
+            Write-Host "  UYARI: Windows Defender Guvenlik Duvari kurali eksik (Port $RulePort)." -ForegroundColor Yellow
+            Write-Host "  Ayni agdaki diger cihazlarin (telefon/tablet) baglanabilmesi icin guvenlik duvari izni gerekebilir." -ForegroundColor Yellow
+            Write-Host "  Baglanti saglanamazsa PowerShell'i Yonetici olarak acip su komutu calistirin:" -ForegroundColor Yellow
+            Write-Host "  New-NetFirewallRule -DisplayName `"$ruleName`" -Direction Inbound -LocalPort $RulePort -Protocol TCP -Action Allow" -ForegroundColor Cyan
+        }
+    } catch {
+        Write-Host "  Guvenlik duvari kurali kontrol edilirken hata: $($_.Exception.Message)" -ForegroundColor DarkGray
+    }
+}
+
 function Stop-Turkify {
     $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
-    if ($listeners.Count -eq 0) {
-        Write-Step 'Turkify su an calismiyor.'
-        return 0
-    }
-
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
     $byId = @{}
-    foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+    foreach ($p in $all) {
         $byId[[int]$p.ProcessId] = $p
     }
-    # Only the app folder counts: the install root alone also matches the other
-    # copy, which lives inside it.
+
     $needle = (Join-Path $root 'app') + '\'
+    $rootNeedle = $root + '\'
+    $betaNeedle = (Join-Path $root 'Turkify Windows Beta') + '\'
+    $isBeta = ($root -match 'Turkify Windows Beta')
 
     $roots = @{}
     $foreign = @()
+
     foreach ($conn in $listeners) {
         $cursor = $byId[[int]$conn.OwningProcess]
         $mine = @()
         while ($cursor) {
             $line = [string]$cursor.CommandLine
             $exe = [string]$cursor.ExecutablePath
+
+            if (-not $isBeta) {
+                if ($line.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                    $exe.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                    $cursor = $null
+                    break
+                }
+            }
+
             if ($line.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-                $exe.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $exe.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $line.IndexOf($rootNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $exe.IndexOf($rootNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
                 $mine += [int]$cursor.ProcessId
             }
-            # Climb only through the npm/next shell chain; above it sits the
-            # shell or the test runner that started us, which is not ours to
-            # kill even if it happens to mention the path.
             if ($cursor.Name -notin 'node.exe', 'cmd.exe') { break }
             $cursor = $byId[[int]$cursor.ParentProcessId]
         }
@@ -76,9 +128,37 @@ function Stop-Turkify {
             $foreign += $conn.OwningProcess
             continue
         }
-        # The highest match is the npm/next wrapper, so it goes down too instead
-        # of restarting the worker we just killed.
         $roots[$mine[-1]] = [string]$byId[$mine[-1]].Name
+    }
+
+    # Orphan cleanup: yt-dlp.exe, ffmpeg.exe, python.exe, node.exe belonging to this installation
+    $orphans = @('yt-dlp.exe', 'ffmpeg.exe', 'python.exe', 'node.exe', 'TurkifyHost.exe')
+    foreach ($p in $all) {
+        if ($orphans -notcontains $p.Name) { continue }
+        $line = [string]$p.CommandLine
+        $exe = [string]$p.ExecutablePath
+
+        if (-not $isBeta) {
+            if ($line.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+                $exe.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                continue
+            }
+        }
+
+        if ($line.IndexOf($rootNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $exe.IndexOf($rootNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $roots[[int]$p.ProcessId] = [string]$p.Name
+        }
+    }
+
+    $lockFile = Join-Path $root '.runtime\launcher.lock'
+    if (Test-Path $lockFile) {
+        Remove-Item $lockFile -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($roots.Count -eq 0 -and $listeners.Count -eq 0) {
+        Write-Step 'Turkify su an calismiyor.'
+        return 0
     }
 
     foreach ($listenerId in $foreign) {
@@ -89,8 +169,8 @@ function Stop-Turkify {
         & taskkill.exe /PID $processId /T /F *> $null
     }
     if ($roots.Count -gt 0) {
-        Start-Sleep -Seconds 2
-        Write-Step 'Turkify durduruldu.'
+        Start-Sleep -Seconds 1
+        Write-Step 'Turkify ve bagli surecler (yt-dlp, ffmpeg) durduruldu.'
     }
     return $roots.Count
 }
@@ -98,7 +178,12 @@ function Stop-Turkify {
 if ($Durdur) {
     $killed = Stop-Turkify
     if ($killed -eq 0 -and @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count -gt 0) {
-        throw "Port $port Turkify'ye ait degil. Baska bir Turkify kopyasi ya da baska bir uygulama kullaniliyor; Turkify olmayan bir surece dokunulmadi. O uygulamayi kendin kapat, sonra Durdur.bat'i tekrar calistir."
+        $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+        $procDesc = if ($conn) {
+            $p = Get-Process -Id $conn.OwningProcess -ErrorAction SilentlyContinue
+            if ($p) { "$($p.Name) (PID: $($p.Id))" } else { "PID: $($conn.OwningProcess)" }
+        } else { "Bilinmeyen uygulama" }
+        throw "Port $port Turkify'ye ait degil. Bu port '$procDesc' tarafindan kullaniliyor. Turkify olmayan bir surece dokunulmadi. O uygulamayi kendin kapat, sonra Durdur.bat'i tekrar calistir."
     }
     exit 0
 }
@@ -114,7 +199,12 @@ if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyCon
     Write-Step "Port $port kullanimda, onceki Turkify durduruluyor..."
     Stop-Turkify | Out-Null
     if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
-        throw "Port $port baska bir Turkify kopyasi ya da baska bir uygulama tarafindan kullaniliyor. Turkify olmayan bir surece dokunulmadi; o uygulamayi kendin kapat, sonra Lan.bat'i tekrar calistir."
+        $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+        $procDesc = if ($conn) {
+            $p = Get-Process -Id $conn.OwningProcess -ErrorAction SilentlyContinue
+            if ($p) { "$($p.Name) (PID: $($p.Id))" } else { "PID: $($conn.OwningProcess)" }
+        } else { "Bilinmeyen uygulama" }
+        throw "Port cakismasi: Port $port baska bir uygulama ($procDesc) tarafindan kullaniliyor. Turkify olmayan bir surece dokunulmadi; o uygulamayi kapatin ya da '-Port <numara>' ile baska bir port belirtin."
     }
 }
 
@@ -190,15 +280,34 @@ if (-not (Test-Path $buildId)) {
 
 # --- Local address the phone should use --------------------------------
 $ip = $null
+$virtualPattern = '(?i)vEthernet|WSL|Hyper-V|VirtualBox|VMware|Docker|Tailscale|ZeroTier|Loopback|Teredo'
 $candidate = Get-NetIPConfiguration -ErrorAction SilentlyContinue |
-    Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } |
+    Where-Object {
+        $_.IPv4DefaultGateway -and
+        $_.NetAdapter.Status -eq 'Up' -and
+        $_.InterfaceAlias -notmatch $virtualPattern -and
+        $_.NetAdapter.InterfaceDescription -notmatch $virtualPattern
+    } |
     Select-Object -First 1
-if ($candidate) { $ip = $candidate.IPv4Address.IPAddress }
-if (-not $ip) {
-    $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
-        Select-Object -First 1).IPAddress
+
+if ($candidate -and $candidate.IPv4Address) {
+    $firstAddr = @($candidate.IPv4Address) | Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object -First 1
+    if ($firstAddr) { $ip = $firstAddr.IPAddress }
 }
+
+if (-not $ip) {
+    $adapterCandidate = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.IPAddress -notlike '127.*' -and
+            $_.IPAddress -notlike '169.254.*' -and
+            $_.InterfaceAlias -notmatch $virtualPattern
+        } |
+        Select-Object -First 1
+    if ($adapterCandidate) {
+        $ip = $adapterCandidate.IPAddress
+    }
+}
+if ($ip -is [array]) { $ip = $ip[0] }
 
 Write-Host ''
 Write-Host '  Turkify LAN modu' -ForegroundColor Green
@@ -238,7 +347,8 @@ if ($ts) {
     Write-Host ''
 }
 Write-Host '  Bu adres parola yerine gecer, kimseyle paylasma.' -ForegroundColor Yellow
-Write-Host '  Guvenlik duvari sorarsa "Ozel aglar" icin izin ver.'
+Ensure-FirewallRule $port
+Ensure-FirewallRule ($port + 1)
 Write-Host '  Durdurmak icin bu pencereyi kapat ya da Durdur.bat calistir.'
 Write-Host ''
 
@@ -266,6 +376,10 @@ Start-Job -ScriptBlock {
 Push-Location $app
 try {
     & npx next start --hostname 0.0.0.0 --port $port
+} catch {
+    Write-Host "  HATA: Sunucu baslatilamadi: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "  Port cakismasi veya guvenlik duvari erisim engeli kontrol edilmelidir." -ForegroundColor Yellow
+    throw $_
 } finally {
     Pop-Location
     Remove-Item Env:\TURKIFY_LAN_TOKEN -ErrorAction SilentlyContinue

@@ -9,6 +9,7 @@ import type {
   PlaylistMutationResult,
 } from "../lib/types";
 import { loadLibrary, migrateLocalIdsToDisk, saveLibrary } from "../lib/storage";
+import { sanitizePlaylistName } from "../lib/playlist-name";
 import { toTurkishLower } from "../data/tracks";
 import { useI18n } from "../components/locale-provider";
 import { remapLibraryState } from "../lib/library-identity";
@@ -361,7 +362,7 @@ export function useLibrary() {
 
   const createPlaylist = useCallback(
     (rawName: string, cover?: string): CreatePlaylistResult => {
-      const name = rawName.trim();
+      const name = sanitizePlaylistName(rawName, "");
       if (name.length === 0) {
         return { ok: false, message: t.playlists.emptyName };
       }
@@ -406,7 +407,7 @@ export function useLibrary() {
       if (!target) return { ok: false, message: t.playlists.notFound };
       let nextName = target.name;
       if (patch.name !== undefined) {
-        const name = patch.name.trim().slice(0, 60);
+        const name = sanitizePlaylistName(patch.name, "");
         if (name.length === 0) return { ok: false, message: t.playlists.emptyName };
         const normalized = normalizeName(name);
         const duplicate = playlists.some(
@@ -538,6 +539,7 @@ export function useLibrary() {
               album: track.album,
               duration: track.duration,
               cover: track.cover,
+              ...(track.podcast ? { podcast: true as const } : {}),
             }
           : {
               id: track.id,

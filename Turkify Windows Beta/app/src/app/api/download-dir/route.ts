@@ -10,7 +10,9 @@ import { hostOnlyRejection } from "../../../lib/lan-guard";
 export const dynamic = "force-dynamic";
 
 // Folder lives on server, survives cleared storage.
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   const info = await readDownloadDir();
   const problem = await checkDownloadDir(info.dir);
   return NextResponse.json({ ...info, problem });

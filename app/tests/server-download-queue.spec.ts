@@ -59,7 +59,7 @@ test("preserves an enforcement signal from a codec migration provider failure", 
   }).providerDownloadFailure;
 
   expect(providerFailure).toBeDefined();
-  expect(isYoutubeEnforcementError(providerFailure?.("ERROR: Sign in to confirm you're not a bot (HTTP 403)")!))
+  expect(isYoutubeEnforcementError(providerFailure!("ERROR: Sign in to confirm you're not a bot (HTTP 403)")))
     .toBe(true);
 });
 

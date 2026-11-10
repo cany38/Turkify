@@ -1,6 +1,7 @@
 import { spawn } from "child_process";
 import path from "path";
 import { resolveScriptsDir } from "./data-dir";
+import { pythonBin } from "./python-bin";
 import type { ImportedPlaylistTrack } from "./types";
 
 /** Raw track record the script writes to stdout; album/cover may be empty on old clients. */
@@ -24,6 +25,8 @@ export interface FetchedPlaylist {
 
 // Kept generous for a 1000-track list; spotDL pages internally.
 const FETCH_TIMEOUT_MS = 90_000;
+/** Oversized output must not bloat memory; finish early past the limit. */
+const MAX_OUTPUT_BYTES = 20_000_000;
 
 /** Turns script stdout into a `FetchedPlaylist`; throws a readable error when broken. */
 export function parsePlaylistScriptOutput(stdout: string): FetchedPlaylist {
@@ -32,18 +35,18 @@ export function parsePlaylistScriptOutput(stdout: string): FetchedPlaylist {
     // The script writes one JSON line; the trailing blank line is stripped.
     parsed = JSON.parse(stdout.trim().split("\n").filter(Boolean).pop() ?? "");
   } catch {
-    throw new Error("Liste okunamadı: python veya spotDL çalıştırılamadı.");
+    throw new Error("Liste okunamadÄ±: python veya spotDL Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±.");
   }
   if (typeof parsed !== "object" || parsed === null) {
-    throw new Error("Liste okunamadı: python veya spotDL çalıştırılamadı.");
+    throw new Error("Liste okunamadÄ±: python veya spotDL Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±.");
   }
   const record = parsed as { ok?: unknown; error?: unknown };
   if (record.ok !== true) {
     const detail =
       typeof record.error === "string" && record.error.trim()
         ? record.error.trim().slice(0, 200)
-        : "Spotify playlist okunamadı.";
-    throw new Error(`Liste okunamadı: ${detail}`);
+        : "Spotify playlist okunamadÄ±.";
+    throw new Error(`Liste okunamadÄ±: ${detail}`);
   }
   const body = record as {
     name?: unknown;
@@ -93,7 +96,7 @@ export function mapFetchedTracks(
       spotifyId: track.id,
       spotifyUrl: track.url || `https://open.spotify.com/track/${track.id}`,
       title: track.title,
-      artist: track.artist || "Bilinmeyen sanatçı",
+      artist: track.artist || "Bilinmeyen sanatÃ§Ä±",
       album: track.album || "Spotify",
       duration: Math.round(track.duration),
       cover: track.cover || fallbackCover,
@@ -106,9 +109,10 @@ export function mapFetchedTracks(
 export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylist> {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(resolveScriptsDir(), "spotify-playlist.py");
-    const child = spawn("python", [scriptPath, playlistId], { windowsHide: true });
+    const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true });
     let stdout = "";
     let timedOut = false;
+    let tooLarge = false;
     const timer = setTimeout(() => {
       timedOut = true;
       try {
@@ -120,25 +124,40 @@ export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylis
 
     child.stdout?.on("data", (d: Buffer) => {
       stdout += d.toString();
+      // The YouTube side caps its output; this one did not, so a playlist
+      // dumped in a shape the parser never expected could grow the heap
+      // without end before the timeout fired.
+      if (stdout.length > MAX_OUTPUT_BYTES) {
+        tooLarge = true;
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+      }
     });
     child.on("error", () => {
       clearTimeout(timer);
-      reject(new Error("Liste okunamadı: python veya spotDL çalıştırılamadı."));
+      reject(new Error("Liste okunamadÄ±: python veya spotDL Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±."));
     });
     child.on("close", (code) => {
       clearTimeout(timer);
       if (timedOut) {
-        reject(new Error("Liste okunamadı: işlem zaman aşımına uğradı."));
+        reject(new Error("Liste okunamadÄ±: iÅŸlem zaman aÅŸÄ±mÄ±na uÄŸradÄ±."));
+        return;
+      }
+      if (tooLarge) {
+        reject(new Error("Liste okunamadÄ±: Ã§Ä±ktÄ± Ã§ok bÃ¼yÃ¼k."));
         return;
       }
       if (code !== 0 && !stdout.trim()) {
-        reject(new Error("Liste okunamadı: python veya spotDL çalıştırılamadı."));
+        reject(new Error("Liste okunamadÄ±: python veya spotDL Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±."));
         return;
       }
       try {
         resolve(parsePlaylistScriptOutput(stdout));
       } catch (error) {
-        reject(error instanceof Error ? error : new Error("Liste okunamadı."));
+        reject(error instanceof Error ? error : new Error("Liste okunamadÄ±."));
       }
     });
   });

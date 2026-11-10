@@ -5,7 +5,7 @@ import Image from "next/image";
 import type { ExternalTrack, LocalTrack, Playlist } from "../lib/types";
 import { formatDuration } from "../data/tracks";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
-import { CheckIcon, HeartIcon, PlusIcon } from "./icons";
+import { CheckIcon, HeartIcon, PlusIcon , SpotifyLogo, YoutubeLogo } from "./icons";
 import { useI18n } from "./locale-provider";
 import type { DownloadState } from "../hooks/use-download";
 import { YoutubeBlockHint } from "./youtube-block-hint";
@@ -60,16 +60,20 @@ interface ExternalResultsProps {
 
 function SpotifyBadge({ label }: { label: string }) {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-[#1DB954] px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-black">
-      <span aria-hidden>♫</span> {label}
+    <span className="inline-flex items-center" role="img" aria-label={label}>
+      <SpotifyLogo className="h-4 w-4" />
     </span>
   );
 }
 
 function YoutubeBadge({ label, purple = false }: { label: string; purple?: boolean }) {
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-white ${purple ? "bg-[#932FB1]" : "bg-[#FF0000]"}`}>
-      <span aria-hidden>▶</span> {label}
+    <span
+      className={`inline-flex items-center ${purple ? "rounded-full bg-[#932FB1] px-1.5 py-0.5" : ""}`}
+      role="img"
+      aria-label={label}
+    >
+      <YoutubeLogo className="h-4 w-4" />
     </span>
   );
 }

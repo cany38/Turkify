@@ -5,7 +5,7 @@ import {
   sanitizeRemix,
 } from "./audio-effects";
 import type { RemixSettings } from "./audio-effects";
-import { encodeWav } from "./wav";
+import { encodeWav, wavByteLength, MAX_WAV_DATA_BYTES, WAV_HEADER_BYTES } from "./wav";
 
 /**
  * The layer that pours a remix into a file.
@@ -156,9 +156,11 @@ export function remixFrameCount(
   sampleRate: number,
   reverb: number,
 ): number {
-  const rate = speed > 0 && Number.isFinite(speed) ? speed : 1;
-  const base = Math.ceil(sourceFrames / rate);
-  const tail = reverb > 0 ? Math.ceil(REVERB_TAIL_SECONDS * sampleRate) : 0;
+  const safeSource = Number.isFinite(sourceFrames) && sourceFrames > 0 ? Math.floor(sourceFrames) : 0;
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? Math.floor(sampleRate) : 44100;
+  const rate = Number.isFinite(speed) && speed > 0 ? speed : 1;
+  const base = Math.ceil(safeSource / rate);
+  const tail = Number.isFinite(reverb) && reverb > 0 ? Math.ceil(REVERB_TAIL_SECONDS * safeRate) : 0;
   return Math.max(1, base + tail);
 }
 
@@ -194,6 +196,12 @@ export async function renderRemix(
     decoded.sampleRate,
     config.reverb,
   );
+
+  const estimatedBytes = wavByteLength(frames, decoded.numberOfChannels);
+  if (estimatedBytes > MAX_WAV_DATA_BYTES + WAV_HEADER_BYTES) {
+    throw new Error("Remix suresi 4GB WAV boyut limitini asiyor.");
+  }
+
   const offline = new OfflineCtor(decoded.numberOfChannels, frames, decoded.sampleRate);
   const source = offline.createBufferSource();
   source.buffer = decoded;

@@ -1,4 +1,9 @@
 /**
+ * Client-safe sync helpers. Anything that touches the disk lives in
+ * ./musics-sync-server (server-only); importing fs here breaks the browser bundle.
+ */
+
+/**
  * Writes a track into the `Musics` folder.
  *
  * Downloaded tracks are already written there server side; this is for

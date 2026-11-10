@@ -47,14 +47,15 @@ function cleanPlaylist(value: unknown): Playlist | null {
   if (typeof value.name !== "string") return null;
   const name = value.name.trim().slice(0, MAX_PLAYLIST_NAME_LENGTH);
   if (!name) return null;
-  if (typeof value.createdAt !== "number" || !Number.isFinite(value.createdAt)) return null;
+  // A missing or odd timestamp is not a reason to throw the playlist away.
+  const createdAt = typeof value.createdAt === "number" && Number.isFinite(value.createdAt) ? value.createdAt : 0;
   // A non-array track list means a broken record; counting it empty would lose data.
   if (!Array.isArray(value.trackIds)) return null;
   const cleaned: Playlist = {
     id: value.id.trim(),
     name,
     trackIds: cleanIdList(value.trackIds, MAX_TRACK_IDS_PER_PLAYLIST),
-    createdAt: value.createdAt,
+    createdAt,
   };
   if (Array.isArray(value.importedTracks)) {
     const importedTracks: ImportedPlaylistTrack[] = [];

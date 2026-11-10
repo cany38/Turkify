@@ -319,6 +319,33 @@ export function releaseTransfer(id: string, error: string | null = null): void {
   job.state = error ? "error" : "cancelled";
   job.error = error;
   job.finishedAt = Date.now();
+  sweepFinishedJobs();
+}
+
+/** How long a finished transfer stays listable for the progress row. */
+const FINISHED_JOB_TTL_MS = 10 * 60 * 1000;
+/** And how many of them: the row only ever shows the newest. */
+const MAX_FINISHED_JOBS = 8;
+
+/**
+ * Drops finished transfers: the map is keyed by a fresh uuid per run, so
+ * without this every transfer ever started stays in memory for the life of
+ * the server process.
+ */
+function sweepFinishedJobs(): void {
+  const finished = [...transferJobs.values()].filter((job) => job.state !== "running");
+  const newest = finished
+    .slice()
+    .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
+    .slice(0, MAX_FINISHED_JOBS);
+  const keep = new Set(newest.map((job) => job.id));
+  for (const job of finished) {
+    const expired = job.finishedAt !== null && Date.now() - job.finishedAt > FINISHED_JOB_TTL_MS;
+    if (expired || !keep.has(job.id)) {
+      transferJobs.delete(job.id);
+      transferAborts.delete(job.id);
+    }
+  }
 }
 
 export function runningTransfer(): TransferJob | null {
@@ -330,7 +357,13 @@ export function runningTransfer(): TransferJob | null {
 
 export function cancelTransfer(id: string): boolean {
   const controller = transferAborts.get(id);
-  if (!controller) return false;
+  if (!controller) {
+    // Reserved but not started yet: mark it so startTransfer never begins.
+    const reserved = transferJobs.get(id);
+    if (reserved?.state !== "running") return false;
+    releaseTransfer(id);
+    return true;
+  }
   controller.abort();
   return true;
 }
@@ -1071,6 +1104,8 @@ export function startTransfer(
     startedAt: Date.now(),
     finishedAt: null,
   };
+  // Cancelled between reserve and start: stay cancelled.
+  if (job.state === "cancelled") return job;
   job.state = "running";
   job.deviceUrl = deviceUrl;
   transferJobs.set(id, job);

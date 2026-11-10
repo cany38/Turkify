@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ImportedPlaylistTrack, LibraryState, Playlist } from "./types";
 import { cleanExternalTracks } from "./library-identity";
+import { sanitizePlaylistName } from "./playlist-name";
 
 /**
  * Library state (likes, lists, removals) lives on the server:
@@ -26,8 +28,10 @@ const MAX_TRACK_IDS_PER_PLAYLIST = 2_000;
 const MAX_ID_LENGTH = 200;
 const MAX_EXTERNAL_TEXT_LENGTH = 200;
 const MAX_EXTERNAL_COVER_LENGTH = 2_000;
-const MAX_PLAYLIST_NAME_LENGTH = 60;
-const MAX_COVER_LENGTH = 50 * 1024 * 1024;
+const MAX_COVER_LENGTH = 2 * 1024 * 1024;
+
+
+export { sanitizePlaylistName };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -53,16 +57,17 @@ function cleanPlaylist(value: unknown): Playlist | null {
     return null;
   }
   if (typeof value.name !== "string") return null;
-  const name = value.name.trim().slice(0, MAX_PLAYLIST_NAME_LENGTH);
+  const name = sanitizePlaylistName(value.name, "");
   if (!name) return null;
-  if (typeof value.createdAt !== "number" || !Number.isFinite(value.createdAt)) return null;
+  // A missing or odd timestamp is not a reason to throw the playlist away.
+  const createdAt = typeof value.createdAt === "number" && Number.isFinite(value.createdAt) ? value.createdAt : 0;
   // A non-array track list means a broken record; counting it empty would lose data.
   if (!Array.isArray(value.trackIds)) return null;
   const cleaned: Playlist = {
     id: value.id.trim(),
     name,
     trackIds: cleanIdList(value.trackIds, MAX_TRACK_IDS_PER_PLAYLIST),
-    createdAt: value.createdAt,
+    createdAt,
   };
   if (Array.isArray(value.importedTracks)) {
     const importedTracks: ImportedPlaylistTrack[] = [];
@@ -91,6 +96,7 @@ function cleanPlaylist(value: unknown): Playlist | null {
           youtubeId: item.youtubeId,
           youtubeUrl: typeof item.youtubeUrl === "string" ? item.youtubeUrl : `https://www.youtube.com/watch?v=${item.youtubeId}`,
           ...(typeof item.localTrackId === "string" ? { localTrackId: item.localTrackId } : {}),
+          ...(item.podcast === true ? { podcast: true } : {}),
         });
       } else {
         if (typeof item.spotifyId !== "string" || !item.spotifyId) continue;
@@ -151,10 +157,35 @@ export function sanitizeLibraryState(input: unknown): LibraryState | null {
 
 /** Missing or broken file gives `null`; not an error, just an empty library. */
 export async function readLibraryFile(dir: string): Promise<LibraryState | null> {
+  const target = path.join(dir, LIBRARY_STORE_FILE);
+  const backup = `${target}.bak`;
   try {
-    const raw = await fs.readFile(path.join(dir, LIBRARY_STORE_FILE), "utf8");
-    return sanitizeLibraryState(JSON.parse(raw.replace(/^\uFEFF/, "")));
-  } catch {
+    const raw = await fs.readFile(target, "utf8");
+    const trimmed = raw.replace(/^\uFEFF/, "").trim();
+    if (trimmed.length === 0) {
+      throw new SyntaxError("0-byte library file");
+    }
+    return sanitizeLibraryState(JSON.parse(trimmed));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return null;
+    }
+    if (err instanceof SyntaxError) {
+      try {
+        const bakRaw = await fs.readFile(backup, "utf8");
+        const bakTrimmed = bakRaw.replace(/^\uFEFF/, "").trim();
+        if (bakTrimmed.length > 0) {
+          const state = sanitizeLibraryState(JSON.parse(bakTrimmed));
+          if (state) {
+            console.warn("Bozuk kutuphane dosyasi (.bak dosyasindan kurtarildi).");
+            await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
+            return state;
+          }
+        }
+      } catch {
+        // backup missing or corrupt
+      }
+    }
     return null;
   }
 }
@@ -166,9 +197,15 @@ export async function readLibraryFile(dir: string): Promise<LibraryState | null>
 export async function readLibraryRecord(
   dir: string,
 ): Promise<{ state: LibraryState | null; revision: number }> {
+  const target = path.join(dir, LIBRARY_STORE_FILE);
+  const backup = `${target}.bak`;
   try {
-    const raw = await fs.readFile(path.join(dir, LIBRARY_STORE_FILE), "utf8");
-    const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""));
+    const raw = await fs.readFile(target, "utf8");
+    const trimmed = raw.replace(/^\uFEFF/, "").trim();
+    if (trimmed.length === 0) {
+      throw new SyntaxError("0-byte library file");
+    }
+    const parsed: unknown = JSON.parse(trimmed);
     const revision =
       isRecord(parsed) && typeof parsed.revision === "number" &&
       Number.isSafeInteger(parsed.revision) && parsed.revision >= 0
@@ -180,7 +217,31 @@ export async function readLibraryRecord(
     // answers like a fresh start and the next save replaces it. A file that
     // exists but cannot be read right now (EBUSY, EPERM) is thrown instead:
     // the caller answers 503 and the client keeps its changes for a retry.
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT" || err instanceof SyntaxError) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { state: null, revision: 0 };
+    }
+    if (err instanceof SyntaxError) {
+      // Auto-recovery from .bak if valid
+      try {
+        const bakRaw = await fs.readFile(backup, "utf8");
+        const bakTrimmed = bakRaw.replace(/^\uFEFF/, "").trim();
+        if (bakTrimmed.length > 0) {
+          const parsed: unknown = JSON.parse(bakTrimmed);
+          const state = sanitizeLibraryState(parsed);
+          if (state) {
+            const revision =
+              isRecord(parsed) && typeof parsed.revision === "number" &&
+              Number.isSafeInteger(parsed.revision) && parsed.revision >= 0
+                ? parsed.revision
+                : 1;
+            console.warn("Bozuk kutuphane kaydi (.bak dosyasindan kurtarildi).");
+            await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
+            return { state, revision };
+          }
+        }
+      } catch {
+        // backup missing or corrupt
+      }
       return { state: null, revision: 0 };
     }
     throw err;
@@ -190,15 +251,19 @@ export async function readLibraryRecord(
 // Kept on globalThis: dev-server HMR reloads this module, and two copies of
 // the lock would let a save and a transfer's merge interleave again.
 const libraryLock = globalThis as typeof globalThis & { __turkifyLibraryLock?: Promise<void> };
+const libraryLockContext = new AsyncLocalStorage<boolean>();
 
 /**
- * One read-check-write over the library file at a time. Without it a page's
- * save and a transfer's merge could both read revision N, and the second
- * write would drop the first.
+ * One read-check-write over the library file at a time. Reentrant so nested
+ * calls within the same async flow never deadlock.
  */
 export function withLibraryLock<T>(run: () => Promise<T>): Promise<T> {
+  if (libraryLockContext.getStore()) {
+    return run();
+  }
   const previous = libraryLock.__turkifyLibraryLock ?? Promise.resolve();
-  const result = previous.then(run, run);
+  const execute = () => libraryLockContext.run(true, run);
+  const result = previous.then(execute, execute);
   libraryLock.__turkifyLibraryLock = result.then(
     () => undefined,
     () => undefined,
@@ -206,24 +271,120 @@ export function withLibraryLock<T>(run: () => Promise<T>): Promise<T> {
   return result;
 }
 
-/** Atomic write (tmp + rename); invalid input is rejected before touching disk. */
+/** Atomic write (tmp + fsync + rename); invalid input is rejected before touching disk. Always executed under withLibraryLock. */
 export async function writeLibraryFile(input: unknown, dir: string): Promise<LibraryState> {
-  const cleaned = sanitizeLibraryState(input);
-  if (!cleaned) throw new Error("Gecersiz kutuphane kaydi.");
-  const revision = (await readLibraryRecord(dir)).revision + 1;
-  const payload: LibraryState & { version: number; revision: number } = {
-    ...cleaned,
-    version: STORE_VERSION,
-    revision,
-  };
-  await fs.mkdir(dir, { recursive: true });
-  const target = path.join(dir, LIBRARY_STORE_FILE);
-  const temporary = path.join(dir, `${LIBRARY_STORE_FILE}.tmp-${process.pid}-${randomUUID()}`);
-  try {
-    await fs.writeFile(temporary, JSON.stringify(payload), "utf8");
-    await fs.rename(temporary, target);
-  } finally {
-    await fs.unlink(temporary).catch(() => undefined);
+  return withLibraryLock(async () => {
+    const cleaned = sanitizeLibraryState(input);
+    if (!cleaned) throw new Error("Gecersiz kutuphane kaydi.");
+    const revision = (await readLibraryRecord(dir)).revision + 1;
+    const payload: LibraryState & { version: number; revision: number } = {
+      ...cleaned,
+      version: STORE_VERSION,
+      revision,
+    };
+    await fs.mkdir(dir, { recursive: true });
+    const target = path.join(dir, LIBRARY_STORE_FILE);
+    const backup = `${target}.bak`;
+    const temporary = path.join(dir, `${LIBRARY_STORE_FILE}.tmp-${process.pid}-${randomUUID()}`);
+    const data = JSON.stringify(payload);
+
+    // Write temporary file with sync to guarantee persistence before rename
+    const handle = await fs.open(temporary, "w");
+    try {
+      await handle.writeFile(data, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+
+    // Keep .bak backup of the existing valid library file before replacing it
+    try {
+      const existing = await fs.readFile(target, "utf8");
+      if (existing.trim().length > 0) {
+        JSON.parse(existing.replace(/^\uFEFF/, ""));
+        const bakTmp = `${backup}.tmp-${process.pid}-${randomUUID()}`;
+        await fs.writeFile(bakTmp, existing, "utf8");
+        await fs.rename(bakTmp, backup).catch(() => undefined);
+      }
+    } catch {
+      // ignore backup creation if target is missing or corrupted
+    }
+
+    try {
+      await fs.rename(temporary, target);
+    } finally {
+      await fs.unlink(temporary).catch(() => undefined);
+    }
+    return cleaned;
+  });
+}
+
+/**
+ * Preserves the exact sequential order of tracks in a playlist during library
+ * rescans or re-indexing, ensuring no unintended re-sorting or scrambling occurs.
+ */
+export function preservePlaylistTrackOrder(
+  playlist: Playlist,
+  mapping?: Record<string, string>,
+  removedIds?: Set<string>,
+): Playlist {
+  const seen = new Set<string>();
+  const remappedTrackIds: string[] = [];
+
+  for (const rawId of playlist.trackIds) {
+    const targetId = mapping?.[rawId] ?? rawId;
+    if (removedIds?.has(targetId)) continue;
+    if (seen.has(targetId)) continue;
+    seen.add(targetId);
+    remappedTrackIds.push(targetId);
   }
-  return cleaned;
+
+  const result: Playlist = {
+    ...playlist,
+    trackIds: remappedTrackIds,
+  };
+
+  if (playlist.importedTracks && Array.isArray(playlist.importedTracks)) {
+    const seenImported = new Set<string>();
+    const remappedImported: ImportedPlaylistTrack[] = [];
+    for (const track of playlist.importedTracks) {
+      if (seenImported.has(track.id)) continue;
+      seenImported.add(track.id);
+      remappedImported.push(track);
+    }
+    result.importedTracks = remappedImported;
+  }
+
+  return result;
+}
+
+/**
+ * Reconciles all playlists in the library state when the library is rescanned,
+ * strictly maintaining every playlist's original track order while updating
+ * track IDs (for renames) and cleaning dead tracks.
+ */
+export function reconcileLibraryPlaylists(
+  playlists: Playlist[],
+  options?: {
+    mapping?: Record<string, string>;
+    removedIds?: Set<string>;
+    validTrackIds?: Set<string>;
+  },
+): Playlist[] {
+  const mapping = options?.mapping;
+  const removedIds = options?.removedIds ?? new Set<string>();
+  const validTrackIds = options?.validTrackIds;
+
+  return playlists.map((playlist) => {
+    const effectiveRemoved = new Set(removedIds);
+    if (validTrackIds) {
+      for (const id of playlist.trackIds) {
+        const remapped = mapping?.[id] ?? id;
+        if (!validTrackIds.has(remapped)) {
+          effectiveRemoved.add(remapped);
+        }
+      }
+    }
+    return preservePlaylistTrackOrder(playlist, mapping, effectiveRemoved);
+  });
 }

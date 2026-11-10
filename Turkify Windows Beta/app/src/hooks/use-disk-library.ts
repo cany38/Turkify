@@ -87,6 +87,11 @@ export function useDiskLibrary(): UseDiskLibraryResult {
   const [error, setError] = useState<string | null>(null);
   const tracksRef = useRef<LocalTrack[]>([]);
   const requestIdRef = useRef(0);
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => { unmountedRef.current = true; };
+  }, []);
 
   const reload = useCallback(async () => {
     const requestId = (requestIdRef.current += 1);
@@ -154,6 +159,7 @@ export function useDiskLibrary(): UseDiskLibraryResult {
   // The server write may lag; reread briefly so the user never has to refresh.
   const reloadUntilVisible = useCallback(async (fileName: string): Promise<boolean> => {
     for (let attempt = 0; attempt < 4; attempt++) {
+      if (unmountedRef.current) return false;
       await reload();
       if (tracksRef.current.some((track) => track.fileName === fileName)) return true;
       await new Promise((resolve) => setTimeout(resolve, 1200));

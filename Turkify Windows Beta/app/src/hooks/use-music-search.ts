@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExternalTrack, SearchApiResponse, YoutubeKey } from "../lib/types";
+import { reportBackupKey } from "../lib/backup-key-signal";
 
 interface UseMusicSearchResult {
   query: string;
@@ -61,6 +62,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       setError(null);
       setWarnings([]);
       setNeedsYoutubeKey(false);
+      reportBackupKey(false);
       setYoutubeQuotaExceeded(false);
       setHasMore(false);
       return;
@@ -78,6 +80,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     setError(null);
     setWarnings([]);
     setNeedsYoutubeKey(false);
+    reportBackupKey(false);
     setYoutubeQuotaExceeded(false);
 
     try {
@@ -114,12 +117,14 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       setWarnings(data.errors ?? []);
       setNeedsYoutubeKey(data.needsYoutubeKey === true);
       setYoutubeQuotaExceeded(data.youtubeQuotaExceeded === true);
+      reportBackupKey(data.usedBackupKey === true);
       setHasSearched(true);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
       setError(err instanceof Error ? err.message : "Bilinmeyen hata.");
       setResults([]);
       setNeedsYoutubeKey(false);
+      reportBackupKey(false);
       setHasSearched(true);
       setHasMore(false);
     } finally {

@@ -1,5 +1,6 @@
 import type { Playlist, RepeatMode, Track } from "./types";
 import { PLAYLIST_HISTORY_PREFIX, type ListeningHistory } from "./listening-history";
+import { ensureWellFormed } from "./spotify-similar";
 
 /** The shuffle button cycles three states: off, in-list, smart. */
 export type ShuffleMode = "off" | "on" | "smart";
@@ -141,7 +142,7 @@ const DESCRIPTOR_WORDS = new Set([
 const SEGMENT_SPLIT = /\s+[-–—|:~]\s+/;
 
 function foldTitle(value: string): string {
-  return value
+  return ensureWellFormed(value)
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[̀-ͯ]/g, "")

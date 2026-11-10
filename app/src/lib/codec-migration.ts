@@ -587,25 +587,39 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     return finishMetadataCommitted(job, track);
   }
 
-  async function run(id: string): Promise<CodecMigrationJob> {
+  async function finish(id?: string): Promise<CodecMigrationJob | null> {
     let job = await getStatus();
-    if (!job || job.id !== id) throw new InvalidMigrationStateError();
-
-    for (const track of job.tracks) {
-      if (isTerminal(track.state)) continue;
-      job = await processTrack(job, track);
-    }
+    if (!job) return null;
+    if (id && job.id !== id) return null;
     job.state = "completed";
     job.currentTitle = undefined;
     job = await save(job);
-    // Drop the finished job's staging leftovers (failed download shards must
-    // not pile up). User files untouched, only the job's own folder.
     await fs
       .rm(path.join(deps.musicsDir, ".turkify-codec-staging", job.id), {
         recursive: true,
         force: true,
       })
       .catch(() => undefined);
+    return job;
+  }
+
+  async function run(id: string): Promise<CodecMigrationJob> {
+    let job = await getStatus();
+    if (!job || job.id !== id) throw new InvalidMigrationStateError();
+
+    try {
+      for (const track of job.tracks) {
+        if (isTerminal(track.state)) continue;
+        try {
+          job = await processTrack(job, track);
+        } catch (trackError) {
+          console.error("Track migration failed", trackError);
+          job = await failTrack(job, track, "download_failed");
+        }
+      }
+    } finally {
+      job = (await finish(id)) ?? job;
+    }
     return job;
   }
 
@@ -645,7 +659,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     return null;
   }
 
-  return { start, run, retry, dismiss, getStatus };
+  return { start, run, retry, dismiss, finish, getStatus };
 }
 
 /** A finished job record bridges the ids missing from old-version metadata. */

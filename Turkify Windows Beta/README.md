@@ -25,7 +25,7 @@ The first launch downloads the npm packages and opens `http://localhost:3400` in
 
 ## Starting and stopping
 
-Open Turkify with `Launcher.bat`. To stop the server, run `Durdur.bat` or use the Server section at the bottom of Settings, even if you've already closed the browser tab. To reach Turkify from a phone on the same Wi-Fi, start it with `Lan.bat` instead. It prints a pairing URL for the phone.
+Open Turkify with `Launcher.bat`. To stop the server, run `Durdur.bat` or use the Server section at the bottom of Settings, even if you've already closed the browser tab. To reach Turkify from a phone on the same Wi-Fi, open Settings and turn on the sharing switch: it starts a read-only gateway and shows the pairing URL.
 
 Closing the tab leaves the server running. Chrome's install icon in the address bar lets you open Turkify in its own app window.
 

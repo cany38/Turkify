@@ -34,6 +34,7 @@ import { CodecSettings } from "./codec-settings";
 import EqSettingsPanel from "./eq-settings";
 import { YoutubeKeyPanel } from "./youtube-key-panel";
 import { useSearchSuggestions } from "../hooks/use-search-suggestions";
+import { useSearchViewport } from "../hooks/use-search-viewport";
 import { addSearchHistoryEntry, buildSearchSuggestionItems, DISMISSED_SEARCHES_STORAGE_KEY, parseDismissedSearches, parseSearchHistory, removeSearchHistoryEntry, SEARCH_HISTORY_STORAGE_KEY } from "../lib/search-history";
 import { rankFeaturedItems } from "../lib/listening-history";
 import { SMART_RECENT_MS } from "../lib/smart-queue";
@@ -116,46 +117,62 @@ function externalStreamUrl(track: ExternalTrack, format: AudioFormat): string {
   }
   // Sent when the duration is known: matching should pick the
   // right-length record instead of a wrong version (remix, live, long edit).
-  const durationParam = track.duration > 0 ? `&duration=${Math.round(track.duration)}` : "";
-  return `/api/stream?q=${encodeURIComponent(`${track.title} ${track.artist}`)}&title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist)}&format=${format}${durationParam}`;
+  const title = (track?.title && typeof track.title === "string" ? track.title : "") || "";
+  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || "";
+  const duration = typeof track?.duration === "number" && Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0;
+  const durationParam = duration > 0 ? `&duration=${Math.round(duration)}` : "";
+  return `/api/stream?q=${encodeURIComponent(`${title} ${artist}`.trim())}&title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}&format=${format}${durationParam}`;
 }
 
 /** Turns an external record into a playable session track; the id stays the raw external id. */
 function externalToStreamedTrack(track: ExternalTrack, format: AudioFormat): LocalTrack {
+  const title = (track?.title && typeof track.title === "string" ? track.title : "") || "Bilinmeyen Şarkı";
+  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || "Bilinmeyen Sanatçı";
+  const album = (track?.album && typeof track.album === "string" ? track.album : "") || "";
+  const duration = typeof track?.duration === "number" && Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0;
+  const cover = typeof track?.cover === "string" ? track.cover : "";
+
   return {
-    id: track.id,
-    title: track.title,
-    artist: track.artist,
-    album: track.album,
-    duration: track.duration,
-    cover: track.cover,
+    id: track?.id || "",
+    title,
+    artist,
+    album,
+    duration,
+    cover,
     source: "local",
     objectUrl: externalStreamUrl(track, format),
-    origin: track.source,
-    ...(track.source === "youtube" && track.podcast ? { podcast: true } : {}),
+    origin: track?.source || "spotify",
+    ...(track?.source === "youtube" && track?.podcast ? { podcast: true } : {}),
   };
 }
 
 /** Keeps the external id but reads the audio bytes from the downloaded local file. */
 function externalToDownloadedTrack(track: ExternalTrack, local: LocalTrack): LocalTrack {
-  const catalogCover = track.cover.trim();
+  const catalogCover = typeof track?.cover === "string" ? track.cover.trim() : "";
+  const title = (track?.title && typeof track.title === "string" ? track.title : "") || local?.title || "Bilinmeyen Şarkı";
+  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || local?.artist || "Bilinmeyen Sanatçı";
+  const album = (track?.album && typeof track.album === "string" ? track.album : "") || local?.album || "";
+  const duration = (typeof track?.duration === "number" && Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0) || local?.duration || 0;
+  const localCover = local?.cover || "";
+  const cover = catalogCover || localCover;
+
   return {
     ...local,
-    id: track.id,
-    title: track.title,
-    artist: track.artist,
-    album: track.album,
-    duration: track.duration || local.duration,
+    id: track?.id || local?.id || "",
+    title,
+    artist,
+    album,
+    duration,
     // Never push hundreds of playlist covers into the same local connection
     // queue as audio. The catalog cover is the fast path; the disk cover
     // stays as backup on network error.
-    cover: catalogCover || local.cover,
-    ...(catalogCover && catalogCover !== local.cover
-      ? { fallbackCover: local.cover }
+    cover,
+    ...(catalogCover && localCover && catalogCover !== localCover
+      ? { fallbackCover: localCover }
       : {}),
     source: "local",
-    origin: track.source,
-    externalId: track.id,
+    origin: track?.source || local?.origin || "spotify",
+    externalId: track?.id || local?.externalId || local?.id || "",
   };
 }
 
@@ -294,6 +311,20 @@ export function TurkifyApp() {
     () => buildSearchSuggestionItems(searchHistory, suggestions, dismissedSearches, query, locale),
     [searchHistory, suggestions, dismissedSearches, query, locale],
   );
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const { maxHeight: suggestionsMaxHeight } = useSearchViewport(suggestionsOpen, searchContainerRef);
+
+  useEffect(() => {
+    if (!suggestionsOpen) return;
+    const handleOutsidePointer = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (searchContainerRef.current && target && !searchContainerRef.current.contains(target)) {
+        setSuggestionsOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handleOutsidePointer);
+    return () => document.removeEventListener("pointerdown", handleOutsidePointer);
+  }, [suggestionsOpen]);
   const persistSearchHistory = (history: string[], dismissed: string[]) => {
     setSearchHistory(history);
     setDismissedSearches(dismissed);
@@ -1870,6 +1901,7 @@ export function TurkifyApp() {
                     currentTrackId={player.currentTrackId}
                     isPlaying={player.isPlaying}
                     playlists={library.playlists}
+                    isLoading={diskLibrary.isLoading && homeTracks.length === 0}
                     emptyMessage={
                       homeFilter.trim()
                         ? t.home.filterEmpty
@@ -1893,9 +1925,14 @@ export function TurkifyApp() {
                 <h1 id="search-title" className="text-3xl font-bold tracking-tight sm:text-4xl">
                   {t.search.title}
                 </h1>
-                <div className="relative max-w-xl" onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSuggestionsOpen(false);
-                }}>
+                <div
+                  ref={searchContainerRef}
+                  className="relative max-w-xl"
+                  onBlur={(event) => {
+                    const nextTarget = event.relatedTarget as Node | null;
+                    if (nextTarget && searchContainerRef.current?.contains(nextTarget)) return;
+                  }}
+                >
                 <form
                   role="search"
                   onSubmit={(e) => { e.preventDefault(); submitSearch(suggestionItems[activeSuggestion]?.value ?? query); }}
@@ -1940,14 +1977,40 @@ export function TurkifyApp() {
                   )}
                 </form>
                 {suggestionsOpen && suggestionItems.length > 0 && (
-                  <ul id="search-suggestions" role="listbox" aria-label={query.trim() ? t.search.suggestionsLabel : t.search.recentSearchesLabel} className="plk-scroll absolute inset-x-0 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-[#383838] bg-[#202020] py-1 shadow-xl">
+                  <ul
+                    id="search-suggestions"
+                    role="listbox"
+                    aria-label={query.trim() ? t.search.suggestionsLabel : t.search.recentSearchesLabel}
+                    style={suggestionsMaxHeight ? { maxHeight: `${suggestionsMaxHeight}px` } : undefined}
+                    className="plk-scroll absolute inset-x-0 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-[#383838] bg-[#202020] py-1 shadow-xl"
+                  >
                     {suggestionItems.map((item, index) => (
-                      <li key={item.value} role="none" onMouseDown={(event) => event.preventDefault()} className={`flex items-center text-sm hover:bg-[#383838] ${activeSuggestion === index ? "bg-[#383838]" : ""}`}>
+                      <li
+                        key={item.value}
+                        role="none"
+                        onPointerDown={(event) => {
+                          if (event.pointerType === "mouse") {
+                            event.preventDefault();
+                          }
+                        }}
+                        className={`flex items-center text-sm hover:bg-[#383838] ${activeSuggestion === index ? "bg-[#383838]" : ""}`}
+                      >
                         <button id={`suggestion-${index}`} type="button" role="option" aria-selected={activeSuggestion === index} onClick={() => submitSearch(item.value)} className="min-h-11 min-w-0 flex-1 cursor-pointer break-words px-4 py-3 text-left focus-visible:outline-2 focus-visible:outline-[#1DB954]">
                           {item.value}
                         </button>
                         {item.fromHistory && (
-                          <button type="button" aria-label={`${t.search.clear}: ${item.value}`} title={`${t.search.clear}: ${item.value}`} onClick={(event) => { event.stopPropagation(); removeSearchHistory(item.value); }} className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-[#ff4d4f] hover:bg-[#4a2020] hover:text-[#ff6b6d] focus-visible:outline-2 focus-visible:outline-[#ff4d4f]">
+                          <button
+                            type="button"
+                            aria-label={`${t.search.clear}: ${item.value}`}
+                            title={`${t.search.clear}: ${item.value}`}
+                            onPointerDown={(event) => {
+                              if (event.pointerType === "mouse") {
+                                event.preventDefault();
+                              }
+                            }}
+                            onClick={(event) => { event.stopPropagation(); removeSearchHistory(item.value); }}
+                            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-[#ff4d4f] hover:bg-[#4a2020] hover:text-[#ff6b6d] focus-visible:outline-2 focus-visible:outline-[#ff4d4f]"
+                          >
                             <CloseIcon className="h-5 w-5 [stroke-width:1.5]" />
                           </button>
                         )}
@@ -1980,7 +2043,15 @@ export function TurkifyApp() {
                         {(["music", "podcast"] as const).map((mode) => {
                           const active = searchMode === mode;
                           return (
-                            <li key={mode} role="none" onMouseDown={(event) => event.preventDefault()}>
+                            <li
+                              key={mode}
+                              role="none"
+                              onPointerDown={(event) => {
+                                if (event.pointerType === "mouse") {
+                                  event.preventDefault();
+                                }
+                              }}
+                            >
                               <button
                                 type="button"
                                 role="option"

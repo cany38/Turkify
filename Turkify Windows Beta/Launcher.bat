@@ -1,38 +1,78 @@
 @echo off
 setlocal
-title Turkify
-cd /d "%~dp0app"
+title Turkify Beta
+REM PowerShell'e yol bilgisi ortam degiskeniyle gecer: "-Command ... -Args" ile $args dolmaz.
+set "TURKIFY_ROOT=%~dp0"
+set "APP_DIR=%~dp0app"
+set "RUNTIME_DIR=%~dp0.runtime"
+set "NODE_MODULES_BIN=%APP_DIR%\node_modules\.bin"
+
+cd /d "%APP_DIR%"
 where node >nul 2>nul
 if errorlevel 1 (
   echo Node.js bulunamadi. Lutfen https://nodejs.org adresinden kurup tekrar deneyin.
   pause
   exit /b 1
 )
-if not exist "%~dp0app\node_modules\" (
+
+if not exist "%RUNTIME_DIR%\" mkdir "%RUNTIME_DIR%"
+REM Turbopack'in kalici onbellegi, Next'in minor surum atlayisiyla
+REM (ornegin 16.3 -> 16.4) bozuluyor: derleme ve gelistirme sunucusu ic
+REM kayikli "GenerateSourceMap ... was canceled" hatasi veriyor. Kurulumdaki
+REM Next surumu degistiginde onbellek bir kez silinir.
+powershell -NoProfile -Command "$root=$env:TURKIFY_ROOT; $app=Join-Path $root 'app'; $stamp=Join-Path $root '.runtime\next-version'; $pkg=Join-Path $app 'node_modules\next\package.json'; if (Test-Path -LiteralPath $pkg) { $v=(Get-Content -LiteralPath $pkg -Raw | ConvertFrom-Json).version; $old=''; if (Test-Path -LiteralPath $stamp) { $old=(Get-Content -LiteralPath $stamp -Raw).Trim() }; if ($old -ne $v) { $c=Join-Path $app '.next\cache'; if (Test-Path -LiteralPath $c) { Remove-Item -LiteralPath $c -Recurse -Force }; Set-Content -LiteralPath $stamp -Value $v } }"
+set "PATH=%NODE_MODULES_BIN%;%PATH%"
+
+REM 1. Port 3401 zaten aciksa dogrudan arayuze git
+powershell -NoProfile -Command "try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3401,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1500); $c.Close(); if ($ok) { exit 0 } } catch { }; exit 1"
+if not errorlevel 1 goto ac
+
+REM 2. Cift tiklama (TOCTOU) kilit kontrolu: Baska bir pencere su an baslatiliyorsa bekle
+if exist "%RUNTIME_DIR%\launcher.lock" (
+  echo Turkify Beta zaten baslatiliyor, acilmasi bekleniyor...
+  powershell -NoProfile -Command "$n=0; while ($n -lt 60) { try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3401,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1000); $c.Close(); if ($ok) { exit 0 } } catch { }; Start-Sleep -Seconds 1; $n=$n+1 }; exit 1"
+  if not errorlevel 1 goto ac
+  del "%RUNTIME_DIR%\launcher.lock" 2>nul
+)
+
+REM Kilidi al
+echo %DATE% %TIME% > "%RUNTIME_DIR%\launcher.lock"
+
+if not exist "%APP_DIR%\node_modules\" (
   echo Bagimliliklar kuruluyor, ilk calistirma biraz surebilir...
   call npm install
   if errorlevel 1 (
     echo Bagimliliklar kurulamadi. Internet baglantinizi kontrol edip tekrar deneyin.
+    del "%RUNTIME_DIR%\launcher.lock" 2>nul
     pause
     exit /b 1
   )
   echo Bagimliliklar kuruldu.
 )
-powershell -NoProfile -Command "try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3400,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1500); $c.Close(); if ($ok) { exit 0 } } catch { }; exit 1"
-if not errorlevel 1 goto ac
-echo Turkify baslatiliyor, bu pencere birazdan kapanacak...
-powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','npm run dev -- -p 3400 -H 127.0.0.1' -WorkingDirectory '%~dp0app' -WindowStyle Hidden"
-powershell -NoProfile -Command "$n=0; while ($n -lt 60) { try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3400,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1000); $c.Close(); if ($ok) { exit 0 } } catch { }; Start-Sleep -Seconds 1; $n=$n+1 }; exit 1"
-if errorlevel 1 (
-  echo Sunucu 60 saniyede acilamadi. Durdur ile temizleyip tekrar dene.
+
+echo Turkify Beta baslatiliyor, bu pencere birazdan kapanacak...
+powershell -NoProfile -WindowStyle Hidden -Command "$root=$env:TURKIFY_ROOT; $log=Join-Path $root '.runtime\server.log'; $app=Join-Path $root 'app'; Start-Process -FilePath 'cmd.exe' -ArgumentList '/c',('npm run dev -- -p 3401 -H 127.0.0.1 > ""' + $log + '"" 2>&1') -WorkingDirectory $app -WindowStyle Hidden"
+powershell -NoProfile -Command "$n=0; while ($n -lt 60) { try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3401,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1000); $c.Close(); if ($ok) { exit 0 } } catch { }; Start-Sleep -Seconds 1; $n=$n+1 }; exit 1"
+set /a "LAUNCH_ERR=%ERRORLEVEL%"
+del "%RUNTIME_DIR%\launcher.lock" 2>nul
+if %LAUNCH_ERR% neq 0 (
+  echo Sunucu 60 saniyede acilamadi.
+  if exist "%RUNTIME_DIR%\server.log" (
+    echo.
+    echo Son sunucu kayitlari:
+    powershell -NoProfile -Command "$root=$env:TURKIFY_ROOT; Get-Content -LiteralPath (Join-Path $root '.runtime\server.log') -Tail 15 -ErrorAction SilentlyContinue"
+  )
+  echo.
+  echo Durdur ile temizleyip tekrar dene.
   pause
   exit /b 1
 )
+
 :ac
 REM LAN modu acikken duz adres 403 doner: proxy her istegi, yerel olani
 REM dahil, eslesme cereziyle sinirliyor. Bu yuzden .runtime altindaki iki
 REM anahtarla (scripts\lan.ps1 yaziyor) eslesme adresini bir kez dogruluyoruz:
 REM LAN modu acikken adres 307 doner ve eslesme + host cerezi yazilir, kapali
 REM ya da anahtar yokken 403 doner ve duz adres acilir.
-powershell -NoProfile -Command "$root='%~dp0'; $u='http://localhost:3400'; $amp=[char]38; $lan=(Get-Content -LiteralPath (Join-Path $root '.runtime\lan-token') -Raw -ErrorAction SilentlyContinue); $key=(Get-Content -LiteralPath (Join-Path $root '.runtime\host-token') -Raw -ErrorAction SilentlyContinue); if (-not [string]::IsNullOrWhiteSpace($lan) -and -not [string]::IsNullOrWhiteSpace($key)) { $pair='{0}/api/server/pair?token={1}{2}host={3}' -f $u,$lan.Trim(),$amp,$key.Trim(); try { $q=[System.Net.HttpWebRequest]::Create($pair); $q.AllowAutoRedirect=$false; $q.Timeout=5000; $s=$q.GetResponse(); $c=[int]$s.StatusCode; $s.Close(); if ($c -ge 300 -and $c -lt 400) { $u=$pair } } catch { } }; try { Start-Process $u } catch { Start-Process 'http://localhost:3400' }"
+powershell -NoProfile -Command "$root=$env:TURKIFY_ROOT; $u='http://localhost:3401'; $amp=[char]38; $lan=(Get-Content -LiteralPath (Join-Path $root '.runtime\lan-token') -Raw -ErrorAction SilentlyContinue); $key=(Get-Content -LiteralPath (Join-Path $root '.runtime\host-token') -Raw -ErrorAction SilentlyContinue); if (-not [string]::IsNullOrWhiteSpace($lan) -and -not [string]::IsNullOrWhiteSpace($key)) { $pair='{0}/api/server/pair?token={1}{2}host={3}' -f $u,$lan.Trim(),$amp,$key.Trim(); try { $q=[System.Net.HttpWebRequest]::Create($pair); $q.AllowAutoRedirect=$false; $q.Timeout=5000; $s=$q.GetResponse(); $c=[int]$s.StatusCode; $s.Close(); if ($c -ge 300 -and $c -lt 400) { $u=$pair } } catch { } }; try { Start-Process $u } catch { Start-Process 'http://localhost:3401' }"
 exit /b 0

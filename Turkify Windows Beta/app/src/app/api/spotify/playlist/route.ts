@@ -7,9 +7,33 @@ import {
 
 export const dynamic = "force-dynamic";
 
+export function extractSpotifyId(
+  value: string,
+  type: "track" | "album" | "artist" | "playlist",
+): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const regex = new RegExp(`(?:${type}[/:])([A-Za-z0-9]{10,40})(?:[/?&#]|$)`);
+  const match = trimmed.match(regex);
+  if (match?.[1]) return match[1];
+  if (/^[A-Za-z0-9]{10,40}$/.test(trimmed)) return trimmed;
+  return null;
+}
+
 export function extractPlaylistId(value: string): string | null {
-  const match = value.trim().match(/(?:playlist[/:])([A-Za-z0-9]+)(?:[?&#]|$)/);
-  return match?.[1] ?? null;
+  return extractSpotifyId(value, "playlist");
+}
+
+export function extractTrackId(value: string): string | null {
+  return extractSpotifyId(value, "track");
+}
+
+export function extractAlbumId(value: string): string | null {
+  return extractSpotifyId(value, "album");
+}
+
+export function extractArtistId(value: string): string | null {
+  return extractSpotifyId(value, "artist");
 }
 
 interface SpotifyApiPlaylistTrack {
