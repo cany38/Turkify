@@ -483,7 +483,9 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
         downloadCancelled.remove(progressId)
         downloadLock.unlock()
 
+        let backgroundGrace = TurkifyBackgroundGrace(name: "Turkify download")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            defer { backgroundGrace.end() }
             guard let self = self else { return }
             var outcome = self.runDownloader(
                 payload: payload, source: source, title: title, format: format,
@@ -590,6 +592,11 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             let stem = String(safeName[..<(safeName.lastIndex(of: ".") ?? safeName.endIndex)])
             coverFile = saveCover(payload["cover"] as? String ?? "", stem: stem)
             try TurkifyStorage.shared.saveTrackMetadata(safeName, payload, coverFile, libraryId)
+            // BUG #150: Exclude downloaded audio and cover from iCloud backup
+            TurkifyStorage.excludeFromBackup(audio)
+            if let coverFile = coverFile, let cover = TurkifyStorage.shared.safeChild(coverFile) {
+                TurkifyStorage.excludeFromBackup(cover)
+            }
         } catch {
             // Audio without its record would list as a nameless track; drop the
             // file (and cover) and report the failure instead.
@@ -933,6 +940,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             } else {
                 do {
                     try FileManager.default.moveItem(at: staging, to: candidate)
+                    TurkifyStorage.excludeFromBackup(candidate)
                     resolveJson(call, 200, ["saved": true, "skipped": false, "name": name])
                     return
                 } catch {

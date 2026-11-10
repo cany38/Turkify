@@ -68,7 +68,10 @@ export function keepStoredTokens(next: DeviceRecord[], stored: DeviceRecord[]): 
   });
 }
 
-let writeChain: Promise<unknown> = Promise.resolve();
+// Kept on globalThis: a hot reload re-evaluates this module, and two chains
+// would let overlapping writes race again.
+const chainGlobal = globalThis as typeof globalThis & { __turkifyDeviceWriteChain?: Promise<unknown> };
+chainGlobal.__turkifyDeviceWriteChain ??= Promise.resolve();
 
 /**
  * One write at a time. Each pass reads the stored tokens before it writes, so
@@ -77,8 +80,8 @@ let writeChain: Promise<unknown> = Promise.resolve();
  * names.
  */
 export function writeDevices(input: unknown): Promise<DeviceFile> {
-  const run = writeChain.then(() => writeDevicesUnlocked(input));
-  writeChain = run.catch(() => undefined);
+  const run = (chainGlobal.__turkifyDeviceWriteChain ?? Promise.resolve()).then(() => writeDevicesUnlocked(input));
+  chainGlobal.__turkifyDeviceWriteChain = run.catch(() => undefined);
   return run;
 }
 

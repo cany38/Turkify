@@ -31,13 +31,15 @@ self.addEventListener("activate", (event) => {
 async function networkFirst(request) {
   try {
     const response = await fetch(request);
-    if (response.ok) {
+    // BUG #028: Cache API forbids caching HTTP 206 Partial Content (throws TypeError in Safari/WebKit).
+    // Only cache full 200 responses.
+    if (response.ok && response.status === 200) {
       const cache = await caches.open(CACHE_NAME);
       await cache.put(request, response.clone());
     }
     return response;
   } catch {
-    return (await caches.match(request)) ?? (await caches.match("/pwa"));
+    return (await caches.match(request)) ?? (await caches.match("/pwa")) ?? (await caches.match("/"));
   }
 }
 
@@ -45,12 +47,19 @@ async function cacheFirst(request) {
   const cached = await caches.match(request);
   if (cached) return cached;
 
-  const response = await fetch(request);
-  if (response.ok) {
-    const cache = await caches.open(CACHE_NAME);
-    await cache.put(request, response.clone());
+  try {
+    const response = await fetch(request);
+    // BUG #028: Check status === 200 to prevent TypeError: Cannot cache a partial response.
+    if (response.ok && response.status === 200) {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.put(request, response.clone());
+    }
+    return response;
+  } catch (error) {
+    const fallback = await caches.match(request);
+    if (fallback) return fallback;
+    throw error;
   }
-  return response;
 }
 
 self.addEventListener("fetch", (event) => {
@@ -59,6 +68,12 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
+    return;
+  }
+
+  // BUG #028: Range requests (audio/video streaming) must bypass Cache API directly to network
+  // to prevent TypeError and enable browser native range/seek handling.
+  if (request.headers && typeof request.headers.has === "function" && request.headers.has("range")) {
     return;
   }
 

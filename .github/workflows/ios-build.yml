@@ -10,6 +10,12 @@ name: ios-build
 # This file expects to sit at the repository root (`.github/workflows/`),
 # next to the `app/` folder. If you push the whole "turkify ios" folder as a
 # repository, you are already set.
+#
+# The build embeds CPython (Python-Apple-support) plus yt-dlp. The Xcode
+# project's first build phase runs app/ios/scripts/fetch_python.sh, which
+# downloads both on the runner and stages them into the app bundle. The
+# cache step below keeps that download off the critical path after the
+# first run.
 
 on:
   push:
@@ -20,7 +26,7 @@ on:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -29,6 +35,12 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
+
+      - name: Cache the CPython runtime
+        uses: actions/cache@v4
+        with:
+          path: app/ios/App/Python.xcframework
+          key: python-xcframework-3.13-${{ runner.os }}
 
       - name: Install dependencies
         working-directory: app
@@ -53,6 +65,12 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             build 2>&1 | tee build.log | grep -E "(error|warning:|BUILD)" || true
           test -f build/Build/Products/Release-iphoneos/App.app/App
+          # The embedded interpreter and its modules are what make the phone
+          # independent of a computer; a build without them is a broken build.
+          test -d build/Build/Products/Release-iphoneos/App.app/Frameworks/Python.framework
+          test -d build/Build/Products/Release-iphoneos/App.app/python/lib/python3.13
+          test -f build/Build/Products/Release-iphoneos/App.app/app/turkify_ios_bridge.py
+          test -f build/Build/Products/Release-iphoneos/App.app/app/turkify_downloader.py
 
       - name: Package the unsigned .ipa
         working-directory: app/ios/App/build/Build/Products/Release-iphoneos

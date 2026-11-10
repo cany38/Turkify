@@ -559,6 +559,7 @@ export function useLibrary() {
               album: track.album,
               duration: track.duration,
               cover: track.cover,
+              ...(track.podcast ? { podcast: true as const } : {}),
             }
           : {
               id: track.id,

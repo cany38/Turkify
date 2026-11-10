@@ -8,6 +8,7 @@ import { audioFormatExtension } from "../lib/audio-format";
 import { parseDispositionFileName } from "../lib/download-headers";
 import type { AudioFormat } from "../lib/audio-format";
 import { createProgressId } from "../lib/android-runtime";
+import type { PodcastQuality } from "../lib/podcast";
 
 export interface DownloadState {
   trackId: string;
@@ -17,6 +18,12 @@ export interface DownloadState {
   phase?: "matching" | "downloading";
   /** When the Opus request fails for another reason too, the user may try AAC. */
   aacRetryAvailable?: boolean;
+}
+
+/** Podcast rows pick a quality: audio-only, or a video capped at a height. */
+export interface PodcastDownloadOptions {
+  quality: PodcastQuality;
+  podcast: true;
 }
 
 // Server counterpart of ongoing requests: track -> progress id.
@@ -71,12 +78,15 @@ export function useDownload(audioFormat: AudioFormat) {
       onSaved: (local: LocalTrack) => void,
       formatOverride?: AudioFormat,
       onFailure?: (message: string) => void,
+      podcastOptions?: PodcastDownloadOptions,
     ): Promise<boolean> => {
       const id = track.id;
       // A new request starts clean: a cancel that landed as the previous
       // attempt finished must not make this one's real error read "cancelled".
       cancelledRef.current.delete(id);
       const requestedFormat = formatOverride ?? audioFormat;
+      const videoMode = podcastOptions !== undefined && podcastOptions.quality !== "audio";
+      const videoHeight = videoMode ? Number.parseInt(podcastOptions!.quality, 10) : 0;
       const progressId = createProgressId();
       const controller = new AbortController();
       controllersRef.current.set(id, controller);
@@ -95,7 +105,7 @@ export function useDownload(audioFormat: AudioFormat) {
       setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
 
       const isSpotify = track.source === "spotify";
-      const payload: Record<string, string> = {
+      const payload: Record<string, unknown> = {
         progressId,
         source: track.source,
         title: track.title,
@@ -103,6 +113,8 @@ export function useDownload(audioFormat: AudioFormat) {
         album: track.album,
         cover: track.cover,
         format: requestedFormat,
+        ...(podcastOptions ? { podcast: true } : {}),
+        ...(videoMode ? { mode: "video", quality: String(videoHeight) } : {}),
       };
       // Expected duration weeds out the wrong version at match time.
       if (track.duration > 0) {
@@ -160,7 +172,7 @@ export function useDownload(audioFormat: AudioFormat) {
         }
 
         stopped = true;
-        const declaredSize = Number(res.headers.get("Content-Length"));
+        const declaredSize = Number(res.headers.get("X-File-Size") ?? res.headers.get("Content-Length"));
         if (Number.isFinite(declaredSize) && declaredSize > 0 && declaredSize < 1024) {
           setStates((prev) => ({
             ...prev,
@@ -250,6 +262,8 @@ export function useDownload(audioFormat: AudioFormat) {
           origin: track.source,
           externalId: track.id,
           fileName,
+          ...(podcastOptions ? { podcast: true } : {}),
+          ...(videoMode ? { videoHeight } : {}),
           ...(Number.isFinite(declaredSize) && declaredSize > 0
             ? { fileSize: declaredSize }
             : {}),

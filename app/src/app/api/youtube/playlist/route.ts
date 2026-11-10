@@ -32,7 +32,14 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "YouTube playlist okunamadı.";
     // A yt-dlp "not found" means a private/wrong id; the body stays fixed.
-    if (/bulunamad[ıi]|not found|404|gizli|private|unavailable/i.test(message)) {
+    const temporary = /geçici|gecici|timeout|zaman aşımı|zaman asimi|429|too many requests|503|rate limit|econnreset|etimedout|unavailable/i.test(message);
+    if (temporary) {
+      return NextResponse.json(
+        { error: "YouTube şu anda yanıt vermiyor. Biraz sonra tekrar dene." },
+        { status: 503 },
+      );
+    }
+    if (/bulunamad[ıi]|not found|404|gizli|private/i.test(message)) {
       return NextResponse.json(
         { error: "Liste bulunamadı ya da gizli. Herkese açık olduğundan emin ol." },
         { status: 404 },

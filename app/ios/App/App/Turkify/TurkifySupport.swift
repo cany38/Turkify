@@ -177,6 +177,7 @@ enum TurkifySupport {
 
 import MediaPlayer
 import AVFoundation
+import UIKit
 
 /// Bridge helpers shared by the plugin router and the scheme handler.
 enum TurkifyRuntime {
@@ -197,6 +198,30 @@ enum TurkifyRuntime {
             return nil
         }
         return url
+    }
+}
+
+/// The extra time iOS grants a running job once the app leaves the screen.
+/// Roughly half a minute; a download still going after that waits for the app
+/// to come back unless music keeps the app awake.
+final class TurkifyBackgroundGrace {
+    private let lock = NSLock()
+    private var task = UIBackgroundTaskIdentifier.invalid
+
+    init(name: String) {
+        task = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            self?.end()
+        }
+    }
+
+    func end() {
+        lock.lock()
+        let current = task
+        task = .invalid
+        lock.unlock()
+        if current != .invalid {
+            UIApplication.shared.endBackgroundTask(current)
+        }
     }
 }
 

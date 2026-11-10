@@ -6,6 +6,9 @@ app/dist-mobile/
 app/test-results/
 app/playwright-report/
 app/.env*
+app/ios/App/Python.xcframework/
+app/ios/App/app/
+app/ios/App/build/
 .runtime/
 Musics/
 __pycache__/

@@ -50,10 +50,30 @@ function transactionDone(transaction: IDBTransaction): Promise<void> {
   });
 }
 
+/**
+ * BUG #027: Requests persistent storage permission from the browser/WebKit.
+ * Prevents Safari from evicting IndexedDB audio files under 7-day ITP or low-disk pressure.
+ */
+export async function requestPersistentStorage(): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.storage && typeof navigator.storage.persist === "function") {
+    try {
+      const isPersisted = await navigator.storage.persisted();
+      if (isPersisted) return true;
+      return await navigator.storage.persist();
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 function openPwaAudioDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === "undefined") {
     return Promise.reject(new Error("IndexedDB is unavailable"));
   }
+
+  // BUG #027: Guarantee storage persistence in PWA/Safari
+  void requestPersistentStorage();
 
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);

@@ -18,6 +18,7 @@ with YouTube.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 from typing import Any
@@ -43,8 +44,10 @@ class _FileProgress:
 
     def onProgress(self, percent: int) -> None:
         try:
-            with open(self.progress_path, "w", encoding="utf-8") as handle:
+            temp_path = self.progress_path + ".tmp"
+            with open(temp_path, "w", encoding="utf-8") as handle:
                 handle.write(str(int(percent)))
+            os.replace(temp_path, self.progress_path)
         except OSError:
             # A progress write must never take the download down with it.
             pass
@@ -57,41 +60,55 @@ def _progress(progress_path: str) -> Any:
     return _FileProgress(progress_path) if progress_path else None
 
 
+def _reporting_failures(function: Any) -> Any:
+    """Hands an exception back as data.
+
+    PythonKit's plain call traps on a Python exception, so a refused video or a
+    dropped connection would take the whole app down.
+    """
+
+    @functools.wraps(function)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return function(*args, **kwargs)
+        except Exception as error:
+            return json.dumps({"bridgeError": str(error)}, ensure_ascii=False)
+
+    return call
+
+
 # --- the routes the Swift plugin calls -------------------------------------
 
+@_reporting_failures
 def download_audio(url: str, title: str, music_directory: str,
                    progress_path: str = "", audio_format: str = "aac",
                    video_height: int = 0) -> str:
-    # PythonKit's plain call traps on a Python exception, so a failed download
-    # would take the app down; it comes back as data instead.
-    try:
-        return turkify_downloader.download_audio_json(
-            url, title, music_directory, _progress(progress_path), None, audio_format,
-            video_height)
-    except Exception as error:
-        return error_message(error)
+    return turkify_downloader.download_audio_json(
+        url, title, music_directory, _progress(progress_path), None, audio_format,
+        video_height)
 
 
+@_reporting_failures
 def download_search(query: str, title: str, music_directory: str,
                     progress_path: str = "", audio_format: str = "aac",
                     expected_duration: int = 0, video_height: int = 0) -> str:
-    try:
-        return turkify_downloader.download_search_json(
-            query, title, music_directory, _progress(progress_path), None,
-            audio_format, expected_duration, video_height)
-    except Exception as error:
-        return error_message(error)
+    return turkify_downloader.download_search_json(
+        query, title, music_directory, _progress(progress_path), None,
+        audio_format, expected_duration, video_height)
 
 
+@_reporting_failures
 def search_youtube(query: str, limit: int = 10, podcast: bool = False) -> str:
     return turkify_downloader.search_youtube_json(query, limit, podcast)
 
 
+@_reporting_failures
 def probe_format(source: str, value: str, audio_format: str = "aac",
                  music_directory: str = "") -> str:
     return turkify_downloader.probe_format_json(source, value, audio_format, music_directory)
 
 
+@_reporting_failures
 def resolve_stream(source: str, value: str, audio_format: str = "aac",
                    expected_duration: int = 0, music_directory: str = "",
                    video_height: int = 0) -> str:
@@ -110,24 +127,23 @@ def set_music_directory(music_directory: str) -> None:
     turkify_downloader.set_music_directory(music_directory)
 
 
+@_reporting_failures
 def spotify_playlist(url: str) -> str:
     import turkify_playlists
 
     return turkify_playlists.spotify_playlist_json(url)
 
 
+@_reporting_failures
 def youtube_playlist(url: str, podcast: bool = False) -> str:
     import turkify_playlists
 
     return turkify_playlists.youtube_playlist_json(url, podcast)
 
 
+@_reporting_failures
 def spotify_similar(artist: str, title: str, limit: int = 12) -> str:
     import turkify_spotify
 
     return turkify_spotify.similar_json(artist, title, limit)
 
-
-def error_message(error: Exception) -> str:
-    """The downloader's own wording for a failure, as JSON."""
-    return json.dumps({"error": str(error)}, ensure_ascii=False)

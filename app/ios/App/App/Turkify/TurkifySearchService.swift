@@ -18,6 +18,23 @@ final class TurkifySearchService {
     }
 
     private static let youtubeSearchUrl = "https://www.googleapis.com/youtube/v3/search"
+    private static let youtubeVideosUrl = "https://www.googleapis.com/youtube/v3/videos"
+
+    // --- Keyless YouTube (InnerTube) ---------------------------------------
+    //
+    // The same road youtube.com's own web player uses: the public web client
+    // key, no account, no daily quota. The response shape is undocumented, so
+    // every field is read defensively and an unusable row is dropped instead
+    // of throwing.
+    private static let innerTubeBase = "https://www.youtube.com/youtubei/v1"
+    private static let innerTubeWebKey = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+    private static let innerTubeClientVersion = "2.20240701.00.00"
+    /// InnerTube answers about twenty rows a page; a longer video is not a song.
+    private static let maxPageTracks = 20
+    private static let maxTrackSeconds = 3600
+    /// Podcast episodes run long; the podcast road accepts up to six hours.
+    private static let maxPodcastSeconds = 6 * 3600
+    private static let youtubeVideoIdPattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{6,20}$")
 
     // The home page lists the web player bundles only to a desktop browser.
     private static let desktopUserAgent =
@@ -72,13 +89,16 @@ final class TurkifySearchService {
 
         let youtubeKey = header(headers, "x-youtube-api-key")
         let wantsSpotify = sources.contains("spotify")
-        let wantsYoutube = sources.contains("youtube")
+        // The podcast (video) road is a YouTube search that also keeps long
+        // uploads; it stands in for the music road when ticked.
+        let podcast = sources.contains("podcast")
+        let wantsYoutube = sources.contains("youtube") || podcast
 
         var spotify: [[String: Any]] = []
         var youtube: [[String: Any]] = []
         var errors: [Any] = []
-        var youtubeAuthFailed = false
         var youtubeQuotaExceeded = false
+        var usedBackupKey = false
         var nextYoutubeToken = ""
         var nextSpotifyOffset: Int?
         let spotifyOffset = Int(params["spotifyOffset"] ?? "") ?? 0
@@ -100,22 +120,44 @@ final class TurkifySearchService {
             }
         }
 
-        if wantsYoutube && !youtubeKey.isEmpty {
+        // Keyless first: InnerTube needs no key and no quota. The stored key is
+        // the backup road, dialled only when the keyless road throws or comes
+        // back empty (which is what a silent shape change looks like).
+        if wantsYoutube {
+            let pageToken = params["youtubePageToken"] ?? ""
+            var keylessFailed = false
             do {
-                let page = try self.youtube(query, youtubeKey, params["youtubePageToken"] ?? "", limit)
-                youtube = page.items
-                nextYoutubeToken = page.nextPageToken
-            } catch let failure as HttpFailure {
-                youtubeAuthFailed = failure.status == 400 || failure.status == 403
-                // A spent quota (429) travels on its own flag, like desktop: the
-                // page shows the short red warning with the hours until reset.
-                if failure.status == 429 {
-                    youtubeQuotaExceeded = true
+                let page = try innerTubeSearch(query, pageToken, podcast)
+                if !page.items.isEmpty || youtubeKey.isEmpty {
+                    youtube = page.items
+                    nextYoutubeToken = page.nextPageToken
                 } else {
-                    errors.append("YOUTUBE_ERROR:\(failure.status)")
+                    keylessFailed = true
                 }
             } catch {
-                errors.append("YOUTUBE_ERROR:0")
+                if youtubeKey.isEmpty {
+                    errors.append("YOUTUBE_ERROR:0")
+                } else {
+                    keylessFailed = true
+                }
+            }
+            if keylessFailed {
+                do {
+                    let page = try self.youtube(query, youtubeKey, pageToken, limit, podcast)
+                    youtube = page.items
+                    nextYoutubeToken = page.nextPageToken
+                    usedBackupKey = true
+                } catch let failure as HttpFailure {
+                    // A spent quota (429) travels on its own flag, like desktop:
+                    // the page shows the short red warning with the hours until reset.
+                    if failure.status == 429 {
+                        youtubeQuotaExceeded = true
+                    } else {
+                        errors.append("YOUTUBE_ERROR:\(failure.status)")
+                    }
+                } catch {
+                    errors.append("YOUTUBE_ERROR:0")
+                }
             }
         }
 
@@ -129,9 +171,7 @@ final class TurkifySearchService {
         var body = baseResponse(query, interleaved)
         if !errors.isEmpty { body["errors"] = errors }
         if youtubeQuotaExceeded { body["youtubeQuotaExceeded"] = true }
-        if wantsYoutube && (youtubeKey.isEmpty || youtubeAuthFailed) {
-            body["needsYoutubeKey"] = true
-        }
+        if usedBackupKey { body["usedBackupKey"] = true }
         if let next = nextSpotifyOffset { body["nextSpotifyOffset"] = next }
         if !nextYoutubeToken.isEmpty { body["nextYoutubePageToken"] = nextYoutubeToken }
         return Result(status: 200, body: TurkifySupport.jsonString(body))
@@ -370,16 +410,18 @@ final class TurkifySearchService {
     // MARK: - YouTube
 
     private func youtube(_ query: String, _ apiKey: String, _ pageToken: String,
-                         _ limit: Int) throws -> (items: [[String: Any]], nextPageToken: String) {
+                         _ limit: Int, _ podcast: Bool) throws -> (items: [[String: Any]], nextPageToken: String) {
         var components = URLComponents(string: TurkifySearchService.youtubeSearchUrl)!
         var queryItems = [
             URLQueryItem(name: "part", value: "snippet"),
             URLQueryItem(name: "type", value: "video"),
-            URLQueryItem(name: "videoCategoryId", value: "10"),
             URLQueryItem(name: "maxResults", value: String(limit)),
             URLQueryItem(name: "q", value: query),
             URLQueryItem(name: "key", value: apiKey),
         ]
+        // The music road restricts to the Music category; the podcast road
+        // must not, or long uploads never surface.
+        if !podcast { queryItems.append(URLQueryItem(name: "videoCategoryId", value: "10")) }
         if !pageToken.isEmpty {
             queryItems.append(URLQueryItem(name: "pageToken", value: pageToken))
         }
@@ -397,7 +439,7 @@ final class TurkifySearchService {
                   let videoId = id["videoId"] as? String, !videoId.isEmpty else { continue }
             let thumbnails = snippet["thumbnails"] as? [String: Any]
             let cover = thumbnail(thumbnails, "high", thumbnail(thumbnails, "medium", "/covers/demo-01.svg"))
-            result.append([
+            var track: [String: Any] = [
                 "id": "youtube-\(videoId)",
                 "title": snippet["title"] as? String ?? "Unknown",
                 "artist": snippet["channelTitle"] as? String ?? "YouTube",
@@ -407,7 +449,9 @@ final class TurkifySearchService {
                 "source": "youtube",
                 "videoId": videoId,
                 "externalUrl": "https://www.youtube.com/watch?v=\(videoId)",
-            ])
+            ]
+            if podcast { track["podcast"] = true }
+            result.append(track)
         }
         return (result, root["nextPageToken"] as? String ?? "")
     }
@@ -415,6 +459,316 @@ final class TurkifySearchService {
     private func thumbnail(_ thumbnails: [String: Any]?, _ key: String, _ fallback: String) -> String {
         guard let value = thumbnails?[key] as? [String: Any] else { return fallback }
         return value["url"] as? String ?? fallback
+    }
+
+    // MARK: - Keyless YouTube (InnerTube)
+
+    private func innerTubeContext() -> [String: Any] {
+        return ["client": [
+            "clientName": "WEB",
+            "clientVersion": TurkifySearchService.innerTubeClientVersion,
+            "hl": "tr",
+            "gl": "TR",
+        ]]
+    }
+
+    private func innerTubePost(_ path: String, _ body: [String: Any]) throws -> [String: Any] {
+        guard let url = URL(string: "\(TurkifySearchService.innerTubeBase)/\(path)?key=\(TurkifySearchService.innerTubeWebKey)") else {
+            throw HttpFailure(0)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(TurkifySearchService.desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("tr-TR,tr;q=0.9,en;q=0.6", forHTTPHeaderField: "Accept-Language")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try perform(request)
+        guard (200..<300).contains(response.statusCode) else {
+            throw HttpFailure(response.statusCode)
+        }
+        return TurkifySupport.parseObject(String(data: data, encoding: .utf8))
+    }
+
+    /// Every `videoRenderer` in the tree, in document order.
+    private func collectVideos(_ node: Any, _ out: inout [[String: Any]]) {
+        if let array = node as? [Any] {
+            for item in array { collectVideos(item, &out) }
+            return
+        }
+        guard let object = node as? [String: Any] else { return }
+        if let video = object["videoRenderer"] as? [String: Any] { out.append(video) }
+        for value in object.values { collectVideos(value, &out) }
+    }
+
+    /// The first continuation token in the tree; the last page carries none.
+    private func firstContinuation(_ node: Any) -> String? {
+        if let array = node as? [Any] {
+            for item in array {
+                if let found = firstContinuation(item) { return found }
+            }
+            return nil
+        }
+        guard let object = node as? [String: Any] else { return nil }
+        if let command = object["continuationCommand"] as? [String: Any],
+           let token = command["token"] as? String, !token.isEmpty {
+            return token
+        }
+        for value in object.values {
+            if let found = firstContinuation(value) { return found }
+        }
+        return nil
+    }
+
+    /// `simpleText`, or the concatenated `runs`; YouTube alternates between them.
+    private func textOf(_ node: Any?) -> String {
+        guard let object = node as? [String: Any] else { return "" }
+        if let simple = object["simpleText"] as? String, !simple.isEmpty {
+            return simple.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let runs = object["runs"] as? [Any] else { return "" }
+        var text = ""
+        for run in runs {
+            if let item = run as? [String: Any], let piece = item["text"] as? String { text += piece }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// "3:45" or "1:02:33" to seconds; 0 when unreadable.
+    private func durationOf(_ node: Any?) -> Int {
+        let text = textOf(node)
+        if text.isEmpty { return 0 }
+        var total = 0
+        for part in text.split(separator: ":") {
+            guard let value = Int(part.trimmingCharacters(in: .whitespaces)), value >= 0 else { return 0 }
+            total = total * 60 + value
+        }
+        return total
+    }
+
+    /// Cover URLs, smallest first, as the renderer lists them.
+    private func thumbnailsOf(_ node: Any?) -> [String] {
+        guard let object = node as? [String: Any], let list = object["thumbnails"] as? [Any] else { return [] }
+        var urls: [String] = []
+        for item in list {
+            if let entry = item as? [String: Any], let url = entry["url"] as? String, !url.isEmpty {
+                urls.append(url)
+            }
+        }
+        return urls
+    }
+
+    /// A `videoRenderer` to the search-result shape; nil for anything unusable.
+    private func mapInnerTubeVideo(_ video: [String: Any], _ podcast: Bool) -> [String: Any]? {
+        let videoId = video["videoId"] as? String ?? ""
+        let title = textOf(video["title"])
+        if videoId.isEmpty || title.isEmpty { return nil }
+        let duration = durationOf(video["lengthText"])
+        // The music road skips long uploads; the podcast road keeps them.
+        let maxSeconds = podcast ? TurkifySearchService.maxPodcastSeconds : TurkifySearchService.maxTrackSeconds
+        if duration <= 0 || duration > maxSeconds { return nil }
+        var artist = textOf(video["ownerText"])
+        if artist.isEmpty { artist = textOf(video["longBylineText"]) }
+        if artist.isEmpty { artist = "YouTube" }
+        let cover = thumbnailsOf(video["thumbnail"]).last ?? TurkifySearchService.defaultCover
+        var track: [String: Any] = [
+            "id": "youtube-\(videoId)",
+            "title": title,
+            "artist": artist,
+            "album": "YouTube",
+            "duration": duration,
+            "cover": cover,
+            "source": "youtube",
+            "videoId": videoId,
+            "externalUrl": "https://www.youtube.com/watch?v=\(videoId)",
+        ]
+        if podcast { track["podcast"] = true }
+        return track
+    }
+
+    private func innerTubeSearch(_ query: String, _ continuation: String, _ podcast: Bool) throws -> (items: [[String: Any]], nextPageToken: String) {
+        var body: [String: Any] = ["context": innerTubeContext()]
+        if continuation.isEmpty { body["query"] = query } else { body["continuation"] = continuation }
+        let payload = try innerTubePost("search", body)
+
+        var videos: [[String: Any]] = []
+        collectVideos(payload, &videos)
+
+        var tracks: [[String: Any]] = []
+        var seen = Set<String>()
+        for video in videos {
+            guard let track = mapInnerTubeVideo(video, podcast) else { continue }
+            let id = track["id"] as? String ?? ""
+            if !seen.insert(id).inserted { continue }
+            tracks.append(track)
+            if tracks.count >= TurkifySearchService.maxPageTracks { break }
+        }
+        // A page that yields no usable row also yields no cursor, so a shape
+        // change cannot loop the client forever.
+        let next = tracks.isEmpty ? nil : firstContinuation(payload)
+        return (tracks, next ?? "")
+    }
+
+    /// One video's metadata through the player endpoint; nil when unusable.
+    private func innerTubeVideo(_ videoId: String) throws -> [String: Any]? {
+        let body: [String: Any] = [
+            "context": innerTubeContext(),
+            "videoId": videoId,
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        ]
+        let payload = try innerTubePost("player", body)
+        // The player endpoint reports UNPLAYABLE for many videos that still
+        // carry full metadata: it wants a signature and a PO token for the
+        // stream itself, which yt-dlp supplies at playback time. Only a missing
+        // videoDetails means "no such video".
+        guard let details = payload["videoDetails"] as? [String: Any] else { return nil }
+        let title = (details["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { return nil }
+        var author = (details["author"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if author.isEmpty { author = "YouTube" }
+        let seconds = Int((details["lengthSeconds"] as? String ?? "0").trimmingCharacters(in: .whitespaces)) ?? 0
+        let cover = thumbnailsOf(details["thumbnail"]).last ?? TurkifySearchService.defaultCover
+        return [
+            "id": "youtube-\(videoId)",
+            "title": title,
+            "artist": author,
+            "album": "YouTube",
+            "duration": max(0, seconds),
+            "cover": cover,
+            "source": "youtube",
+            "videoId": videoId,
+            "externalUrl": "https://www.youtube.com/watch?v=\(videoId)",
+        ]
+    }
+
+    /// The backup road: one `videos.list` call with the key from Settings.
+    private func youtubeVideoWithKey(_ videoId: String, _ apiKey: String) throws -> [String: Any]? {
+        var components = URLComponents(string: TurkifySearchService.youtubeVideosUrl)!
+        components.queryItems = [
+            URLQueryItem(name: "part", value: "snippet,contentDetails"),
+            URLQueryItem(name: "id", value: videoId),
+            URLQueryItem(name: "key", value: apiKey),
+        ]
+        let (data, response) = try perform(URLRequest(url: components.url!))
+        guard (200..<300).contains(response.statusCode) else {
+            throw HttpFailure(response.statusCode)
+        }
+        let root = TurkifySupport.parseObject(String(data: data, encoding: .utf8))
+        guard let item = (root["items"] as? [Any])?.first as? [String: Any],
+              let snippet = item["snippet"] as? [String: Any] else { return nil }
+        let title = (snippet["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if title.isEmpty { return nil }
+        var artist = (snippet["channelTitle"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if artist.isEmpty { artist = "YouTube" }
+        let thumbnails = snippet["thumbnails"] as? [String: Any]
+        let cover = thumbnail(thumbnails, "high", thumbnail(thumbnails, "medium", TurkifySearchService.defaultCover))
+        let iso = (item["contentDetails"] as? [String: Any])?["duration"] as? String ?? ""
+        return [
+            "id": "youtube-\(videoId)",
+            "title": title,
+            "artist": artist,
+            "album": "YouTube",
+            "duration": Self.secondsFromIso8601(iso),
+            "cover": cover,
+            "source": "youtube",
+            "videoId": videoId,
+            "externalUrl": "https://www.youtube.com/watch?v=\(videoId)",
+        ]
+    }
+
+    /// `PT#H#M#S` to seconds; 0 when unreadable.
+    private static func secondsFromIso8601(_ iso: String) -> Int {
+        guard let regex = try? NSRegularExpression(pattern: "^PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?$") else { return 0 }
+        let range = NSRange(iso.startIndex..., in: iso)
+        guard let match = regex.firstMatch(in: iso, range: range) else { return 0 }
+        func group(_ index: Int) -> Int {
+            let groupRange = match.range(at: index)
+            guard groupRange.location != NSNotFound, let swiftRange = Range(groupRange, in: iso) else { return 0 }
+            return Int(iso[swiftRange]) ?? 0
+        }
+        return group(1) * 3600 + group(2) * 60 + group(3)
+    }
+
+    /// The video id for the supported YouTube watch/shorts/short-link forms.
+    private static func youtubeVideoId(_ value: String) -> String? {
+        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty { return nil }
+        func valid(_ candidate: String) -> Bool {
+            let range = NSRange(candidate.startIndex..., in: candidate)
+            return youtubeVideoIdPattern.firstMatch(in: candidate, range: range) != nil
+        }
+        if valid(raw) { return raw }
+        let normalized = raw.range(of: "^https?://", options: [.regularExpression, .caseInsensitive]) != nil
+            ? raw
+            : "https://\(raw)"
+        guard let url = URL(string: normalized), let host = url.host?.lowercased() else { return nil }
+        let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        var candidate: String?
+        if bare == "youtu.be" {
+            candidate = url.path.split(separator: "/").first.map(String.init)
+        } else if bare == "youtube.com" || bare == "m.youtube.com" || bare == "music.youtube.com" {
+            if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let queryId = components.queryItems?.first(where: { $0.name == "v" })?.value, !queryId.isEmpty {
+                candidate = queryId
+            } else {
+                let parts = url.path.split(separator: "/").map(String.init)
+                if let first = parts.first, first == "shorts" || first == "embed" || first == "live" {
+                    candidate = parts.count > 1 ? parts[1] : nil
+                }
+            }
+        }
+        guard let found = candidate, valid(found) else { return nil }
+        return found
+    }
+
+    /// Resolves a pasted YouTube link to a track row, keyless first.
+    func youtubeLink(_ requestUrl: String, _ headers: [String: Any]) -> Result {
+        let raw = queryParameters(requestUrl)["url"] ?? ""
+        guard let videoId = Self.youtubeVideoId(raw) else {
+            return Result(status: 400, body: TurkifySupport.jsonString([
+                "code": "YOUTUBE_LINK_INVALID",
+                "error": "Geçerli bir YouTube bağlantısı yapıştır.",
+            ]))
+        }
+        let apiKey = header(headers, "x-youtube-api-key")
+
+        // Keyless road (InnerTube player) first; the stored key is the backup.
+        do {
+            if let track = try innerTubeVideo(videoId) {
+                return Result(status: 200, body: TurkifySupport.jsonString(["track": track]))
+            }
+            if apiKey.isEmpty {
+                return Result(status: 404, body: TurkifySupport.jsonString([
+                    "code": "YOUTUBE_LINK_NOT_FOUND",
+                    "error": "Bu YouTube videosu bulunamadı veya erişilemiyor.",
+                ]))
+            }
+        } catch {
+            if apiKey.isEmpty {
+                return Result(status: 502, body: TurkifySupport.jsonString([
+                    "code": "YOUTUBE_LINK_UNAVAILABLE",
+                    "error": "YouTube bağlantısı okunamadı.",
+                ]))
+            }
+        }
+
+        // The keyless road failed and a backup key is stored: take the second road.
+        do {
+            if let track = try youtubeVideoWithKey(videoId, apiKey) {
+                return Result(status: 200, body: TurkifySupport.jsonString(["track": track, "usedBackupKey": true]))
+            }
+        } catch {
+            return Result(status: 502, body: TurkifySupport.jsonString([
+                "code": "YOUTUBE_LINK_UNAVAILABLE",
+                "error": "YouTube bağlantısı okunamadı.",
+                "usedBackupKey": true,
+            ]))
+        }
+        return Result(status: 404, body: TurkifySupport.jsonString([
+            "code": "YOUTUBE_LINK_NOT_FOUND",
+            "error": "Bu YouTube videosu bulunamadı veya erişilemiyor.",
+            "usedBackupKey": true,
+        ]))
     }
 
     // MARK: - Suggestions

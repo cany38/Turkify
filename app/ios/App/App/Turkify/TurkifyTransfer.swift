@@ -633,7 +633,7 @@ final class TurkifyTransfer {
         }
     }
 
-    private static func cleanSharedBundle(_ bundle: [String: Any]) -> [String: Any] {
+    static func cleanSharedBundle(_ bundle: [String: Any]) -> [String: Any] {
         var out: [String: Any] = [:]
         // Spotify keys from an older device are dropped: search needs none now.
         if let youtube = bundle["youtube"] as? [String: Any] {
@@ -994,6 +994,8 @@ final class TurkifyTransfer {
         var httpRequest = URLRequest(url: url)
         if let token = token {
             httpRequest.setValue("turkify_lan=\(token)", forHTTPHeaderField: "Cookie")
+            httpRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            httpRequest.setValue(token, forHTTPHeaderField: "X-Turkify-Token")
         }
         return httpRequest
     }

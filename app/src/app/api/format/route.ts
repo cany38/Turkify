@@ -6,6 +6,7 @@ import {
 } from "../../../lib/audio-format";
 import { resolveYoutubeVideoId, runCommand } from "../../../lib/external-audio";
 import { takeBadgeSlot, youtubeCooldownRemaining } from "../../../lib/youtube-cooldown";
+import { pushCookies } from "../../../lib/yt-dlp-auth";
 import type { AudioFormat } from "../../../lib/audio-format";
 import { pushJsRuntimeArgs } from "../../../lib/js-runtime";
 
@@ -64,6 +65,7 @@ async function probe(
     getYtDlpSelector(format),
     "--no-warnings",
   ];
+  pushCookies(args);
   pushJsRuntimeArgs(args);
   args.push(target);
 

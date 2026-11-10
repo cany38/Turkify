@@ -96,18 +96,18 @@ final class TurkifyPython {
     func downloadAudio(url: String, title: String, directory: String,
                        progressPath: String, format: String,
                        videoHeight: Int = 0) -> Outcome {
-        downloadOutcome(call { bridge in
+        call { bridge in
             bridge.download_audio(url, title, directory, progressPath, format, videoHeight)
-        })
+        }
     }
 
     func downloadSearch(query: String, title: String, directory: String,
                         progressPath: String, format: String,
                         expectedDuration: Int, videoHeight: Int = 0) -> Outcome {
-        downloadOutcome(call { bridge in
+        call { bridge in
             bridge.download_search(query, title, directory, progressPath,
                                    format, expectedDuration, videoHeight)
-        })
+        }
     }
 
     func searchYoutube(query: String, limit: Int) -> Outcome {
@@ -141,15 +141,6 @@ final class TurkifyPython {
 
     // MARK: - Plumbing
 
-    /// A download the bridge caught failing arrives as `{"error": ...}`.
-    private func downloadOutcome(_ outcome: Outcome) -> Outcome {
-        if case .ok(let json) = outcome,
-           let message = TurkifySupport.parseObject(json)["error"] as? String {
-            return .failed(message)
-        }
-        return outcome
-    }
-
     private func call(_ body: (PythonObject) -> PythonObject) -> Outcome {
         guard start() else {
             return .failed("Python çalıştırıcısı bu pakette yok.")
@@ -158,6 +149,11 @@ final class TurkifyPython {
             let bridge = try Python.attemptImport("turkify_ios_bridge")
             let result = body(bridge)
             let text = result.description
+            // The bridge hands an exception back instead of raising it.
+            if text.hasPrefix("{\"bridgeError\""),
+               let message = TurkifySupport.parseObject(text)["bridgeError"] as? String {
+                return .failed(message)
+            }
             // A Python None comes back as the string "None".
             return text == "None" ? .failed("İndirici boş yanıt döndürdü.") : .ok(text)
         } catch {

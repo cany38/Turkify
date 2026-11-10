@@ -14,14 +14,35 @@ final class TurkifyStorage {
     static let stagedSettingsFileName = ".turkify-staged-settings.json"
     static let maxLibraryBytes = 60 * 1024 * 1024
 
-    let musicDirectory: URL
+    // BUG #024: Dynamically resolve DocumentDirectory on every access because
+    // iOS sandbox container UUID changes on app updates/reinstalls.
+    var musicDirectory: URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = documents.appendingPathComponent("Musics", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            Self.excludeFromBackup(dir)
+        }
+        return dir
+    }
 
     private let lock = NSLock()
 
+    // BUG #150: Mark files as excluded from iCloud backup (NSURLIsExcludedFromBackupKey)
+    static func excludeFromBackup(_ url: URL) {
+        var mutableUrl = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? mutableUrl.setResourceValues(values)
+    }
+
     init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        musicDirectory = documents.appendingPathComponent("Musics", isDirectory: true)
-        try? FileManager.default.createDirectory(at: musicDirectory, withIntermediateDirectories: true)
+        let dir = documents.appendingPathComponent("Musics", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        Self.excludeFromBackup(dir)
     }
 
     // MARK: - Library state
@@ -359,12 +380,14 @@ final class TurkifyStorage {
         let temporary = target.deletingLastPathComponent()
             .appendingPathComponent(target.lastPathComponent + "." + UUID().uuidString + ".tmp")
         try data.write(to: temporary, options: .atomic)
+        Self.excludeFromBackup(temporary)
         do {
             if FileManager.default.fileExists(atPath: target.path) {
                 _ = try FileManager.default.replaceItemAt(target, withItemAt: temporary)
             } else {
                 try FileManager.default.moveItem(at: temporary, to: target)
             }
+            Self.excludeFromBackup(target)
         } catch {
             try? FileManager.default.removeItem(at: temporary)
             throw error

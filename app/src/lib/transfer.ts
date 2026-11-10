@@ -285,7 +285,13 @@ export function cancelTransfer(id: string): boolean {
 }
 
 function authHeaders(token: string | undefined): Record<string, string> {
-  return token ? { Cookie: `turkify_lan=${token}` } : {};
+  return token
+    ? {
+        Cookie: `turkify_lan=${token}`,
+        Authorization: `Bearer ${token}`,
+        "X-Turkify-Token": token,
+      }
+    : {};
 }
 
 /**

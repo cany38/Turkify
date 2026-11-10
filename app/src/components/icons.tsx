@@ -206,6 +206,27 @@ export function BackIcon({ className }: IconProps) {
     </svg>
   );
 }
+/** Microphone: the Podcasts sidebar entry and the podcast row badge. */
+/** A rounded square with a play triangle: the video source icon. */
+export function PodcastIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <rect x="3" y="4.5" width="18" height="15" rx="4" />
+      <path d="M10.4 9.2v5.6l4.6-2.8z" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** Yellow rounded square with a black play triangle: the video source badge. */
+export function PodcastBadge({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" className={base(className)} aria-hidden="true">
+      <rect x="1" y="1" width="22" height="22" rx="6.5" fill="#F5C518" />
+      <path d="M9.8 8.2v7.6l6.6-3.8z" fill="#111111" />
+    </svg>
+  );
+}
+
 export function ChevronDownIcon({ className }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
@@ -310,5 +331,114 @@ export function TurkifyLogo({ className }: IconProps) {
       height={32}
       className={className ? `${className} aspect-square object-contain` : "h-8 w-8 aspect-square object-contain"}
     />
+  );
+}
+export function YoutubeLogo({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" className={base(className)} aria-hidden="true">
+      <path
+        fill="#FF0000"
+        d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8Z"
+      />
+      <path fill="#FFFFFF" d="M9.6 15.6V8.4L15.8 12l-6.2 3.6Z" />
+    </svg>
+  );
+}
+
+export function SpotifyLogo({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 168 168" className={base(className)} aria-hidden="true">
+      <path fill="#1ED760" d="M84 0C37.6 0 0 37.6 0 84s37.6 84 84 84 84-37.6 84-84S130.4 0 84 0Z" />
+      <path
+        fill="#191414"
+        d="M121.1 121.9c-1.6 2.6-4.9 3.4-7.5 1.8-20.8-12.8-47-15.8-77.8-8.6-2.9.7-5.9-1.2-6.6-4.1-.7-2.9 1.2-5.9 4.1-6.6 33.7-7.7 62.7-4.4 86.1 9.9 2.6 1.6 3.4 5 1.7 7.6Zm10-22.4c-2 3.2-6.2 4.2-9.4 2.2-23.8-14.6-60.1-18.9-88.3-10.3-3.6 1.1-7.4-.9-8.5-4.5-1.1-3.6.9-7.4 4.5-8.5 32.2-9.8 72.2-5.1 99.6 11.7 3.2 2 4.2 6.2 2.2 9.4Zm.9-23.3c-28.5-16.9-75.5-18.5-102.7-10.2-4.3 1.3-8.9-1.1-10.2-5.4-1.3-4.3 1.1-8.9 5.4-10.2 31.2-9.5 82.9-7.7 115.6 11.7 3.9 2.3 5.1 7.3 2.8 11.2-2.3 3.9-7.3 5.1-11.1 2.9Z"
+      />
+    </svg>
+  );
+}
+
+/** Small video camera: the video-quality chip on a podcast row. */
+export function VideoIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <rect x="2.5" y="6" width="13" height="12" rx="2.5" />
+      <path d="m15.5 10.5 5.5-3v9l-5.5-3z" />
+    </svg>
+  );
+}
+
+/** Rewind 10 seconds: a counter-clockwise arrow with the number inside. */
+export function Back10Icon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <text x="12" y="16.5" textAnchor="middle" fontSize="8.5" fontFamily="inherit" fontWeight="700" fill="currentColor" stroke="none">10</text>
+    </svg>
+  );
+}
+
+/** Fast-forward 10 seconds: a clockwise arrow with the number inside. */
+export function Forward10Icon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <text x="12" y="16.5" textAnchor="middle" fontSize="8.5" fontFamily="inherit" fontWeight="700" fill="currentColor" stroke="none">10</text>
+    </svg>
+  );
+}
+
+/** Enter fullscreen: four corners pointing outwards. */
+export function FullscreenIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="M8 3H5a2 2 0 0 0-2 2v3" />
+      <path d="M21 8V5a2 2 0 0 0-2-2h-3" />
+      <path d="M3 16v3a2 2 0 0 0 2 2h3" />
+      <path d="M16 21h3a2 2 0 0 0 2-2v-3" />
+    </svg>
+  );
+}
+
+/** Leave fullscreen: four corners pointing inwards. */
+export function ExitFullscreenIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+      <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+      <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+      <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+    </svg>
+  );
+}
+
+/** Picture-in-picture: a screen with a smaller panel in its corner. */
+export function PipIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+      <rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/** Collapse the picture back to its corner: an arrow to the bottom-right. */
+export function ShrinkIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="m7 7 10 10" />
+      <path d="M17 7v10H7" />
+    </svg>
+  );
+}
+
+/** Grow the picture to the centre: an arrow to the top-left. */
+export function ExpandIcon({ className }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={base(className)} aria-hidden="true">
+      <path d="M17 17 7 7" />
+      <path d="M7 17V7h10" />
+    </svg>
   );
 }

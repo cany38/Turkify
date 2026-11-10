@@ -18,10 +18,13 @@ final class TurkifyNowPlaying {
 
     private weak var bridge: CAPBridgeProtocol?
     private var commandsConfigured = false
+    private var observersConfigured = false
+    private var observerTokens: [NSObjectProtocol] = []
     private var sessionActive = false
     /// Last reported playback rate, so the lock screen's play/pause button
     /// can resolve a toggle into the action the web player understands.
     private var lastRate: Double = 0.0
+    private var wasInterruptedWhilePlaying = false
     private let lock = NSLock()
     /// Cover of a song that is not downloaded: only an https address exists,
     /// so it is fetched once and kept while that song is the one playing.
@@ -36,6 +39,10 @@ final class TurkifyNowPlaying {
     func attach(bridge: CAPBridgeProtocol?) {
         self.bridge = bridge
         configureCommands()
+        configureObservers()
+        lock.lock()
+        activateSessionLocked()
+        lock.unlock()
     }
 
     /// Applies POST /api/playback/state: playing keeps the session alive and
@@ -211,6 +218,8 @@ final class TurkifyNowPlaying {
             self?.dispatch("like")
             return .success
         }
+        // BUG #148: Enable seek (changePlaybackPosition)
+        center.changePlaybackPositionCommand.isEnabled = true
         center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else {
                 return .commandFailed
@@ -218,27 +227,172 @@ final class TurkifyNowPlaying {
             self?.dispatchSeek(event.positionTime)
             return .success
         }
+        // BUG #148: Configure skip forward (15s) and skip backward (15s) intervals
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipForwardCommand.isEnabled = true
+        center.skipForwardCommand.addTarget { [weak self] event in
+            guard let self = self, let skipEvent = event as? MPSkipIntervalCommandEvent else {
+                return .commandFailed
+            }
+            let interval = skipEvent.interval > 0 ? skipEvent.interval : 15.0
+            self.lock.lock()
+            let currentPos = (MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double) ?? 0.0
+            let duration = (MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyPlaybackDuration] as? Double) ?? 0.0
+            self.lock.unlock()
+            let target = duration > 0 ? min(duration, currentPos + interval) : currentPos + interval
+            self.dispatchSeek(target)
+            return .success
+        }
+        center.skipBackwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.isEnabled = true
+        center.skipBackwardCommand.addTarget { [weak self] event in
+            guard let self = self, let skipEvent = event as? MPSkipIntervalCommandEvent else {
+                return .commandFailed
+            }
+            let interval = skipEvent.interval > 0 ? skipEvent.interval : 15.0
+            self.lock.lock()
+            let currentPos = (MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? Double) ?? 0.0
+            self.lock.unlock()
+            let target = max(0.0, currentPos - interval)
+            self.dispatchSeek(target)
+            return .success
+        }
+    }
 
-        NotificationCenter.default.addObserver(
+    // MARK: - Audio Session Notifications
+
+    private func configureObservers() {
+        guard !observersConfigured else { return }
+        observersConfigured = true
+
+        let notificationCenter = NotificationCenter.default
+
+        // BUG #017 & BUG #147: Listen for audio session interruptions (phone calls, Siri, alarms)
+        let token1 = notificationCenter.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: nil
+        ) { [weak self] note in
+            self?.handleInterruption(note)
+        }
+        observerTokens.append(token1)
+
+        // BUG #149: Listen for route changes (AirPods/Bluetooth disconnect)
+        let token2 = notificationCenter.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
         ) { [weak self] note in
             self?.handleRouteChange(note)
         }
+        observerTokens.append(token2)
+
+        // BUG #149: Listen for media services reset
+        let token3 = notificationCenter.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: nil
+        ) { [weak self] note in
+            self?.handleMediaServicesWereReset(note)
+        }
+        observerTokens.append(token3)
     }
 
-    /// Headphones unplugged or a Bluetooth device dropped: the web player
-    /// would carry on through the speaker or whatever output is left, so it
-    /// is paused. A newly connected output changes nothing.
+    deinit {
+        for token in observerTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+        observerTokens.removeAll()
+    }
+
+    /// BUG #017 & BUG #147: Interruption began (phone call, alarm) -> pause playback.
+    /// Interruption ended -> if options contain shouldResume and playback was active before, resume.
+    private func handleInterruption(_ note: Notification) {
+        guard let info = note.userInfo,
+              let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+
+        switch type {
+        case .began:
+            lock.lock()
+            wasInterruptedWhilePlaying = sessionActive && (lastRate > 0.0)
+            lastRate = 0.0
+            lock.unlock()
+            dispatch("pause")
+
+        case .ended:
+            guard let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt else { return }
+            let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+
+            lock.lock()
+            let shouldResume = wasInterruptedWhilePlaying && options.contains(.shouldResume)
+            wasInterruptedWhilePlaying = false
+            lock.unlock()
+
+            if shouldResume {
+                lock.lock()
+                activateSessionLocked()
+                lock.unlock()
+                dispatch("play")
+            }
+
+        @unknown default:
+            break
+        }
+    }
+
+    /// BUG #149: Headphones unplugged or Bluetooth/AirPods disconnected:
+    /// Pauses immediately to prevent sound blasting through the speaker.
     private func handleRouteChange(_ note: Notification) {
-        guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
-        // The poster may be inside apply() holding the lock; never wait on it here.
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.lock.lock()
-            let wasPlaying = self.lastRate > 0.5
-            self.lock.unlock()
-            if wasPlaying { self.dispatch("pause") }
+        guard let info = note.userInfo,
+              let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+
+        var shouldPause = false
+        if reason == .oldDeviceUnavailable {
+            shouldPause = true
+        } else if reason == .categoryChange || reason == .routeConfigurationChange {
+            if let previousRoute = info[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription {
+                let hadHeadphones = previousRoute.outputs.contains { desc in
+                    desc.portType == .headphones || desc.portType == .bluetoothA2DP ||
+                    desc.portType == .bluetoothHFP || desc.portType == .bluetoothLE
+                }
+                let currentOutputs = AVAudioSession.sharedInstance().currentRoute.outputs
+                let currentlyHasHeadphones = currentOutputs.contains { desc in
+                    desc.portType == .headphones || desc.portType == .bluetoothA2DP ||
+                    desc.portType == .bluetoothHFP || desc.portType == .bluetoothLE
+                }
+                if hadHeadphones && !currentlyHasHeadphones {
+                    shouldPause = true
+                }
+            }
+        }
+
+        if shouldPause {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.lock.lock()
+                // BUG #149: Check both sessionActive and lastRate. If session is active
+                // (e.g. buffering or transitioning tracks), pausing is mandatory.
+                let active = self.sessionActive || self.lastRate > 0.0
+                self.lastRate = 0.0
+                self.lock.unlock()
+                if active {
+                    self.dispatch("pause")
+                }
+            }
+        }
+    }
+
+    /// BUG #149: iOS mediaserverd crashed or was restarted: re-synchronize state.
+    private func handleMediaServicesWereReset(_ note: Notification) {
+        lock.lock()
+        sessionActive = false
+        commandsConfigured = false
+        let wasPlaying = lastRate > 0.5
+        lock.unlock()
+
+        configureCommands()
+
+        if wasPlaying {
+            lock.lock()
+            activateSessionLocked()
+            lock.unlock()
+            dispatch("play")
         }
     }
 

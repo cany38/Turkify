@@ -1,56 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { ExternalTrack, SearchApiResponse, SpotifyTrack, YoutubeTrack } from "../../../lib/types";
-import { decodeHtmlEntities } from "../../../lib/html-entities";
 import { searchSpotifyTracks } from "../../../lib/spotify-web";
+import { searchYoutube } from "../../../lib/youtube-web";
+import { searchYoutubeWithKey } from "../../../lib/youtube-data-api";
 
 export const dynamic = "force-dynamic";
-
-const YOUTUBE_SEARCH_URL = "https://www.googleapis.com/youtube/v3/search";
-const YOUTUBE_VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
-/** A hung Google endpoint must not hold the search route (and its spinner) open. */
-const YOUTUBE_TIMEOUT_MS = 10_000;
 
 /** Network-level failure text for a provider; shown as a warning, not a 500. */
 function providerUnreachable(name: string, err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   return `${name} aramasına ulaşılamadı (${msg.slice(0, 120)}). İnternet bağlantını kontrol edip tekrar dene.`;
-}
-
-interface YoutubeSearchItem {
-  id: { videoId: string };
-  snippet: {
-    title: string;
-    channelTitle: string;
-    thumbnails: { high?: { url: string }; medium?: { url: string }; default?: { url: string } };
-  };
-}
-
-function mapYoutubeTrack(item: YoutubeSearchItem, durationSec: number): YoutubeTrack {
-  const videoId = item.id.videoId;
-  return {
-    id: `youtube-${videoId}`,
-    title: decodeHtmlEntities(item.snippet.title),
-    artist: decodeHtmlEntities(item.snippet.channelTitle) || "YouTube",
-    album: "YouTube",
-    duration: durationSec,
-    cover:
-      item.snippet.thumbnails.high?.url ??
-      item.snippet.thumbnails.medium?.url ??
-      item.snippet.thumbnails.default?.url ??
-      "/covers/demo-01.svg",
-    source: "youtube",
-    videoId,
-    externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
-  };
-}
-
-function parseIsoDurationToSeconds(iso: string): number {
-  const match = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/);
-  if (!match) return 0;
-  const h = parseInt(match[1] ?? "0", 10);
-  const m = parseInt(match[2] ?? "0", 10);
-  const s = parseInt(match[3] ?? "0", 10);
-  return h * 3600 + m * 60 + s;
 }
 
 /** Spotify through the web player's own search: no key, nothing to configure. */
@@ -68,67 +27,62 @@ async function fetchSpotify(
   }
 }
 
-async function fetchYoutube(query: string, apiKey: string, pageToken: string, limit: number, signal: AbortSignal): Promise<{ results: YoutubeTrack[]; error?: string; authFailed: boolean; quotaExceeded?: boolean; nextPageToken?: string }> {
-  if (!apiKey) {
-    return { results: [], error: "YouTube API anahtarı yapılandırılmadı.", authFailed: true };
-  }
-  const searchUrl = new URL(YOUTUBE_SEARCH_URL);
-  searchUrl.searchParams.set("part", "snippet");
-  searchUrl.searchParams.set("q", query);
-  searchUrl.searchParams.set("type", "video");
-  searchUrl.searchParams.set("maxResults", String(limit));
-  searchUrl.searchParams.set("videoCategoryId", "10");
-  searchUrl.searchParams.set("key", apiKey);
-  if (pageToken) searchUrl.searchParams.set("pageToken", pageToken);
-  let searchRes: Response;
+interface YoutubeFetchResult {
+  results: YoutubeTrack[];
+  error?: string;
+  nextPageToken?: string;
+  /** True when the stored backup key answered instead of the keyless road. */
+  usedBackupKey?: boolean;
+}
+
+/**
+ * YouTube, keyless first and key second.
+ *
+ * InnerTube is the road that needs no setup, so it always goes first. The key
+ * stored in Settings is a backup: it is only dialled when the keyless road
+ * throws or comes back empty, which is what a silent shape change looks like
+ * from here. Without a key the failure is reported as-is.
+ */
+async function fetchYoutube(
+  query: string,
+  pageToken: string,
+  apiKey: string,
+  limit: number,
+  signal: AbortSignal,
+  podcast: boolean,
+): Promise<YoutubeFetchResult> {
+  const key = apiKey.trim();
+  let keylessFailure: string;
+
   try {
-    searchRes = await fetch(searchUrl.toString(), { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(YOUTUBE_TIMEOUT_MS)]) });
+    const page = await searchYoutube(query, pageToken || undefined, signal, { podcast });
+    if (page.tracks.length > 0 || !key) {
+      return { results: page.tracks, nextPageToken: page.nextToken };
+    }
+    keylessFailure = "anahtarsız yol sonuç döndürmedi";
   } catch (err) {
-    return { results: [], error: providerUnreachable("YouTube", err), authFailed: false };
-  }
-  if (!searchRes.ok) {
-    // A spent quota (429) never shows the raw JSON dump; the UI warns short.
-    if (searchRes.status === 429) {
-      return { results: [], authFailed: false, quotaExceeded: true };
-    }
-    const text = await searchRes.text().catch(() => "");
-    const authFailed = searchRes.status === 403 || searchRes.status === 400;
-    return { results: [], error: `YouTube hatası (${searchRes.status}): ${text.slice(0, 400)}`, authFailed };
-  }
-  const searchData = (await searchRes.json()) as {
-    items?: YoutubeSearchItem[];
-    error?: { message?: string };
-    nextPageToken?: string;
-  };
-  if (searchData.error) {
-    return { results: [], error: searchData.error.message ?? "YouTube API hatası.", authFailed: false };
-  }
-  const items = searchData.items ?? [];
-  if (items.length === 0) return { results: [], authFailed: false, nextPageToken: searchData.nextPageToken };
-  const videoIds = items.map((i) => i.id.videoId).join(",");
-  const videosUrl = new URL(YOUTUBE_VIDEOS_URL);
-  videosUrl.searchParams.set("part", "contentDetails");
-  videosUrl.searchParams.set("id", videoIds);
-  videosUrl.searchParams.set("key", apiKey);
-  const durationMap = new Map<string, number>();
-  try {
-    const videosRes = await fetch(videosUrl.toString(), { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(YOUTUBE_TIMEOUT_MS)]) });
-    if (videosRes.ok) {
-      const videosData = (await videosRes.json()) as {
-        items?: { id: string; contentDetails: { duration: string } }[];
+    if (!key) {
+      // No backup key is stored, so the keyless road is the only road: name it
+      // and point at the way out, instead of leaving a bare network message.
+      return {
+        results: [],
+        error: `${providerUnreachable("YouTube", err)} Kayıtlı yedek anahtar yok; Ayarlar'dan bir YouTube anahtarı ekleyebilirsin.`,
       };
-      for (const v of videosData.items ?? []) {
-        durationMap.set(v.id, parseIsoDurationToSeconds(v.contentDetails.duration));
-      }
     }
-  } catch {
-    // Duration is optional; unreadable stays 0.
+    keylessFailure = err instanceof Error ? err.message : String(err);
   }
-  return {
-    results: items.map((item) => mapYoutubeTrack(item, durationMap.get(item.id.videoId) ?? 0)),
-    authFailed: false,
-    nextPageToken: searchData.nextPageToken,
-  };
+
+  // The keyless road failed and a backup key is stored: take the second road.
+  try {
+    const page = await searchYoutubeWithKey(query, key, pageToken || undefined, limit, signal, { podcast });
+    return { results: page.tracks, nextPageToken: page.nextToken, usedBackupKey: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      results: [],
+      error: `Anahtarsız YouTube yolu başarısız (${keylessFailure.slice(0, 120)}); yedek anahtar da başarısız (${msg.slice(0, 160)}).`,
+    };
+  }
 }
 
 function interleave(a: ExternalTrack[], b: ExternalTrack[]): ExternalTrack[] {
@@ -146,7 +100,11 @@ function interleave(a: ExternalTrack[], b: ExternalTrack[]): ExternalTrack[] {
 export async function GET(request: NextRequest) {
   const sources = (request.nextUrl.searchParams.get("sources") ?? "spotify,youtube").split(",");
   const spotifySelected = sources.includes("spotify");
-  const youtubeSelected = sources.includes("youtube");
+  // Podcast search is a YouTube search that also keeps long videos; the
+  // Podcast box turns it on, and it stands in for the music road when both
+  // are ticked (a podcast search already returns short videos too).
+  const podcastSelected = sources.includes("podcast");
+  const youtubeSelected = sources.includes("youtube") || podcastSelected;
   const limit = spotifySelected && youtubeSelected ? 5 : 10;
   const query = request.nextUrl.searchParams.get("q")?.trim() ?? "";
   if (query.length < 2 || (!spotifySelected && !youtubeSelected)) {
@@ -154,9 +112,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(body);
   }
 
-  const headerYoutubeKey = request.headers.get("x-youtube-api-key")?.trim() ?? "";
-  const youtubeApiKey = headerYoutubeKey || process.env.YOUTUBE_API_KEY || "";
-  const hasYoutubeKey = youtubeApiKey.length > 0;
+  // The backup key travels in a header; without one the keyless road stands alone.
+  const youtubeApiKey = request.headers.get("x-youtube-api-key")?.trim() ?? "";
 
   // Paging: Spotify offset is a number, YouTube token is text; empty/broken resets to the top.
   const hasSpotifyParam = request.nextUrl.searchParams.has("spotifyOffset");
@@ -168,19 +125,19 @@ export async function GET(request: NextRequest) {
 
   // A pagination request never re-queries an exhausted provider: the first
   // page carries neither parameter, a page turn carries at least one. A
-  // missing one means exhausted; otherwise the first page pulls again, burns
-  // 100 YouTube quota units a turn, and the results hit dedup anyway.
+  // missing one means exhausted; otherwise the first page pulls again and the
+  // results hit dedup anyway.
   const isPaginationRequest = hasSpotifyParam || hasYoutubeParam;
   const spotifyPromise: Promise<Awaited<ReturnType<typeof fetchSpotify>>> =
     spotifySelected && (!isPaginationRequest || hasSpotifyParam)
       ? fetchSpotify(query, spotifyOffset, limit)
       : Promise.resolve({ results: [] });
-  const youtubePromise: Promise<Awaited<ReturnType<typeof fetchYoutube>>> =
+  const youtubePromise: Promise<YoutubeFetchResult> =
     youtubeSelected && (!isPaginationRequest || hasYoutubeParam)
-      ? fetchYoutube(query, youtubeApiKey, youtubePageToken, limit, request.signal)
-      : Promise.resolve({ results: [], authFailed: false });
+      ? fetchYoutube(query, youtubePageToken, youtubeApiKey, limit, request.signal, podcastSelected)
+      : Promise.resolve({ results: [] });
   let spotify: Awaited<ReturnType<typeof fetchSpotify>>;
-  let youtube: Awaited<ReturnType<typeof fetchYoutube>>;
+  let youtube: YoutubeFetchResult;
   try {
     [spotify, youtube] = await Promise.all([spotifyPromise, youtubePromise]);
   } catch (err) {
@@ -193,12 +150,10 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  // An unconfigured YouTube's "no key" message needs no warning display.
-  // A quota error (429) travels on its own flag, raw text stays out of warnings.
-  // Spotify needs no key, so its failures always show.
+  // Neither provider needs a key, so every failure is worth showing.
   const errors: string[] = [];
   if (spotify.error) errors.push(spotify.error);
-  if (hasYoutubeKey && youtube.error && !youtube.quotaExceeded) errors.push(youtube.error);
+  if (youtube.error) errors.push(youtube.error);
 
   const results = interleave(spotify.results, youtube.results);
 
@@ -210,9 +165,9 @@ export async function GET(request: NextRequest) {
     source: "mixed",
     query,
     results,
+    // The notice at the bottom of the page says so when this is set.
+    usedBackupKey: youtube.usedBackupKey || undefined,
     errors: errors.length ? errors : undefined,
-    needsYoutubeKey: !hasYoutubeKey || youtube.authFailed ? true : undefined,
-    ...(youtube.quotaExceeded ? { youtubeQuotaExceeded: true as const } : {}),
     nextSpotifyOffset,
     nextYoutubePageToken,
   };

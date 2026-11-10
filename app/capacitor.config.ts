@@ -4,9 +4,13 @@ const config: CapacitorConfig = {
   appId: "com.cany38.turkify",
   appName: "Turkify",
   webDir: "dist-mobile",
+  server: {
+    hostname: "localhost",
+    iosScheme: "turkify",
+  },
   ios: {
-    contentInset: "always",
-    scrollEnabled: false,
+    contentInset: "never",
+    scrollEnabled: true,
   },
 };
 

@@ -37,7 +37,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Turkify, bilgisayarındaki müzik kütüphanesine Wi-Fi üzerinden bağlanmak için yerel ağa erişir.</string>
+	<string>Turkify, Wi-Fi üzerindeki cihazlarla müzik alışverişi yapmak için yerel ağa erişir: bilgisayarındaki kütüphaneye bağlanır ve paylaşım açıkken kendi kütüphanesini diğer cihazlara sunar.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
