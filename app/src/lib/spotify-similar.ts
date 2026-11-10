@@ -131,5 +131,6 @@ export function streamedTrackToExternal(track: Track | null | undefined): Extern
     source: "youtube",
     videoId,
     externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    ...(track.podcast ? { podcast: true } : {}),
   };
 }

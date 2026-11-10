@@ -12,6 +12,7 @@ import { DEFAULT_REMIX, heardSeconds, isDefaultRemix, readTrackRemixForTrack } f
 import { formatDuration, formatTotalDuration } from "../data/tracks";
 import {
   CheckIcon,
+  ChevronDownIcon,
   CloseIcon,
   DotsIcon,
   DownloadIcon,
@@ -26,8 +27,10 @@ import {
   RemixIcon,
   ShuffleIcon,
   TrashIcon,
+  VideoIcon,
   VolumeIcon,
 } from "./icons";
+import { PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
 import { useI18n } from "./locale-provider";
 import { YoutubeBlockHint } from "./youtube-block-hint";
 import { isYoutubeBlockError } from "../lib/youtube-block-hint";
@@ -120,7 +123,15 @@ interface PlayerProps {
   menuDownloaded: boolean;
   menuDownloading: boolean;
   menuDownloadError: string | null;
-  onDownloadCurrent: () => void;
+  /** The playing track is a podcast: the download opens a quality menu. */
+  menuPodcast: boolean;
+  menuPodcastQuality: PodcastQuality;
+  onPodcastQualityChange: (quality: PodcastQuality) => void;
+  onDownloadCurrent: (quality?: PodcastQuality) => void;
+  /** The current track has a video picture; the bar offers a show/hide toggle. */
+  hasVideo: boolean;
+  videoOpen: boolean;
+  onToggleVideo: () => void;
   onDismissError: () => void;
   remix: RemixSettings;
   onRemix: (next: RemixSettings) => void;
@@ -166,7 +177,13 @@ export function Player({
   menuDownloaded,
   menuDownloading,
   menuDownloadError,
+  menuPodcast,
+  menuPodcastQuality,
+  onPodcastQualityChange,
   onDownloadCurrent,
+  hasVideo,
+  videoOpen,
+  onToggleVideo,
   onDismissError,
   remix,
   onRemix,
@@ -197,6 +214,7 @@ export function Player({
   const [menuKeyAtOpen, setMenuKeyAtOpen] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
+  const [downloadQualityOpen, setDownloadQualityOpen] = useState(false);
   // The menu belongs to the page+track it opened on; a navigation or track
   // change closes it. The key mismatch hides it immediately, the render-time
   // reset below drops the open flag so returning never reopens it.
@@ -204,12 +222,14 @@ export function Player({
   const menuVisible = menuOpen && menuKeyAtOpen === menuKey;
   if (menuOpen && menuKeyAtOpen !== menuKey) {
     setMenuOpen(false);
+    setDownloadQualityOpen(false);
   }
   const toggleMenu = () => {
     if (!menuVisible) {
       setMenuKeyAtOpen(menuKey);
       setPickerOpen(false);
       setPickerMessage(null);
+      setDownloadQualityOpen(false);
       setMenuOpen(true);
       return;
     }
@@ -357,8 +377,25 @@ export function Player({
     <div
       role="region"
       aria-label={t.player.regionLabel}
+      data-player-bar=""
       className="fixed inset-x-0 bottom-[calc(57px+var(--turkify-safe-bottom))] z-30 border-t border-black/60 bg-black/85 px-4 pt-2 pb-1 md:bottom-0 md:h-[calc(5rem+var(--turkify-safe-bottom))] md:pt-0 md:pb-[var(--turkify-safe-bottom)]"
     >
+      {hasVideo && (
+        <div className="absolute bottom-full left-3 rounded-t-lg bg-black/85 p-1">
+          <button
+            type="button"
+            onClick={onToggleVideo}
+            aria-pressed={videoOpen}
+            aria-label={videoOpen ? t.player.hideVideo : t.player.showVideo}
+            title={videoOpen ? t.player.hideVideo : t.player.showVideo}
+            className={`flex h-11 w-11 items-center justify-center rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+              videoOpen ? "bg-[#F5C518] text-black" : "bg-[#3A3A3A] text-[#F5C518]"
+            }`}
+          >
+            <VideoIcon className="h-6 w-6" />
+          </button>
+        </div>
+      )}
       {playerError && (
         <div
           role="alert"
@@ -775,24 +812,85 @@ export function Player({
                   className="plk-scroll absolute bottom-[calc(100%+0.5rem)] right-0 z-40 max-h-[calc(100dvh-9rem)] w-72 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-[#282828] bg-[#282828] p-1 shadow-xl"
                 >
                   {menuDownloadable && !menuDownloaded ? (
-                    <button
-                      type="button"
-                      disabled={menuDownloading}
-                      onClick={onDownloadCurrent}
-                      title={menuDownloading ? t.download.downloading : t.download.action}
-                      className={`flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
-                        menuDownloading
-                          ? "text-[#1DB954]"
-                          : menuDownloadError
-                            ? "text-[#FF6B6B]"
-                            : "text-white"
-                      }`}
-                    >
-                      <DownloadIcon className={`h-5 w-5 shrink-0 ${menuDownloading ? "animate-pulse" : ""}`} />
-                      <span className="truncate">
-                        {menuDownloading ? t.download.downloading : t.download.action}
-                      </span>
-                    </button>
+                    menuPodcast ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={menuDownloading}
+                          onClick={() => setDownloadQualityOpen((open) => !open)}
+                          aria-expanded={downloadQualityOpen}
+                          title={
+                            menuDownloading
+                              ? t.download.downloading
+                              : menuDownloadError ?? t.externalSearch.downloadQuality
+                          }
+                          className={`flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
+                            menuDownloading
+                              ? "text-[#1DB954]"
+                              : menuDownloadError
+                                ? "text-[#FF6B6B]"
+                                : "text-white"
+                          }`}
+                        >
+                          <DownloadIcon className={`h-5 w-5 shrink-0 ${menuDownloading ? "animate-pulse" : ""}`} />
+                          <span className="truncate">
+                            {menuDownloading ? t.download.downloading : t.download.action}
+                          </span>
+                          <ChevronDownIcon
+                            className={`ml-auto h-4 w-4 shrink-0 text-[#B3B3B3] transition-transform ${
+                              downloadQualityOpen ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                        {downloadQualityOpen && (
+                          <ul className="ml-2 flex flex-col gap-0.5 rounded-md bg-[#181818] p-1">
+                            {PODCAST_QUALITIES.map((q) => (
+                              <li key={q}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDownloadQualityOpen(false);
+                                    onPodcastQualityChange(q);
+                                    onDownloadCurrent(q);
+                                  }}
+                                  className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-md px-3 text-left text-sm text-white transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                                >
+                                  <span>
+                                    {q === "audio"
+                                      ? t.externalSearch.audioOnly
+                                      : t.externalSearch.videoQuality({ height: q })}
+                                  </span>
+                                  {q === menuPodcastQuality && (
+                                    <span className="shrink-0 text-[10px] font-bold text-[#1DB954]">
+                                      {t.externalSearch.defaultQualityTag}
+                                    </span>
+                                  )}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={menuDownloading}
+                        onClick={() => onDownloadCurrent()}
+                        title={menuDownloading ? t.download.downloading : menuDownloadError ?? t.download.action}
+                        className={`flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
+                          menuDownloading
+                            ? "text-[#1DB954]"
+                            : menuDownloadError
+                              ? "text-[#FF6B6B]"
+                              : "text-white"
+                        }`}
+                      >
+                        <DownloadIcon className={`h-5 w-5 shrink-0 ${menuDownloading ? "animate-pulse" : ""}`} />
+                        <span className="truncate">
+                          {menuDownloading ? t.download.downloading : t.download.action}
+                        </span>
+                      </button>
+                    )
                   ) : menuDownloaded ? (
                     <div className="flex min-h-[44px] items-center gap-3 px-3 text-sm text-[#1DB954]">
                       <CheckIcon className="h-5 w-5 shrink-0" />
@@ -1005,6 +1103,9 @@ export function Player({
         isLiked={isLiked}
         isSmartSuggestion={isSmartSuggestion}
         suggestionError={suggestionError}
+        hasVideo={hasVideo}
+        videoOpen={videoOpen}
+        onToggleVideo={onToggleVideo}
         downloadable={menuDownloadable}
         downloaded={menuDownloaded}
         downloading={menuDownloading}

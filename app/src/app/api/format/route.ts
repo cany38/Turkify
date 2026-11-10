@@ -9,6 +9,7 @@ import {
 } from "../../../lib/audio-format";
 import { resolveYoutubeVideoId, runCommand } from "../../../lib/external-audio";
 import { takeBadgeSlot, youtubeCooldownRemaining } from "../../../lib/youtube-cooldown";
+import { pushCookies } from "../../../lib/yt-dlp-auth";
 import type { AudioFormat } from "../../../lib/audio-format";
 
 export const dynamic = "force-dynamic";
@@ -66,6 +67,7 @@ async function probe(
     getYtDlpSelector(format),
     "--no-warnings",
   ];
+  pushCookies(args);
   try {
     const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
     if (fs.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);

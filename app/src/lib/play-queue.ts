@@ -102,7 +102,7 @@ export function removeSong<T>(
   idOf: (track: T) => string,
 ): QueueState<T> {
   if (!state.entries.some((entry) => idOf(entry.track) === trackId)) return state;
-  const playingGone = state.active && idOf(state.entries[state.pos]!.track) === trackId;
+  const playingGone = state.active && state.entries[state.pos] !== undefined && idOf(state.entries[state.pos]!.track) === trackId;
   const removedBefore = state.entries
     .slice(0, state.pos)
     .filter((entry) => idOf(entry.track) === trackId).length;

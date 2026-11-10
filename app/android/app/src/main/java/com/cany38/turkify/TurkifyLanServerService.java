@@ -42,17 +42,27 @@ public final class TurkifyLanServerService extends Service {
 
     /** Called after the listener is already bound, so the text can name the address. */
     static void start(Context context, String address) {
+        if (context == null) return;
         Context app = context.getApplicationContext();
         Intent intent = new Intent(app, TurkifyLanServerService.class)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_ADDRESS, address == null ? "" : address);
-        if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent);
-        else app.startService(intent);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent);
+            else app.startService(intent);
+        } catch (Exception error) {
+            android.util.Log.e("TurkifyLanServerService", "Failed to start lan service: " + error.getMessage(), error);
+        }
     }
 
     static void stop(Context context) {
+        if (context == null) return;
         Context app = context.getApplicationContext();
-        app.startService(new Intent(app, TurkifyLanServerService.class).setAction(ACTION_STOP));
+        try {
+            app.startService(new Intent(app, TurkifyLanServerService.class).setAction(ACTION_STOP));
+        } catch (Exception error) {
+            android.util.Log.e("TurkifyLanServerService", "Failed to stop lan service: " + error.getMessage(), error);
+        }
     }
 
     @Override
@@ -91,10 +101,14 @@ public final class TurkifyLanServerService extends Service {
 
     private void publishNotification(String address) {
         Notification notification = buildNotification(address);
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (Exception error) {
+            android.util.Log.e("TurkifyLanServerService", "Failed to startForeground: " + error.getMessage(), error);
         }
     }
 

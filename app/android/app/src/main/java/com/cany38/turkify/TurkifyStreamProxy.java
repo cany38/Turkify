@@ -41,6 +41,16 @@ final class TurkifyStreamProxy {
     private static final ExecutorService RESOLVERS = Executors.newFixedThreadPool(2);
     private static final Map<String, CompletableFuture<Resolved>> RESOLVED = new ConcurrentHashMap<>();
 
+    /**
+     * Where the app keeps music, so the Python side can find `cookies.txt`
+     * before any download has run. Set once from the plugin's `load()`.
+     */
+    private static volatile String musicDirectory = "";
+
+    static void setMusicDirectory(String directory) {
+        musicDirectory = directory == null ? "" : directory;
+    }
+
     private TurkifyStreamProxy() {}
 
     static final class Target {
@@ -49,16 +59,19 @@ final class TurkifyStreamProxy {
         final String format;
         /** Spotify length in seconds (0 unknown); picks the right-length YouTube upload. */
         final int expectedDuration;
+        /** Height the picture is capped at; 0 asks for the sound. */
+        final int videoHeight;
 
-        Target(String source, String value, String format, int expectedDuration) {
+        Target(String source, String value, String format, int expectedDuration, int videoHeight) {
             this.source = source;
             this.value = value;
             this.format = format;
             this.expectedDuration = expectedDuration;
+            this.videoHeight = videoHeight;
         }
 
         String key() {
-            return format + "|" + source + "|" + value + "|" + expectedDuration;
+            return format + "|" + videoHeight + "|" + source + "|" + value + "|" + expectedDuration;
         }
     }
 
@@ -79,14 +92,25 @@ final class TurkifyStreamProxy {
     /** Parameters shared by `/api/stream?...` and `/api/stream/resolve?...`; null when invalid. */
     static Target targetFor(Uri uri) {
         String format = "opus".equals(uri.getQueryParameter("format")) ? "opus" : "aac";
+        int videoHeight = videoHeight(uri.getQueryParameter("video"));
         String videoId = trim(uri.getQueryParameter("v"));
         if (!videoId.isEmpty()) {
-            return videoId.matches("[A-Za-z0-9_-]{6,20}") ? new Target("youtube", videoId, format, 0) : null;
+            return videoId.matches("[A-Za-z0-9_-]{6,20}") ? new Target("youtube", videoId, format, 0, videoHeight) : null;
         }
         String query = trim(uri.getQueryParameter("q"));
         if (query.length() < 2) return null;
         return new Target("search", query.length() > 200 ? query.substring(0, 200) : query, format,
-                durationSeconds(uri.getQueryParameter("duration")));
+                durationSeconds(uri.getQueryParameter("duration")), videoHeight);
+    }
+
+    /** Picture height from the `video` parameter; 0 when absent or absurd. */
+    static int videoHeight(String value) {
+        try {
+            int height = Integer.parseInt(value == null ? "" : value.trim());
+            return height >= 144 && height <= 2160 ? height : 0;
+        } catch (NumberFormatException error) {
+            return 0;
+        }
     }
 
     /** Whole seconds from the `duration` parameter; 0 when missing or absurd. */
@@ -153,7 +177,7 @@ final class TurkifyStreamProxy {
         try {
             PyObject result = Python.getInstance()
                     .getModule("turkify_downloader")
-                    .callAttr("resolve_stream_json", target.source, target.value, target.format, target.expectedDuration);
+                    .callAttr("resolve_stream_json", target.source, target.value, target.format, target.expectedDuration, musicDirectory, target.videoHeight);
             JSONObject json = new JSONObject(result == null ? "{}" : result.toString());
             String url = json.optString("url", "");
             if (!url.startsWith("https://")) throw new IOException("Çalınabilir ses bulunamadı.");
@@ -198,7 +222,8 @@ final class TurkifyStreamProxy {
                 copyHeader(connection, headers, "Content-Length");
                 copyHeader(connection, headers, "Content-Range");
                 String upstreamType = connection.getContentType();
-                String mimeType = upstreamType != null && upstreamType.startsWith("audio/")
+                String mimeType = upstreamType != null
+                        && (upstreamType.startsWith("audio/") || upstreamType.startsWith("video/"))
                         ? upstreamType.split(";")[0].trim()
                         : resolved.mimeType;
                 return new WebResourceResponse(

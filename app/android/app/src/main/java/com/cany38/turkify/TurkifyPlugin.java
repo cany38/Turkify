@@ -1,10 +1,13 @@
 package com.cany38.turkify;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
+import androidx.core.content.ContextCompat;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.getcapacitor.JSObject;
@@ -45,19 +48,37 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 @CapacitorPlugin(name = "Turkify")
 public class TurkifyPlugin extends Plugin {
-    private static final ExecutorService WORKERS = Executors.newFixedThreadPool(3);
+    private static java.util.concurrent.ThreadFactory safeThreadFactory(String prefix, boolean daemon) {
+        AtomicInteger counter = new AtomicInteger(1);
+        return runnable -> {
+            Thread thread = new Thread(() -> {
+                try {
+                    runnable.run();
+                } catch (Throwable t) {
+                    android.util.Log.w("TurkifyThread", "Uncaught throwable in thread "
+                            + Thread.currentThread().getName() + ": " + t.getMessage());
+                }
+            }, prefix + "-" + counter.getAndIncrement());
+            thread.setDaemon(daemon);
+            thread.setUncaughtExceptionHandler((t, e) ->
+                    android.util.Log.w("TurkifyThread", "Uncaught exception in " + t.getName() + ": " + e.getMessage()));
+            return thread;
+        };
+    }
+
+    private static final ExecutorService WORKERS = Executors.newFixedThreadPool(3, safeThreadFactory("turkify-worker", true));
     /**
      * The media card's state reports, one at a time in the order sent: on
      * the shared pool two reports could land swapped and leave the
      * notification showing the older song or the wrong play/pause button.
      */
-    private static final ExecutorService PLAYBACK_STATE = Executors.newSingleThreadExecutor();
+    private static final ExecutorService PLAYBACK_STATE = Executors.newSingleThreadExecutor(safeThreadFactory("turkify-playback", true));
     /**
      * Downloads wait at the provider gate, often for minutes. On the shared
      * pool a few of them held every thread, and the notification, stream
      * resolves and library writes stalled until a download finished.
      */
-    private static final ExecutorService DOWNLOADS = Executors.newCachedThreadPool();
+    private static final ExecutorService DOWNLOADS = Executors.newCachedThreadPool(safeThreadFactory("turkify-download", true));
     /**
      * Codec badge probes, on their own two threads with a bounded queue.
      *
@@ -70,11 +91,7 @@ public class TurkifyPlugin extends Plugin {
     private static final ThreadPoolExecutor PROBES = new ThreadPoolExecutor(
             2, 2, 0L, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(64),
-            runnable -> {
-                Thread thread = new Thread(runnable, "turkify-probe");
-                thread.setDaemon(true);
-                return thread;
-            },
+            safeThreadFactory("turkify-probe", true),
             new ThreadPoolExecutor.AbortPolicy());
     /** Bumped by every cut; a probe older than the last one drops its answer. */
     private static final AtomicInteger PROBE_GENERATION = new AtomicInteger();
@@ -91,16 +108,8 @@ public class TurkifyPlugin extends Plugin {
     private TurkifySearchService searchService;
     private TurkifyDeviceStore deviceStore;
 
-    @Override
-    public void load() {
-        storage = new TurkifyStorage(getContext());
-        searchService = new TurkifySearchService();
-        deviceStore = new TurkifyDeviceStore(getContext());
-        // Playback and badge probes resolve before any download has run, so the
-        // Python side is told where `cookies.txt` lives up front.
-        TurkifyStreamProxy.setMusicDirectory(storage.musicDirectory().getAbsolutePath());
-        WORKERS.execute(this::deleteLeftoverIphoneArchives);
-    }
+    private final java.util.concurrent.CountDownLatch initLatch = new java.util.concurrent.CountDownLatch(1);
+    private final java.util.concurrent.atomic.AtomicBoolean isReady = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     /**
      * "Transfer to iPhone" is gone; an archive it left in the cache (it held
@@ -116,16 +125,86 @@ public class TurkifyPlugin extends Plugin {
         }
     }
 
+    @Override
+    public void load() {
+        storage = new TurkifyStorage(getContext());
+        searchService = new TurkifySearchService();
+        deviceStore = new TurkifyDeviceStore(getContext());
+        // Playback and badge probes resolve before any download has run, so the
+        // Python side is told where `cookies.txt` lives up front.
+        TurkifyStreamProxy.setMusicDirectory(storage.musicDirectory().getAbsolutePath());
+        WORKERS.execute(() -> {
+            try {
+                deleteLeftoverIphoneArchives();
+            } catch (Throwable t) {
+                android.util.Log.w("TurkifyPlugin", "deleteLeftoverIphoneArchives error: " + t.getMessage());
+            }
+        });
+        isReady.set(true);
+        initLatch.countDown();
+        if (getActivity() != null) {
+            getActivity().runOnUiThread(() -> {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('turkify-native-ready',{detail:{ready:true}}));", null);
+                }
+            });
+        }
+    }
+
+    @PluginMethod
+    public void ready(PluginCall call) {
+        try {
+            boolean ready = initLatch.await(5000, TimeUnit.MILLISECONDS);
+            JSObject ret = new JSObject();
+            ret.put("ready", ready && isReady.get());
+            ret.put("platform", "android");
+            call.resolve(ret);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            call.reject("Handshake interrupted");
+        }
+    }
+
+    @PluginMethod
+    public void ping(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("pong", true);
+        ret.put("ready", isReady.get());
+        call.resolve(ret);
+    }
+
     @PluginMethod
     public void request(PluginCall call) {
+        try {
+            if (!initLatch.await(5000, TimeUnit.MILLISECONDS)) {
+                android.util.Log.w("TurkifyPlugin", "Bridge handshake wait timed out");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         // Read once, here: a probe that queues behind the others must notice
         // a playback that started after the page asked for it.
         int probeGeneration = PROBE_GENERATION.get();
         try {
-            laneFor(call).execute(() -> dispatch(call, probeGeneration));
+            laneFor(call).execute(() -> {
+                try {
+                    dispatch(call, probeGeneration);
+                } catch (Throwable t) {
+                    android.util.Log.w("TurkifyPlugin", "Dispatch error: " + t.getMessage());
+                    try {
+                        String msg = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                        resolveJson(call, 500, jsonError("İşlem hatası: " + truncate(msg, 320)));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
         } catch (RejectedExecutionException full) {
             // Only the probe lane can fill up; a badge is never worth an error.
             resolveJson(call, 503, jsonError("Format bilgisi şu an alınamıyor."));
+        } catch (Throwable error) {
+            android.util.Log.w("TurkifyPlugin", "Execution rejected: " + error.getMessage());
+            resolveJson(call, 500, jsonError("Sunucu hatası."));
         }
     }
 
@@ -152,7 +231,9 @@ public class TurkifyPlugin extends Plugin {
         if (headers == null) headers = new JSObject();
 
         try {
-            if (route.equals("/api/server") && method.equals("GET")) {
+            if (route.equals("/api/ready") || route.equals("/api/ping") || route.equals("/api/health") || route.equals("/api/handshake")) {
+                resolveJson(call, 200, new JSONObject().put("ok", true).put("ready", true).put("platform", "android"));
+            } else if (route.equals("/api/server") && method.equals("GET")) {
                 // Uptime of this app process; the settings page shows it in hours.
                 long uptimeSeconds = Math.max(0L,
                         (android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis()) / 1000L);
@@ -207,10 +288,8 @@ public class TurkifyPlugin extends Plugin {
                 String sources = queryValue(requestUrl, "sources");
                 if (result.status == 503 && (sources.isBlank() || sources.contains("youtube") || sources.contains("podcast"))) {
                     String query = queryValue(requestUrl, "q");
-                    PyObject fallback = Python.getInstance()
-                            .getModule("turkify_downloader")
-                            .callAttr("search_youtube_json", query, 10, sources.contains("podcast"));
-                    resolve(call, 200, fallback.toString(), null);
+                    TurkifySearchService.Result fallback = searchService.searchYoutubeFallback(query, 10, sources.contains("podcast"));
+                    resolve(call, fallback.status, fallback.body, null);
                 } else {
                     resolve(call, result.status, result.body, null);
                 }
@@ -315,9 +394,9 @@ public class TurkifyPlugin extends Plugin {
             } else {
                 resolveJson(call, 501, jsonError("Bu özellik Android paketine henüz bağlanmadı."));
             }
-        } catch (Exception error) {
+        } catch (Throwable error) {
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-            android.util.Log.e("TurkifyPlugin", "Bridge call error on " + route + ": " + message, error);
+            android.util.Log.w("TurkifyPlugin", "Bridge call error on " + route + ": " + message);
             boolean enforcement = isYoutubeEnforcement(error);
             TurkifyYoutubeCooldown.noteFailure(error);
             JSONObject errorBody = jsonError("Android işlemi başarısız: " + truncate(message, 320));
@@ -378,7 +457,12 @@ public class TurkifyPlugin extends Plugin {
     private void deleteTrack(PluginCall call, String body) throws Exception {
         JSONObject request = new JSONObject(body == null ? "{}" : body);
         String fileName = request.optString("fileName", "");
-        if (!storage.deleteTrack(fileName)) {
+        String safeName = BridgeRequestValidator.safePulledAudioFileName(fileName);
+        if (safeName == null || fileName.contains("..") || fileName.contains("/") || fileName.contains("\\")) {
+            resolveJson(call, 400, jsonError("Geçersiz dosya adı."));
+            return;
+        }
+        if (!storage.deleteTrack(safeName)) {
             resolveJson(call, 404, jsonError("Dosya bulunamadı."));
             return;
         }
@@ -394,7 +478,9 @@ public class TurkifyPlugin extends Plugin {
     private void devicesGet(PluginCall call) throws Exception {
         List<TurkifyDeviceStore.Device> devices = deviceStore.read();
         String mainUrl = deviceStore.readMainUrl();
-        ExecutorService prober = Executors.newFixedThreadPool(Math.max(1, Math.min(devices.size(), 8)));
+        ExecutorService prober = Executors.newFixedThreadPool(
+                Math.max(1, Math.min(devices.size(), 8)),
+                safeThreadFactory("turkify-device-probe", true));
         try {
             List<Future<Boolean>> probes = new ArrayList<>();
             for (TurkifyDeviceStore.Device device : devices) {
@@ -464,7 +550,7 @@ public class TurkifyPlugin extends Plugin {
             resolveJson(call, 400, jsonError("Bu cihazin eslesme anahtari yok. Cihazi eslesme adresiyle yeniden ekle."));
             return;
         }
-        TurkifyTransfer.Job job = TurkifyTransfer.start(UUID.randomUUID().toString(), device.url, device.token, storage);
+        TurkifyTransfer.Job job = TurkifyTransfer.start(UUID.randomUUID().toString(), device.url, device.token, storage, getContext());
         resolveJson(call, 200, new JSONObject().put("job", job.toJson()));
     }
 
@@ -570,15 +656,28 @@ public class TurkifyPlugin extends Plugin {
         }
         if (playing) {
             if (getActivity() instanceof MainActivity) {
-                ((MainActivity) getActivity()).ensurePlaybackNotificationPermission();
+                MainActivity activity = (MainActivity) getActivity();
+                activity.runOnUiThread(activity::ensurePlaybackNotificationPermission);
             }
-            TurkifyPlaybackService.show(getContext(), title, artist, coverPath,
-                    positionMs, durationMs, playbackRate, liked);
+            try {
+                TurkifyPlaybackService.show(getContext(), title, artist, coverPath,
+                        positionMs, durationMs, playbackRate, liked);
+            } catch (Exception serviceError) {
+                android.util.Log.w("TurkifyPlugin", "Failed to show playback service: " + serviceError.getMessage());
+            }
         } else if (title != null) {
-            TurkifyPlaybackService.pause(getContext(), title, artist, coverPath,
-                    positionMs, durationMs, playbackRate, liked);
+            try {
+                TurkifyPlaybackService.pause(getContext(), title, artist, coverPath,
+                        positionMs, durationMs, playbackRate, liked);
+            } catch (Exception serviceError) {
+                android.util.Log.w("TurkifyPlugin", "Failed to pause playback service: " + serviceError.getMessage());
+            }
         } else {
-            TurkifyPlaybackService.stop(getContext());
+            try {
+                TurkifyPlaybackService.stop(getContext());
+            } catch (Exception serviceError) {
+                android.util.Log.w("TurkifyPlugin", "Failed to stop playback service: " + serviceError.getMessage());
+            }
         }
     }
 
@@ -617,6 +716,9 @@ public class TurkifyPlugin extends Plugin {
      * folder resolves to null (note icon stays).
      */
     private String resolveCoverPath(String coverFile) {
+        if (coverFile == null || coverFile.contains("..") || coverFile.contains("/") || coverFile.contains("\\")) {
+            return null;
+        }
         String safe = TurkifyTransfer.safeImageName(coverFile);
         if (safe == null || storage == null) return null;
         File cover = storage.safeChild(safe);
@@ -624,7 +726,13 @@ public class TurkifyPlugin extends Plugin {
         try {
             long length = cover.length();
             if (length <= 0 || length > 5L * 1024 * 1024) return null;
-        } catch (SecurityException ignored) {
+            File parent = cover.getCanonicalFile().getParentFile();
+            if (parent == null || (!parent.equals(storage.musicDirectory().getCanonicalFile())
+                    && !parent.getAbsolutePath().startsWith(getContext().getFilesDir().getAbsolutePath())
+                    && (getContext().getExternalFilesDir(null) == null || !parent.getAbsolutePath().startsWith(getContext().getExternalFilesDir(null).getAbsolutePath())))) {
+                return null;
+            }
+        } catch (Exception ignored) {
             return null;
         }
         return cover.getAbsolutePath();
@@ -947,7 +1055,7 @@ public class TurkifyPlugin extends Plugin {
                     resolveJson(call, 499, jsonError("İndirme iptal edildi."));
                     return;
                 }
-                android.util.Log.e("TurkifyDownload", "Download execution failed for '" + title + "' (source=" + source + ", videoHeight=" + videoHeight + "): " + error.getMessage(), error);
+                android.util.Log.w("TurkifyDownload", "Download execution failed for '" + title + "' (source=" + source + ", videoHeight=" + videoHeight + "): " + error.getMessage());
                 if (isYoutubeEnforcement(error)) TurkifyDownloadGate.pauseForEnforcement();
                 TurkifyYoutubeCooldown.noteFailure(error);
                 throw error;
@@ -1095,15 +1203,20 @@ public class TurkifyPlugin extends Plugin {
         if (query == null) return "";
         for (String pair : query.split("&")) {
             String[] parts = pair.split("=", 2);
-            if (URLDecoder.decode(parts[0], StandardCharsets.UTF_8).equals(key)) {
-                return parts.length > 1 ? URLDecoder.decode(parts[1], StandardCharsets.UTF_8) : "";
+            if (URLDecoder.decode(parts[0], StandardCharsets.UTF_8.name()).equals(key)) {
+                return parts.length > 1 ? URLDecoder.decode(parts[1], StandardCharsets.UTF_8.name()) : "";
             }
         }
         return "";
     }
 
     private static String urlEncode(String value) {
-        return java.net.URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+        if (value == null) return "";
+        try {
+            return java.net.URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20");
+        } catch (java.io.UnsupportedEncodingException error) {
+            return value;
+        }
     }
 
     private static String playlistUrl(String body) throws JSONException {

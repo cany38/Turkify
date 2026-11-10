@@ -119,10 +119,24 @@ final class TurkifyLanServer {
         }
 
         startedAt = System.currentTimeMillis();
-        workers = Executors.newFixedThreadPool(4);
+        workers = Executors.newFixedThreadPool(4, runnable -> {
+            Thread thread = new Thread(runnable, "turkify-lan-worker");
+            thread.setDaemon(true);
+            thread.setUncaughtExceptionHandler((t, e) ->
+                    android.util.Log.w("TurkifyLanServer", "Uncaught exception in " + t.getName() + ": " + e.getMessage()));
+            return thread;
+        });
         ServerSocket bound = listener;
-        acceptor = new Thread(() -> accept(bound), "turkify-lan-server");
+        acceptor = new Thread(() -> {
+            try {
+                accept(bound);
+            } catch (Throwable t) {
+                android.util.Log.w("TurkifyLanServer", "Lan server accept loop stopped: " + t.getMessage());
+            }
+        }, "turkify-lan-server");
         acceptor.setDaemon(true);
+        acceptor.setUncaughtExceptionHandler((t, e) ->
+                android.util.Log.w("TurkifyLanServer", "Uncaught exception in " + t.getName() + ": " + e.getMessage()));
         acceptor.start();
     }
 
@@ -216,23 +230,33 @@ final class TurkifyLanServer {
     }
 
     private static void accept(ServerSocket socket) {
-        while (!socket.isClosed()) {
-            Socket client;
-            try {
-                client = socket.accept();
-            } catch (IOException error) {
-                return; // Closed by stop(), or the interface went away.
+        try {
+            while (!socket.isClosed()) {
+                Socket client;
+                try {
+                    client = socket.accept();
+                } catch (IOException error) {
+                    return; // Closed by stop(), or the interface went away.
+                }
+                ExecutorService pool = workers;
+                if (pool == null) {
+                    closeQuietly(client);
+                    return;
+                }
+                try {
+                    pool.execute(() -> {
+                        try {
+                            handle(client);
+                        } catch (Throwable t) {
+                            android.util.Log.w("TurkifyLanServer", "Unhandled error in lan client worker: " + t.getMessage());
+                        }
+                    });
+                } catch (Throwable rejected) {
+                    closeQuietly(client);
+                }
             }
-            ExecutorService pool = workers;
-            if (pool == null) {
-                closeQuietly(client);
-                return;
-            }
-            try {
-                pool.execute(() -> handle(client));
-            } catch (RuntimeException rejected) {
-                closeQuietly(client);
-            }
+        } catch (Throwable error) {
+            android.util.Log.w("TurkifyLanServer", "Lan server accept loop died: " + error.getMessage());
         }
     }
 
@@ -272,8 +296,9 @@ final class TurkifyLanServer {
             route(output, method, target, headers);
         } catch (IOException ignored) {
             // A phone that walked out of Wi-Fi mid-copy is ordinary.
-        } catch (Exception error) {
+        } catch (Throwable error) {
             // One bad request must never take the worker thread with it.
+            android.util.Log.w("TurkifyLanServer", "Error in lan client handler: " + error.getMessage());
         } finally {
             closeQuietly(client);
         }

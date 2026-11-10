@@ -20,7 +20,7 @@ Downloads and the library live in the app's private storage. Other apps cannot r
 
 ## Connect to the computer
 
-1. Start LAN mode on the computer (`Lan.bat` on Windows). It prints a pairing URL like `http://192.168.1.29:3400/api/server/pair?token=...`.
+1. Start sharing on the computer (Settings, the sharing switch). It shows the pairing URL to open on the phone.
 2. On the phone: Settings, Devices, Add device, paste that URL once.
 3. Tap **Copy the music here**. Missing tracks download in the background with live progress. After that they play with the computer switched off.
 

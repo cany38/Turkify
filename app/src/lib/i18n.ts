@@ -64,12 +64,14 @@ export interface Messages {
     home: string;
     search: string;
     library: string;
+    podcasts: string;
     liked: string;
     settings: string;
     mobileShort: {
       home: string;
       search: string;
       library: string;
+      podcasts: string;
       liked: string;
       settings: string;
     };
@@ -106,6 +108,9 @@ export interface Messages {
     suggestionsLabel: string;
     recentSearchesLabel: string;
     localSource: string;
+    podcastSource: string;
+    musicSource: string;
+    modeLabel: string;
     promptTitle: string;
     resultsCount: (p: { count: number }) => string;
     hint: string;
@@ -113,6 +118,14 @@ export interface Messages {
     invalidResponse: string;
     failed: string;
     unknownError: string;
+  };
+  podcasts: {
+    title: string;
+    subtitle: (p: { count: number }) => string;
+    likedTab: string;
+    allTab: string;
+    empty: string;
+    likedEmpty: string;
   };
   library: {
     title: string;
@@ -276,10 +289,25 @@ export interface Messages {
     smartRepeatOne: string;
     smartFetchFailed: string;
     trackMenu: string;
+    showVideo: string;
+    hideVideo: string;
     seekLabel: string;
     mute: string;
     unmute: string;
     volumeLabel: string;
+  };
+  videoDock: {
+    regionLabel: string;
+    expand: string;
+    collapse: string;
+    play: string;
+    pause: string;
+    forward: string;
+    backward: string;
+    fullscreen: string;
+    exitFullscreen: string;
+    pip: string;
+    exitPip: string;
   };
   nowPlaying: {
     openLabel: string;
@@ -294,6 +322,7 @@ export interface Messages {
     coverAlt: (p: { album: string }) => string;
     badgeSpotify: string;
     badgeYoutube: string;
+    badgePodcast: string;
     playTrack: (p: { title: string }) => string;
     unlikeTrack: (p: { title: string }) => string;
     likeTrack: (p: { title: string }) => string;
@@ -436,12 +465,19 @@ export interface Messages {
     loadingMore: string;
     noMoreResults: string;
     youtubeQuota: (p: { hours: number }) => string;
+    backupKeyNotice: string;
     errorPrefix: string;
     previewNotice: string;
     playTrack: (p: { title: string }) => string;
     codecTitle: (p: { codec: string; ext: string; rate: string }) => string;
     badgeSpotify: string;
     badgeYoutube: string;
+    badgePodcast: string;
+    dismissError: string;
+    downloadQuality: string;
+    audioOnly: string;
+    videoQuality: (p: { height: string }) => string;
+    defaultQualityTag: string;
   };
   download: {
     action: string;
@@ -460,6 +496,8 @@ export interface Messages {
     added: (p: { title: string }) => string;
     allAction: string;
     allForPlaylist: (p: { name: string }) => string;
+    bulkQualityTitle: string;
+    bulkQualityNote: string;
     bulkProgressLabel: string;
     bulkProgress: (p: { completed: number; total: number }) => string;
     bulkProgressFailed: (p: { failed: number }) => string;
@@ -486,14 +524,17 @@ export interface Messages {
   youtubeKey: {
     title: string;
     intro: string;
+    howToShow: string;
+    howToHide: string;
     steps: string[];
     apiKeyLabel: string;
     apiKeyPlaceholder: string;
     verifyAndSave: string;
     verifying: string;
     verifiedSaved: string;
+    savedBadge: string;
+    removeSaved: string;
     verifyTitle: string;
-    verifyNotice: string;
     stepFormat: string;
     stepKey: string;
     statusPending: string;
@@ -561,12 +602,14 @@ const TR: Messages = {
     home: "Ana Sayfa",
     search: "Ara",
     library: "Kitaplığım",
+    podcasts: "Videolar",
     liked: "Beğendiklerim",
     settings: "Ayarlar",
     mobileShort: {
       home: "Ana Sayfa",
       search: "Ara",
       library: "Kitaplığım",
+      podcasts: "Video",
       liked: "Beğeniler",
       settings: "Ayarlar",
     },
@@ -603,6 +646,9 @@ const TR: Messages = {
     suggestionsLabel: "Arama önerileri",
     recentSearchesLabel: "Geçmiş aramalar",
     localSource: "Yerel",
+    podcastSource: "Videolar",
+    musicSource: "Müzik",
+    modeLabel: "Arama türü",
     promptTitle: "Ne dinlemek istersin?",
     resultsCount: (p) => `${p.count} sonuç`,
     hint: "Sevdiğin parçayı ya da sanatçıyı yaz, listeden seçip dinle.",
@@ -611,12 +657,20 @@ const TR: Messages = {
     failed: "Arama başarısız oldu.",
     unknownError: "Bilinmeyen hata.",
   },
+  podcasts: {
+    title: "Videolar",
+    subtitle: (p) => `${p.count} video • beğendiklerin bu cihazda saklanır`,
+    likedTab: "Beğendiklerim",
+    allTab: "Tüm videolar",
+    empty: "Henüz indirilmiş video yok. Ara bölümünde Videolar'ı seçip indir.",
+    likedEmpty: "Henüz beğendiğin video yok. Kalp simgesine dokunarak ekle.",
+  },
   library: {
     title: "Kitaplığım",
     description:
-      "Kendi ses dosyalarını bu cihaza ekle. Dosyalar dışarı gönderilmez; sayfayı yenileyince listeden kalkar, tekrar seçmen gerekir. İndirilenler ise kalıcıdır ve yerlerinde kalır.",
-    chooseFile: "Ses dosyası seç",
-    multiHint: "Birden fazla dosya seçebilirsin.",
+      "Kendi ses ve video dosyalarını bu cihaza ekle. Dosyalar dışarı gönderilmez; sayfayı yenileyince listeden kalkar, tekrar seçmen gerekir. İndirilenler ise kalıcıdır ve yerlerinde kalır.",
+    chooseFile: "Dosya seç",
+    multiHint: "Ses veya video; birden fazla dosya seçebilirsin.",
     deviceTitle: (p) => `Cihazımdaki dosyalar (${p.count})`,
     deviceEmpty: "Henüz dosya yok. Yukarıdan seç, liste burada görünsün.",
     noFiles: "Henüz dosya yok.",
@@ -633,7 +687,7 @@ const TR: Messages = {
     localAlbum: "Cihazımdan",
     added: (p) => `${p.count} ses dosyası eklendi. Liste “Kitaplığım” bölümünde.`,
     unsupported: (p) =>
-      `Desteklenmeyen dosya: ${p.names}. Yalnızca ses dosyası seç.`,
+      `Desteklenmeyen dosya: ${p.names}. Yalnızca ses veya video dosyası seç.`,
     listFailed: "Liste alınamadı.",
   },
   liked: {
@@ -788,10 +842,25 @@ const TR: Messages = {
     smartRepeatOne: "Tek şarkı tekrarı açıkken önerilen şarkılar çalmaz",
     smartFetchFailed: "Önerilen şarkılar alınamadı",
     trackMenu: "Parça seçenekleri",
+    showVideo: "Videoyu göster",
+    hideVideo: "Videoyu gizle",
     seekLabel: "Parça konumu",
     mute: "Sessize al",
     unmute: "Sesi aç",
     volumeLabel: "Ses düzeyi",
+  },
+  videoDock: {
+    regionLabel: "Video",
+    expand: "Büyüt",
+    collapse: "Küçült",
+    play: "Oynat",
+    pause: "Duraklat",
+    forward: "10 saniye ileri",
+    backward: "10 saniye geri",
+    fullscreen: "Tam ekran",
+    exitFullscreen: "Tam ekrandan çık",
+    pip: "Küçük pencere",
+    exitPip: "Küçük pencereden çık",
   },
   nowPlaying: {
     openLabel: "Tam ekran oynatıcıyı aç",
@@ -806,6 +875,7 @@ const TR: Messages = {
     coverAlt: (p) => `${p.album} kapağı`,
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
+    badgePodcast: "Video",
     playTrack: (p) => `${p.title} parçasını çal`,
     unlikeTrack: (p) => `${p.title} beğenisini kaldır`,
     likeTrack: (p) => `${p.title} parçasını beğen`,
@@ -951,12 +1021,19 @@ const TR: Messages = {
     loadingMore: "Daha fazla yükleniyor...",
     noMoreResults: "Başka sonuç yok.",
     youtubeQuota: (p) => `YouTube günlük arama kotası doldu. ${p.hours} saat sonra tekrar deneyin.`,
+    backupKeyNotice: "Anahtarsız YouTube yolu çalışmadı; kayıtlı yedek anahtar kullanıldı.",
     errorPrefix: "Arama hatası:",
     previewNotice: "Satıra tıklayınca parça hemen çalar; indirmeyi beklemen gerekmez. İndir düğmesi parçayı kütüphanene kaydeder.",
     playTrack: (p) => `${p.title} parçasını çal`,
     codecTitle: (p) => `Ses kodeği: ${p.codec} • kap: ${p.ext} • örnekleme: ${p.rate}`,
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
+    badgePodcast: "Video",
+    dismissError: "Kapat",
+    downloadQuality: "Kalite seç",
+    audioOnly: "Sadece ses",
+    videoQuality: (p) => `${p.height}p video`,
+    defaultQualityTag: "Varsayılan",
   },
   download: {
     action: "İndir",
@@ -975,6 +1052,8 @@ const TR: Messages = {
     added: (p) => `"${p.title}" indirildi ve Kitaplığına eklendi.`,
     allAction: "Tümünü indir",
     allForPlaylist: (p) => `Tüm listeyi indir: ${p.name}`,
+    bulkQualityTitle: "Video kalitesi",
+    bulkQualityNote: "Tüm listeye uygulanacak",
     bulkProgressLabel: "Liste indiriliyor",
     bulkProgress: (p) => `${p.completed} / ${p.total}`,
     bulkProgressFailed: (p) => `${p.failed} hata`,
@@ -999,8 +1078,10 @@ const TR: Messages = {
     rateWarningClose: "Uyarıyı kapat",
   },
   youtubeKey: {
-    title: "YouTube bağlantısı",
-    intro: "YouTube araması için YouTube API anahtarı gerekli. Anahtar yalnız bu tarayıcıda saklanır, başka bir yere kaydedilmez.",
+    title: "YouTube yedek anahtarı",
+    intro: "Uygulama anahtarsız çalışır, bu anahtar yalnızca anahtarsız yol bir gün çalışmazsa devreye giren yedektir. Anahtar sadece cihazınızda saklanır, başka bir yere kaydedilmez.",
+    howToShow: "Nasıl alınır?",
+    howToHide: "Yönergeyi gizle",
     steps: [
       "console.cloud.google.com adresine git ve yeni bir proje oluştur.",
       "APIs & Services > Library yolunu aç.",
@@ -1015,8 +1096,9 @@ const TR: Messages = {
     verifyAndSave: "Doğrula ve kaydet",
     verifying: "Doğrulanıyor…",
     verifiedSaved: "Anahtar YouTube tarafından doğrulandı ve bu tarayıcıya kaydedildi.",
+    savedBadge: "Yedek anahtar kayıtlı.",
+    removeSaved: "Kaldır",
     verifyTitle: "Doğrulama",
-    verifyNotice: "Doğrulama 1 kota birimlik videos.list çağrısıyla yapılır; gerçek arama denemesi 100 birim yakacağı için bilerek atlanır.",
     stepFormat: "Biçim kontrolü",
     stepKey: "Google anahtarı kabul ediyor mu",
     statusPending: "bekliyor",
@@ -1081,12 +1163,14 @@ const EN: Messages = {
     home: "Home",
     search: "Search",
     library: "Your Library",
+    podcasts: "Videos",
     liked: "Liked",
     settings: "Settings",
     mobileShort: {
       home: "Home",
       search: "Search",
       library: "Library",
+      podcasts: "Video",
       liked: "Liked",
       settings: "Settings",
     },
@@ -1123,6 +1207,9 @@ const EN: Messages = {
     suggestionsLabel: "Suggestions",
     recentSearchesLabel: "Recent searches",
     localSource: "Local",
+    podcastSource: "Videos",
+    musicSource: "Music",
+    modeLabel: "Search type",
     promptTitle: "What do you want to listen to?",
     resultsCount: (p) => (p.count === 1 ? "1 result" : `${p.count} results`),
     hint: "Type a song or artist you love, then pick from the list to play.",
@@ -1131,12 +1218,20 @@ const EN: Messages = {
     failed: "Search failed.",
     unknownError: "Unknown error.",
   },
+  podcasts: {
+    title: "Videos",
+    subtitle: (p) => (p.count === 1 ? "1 video • likes are stored on this device" : `${p.count} videos • likes are stored on this device`),
+    likedTab: "Liked",
+    allTab: "All videos",
+    empty: "No downloaded videos yet. Pick Videos in Search and download one.",
+    likedEmpty: "No liked videos yet. Tap the heart icon to add some.",
+  },
   library: {
     title: "Your Library",
     description:
-      "Add your own audio files on this device. Files are never uploaded, they are stored securely in your browser and stay saved across sessions.",
-    chooseFile: "Choose audio files",
-    multiHint: "You can select multiple files.",
+      "Add your own audio and video files on this device. Files are never uploaded, they are stored securely in your browser and stay saved across sessions.",
+    chooseFile: "Choose files",
+    multiHint: "Audio or video; you can select multiple files.",
     deviceTitle: (p) => `Files on this device (${p.count})`,
     deviceEmpty: "No files yet. Pick some above and they will show up here.",
     noFiles: "No files yet.",
@@ -1156,7 +1251,7 @@ const EN: Messages = {
         ? "1 audio file added. Find it under “Your Library”."
         : `${p.count} audio files added. Find them under “Your Library”.`,
     unsupported: (p) =>
-      `Unsupported file: ${p.names}. Please choose audio files only.`,
+      `Unsupported file: ${p.names}. Please choose audio or video files only.`,
     listFailed: "Could not load the list.",
   },
   liked: {
@@ -1315,10 +1410,25 @@ const EN: Messages = {
     smartRepeatOne: "Suggestions don't play while repeat-one is on",
     smartFetchFailed: "Couldn't load suggestions",
     trackMenu: "Song options",
+    showVideo: "Show video",
+    hideVideo: "Hide video",
     seekLabel: "Track position",
     mute: "Mute",
     unmute: "Unmute",
     volumeLabel: "Volume",
+  },
+  videoDock: {
+    regionLabel: "Video",
+    expand: "Enlarge",
+    collapse: "Shrink",
+    play: "Play",
+    pause: "Pause",
+    forward: "Forward 10 seconds",
+    backward: "Back 10 seconds",
+    fullscreen: "Fullscreen",
+    exitFullscreen: "Exit fullscreen",
+    pip: "Picture-in-picture",
+    exitPip: "Exit picture-in-picture",
   },
   nowPlaying: {
     openLabel: "Open the full-screen player",
@@ -1333,6 +1443,7 @@ const EN: Messages = {
     coverAlt: (p) => `${p.album} cover`,
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
+    badgePodcast: "Video",
     playTrack: (p) => `Play ${p.title}`,
     unlikeTrack: (p) => `Remove ${p.title} from likes`,
     likeTrack: (p) => `Like ${p.title}`,
@@ -1478,12 +1589,19 @@ const EN: Messages = {
     loadingMore: "Loading more...",
     noMoreResults: "No more results.",
     youtubeQuota: (p) => `YouTube daily search quota exceeded. Try again in ${p.hours} hours.`,
+    backupKeyNotice: "The keyless YouTube road failed; the saved backup key was used.",
     errorPrefix: "Search error:",
     previewNotice: "Click a row to play it right away, no need to wait for a download. The Download button saves it to your library.",
     playTrack: (p) => `Play ${p.title}`,
     codecTitle: (p) => `Audio codec: ${p.codec} • container: ${p.ext} • sample rate: ${p.rate}`,
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
+    badgePodcast: "Video",
+    dismissError: "Dismiss",
+    downloadQuality: "Choose quality",
+    audioOnly: "Audio only",
+    videoQuality: (p) => `${p.height}p video`,
+    defaultQualityTag: "Default",
   },
   download: {
     action: "Download",
@@ -1502,6 +1620,8 @@ const EN: Messages = {
     added: (p) => `"${p.title}" downloaded and added to your library.`,
     allAction: "Download all",
     allForPlaylist: (p) => `Download entire playlist: ${p.name}`,
+    bulkQualityTitle: "Video quality",
+    bulkQualityNote: "Applies to the whole list",
     bulkProgressLabel: "Playlist download in progress",
     bulkProgress: (p) => `${p.completed} / ${p.total}`,
     bulkProgressFailed: (p) => `${p.failed} failed`,
@@ -1526,8 +1646,10 @@ const EN: Messages = {
     rateWarningClose: "Dismiss warning",
   },
   youtubeKey: {
-    title: "YouTube connection",
-    intro: "A YouTube API key is needed for YouTube search. The key is stored only in this browser and never saved anywhere else.",
+    title: "YouTube backup key",
+    intro: "The app works without a key; this key is only the backup, used if the keyless road ever stops working. The key is stored only on your device and never saved anywhere else.",
+    howToShow: "How do I get one?",
+    howToHide: "Hide the steps",
     steps: [
       "Go to console.cloud.google.com and create a new project.",
       "Open the APIs & Services > Library page.",
@@ -1542,8 +1664,9 @@ const EN: Messages = {
     verifyAndSave: "Verify and save",
     verifying: "Verifying…",
     verifiedSaved: "Key verified by YouTube and saved in this browser.",
+    savedBadge: "Backup key is saved.",
+    removeSaved: "Remove",
     verifyTitle: "Verification",
-    verifyNotice: "Verification uses a 1-quota-unit videos.list call; a real search trial is deliberately skipped because it would cost 100 units.",
     stepFormat: "Format check",
     stepKey: "Does Google accept the key",
     statusPending: "pending",
@@ -1608,12 +1731,14 @@ const AZ: Messages = {
     home: "Ana səhifə",
     search: "Axtar",
     library: "Kitabxanam",
+    podcasts: "Videolar",
     liked: "Bəyəndiklərim",
     settings: "Parametrlər",
     mobileShort: {
       home: "Ana səhifə",
       search: "Axtar",
       library: "Kitabxanam",
+      podcasts: "Video",
       liked: "Bəyənilənlər",
       settings: "Parametrlər",
     },
@@ -1650,6 +1775,9 @@ const AZ: Messages = {
     suggestionsLabel: "Axtarış təklifləri",
     recentSearchesLabel: "Son axtarışlar",
     localSource: "Yerli",
+    podcastSource: "Videolar",
+    musicSource: "Musiqi",
+    modeLabel: "Axtarış növü",
     promptTitle: "Nə dinləmək istəyirsiniz?",
     resultsCount: (p) => `${p.count} nəticə`,
     hint: "Sevdiyiniz mahnını və ya ifaçını yazın, siyahıdan seçib dinləyin.",
@@ -1658,12 +1786,20 @@ const AZ: Messages = {
     failed: "Axtarış uğursuz oldu.",
     unknownError: "Naməlum xəta.",
   },
+  podcasts: {
+    title: "Videolar",
+    subtitle: (p) => `${p.count} video • bəyənmələr bu cihazda saxlanılır`,
+    likedTab: "Bəyəndiklərim",
+    allTab: "Bütün videolar",
+    empty: "Hələ endirilmiş video yoxdur. Axtarışda Videolar seçib endirin.",
+    likedEmpty: "Hələ bəyəndiyiniz video yoxdur. Ürək işarəsinə toxunaraq əlavə edin.",
+  },
   library: {
     title: "Kitabxanam",
     description:
-      "Öz audio fayllarınızı bu cihaza əlavə edin. Fayllar heç yerə göndərilmir; səhifəni yenilədikdə siyahıdan silinir və onları yenidən seçmək lazım gəlir. Endirilənlər isə daimi saxlanılır.",
-    chooseFile: "Audio fayl seçin",
-    multiHint: "Birdən çox fayl seçə bilərsiniz.",
+      "Öz audio və video fayllarınızı bu cihaza əlavə edin. Fayllar heç yerə göndərilmir; səhifəni yenilədikdə siyahıdan silinir və onları yenidən seçmək lazım gəlir. Endirilənlər isə daimi saxlanılır.",
+    chooseFile: "Fayl seçin",
+    multiHint: "Audio və ya video; birdən çox fayl seçə bilərsiniz.",
     deviceTitle: (p) => `Cihazımdakı fayllar (${p.count})`,
     deviceEmpty: "Hələ fayl yoxdur. Yuxarıdan seçin, siyahı burada görünsün.",
     noFiles: "Hələ fayl yoxdur.",
@@ -1679,7 +1815,7 @@ const AZ: Messages = {
     added: (p) => `${p.count} audio fayl əlavə olundu. Siyahı “Kitabxanam” bölməsindədir.`,
     saveFailed: (p) => `Saxlanılmayan fayllar: ${p.names}. Yenidən sınayın.`,
     removeFailed: (p) => `${p.title} silinmədi. Bəyənmələr və pleylistlər qorundu.`,
-    unsupported: (p) => `Dəstəklənməyən fayl: ${p.names}. Yalnız audio fayl seçin.`,
+    unsupported: (p) => `Dəstəklənməyən fayl: ${p.names}. Yalnız audio və ya video fayl seçin.`,
     listFailed: "Siyahını almaq mümkün olmadı.",
   },
   liked: {
@@ -1829,10 +1965,25 @@ const AZ: Messages = {
     smartRepeatOne: "Tək mahnı təkrarı aktiv olanda tövsiyələr oxunmur",
     smartFetchFailed: "Tövsiyələr yüklənmədi",
     trackMenu: "Mahnı seçimləri",
+    showVideo: "Videonu göstər",
+    hideVideo: "Videonu gizlət",
     seekLabel: "Mahnıdakı mövqe",
     mute: "Səsi söndür",
     unmute: "Səsi aç",
     volumeLabel: "Səs səviyyəsi",
+  },
+  videoDock: {
+    regionLabel: "Video",
+    expand: "Böyüt",
+    collapse: "Kiçilt",
+    play: "Oxut",
+    pause: "Fasilə ver",
+    forward: "10 saniyə irəli",
+    backward: "10 saniyə geri",
+    fullscreen: "Tam ekran",
+    exitFullscreen: "Tam ekrandan çıx",
+    pip: "Kiçik pəncərə",
+    exitPip: "Kiçik pəncərədən çıx",
   },
   nowPlaying: {
     openLabel: "Tam ekran çalanı aç",
@@ -1847,6 +1998,7 @@ const AZ: Messages = {
     coverAlt: (p) => `${p.album} albomunun üz qabığı`,
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
+    badgePodcast: "Video",
     playTrack: (p) => `${p.title} mahnısını oxut`,
     unlikeTrack: (p) => `${p.title} mahnısını bəyənilənlərdən çıxar`,
     likeTrack: (p) => `${p.title} mahnısını bəyən`,
@@ -1989,12 +2141,19 @@ const AZ: Messages = {
     loadingMore: "Daha çox nəticə yüklənir...",
     noMoreResults: "Başqa nəticə yoxdur.",
     youtubeQuota: (p) => `YouTube-un gündəlik axtarış limiti bitib. ${p.hours} saat sonra yenidən sınayın.`,
+    backupKeyNotice: "Açarsız YouTube yolu işləmədi; saxlanılan ehtiyat açar istifadə edildi.",
     errorPrefix: "Axtarış xətası:",
     previewNotice: "Sətrə kliklədikdə mahnı dərhal oxudulur; endirməni gözləməyə ehtiyac yoxdur. Endir düyməsi mahnını kitabxananızda saxlayır.",
     playTrack: (p) => `${p.title} mahnısını oxut`,
     codecTitle: (p) => `Audio kodek: ${p.codec} • konteyner: ${p.ext} • diskretləşdirmə tezliyi: ${p.rate}`,
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
+    badgePodcast: "Video",
+    dismissError: "Bağla",
+    downloadQuality: "Keyfiyyət seç",
+    audioOnly: "Yalnız səs",
+    videoQuality: (p) => `${p.height}p video`,
+    defaultQualityTag: "Standart",
   },
   download: {
     action: "Endir",
@@ -2013,6 +2172,8 @@ const AZ: Messages = {
     added: (p) => `“${p.title}” endirildi və Kitabxananıza əlavə olundu.`,
     allAction: "Hamısını endir",
     allForPlaylist: (p) => `Bütün pleylisti endir: ${p.name}`,
+    bulkQualityTitle: "Video keyfiyyəti",
+    bulkQualityNote: "Bütün siyahıya tətbiq olunacaq",
     bulkProgressLabel: "Pleylist endirilir",
     bulkProgress: (p) => `${p.completed} / ${p.total}`,
     bulkProgressFailed: (p) => `${p.failed} uğursuz`,
@@ -2037,15 +2198,17 @@ const AZ: Messages = {
     rateWarningClose: "Xəbərdarlığı bağla",
   },
   youtubeKey: {
-    title: "YouTube bağlantısı",
-    intro: "YouTube axtarışı üçün YouTube API açarı tələb olunur. Açar yalnız bu brauzerdə saxlanılır və başqa yerə yazılmır.",
+    title: "YouTube ehtiyat açarı",
+    intro: "Tətbiq açarsız işləyir; bu açar yalnız açarsız yol bir gün işləməzsə istifadə olunan ehtiyatdır. Açar yalnız cihazınızda saxlanılır və başqa yerə yazılmır.",
+    howToShow: "Necə alınır?",
+    howToHide: "Təlimatı gizlət",
     steps: [
       "console.cloud.google.com ünvanına keçin və yeni layihə yaradın.",
       "APIs & Services > Library səhifəsini açın.",
       "“YouTube Data API v3” axtarın və Enable düyməsi ilə aktivləşdirin.",
       "APIs & Services > Credentials bölməsində Create credentials > API key seçin.",
       "Açılan pəncərədə ad yazın (məsələn, Turkify). “Authenticate API calls through a service account” xanasını İŞARƏLƏMƏYİN; bu seçim Vertex/Gemini üçündür və YouTube açarının işləməsinə mane olur.",
-      "API restrictions bölməsində YouTube Data API v3 seçili qalsın. Application restrictions bölməsində None seçin: sorğunu brauzer deyil, öz serveriniz göndərir; Websites seçilsə, referrer olmadığı üçün 403 xətası yaranar.",
+      "API restrictions bölməsində YouTube Data API v3 seçilmiş qalsın. Application restrictions bölməsində None seçin: sorğunu brauzer deyil, öz serveriniz göndərir; Websites seçilsə, referrer olmadığı üçün 403 xətası yaranar.",
       "Create düyməsini basın, yaradılmış açarı kopyalayın, aşağıdakı xanaya yapışdırın və Yoxla və yadda saxla düyməsini basın.",
     ],
     apiKeyLabel: "API açarı",
@@ -2053,8 +2216,9 @@ const AZ: Messages = {
     verifyAndSave: "Yoxla və yadda saxla",
     verifying: "Yoxlanılır…",
     verifiedSaved: "Açar YouTube tərəfindən yoxlanıldı və bu brauzerdə saxlanıldı.",
+    savedBadge: "Ehtiyat açar saxlanıldı.",
+    removeSaved: "Sil",
     verifyTitle: "Yoxlama",
-    verifyNotice: "Yoxlama 1 kvota vahidlik videos.list sorğusundan istifadə edir; real axtarış sınağı 100 vahid sərf etdiyi üçün məqsədli şəkildə ötürülür.",
     stepFormat: "Format yoxlaması",
     stepKey: "Google açarı qəbul edirmi",
     statusPending: "gözləyir",

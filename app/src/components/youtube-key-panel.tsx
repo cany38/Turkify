@@ -12,9 +12,13 @@ import {
 import { useI18n } from "./locale-provider";
 
 interface YoutubeKeyPanelProps {
+  /** The stored key's value, or "" when none is saved. */
   initialKey: string;
-  keyFailed: boolean;
+  /** True while a key is stored, which is what shows the remove button. */
+  hasKey: boolean;
   onSave: (key: YoutubeKey) => void;
+  /** Clears the stored key; the section falls back to the empty form. */
+  onRemove: () => void;
 }
 
 /** Saving runs on a short delay so the green tick shows for a moment. */
@@ -23,6 +27,19 @@ const SAVE_DELAY_MS = 1200;
 type StatusMap = Record<YtVerifyStepId, YtVerifyStatus>;
 
 const IDLE_STATUSES: StatusMap = { format: "pending", key: "pending" };
+
+/**
+ * First four and last four characters, everything between replaced by dots.
+ *
+ * The saved card exists to confirm *which* key is stored, not to hand the
+ * secret back to the screen: a shoulder, a screenshot or a shared display
+ * should never get the middle of it.
+ */
+function maskKey(key: string): string {
+  const value = key.trim();
+  if (value.length <= 8) return "•".repeat(value.length);
+  return `${value.slice(0, 4)}${"•".repeat(value.length - 8)}${value.slice(-4)}`;
+}
 
 function StatusMark({ status, label }: { status: YtVerifyStatus; label: string }) {
   const base = "flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold";
@@ -52,13 +69,26 @@ function StatusMark({ status, label }: { status: YtVerifyStatus; label: string }
   return <span role="img" aria-label={label} className={`${base} border border-[#535353]`} />;
 }
 
-export function YoutubeKeyPanel({ initialKey, keyFailed, onSave }: YoutubeKeyPanelProps) {
+/**
+ * The optional YouTube key, kept in Settings as a backup.
+ *
+ * Search and download work without a key, so this section is not a setup step:
+ * it is the second road, taken only when the keyless one stops answering. The
+ * steps to obtain a key stay folded behind a button so the section reads as one
+ * short paragraph until someone actually needs them.
+ *
+ * Once a key is stored the section is finished business, not a form: the only
+ * thing left to do with it is take it away, so the form, the steps and the
+ * verify button all give way to a single card showing which key is saved.
+ */
+export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: YoutubeKeyPanelProps) {
   const { t } = useI18n();
   const [apiKey, setApiKey] = useState(initialKey);
   const [error, setError] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<StatusMap>(IDLE_STATUSES);
   const [isVerifying, setIsVerifying] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
 
   const stepLabels: Record<YtVerifyStepId, string> = {
     format: t.youtubeKey.stepFormat,
@@ -147,18 +177,79 @@ export function YoutubeKeyPanel({ initialKey, keyFailed, onSave }: YoutubeKeyPan
     }
   }
 
+  function handleRemove() {
+    onRemove();
+    setApiKey("");
+    setStatuses(IDLE_STATUSES);
+    setError(null);
+    setSaved(false);
+  }
+
+  if (hasKey) {
+    return (
+      <section aria-labelledby="youtube-key-title" className="mt-8">
+        <h2 id="youtube-key-title" className="text-xl font-bold sm:text-2xl">
+          {t.youtubeKey.title}
+        </h2>
+
+        <div className="mt-4 flex max-w-xl flex-col gap-4 rounded-xl border border-[#282828] bg-[#181818] p-4">
+          <div className="flex items-start gap-3">
+            <span
+              role="img"
+              aria-label={t.youtubeKey.statusOk}
+              className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#1DB954] text-[11px] font-bold text-black"
+            >
+              ✓
+            </span>
+            <div className="flex min-w-0 flex-col gap-1">
+              <p className="text-sm font-medium text-white">{t.youtubeKey.savedBadge}</p>
+              <p className="break-all font-mono text-sm tracking-wider text-[#B3B3B3]">
+                {maskKey(initialKey)}
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              onClick={handleRemove}
+              className="flex min-h-[44px] items-center justify-center rounded-full bg-[#282828] px-5 text-sm font-bold text-white transition-colors hover:bg-[#E22134] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E22134]"
+            >
+              {t.youtubeKey.removeSaved}
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <div className="flex flex-col gap-4 rounded-lg bg-[#181818] p-4 sm:p-6">
+    <section aria-labelledby="youtube-key-title" className="mt-8">
       <h2 id="youtube-key-title" className="text-xl font-bold sm:text-2xl">
         {t.youtubeKey.title}
       </h2>
-      <p className="text-[15px] text-[#B3B3B3]">{t.youtubeKey.intro}</p>
-      <ol className="flex list-decimal flex-col gap-2 pl-6 text-[15px] text-white">
-        {t.youtubeKey.steps.map((step, i) => (
-          <li key={i}>{step}</li>
-        ))}
-      </ol>
-      <div className="flex max-w-xl flex-col gap-3">
+      <p className="mt-2 max-w-2xl text-[15px] text-[#B3B3B3]">{t.youtubeKey.intro}</p>
+
+      <div className="mt-3">
+        <button
+          type="button"
+          aria-expanded={stepsOpen}
+          onClick={() => setStepsOpen((open) => !open)}
+          className="min-h-[40px] rounded-full bg-[#282828] px-4 text-sm font-medium text-white transition-colors hover:bg-[#3A3A3A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+        >
+          {stepsOpen ? t.youtubeKey.howToHide : t.youtubeKey.howToShow}
+        </button>
+      </div>
+
+      {stepsOpen && (
+        <ol className="mt-3 flex max-w-2xl list-decimal flex-col gap-2 pl-6 text-[15px] text-white">
+          {t.youtubeKey.steps.map((step, i) => (
+            <li key={i}>{step}</li>
+          ))}
+        </ol>
+      )}
+
+      <div className="mt-4 flex max-w-xl flex-col gap-3">
         <div className="flex flex-col gap-1">
           <label htmlFor="youtube-api-key" className="text-sm font-medium text-white">
             {t.youtubeKey.apiKeyLabel}
@@ -187,14 +278,8 @@ export function YoutubeKeyPanel({ initialKey, keyFailed, onSave }: YoutubeKeyPan
               </li>
             ))}
           </ul>
-          <p className="text-xs text-[#8A8A8A]">{t.youtubeKey.verifyNotice}</p>
         </div>
 
-        {keyFailed && !error && !saved && (
-          <p role="alert" className="text-sm text-white">
-            {t.youtubeKey.keyFailed}
-          </p>
-        )}
         {error && (
           <p role="alert" className="text-sm text-white">
             {error}
@@ -205,17 +290,18 @@ export function YoutubeKeyPanel({ initialKey, keyFailed, onSave }: YoutubeKeyPan
             {t.youtubeKey.verifiedSaved}
           </p>
         )}
-        <div>
+
+        <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
             onClick={() => void handleVerifyAndSave()}
             disabled={isVerifying}
-            className="flex min-h-[44px] items-center justify-center rounded-full bg-white px-6 text-sm font-bold text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:scale-100"
+            className="flex min-h-[44px] items-center justify-center rounded-full bg-white px-6 text-sm font-bold text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:scale-100"
           >
             {isVerifying ? t.youtubeKey.verifying : t.youtubeKey.verifyAndSave}
           </button>
         </div>
       </div>
-    </div>
+    </section>
   );
 }

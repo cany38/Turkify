@@ -7,7 +7,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export function extractPlaylistId(value: string): string | null {
+function extractPlaylistId(value: string): string | null {
   const match = value.trim().match(/(?:playlist[/:])([A-Za-z0-9]+)(?:[?&#]|$)/);
   return match?.[1] ?? null;
 }
@@ -22,7 +22,7 @@ interface SpotifyApiPlaylistTrack {
   external_urls?: { spotify?: string };
 }
 
-export function mapPlaylistTrack(track: SpotifyApiPlaylistTrack): ImportedPlaylistTrack {
+function mapPlaylistTrack(track: SpotifyApiPlaylistTrack): ImportedPlaylistTrack {
   return {
     id: `spotify-${track.id}`,
     source: "spotify",

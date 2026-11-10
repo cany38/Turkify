@@ -250,7 +250,7 @@ def _split_artist_title(title: str, uploader: str) -> tuple[str, str]:
     return artist, text
 
 
-def map_youtube_entry(entry: Any, playlist_cover: str) -> dict[str, Any] | None:
+def map_youtube_entry(entry: Any, playlist_cover: str, podcast: bool = False) -> dict[str, Any] | None:
     if not isinstance(entry, dict):
         return None
     video_id = entry.get("id")
@@ -264,7 +264,7 @@ def map_youtube_entry(entry: Any, playlist_cover: str) -> dict[str, Any] | None:
     uploader = entry.get("uploader") or entry.get("channel") or ""
     artist, clean_title = _split_artist_title(title, uploader if isinstance(uploader, str) else "")
     duration = entry.get("duration")
-    return {
+    track: dict[str, Any] = {
         "id": f"youtube-{video_id}",
         "source": "youtube",
         "youtubeId": video_id,
@@ -275,9 +275,13 @@ def map_youtube_entry(entry: Any, playlist_cover: str) -> dict[str, Any] | None:
         "duration": round(duration) if isinstance(duration, (int, float)) else 0,
         "cover": _best_image(entry.get("thumbnails")) or playlist_cover or DEFAULT_COVER,
     }
+    # A podcast list keeps its videos out of the music lists.
+    if podcast:
+        track["podcast"] = True
+    return track
 
 
-def youtube_playlist(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | None = None) -> dict[str, Any]:
+def youtube_playlist(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | None = None, podcast: bool = False) -> dict[str, Any]:
     playlist_id = extract_youtube_playlist_id(url)
     if not playlist_id:
         return _error(400, "Geçerli bir YouTube playlist bağlantısı yapıştır.")
@@ -291,7 +295,6 @@ def youtube_playlist(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | No
         "no_warnings": True,
         "socket_timeout": 30,
         "extractor_args": {"youtube": {"player_client": ["android", "mweb"]}},
-        "http_headers": {"User-Agent": USER_AGENT},
     }
     try:
         with ydl_factory(options) as client:
@@ -306,7 +309,7 @@ def youtube_playlist(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | No
     entries = info.get("entries")
     entries = list(entries) if entries is not None else []
     cover = _best_image(info.get("thumbnails"))
-    tracks = [track for track in (map_youtube_entry(entry, cover) for entry in entries) if track]
+    tracks = [track for track in (map_youtube_entry(entry, cover, podcast) for entry in entries) if track]
     name = info.get("title")
     body: dict[str, Any] = {
         "id": playlist_id,
@@ -319,5 +322,5 @@ def youtube_playlist(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | No
     return _result(200, body)
 
 
-def youtube_playlist_json(url: str) -> str:
-    return json.dumps(youtube_playlist(url), ensure_ascii=False)
+def youtube_playlist_json(url: str, podcast: bool = False) -> str:
+    return json.dumps(youtube_playlist(url, podcast=podcast), ensure_ascii=False)

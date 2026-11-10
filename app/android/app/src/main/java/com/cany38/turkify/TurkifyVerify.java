@@ -52,7 +52,7 @@ final class TurkifyVerify {
         event(out, "key", "running", null);
         try {
             String url = YOUTUBE_VIDEOS_URL + "?part=id&id=" + PROBE_VIDEO_ID
-                    + "&key=" + URLEncoder.encode(apiKey, StandardCharsets.UTF_8);
+                    + "&key=" + URLEncoder.encode(apiKey, StandardCharsets.UTF_8.name());
             HttpResult res = request("GET", url, new String[0][0], null);
             if (res.status >= 200 && res.status < 300) {
                 event(out, "key", "ok", null);

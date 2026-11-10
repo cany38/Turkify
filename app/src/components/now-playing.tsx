@@ -27,6 +27,7 @@ import {
   SpeakerIcon,
   TrashIcon,
   TurkifyLogo,
+  VideoIcon,
 } from "./icons";
 import { useI18n } from "./locale-provider";
 
@@ -49,6 +50,10 @@ interface NowPlayingSheetProps {
   repeatMode: RepeatMode;
   shuffleMode: ShuffleMode;
   isLiked: boolean;
+  /** The current track has a video picture; the header offers a show/hide toggle. */
+  hasVideo: boolean;
+  videoOpen: boolean;
+  onToggleVideo: () => void;
   isSmartSuggestion: boolean;
   /** Why the last suggestion request failed; shown briefly with its real reason. */
   suggestionError?: SuggestionError | null;
@@ -142,6 +147,9 @@ export function NowPlayingSheet({
   repeatMode,
   shuffleMode,
   isLiked,
+  hasVideo,
+  videoOpen,
+  onToggleVideo,
   isSmartSuggestion,
   suggestionError,
   downloadable,
@@ -386,14 +394,30 @@ export function NowPlayingSheet({
       }}
     >
       <div className="flex h-14 shrink-0 touch-none items-center justify-between" {...dragProps}>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t.nowPlaying.closeLabel}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
-        >
-          <ChevronDownIcon className="h-7 w-7" />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t.nowPlaying.closeLabel}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+          >
+            <ChevronDownIcon className="h-7 w-7" />
+          </button>
+          {hasVideo && (
+            <button
+              type="button"
+              onClick={onToggleVideo}
+              aria-pressed={videoOpen}
+              aria-label={videoOpen ? t.player.hideVideo : t.player.showVideo}
+              title={videoOpen ? t.player.hideVideo : t.player.showVideo}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-md border transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+                videoOpen ? "border-[#F5C518] text-[#F5C518]" : "border-white/25 text-white hover:bg-[#282828]"
+              }`}
+            >
+              <VideoIcon className="h-5 w-5" />
+            </button>
+          )}
+        </div>
         <div className="min-w-0 flex-1 px-2 text-center">
           {contextKicker && (
             <p className="truncate text-[11px] font-semibold uppercase tracking-wider text-[#B3B3B3]">{contextKicker}</p>

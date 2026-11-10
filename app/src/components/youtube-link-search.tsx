@@ -2,12 +2,14 @@
 
 import { useRef, useState, type FormEvent } from "react";
 import type { AudioFormat } from "../lib/audio-format";
+import type { PodcastQuality } from "../lib/podcast";
 import type { ExternalTrack, LocalTrack, Playlist, YoutubeKey } from "../lib/types";
 import type { DownloadState } from "../hooks/use-download";
 import type { FormatInfo } from "../lib/format-info-cache";
 import { parseYoutubeVideoId, youtubeLinkErrorMessage } from "../lib/youtube-link";
 import { SearchIcon } from "./icons";
 import { useI18n } from "./locale-provider";
+import { reportBackupKey } from "../lib/backup-key-signal";
 import { ExternalResults } from "./external-results";
 
 interface Props {
@@ -17,8 +19,11 @@ interface Props {
   onAddToPlaylist: (playlistId: string, track: ExternalTrack) => string; onPlay: (track: ExternalTrack) => void;
   downloadsEnabled?: boolean; downloadStates: Record<string, DownloadState>;
   onDownloaded?: (track: LocalTrack) => void; onFeedback?: (message: string) => void;
-  onDownloadTrack: (track: ExternalTrack, onSaved: (local: LocalTrack) => void, formatOverride?: AudioFormat) => Promise<boolean>;
+  onDownloadTrack: (track: ExternalTrack, onSaved: (local: LocalTrack) => void, formatOverride?: AudioFormat, podcastQuality?: PodcastQuality) => Promise<boolean>;
   onClearDownloadTrackError: (trackId: string) => void; notice?: string;
+  /** Video mode: the fetched link is treated as a video, not a song. */
+  podcast?: boolean; podcastQuality?: PodcastQuality;
+  onPodcastQualityChange?: (quality: PodcastQuality) => void;
 }
 
 export function YoutubeLinkSearch(p: Props) {
@@ -43,13 +48,14 @@ export function YoutubeLinkSearch(p: Props) {
       const headers: Record<string, string> = {};
       if (p.youtubeKey?.apiKey) headers["x-youtube-api-key"] = p.youtubeKey.apiKey;
       const res = await fetch(`/api/youtube/link?url=${encodeURIComponent(raw)}`, { headers });
-      const data = await res.json().catch(() => ({})) as { track?: ExternalTrack; code?: string };
+      const data = await res.json().catch(() => ({})) as { track?: ExternalTrack; code?: string; usedBackupKey?: boolean };
       if (requestIdRef.current !== requestId) return;
+      reportBackupKey(data.usedBackupKey === true);
       if (!res.ok || !data.track || data.track.source !== "youtube") {
         setError(youtubeLinkErrorMessage(data.code, t));
         return;
       }
-      setTrack(data.track);
+      setTrack(p.podcast ? { ...data.track, podcast: true } : data.track);
     } catch {
       if (requestIdRef.current !== requestId) return;
       setError(t.youtubeLink.fetchError);
@@ -67,7 +73,7 @@ export function YoutubeLinkSearch(p: Props) {
       </form>
       <p className="mt-2 px-1 text-xs text-white">{t.youtubeLink.hint}</p>
       {error && <p role="alert" className="mt-2 rounded-lg bg-[#3A172F] px-3 py-2 text-sm text-[#F0ABFC]">{error}</p>}
-      {track && <div className="mt-3"><ExternalResults tracks={[track]} isLoading={false} error={null} warnings={[]} query={value} hasSearched={searched} onDownloaded={p.onDownloaded} onFeedback={p.onFeedback} onPlay={p.onPlay} downloadedIds={p.downloadedIds} downloadedStems={p.downloadedStems} downloadedFormats={p.downloadedFormats} audioFormat={p.audioFormat} likedIds={p.likedIds} playlists={p.playlists} onToggleLike={p.onToggleLike} onAddToPlaylist={p.onAddToPlaylist} downloadsEnabled={p.downloadsEnabled} downloadStates={p.downloadStates} onDownloadTrack={p.onDownloadTrack} onClearDownloadTrackError={p.onClearDownloadTrackError} notice={p.notice} accent="purple" /></div>}
+      {track && <div className="mt-3"><ExternalResults tracks={[track]} isLoading={false} error={null} warnings={[]} query={value} hasSearched={searched} onDownloaded={p.onDownloaded} onFeedback={p.onFeedback} onPlay={p.onPlay} downloadedIds={p.downloadedIds} downloadedStems={p.downloadedStems} downloadedFormats={p.downloadedFormats} audioFormat={p.audioFormat} podcastQuality={p.podcastQuality} onPodcastQualityChange={p.onPodcastQualityChange} likedIds={p.likedIds} playlists={p.playlists} onToggleLike={p.onToggleLike} onAddToPlaylist={p.onAddToPlaylist} downloadsEnabled={p.downloadsEnabled} downloadStates={p.downloadStates} onDownloadTrack={p.onDownloadTrack} onClearDownloadTrackError={p.onClearDownloadTrackError} notice={p.notice} accent="purple" /></div>}
     </div>
   );
 }

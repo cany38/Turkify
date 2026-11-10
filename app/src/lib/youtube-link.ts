@@ -1,6 +1,11 @@
 import type { Messages } from "./i18n";
 
-const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{6,20}$/;
+/**
+ * A YouTube video id is always 11 characters of this alphabet. A bare token
+ * is only read as an id at that length: anything shorter is a pasted song
+ * title ("Kalben", "Bosver") and must be rejected, not searched for.
+ */
+const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
 export type YoutubeLinkErrorCode =
   | "YOUTUBE_LINK_INVALID"

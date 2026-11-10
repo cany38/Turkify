@@ -244,6 +244,17 @@ class YoutubePlaylistTest(unittest.TestCase):
         payload = json.loads(json.dumps(turkify_playlists.youtube_playlist("PLabcdefgh12", ydl_factory=FakePlaylistYoutubeDL), ensure_ascii=False))
         self.assertEqual(200, payload["status"])
 
+    def test_podcast_flag_tags_every_track(self):
+        result = turkify_playlists.youtube_playlist("PLabcdefgh12", ydl_factory=FakePlaylistYoutubeDL, podcast=True)
+
+        self.assertEqual(200, result["status"])
+        self.assertEqual([True, True], [track["podcast"] for track in result["body"]["tracks"]])
+
+    def test_music_import_has_no_podcast_flag(self):
+        result = turkify_playlists.youtube_playlist("PLabcdefgh12", ydl_factory=FakePlaylistYoutubeDL)
+
+        self.assertNotIn("podcast", result["body"]["tracks"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

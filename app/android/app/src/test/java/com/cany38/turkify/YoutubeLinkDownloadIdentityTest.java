@@ -94,18 +94,14 @@ public class YoutubeLinkDownloadIdentityTest {
     }
 
     @Test
-    public void reportsMachineReadableCodesForYoutubeLinkInputAndMissingKeyErrors() throws Exception {
+    public void reportsMachineReadableCodesForYoutubeLinkInputErrors() throws Exception {
         TurkifySearchService service = new TurkifySearchService();
 
         TurkifySearchService.Result invalid = service.youtubeLink(
                 "/api/youtube/link?url=https%3A%2F%2Fexample.com%2Fwatch", new JSONObject());
-        TurkifySearchService.Result missingKey = service.youtubeLink(
-                "/api/youtube/link?url=dQw4w9WgXcQ", new JSONObject());
 
         assertEquals(400, invalid.status);
         assertEquals("YOUTUBE_LINK_INVALID", new JSONObject(invalid.body).getString("code"));
-        assertEquals(503, missingKey.status);
-        assertEquals("YOUTUBE_API_KEY_MISSING", new JSONObject(missingKey.body).getString("code"));
     }
 
     private static Method requiredMethod(String name, Class<?>... parameterTypes) {

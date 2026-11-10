@@ -9,13 +9,14 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 public final class BridgeRequestValidator {
-    // The phone's own downloader writes tidy lowercase m4a names; this gate
-    // stays for that path.
+    // The phone's own downloader writes tidy lowercase names; this gate
+    // stays for that path. Video podcasts land here too (muxed mp4/webm).
     private static final Pattern AUDIO_FILE_NAME = Pattern.compile(
-            "[a-z0-9][a-z0-9._-]{0,126}\\.(m4a|opus|mp3|ogg|oga|webm|wav|flac|aac)");
+            "[a-z0-9][a-z0-9._-]{0,126}\\.(m4a|opus|mp3|ogg|oga|webm|wav|flac|aac|mp4|m4v|mkv|mov|3gp)");
 
     private static final Set<String> AUDIO_EXTENSIONS = new HashSet<>(Arrays.asList(
-            ".m4a", ".opus", ".mp3", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac"));
+            ".m4a", ".opus", ".mp3", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac",
+            ".mp4", ".m4v", ".mkv", ".mov", ".3gp"));
 
     private BridgeRequestValidator() {}
 

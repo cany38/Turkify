@@ -4,6 +4,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -27,6 +30,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Iterator;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -49,6 +56,59 @@ final class TurkifySearchService {
     private static final Pattern YOUTUBE_DURATION = Pattern.compile(
             "PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?", Pattern.CASE_INSENSITIVE);
 
+    private static final Object PYTHON_MUTEX = new Object();
+    private static final ExecutorService PYTHON_SEARCH_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "turkify-py-search");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /**
+     * Executes YouTube fallback search via Chaquopy on an isolated single thread
+     * with synchronization to prevent GIL race conditions and thread collisions.
+     */
+    Result searchYoutubeFallback(String query, int limit, boolean podcast) {
+        if (query == null || query.isBlank()) {
+            try {
+                return new Result(200, baseResponse("", new JSONArray()));
+            } catch (JSONException e) {
+                return new Result(500, new JSONObject());
+            }
+        }
+        Future<Result> future = PYTHON_SEARCH_EXECUTOR.submit(() -> {
+            synchronized (PYTHON_MUTEX) {
+                try {
+                    PyObject module = Python.getInstance().getModule("turkify_downloader");
+                    PyObject result = module.callAttr("search_youtube_json", query, limit, podcast);
+                    String resultJson = result != null ? result.toString() : "{}";
+                    return new Result(200, new JSONObject(resultJson));
+                } catch (Exception e) {
+                    android.util.Log.e("TurkifySearchService", "Python search failed: " + e.getMessage(), e);
+                    try {
+                        JSONObject err = baseResponse(query, new JSONArray())
+                                .put("errors", new JSONArray().put("Python araması başarısız: " + e.getMessage()));
+                        return new Result(503, err);
+                    } catch (JSONException je) {
+                        return new Result(503, new JSONObject());
+                    }
+                }
+            }
+        });
+
+        try {
+            return future.get(20, TimeUnit.SECONDS);
+        } catch (Exception timeoutOrError) {
+            future.cancel(true);
+            try {
+                JSONObject err = baseResponse(query, new JSONArray())
+                        .put("errors", new JSONArray().put("Arama zaman aşımına uğradı."));
+                return new Result(504, err);
+            } catch (JSONException je) {
+                return new Result(504, new JSONObject());
+            }
+        }
+    }
+
     Result search(String requestUrl, JSONObject headers) throws Exception {
         Map<String, String> params = queryParameters(requestUrl);
         String query = params.getOrDefault("q", "").trim();
@@ -59,13 +119,16 @@ final class TurkifySearchService {
 
         String youtubeKey = header(headers, "x-youtube-api-key");
         boolean wantsSpotify = sources.contains("spotify");
-        boolean wantsYoutube = sources.contains("youtube");
+        // The podcast (video) road is a YouTube search that also keeps long
+        // uploads; it stands in for the music road when ticked.
+        boolean podcast = sources.contains("podcast");
+        boolean wantsYoutube = sources.contains("youtube") || podcast;
 
         List<JSONObject> spotify = new ArrayList<>();
         List<JSONObject> youtube = new ArrayList<>();
         JSONArray errors = new JSONArray();
-        boolean youtubeAuthFailed = false;
         boolean youtubeQuotaExceeded = false;
+        boolean usedBackupKey = false;
         String nextYoutubeToken = "";
         Integer nextSpotifyOffset = null;
         int spotifyOffset = parsePositiveInt(params.get("spotifyOffset"));
@@ -85,19 +148,41 @@ final class TurkifySearchService {
             }
         }
 
-        if (wantsYoutube && !youtubeKey.isBlank()) {
+        // Keyless first: InnerTube needs no key and no quota. The stored key is
+        // the backup road, dialled only when the keyless road throws or comes
+        // back empty (which is what a silent shape change looks like).
+        if (wantsYoutube) {
+            String pageToken = params.getOrDefault("youtubePageToken", "");
+            boolean keylessFailed = false;
             try {
-                YoutubePage page = youtube(query, youtubeKey, params.getOrDefault("youtubePageToken", ""), limit);
-                youtube = page.items;
-                nextYoutubeToken = page.nextPageToken;
-            } catch (HttpFailure error) {
-                youtubeAuthFailed = error.status == 400 || error.status == 403;
-                // A spent quota (429) travels on its own flag, like desktop: the
-                // page shows the short red warning with the hours until reset.
-                if (error.status == 429) {
-                    youtubeQuotaExceeded = true;
+                YoutubePage page = innerTubeSearch(query, pageToken, podcast);
+                if (!page.items.isEmpty() || youtubeKey.isBlank()) {
+                    youtube = page.items;
+                    nextYoutubeToken = page.nextPageToken;
                 } else {
-                    errors.put("YouTube hatası (" + error.status + ").");
+                    keylessFailed = true;
+                }
+            } catch (Exception error) {
+                if (youtubeKey.isBlank()) {
+                    errors.put("YouTube aramasına ulaşılamadı.");
+                } else {
+                    keylessFailed = true;
+                }
+            }
+            if (keylessFailed) {
+                try {
+                    YoutubePage page = youtube(query, youtubeKey, pageToken, limit, podcast);
+                    youtube = page.items;
+                    nextYoutubeToken = page.nextPageToken;
+                    usedBackupKey = true;
+                } catch (HttpFailure error) {
+                    // A spent quota (429) travels on its own flag, like desktop: the
+                    // page shows the short red warning with the hours until reset.
+                    if (error.status == 429) {
+                        youtubeQuotaExceeded = true;
+                    } else {
+                        errors.put("YouTube hatası (" + error.status + ").");
+                    }
                 }
             }
         }
@@ -112,7 +197,7 @@ final class TurkifySearchService {
         JSONObject body = baseResponse(query, interleaved);
         if (errors.length() > 0) body.put("errors", errors);
         if (youtubeQuotaExceeded) body.put("youtubeQuotaExceeded", true);
-        if (wantsYoutube && (youtubeKey.isBlank() || youtubeAuthFailed)) body.put("needsYoutubeKey", true);
+        if (usedBackupKey) body.put("usedBackupKey", true);
         if (nextSpotifyOffset != null) body.put("nextSpotifyOffset", nextSpotifyOffset);
         if (!nextYoutubeToken.isBlank()) body.put("nextYoutubePageToken", nextYoutubeToken);
         return new Result(200, body);
@@ -125,8 +210,14 @@ final class TurkifySearchService {
             return youtubeLinkError(400, "YOUTUBE_LINK_INVALID");
         }
         String apiKey = header(headers, "x-youtube-api-key");
-        if (apiKey.isBlank()) {
-            return youtubeLinkError(503, "YOUTUBE_API_KEY_MISSING");
+
+        // Keyless road (InnerTube player) first; the stored key is the backup.
+        try {
+            JSONObject track = innerTubeVideo(videoId);
+            if (track != null) return new Result(200, new JSONObject().put("track", track));
+            if (apiKey.isBlank()) return youtubeLinkError(404, "YOUTUBE_LINK_NOT_FOUND");
+        } catch (Exception error) {
+            if (apiKey.isBlank()) return youtubeLinkError(502, "YOUTUBE_LINK_UNAVAILABLE");
         }
 
         String url = YOUTUBE_VIDEOS + "?part=snippet,contentDetails&id="
@@ -135,16 +226,16 @@ final class TurkifySearchService {
         if (response.status < 200 || response.status >= 300) {
             return youtubeLinkError(response.status, response.status == 429
                     ? "YOUTUBE_LINK_QUOTA_EXCEEDED"
-                    : "YOUTUBE_LINK_UNAVAILABLE");
+                    : "YOUTUBE_LINK_UNAVAILABLE", true);
         }
 
         JSONObject root = new JSONObject(response.body);
         JSONArray items = root.optJSONArray("items");
         JSONObject item = items == null || items.length() == 0 ? null : items.optJSONObject(0);
         if (item == null) {
-            return youtubeLinkError(404, "YOUTUBE_LINK_NOT_FOUND");
+            return youtubeLinkError(404, "YOUTUBE_LINK_NOT_FOUND", true);
         }
-        return new Result(200, new JSONObject().put("track", mapYoutubeVideo(item, videoId)));
+        return new Result(200, new JSONObject().put("track", mapYoutubeVideo(item, videoId)).put("usedBackupKey", true));
     }
 
     // Same service, parameters and cache rules as the desktop /api/suggest route.
@@ -231,6 +322,13 @@ final class TurkifySearchService {
         return new Result(status, new JSONObject().put("code", code));
     }
 
+    /** Same error, flagged as produced after the keyless road fell back. */
+    private static Result youtubeLinkError(int status, String code, boolean usedBackupKey) throws JSONException {
+        JSONObject body = new JSONObject().put("code", code);
+        if (usedBackupKey) body.put("usedBackupKey", true);
+        return new Result(status, body);
+    }
+
     static String youtubeVideoId(String value) {
         String raw = value == null ? "" : value.trim();
         if (YOUTUBE_VIDEO_ID.matcher(raw).matches()) return raw;
@@ -294,10 +392,13 @@ final class TurkifySearchService {
         return new Result(answer.has("error") ? 502 : 200, answer);
     }
 
-    private YoutubePage youtube(String query, String apiKey, String pageToken, int limit) throws Exception {
+    private YoutubePage youtube(String query, String apiKey, String pageToken, int limit, boolean podcast) throws Exception {
         StringBuilder url = new StringBuilder(YOUTUBE_SEARCH)
-                .append("?part=snippet&type=video&videoCategoryId=10&maxResults=").append(limit)
+                .append("?part=snippet&type=video&maxResults=").append(limit)
                 .append("&q=").append(encode(query)).append("&key=").append(encode(apiKey));
+        // The music road restricts to the Music category; the podcast road
+        // must not, or long uploads never surface.
+        if (!podcast) url.append("&videoCategoryId=10");
         if (!pageToken.isBlank()) url.append("&pageToken=").append(encode(pageToken));
         HttpResult response = request("GET", url.toString(), Map.of(), null);
         if (response.status < 200 || response.status >= 300) throw new HttpFailure(response.status);
@@ -313,7 +414,7 @@ final class TurkifySearchService {
                 if (snippet == null || videoId.isBlank()) continue;
                 JSONObject thumbnails = snippet.optJSONObject("thumbnails");
                 String cover = thumbnail(thumbnails, "high", thumbnail(thumbnails, "medium", "/covers/demo-01.svg"));
-                result.add(new JSONObject()
+                JSONObject track = new JSONObject()
                         .put("id", "youtube-" + videoId)
                         .put("title", snippet.optString("title", "Unknown"))
                         .put("artist", snippet.optString("channelTitle", "YouTube"))
@@ -322,10 +423,226 @@ final class TurkifySearchService {
                         .put("cover", cover)
                         .put("source", "youtube")
                         .put("videoId", videoId)
-                        .put("externalUrl", "https://www.youtube.com/watch?v=" + videoId));
+                        .put("externalUrl", "https://www.youtube.com/watch?v=" + videoId);
+                if (podcast) track.put("podcast", true);
+                result.add(track);
             }
         }
         return new YoutubePage(result, root.optString("nextPageToken", ""));
+    }
+
+    // --- Keyless YouTube (InnerTube) -----------------------------------------
+    //
+    // The same road youtube.com's own web player uses: the public web client
+    // key, no account, no daily quota. The response shape is undocumented, so
+    // every field is read defensively and an unusable row is dropped instead
+    // of throwing.
+
+    private static final String INNERTUBE_BASE = "https://www.youtube.com/youtubei/v1";
+    private static final String INNERTUBE_WEB_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
+    private static final String INNERTUBE_CLIENT_VERSION = "2.20240701.00.00";
+    private static final String DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36";
+    private static final String FALLBACK_COVER = "/covers/demo-01.svg";
+    /** InnerTube answers about twenty rows a page; a longer video is not a song. */
+    private static final int MAX_PAGE_TRACKS = 20;
+    private static final int MAX_TRACK_SECONDS = 3600;
+    /** Podcast episodes run long; the podcast road accepts up to six hours. */
+    private static final int MAX_PODCAST_SECONDS = 6 * 3600;
+
+    private static JSONObject innerTubeContext() throws JSONException {
+        return new JSONObject().put("client", new JSONObject()
+                .put("clientName", "WEB")
+                .put("clientVersion", INNERTUBE_CLIENT_VERSION)
+                .put("hl", "tr")
+                .put("gl", "TR"));
+    }
+
+    private static JSONObject innerTubePost(String path, JSONObject body) throws Exception {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Content-Type", "application/json");
+        headers.put("User-Agent", DESKTOP_USER_AGENT);
+        headers.put("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.6");
+        HttpResult response = request("POST", INNERTUBE_BASE + "/" + path + "?key=" + INNERTUBE_WEB_KEY,
+                headers, body.toString());
+        if (response.status < 200 || response.status >= 300) throw new HttpFailure(response.status);
+        return new JSONObject(response.body);
+    }
+
+    /** Every `videoRenderer` in the tree, in document order. */
+    private static void collectVideos(Object node, List<JSONObject> out) {
+        if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int index = 0; index < array.length(); index++) collectVideos(array.opt(index), out);
+            return;
+        }
+        if (!(node instanceof JSONObject)) return;
+        JSONObject object = (JSONObject) node;
+        JSONObject video = object.optJSONObject("videoRenderer");
+        if (video != null) out.add(video);
+        for (Iterator<String> keys = object.keys(); keys.hasNext(); ) {
+            collectVideos(object.opt(keys.next()), out);
+        }
+    }
+
+    /** The first continuation token in the tree; the last page carries none. */
+    private static String firstContinuation(Object node) {
+        if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int index = 0; index < array.length(); index++) {
+                String found = firstContinuation(array.opt(index));
+                if (found != null) return found;
+            }
+            return null;
+        }
+        if (!(node instanceof JSONObject)) return null;
+        JSONObject object = (JSONObject) node;
+        JSONObject command = object.optJSONObject("continuationCommand");
+        if (command != null) {
+            String token = command.optString("token", "");
+            if (!token.isEmpty()) return token;
+        }
+        for (Iterator<String> keys = object.keys(); keys.hasNext(); ) {
+            String found = firstContinuation(object.opt(keys.next()));
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    /** `simpleText`, or the concatenated `runs`; YouTube alternates between them. */
+    private static String textOf(Object node) {
+        if (!(node instanceof JSONObject)) return "";
+        JSONObject object = (JSONObject) node;
+        String simple = object.optString("simpleText", "");
+        if (!simple.isEmpty()) return simple.trim();
+        JSONArray runs = object.optJSONArray("runs");
+        if (runs == null) return "";
+        StringBuilder text = new StringBuilder();
+        for (int index = 0; index < runs.length(); index++) {
+            JSONObject run = runs.optJSONObject(index);
+            if (run != null) text.append(run.optString("text", ""));
+        }
+        return text.toString().trim();
+    }
+
+    /** "3:45" or "1:02:33" to seconds; 0 when unreadable. */
+    private static int durationOfText(Object node) {
+        String text = textOf(node);
+        if (text.isEmpty()) return 0;
+        int total = 0;
+        for (String part : text.split(":")) {
+            int value;
+            try {
+                value = Integer.parseInt(part.trim());
+            } catch (NumberFormatException error) {
+                return 0;
+            }
+            if (value < 0) return 0;
+            total = total * 60 + value;
+        }
+        return total;
+    }
+
+    /** Cover URLs, largest last, as the renderer lists them. */
+    private static String lastThumbnail(Object node) {
+        if (!(node instanceof JSONObject)) return FALLBACK_COVER;
+        JSONArray list = ((JSONObject) node).optJSONArray("thumbnails");
+        if (list == null) return FALLBACK_COVER;
+        String url = "";
+        for (int index = 0; index < list.length(); index++) {
+            JSONObject entry = list.optJSONObject(index);
+            if (entry == null) continue;
+            String candidate = entry.optString("url", "");
+            if (!candidate.isEmpty()) url = candidate;
+        }
+        return url.isEmpty() ? FALLBACK_COVER : url;
+    }
+
+    /** A `videoRenderer` to the search-result shape; null for anything unusable. */
+    private static JSONObject mapInnerTubeVideo(JSONObject video, boolean podcast) throws JSONException {
+        String videoId = video.optString("videoId", "");
+        String title = textOf(video.opt("title"));
+        if (videoId.isEmpty() || title.isEmpty()) return null;
+        int duration = durationOfText(video.opt("lengthText"));
+        // The music road skips long uploads; the podcast road keeps them.
+        int maxSeconds = podcast ? MAX_PODCAST_SECONDS : MAX_TRACK_SECONDS;
+        if (duration <= 0 || duration > maxSeconds) return null;
+        String artist = textOf(video.opt("ownerText"));
+        if (artist.isEmpty()) artist = textOf(video.opt("longBylineText"));
+        if (artist.isEmpty()) artist = "YouTube";
+        JSONObject track = new JSONObject()
+                .put("id", "youtube-" + videoId)
+                .put("externalId", "youtube-" + videoId)
+                .put("title", title)
+                .put("artist", artist)
+                .put("album", "YouTube")
+                .put("duration", duration)
+                .put("cover", lastThumbnail(video.opt("thumbnail")))
+                .put("source", "youtube")
+                .put("videoId", videoId)
+                .put("externalUrl", "https://www.youtube.com/watch?v=" + videoId);
+        if (podcast) track.put("podcast", true);
+        return track;
+    }
+
+    private static YoutubePage innerTubeSearch(String query, String continuation, boolean podcast) throws Exception {
+        JSONObject body = new JSONObject().put("context", innerTubeContext());
+        if (continuation != null && !continuation.isBlank()) body.put("continuation", continuation);
+        else body.put("query", query);
+        JSONObject payload = innerTubePost("search", body);
+
+        List<JSONObject> videos = new ArrayList<>();
+        collectVideos(payload, videos);
+
+        List<JSONObject> tracks = new ArrayList<>();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (JSONObject video : videos) {
+            JSONObject track = mapInnerTubeVideo(video, podcast);
+            if (track == null) continue;
+            if (!seen.add(track.optString("id", ""))) continue;
+            tracks.add(track);
+            if (tracks.size() >= MAX_PAGE_TRACKS) break;
+        }
+        // A page that yields no usable row also yields no cursor, so a shape
+        // change cannot loop the client forever.
+        String next = tracks.isEmpty() ? null : firstContinuation(payload);
+        return new YoutubePage(tracks, next == null ? "" : next);
+    }
+
+    /** One video's metadata through the player endpoint; null when unusable. */
+    private static JSONObject innerTubeVideo(String videoId) throws Exception {
+        JSONObject body = new JSONObject()
+                .put("context", innerTubeContext())
+                .put("videoId", videoId)
+                .put("contentCheckOk", true)
+                .put("racyCheckOk", true);
+        JSONObject payload = innerTubePost("player", body);
+        // UNPLAYABLE still carries full metadata (the stream needs a signature
+        // and a PO token, which yt-dlp supplies at playback time); only a
+        // missing videoDetails means "no such video".
+        JSONObject details = payload.optJSONObject("videoDetails");
+        if (details == null) return null;
+        String title = details.optString("title", "").trim();
+        if (title.isEmpty()) return null;
+        String author = details.optString("author", "").trim();
+        if (author.isEmpty()) author = "YouTube";
+        int seconds = 0;
+        try {
+            seconds = Integer.parseInt(details.optString("lengthSeconds", "0").trim());
+        } catch (NumberFormatException ignored) {
+            // Unreadable length stays 0.
+        }
+        return new JSONObject()
+                .put("id", "youtube-" + videoId)
+                .put("externalId", "youtube-" + videoId)
+                .put("title", title)
+                .put("artist", author)
+                .put("album", "YouTube")
+                .put("duration", Math.max(0, seconds))
+                .put("cover", lastThumbnail(details.opt("thumbnail")))
+                .put("source", "youtube")
+                .put("videoId", videoId)
+                .put("externalUrl", "https://www.youtube.com/watch?v=" + videoId);
     }
 
     private static String thumbnail(JSONObject thumbnails, String key, String fallback) {
@@ -399,11 +716,21 @@ final class TurkifySearchService {
     }
 
     private static String encode(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+        if (value == null) return "";
+        try {
+            return URLEncoder.encode(value, StandardCharsets.UTF_8.name());
+        } catch (java.io.UnsupportedEncodingException error) {
+            return value;
+        }
     }
 
     private static String decode(String value) {
-        return URLDecoder.decode(value, StandardCharsets.UTF_8);
+        if (value == null) return "";
+        try {
+            return URLDecoder.decode(value, StandardCharsets.UTF_8.name());
+        } catch (java.io.UnsupportedEncodingException error) {
+            return value;
+        }
     }
 
     private static HttpResult request(String method, String url, Map<String, String> headers, String body) throws IOException {

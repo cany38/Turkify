@@ -38,6 +38,10 @@ export interface TrackMetaEntry {
    * and lists too when the merge never got to run; this is how they follow.
    */
   previousLibraryIds?: string[];
+  /** Downloaded through the Podcast source: yellow badge, kept out of song lists. */
+  podcast?: true;
+  /** Video height in pixels of a downloaded video podcast; absent for audio-only. */
+  videoHeight?: number;
   updatedAt: number;
 }
 
@@ -94,6 +98,17 @@ export function isMetaEntry(value: unknown): value is TrackMetaEntry {
       value.previousLibraryIds.some(
         (id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(id),
       )
+    ) {
+      return false;
+    }
+  }
+  if (value.podcast !== undefined && value.podcast !== true) return false;
+  if (value.videoHeight !== undefined) {
+    if (
+      typeof value.videoHeight !== "number" ||
+      !Number.isInteger(value.videoHeight) ||
+      value.videoHeight < 100 ||
+      value.videoHeight > 4320
     ) {
       return false;
     }

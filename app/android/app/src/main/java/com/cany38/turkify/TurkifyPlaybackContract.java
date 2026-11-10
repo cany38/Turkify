@@ -17,30 +17,41 @@ final class TurkifyPlaybackContract {
     static final String ACTION_PAUSE = "com.cany38.turkify.playback.PAUSE";
     static final String ACTION_NEXT = "com.cany38.turkify.playback.NEXT";
     static final String ACTION_PREVIOUS = "com.cany38.turkify.playback.PREVIOUS";
+    static final String ACTION_PREV = "com.cany38.turkify.playback.PREV";
     static final String ACTION_LIKE = "com.cany38.turkify.playback.LIKE";
     static final String ACTION_NOTIFICATION_DISMISSED =
             "com.cany38.turkify.playback.NOTIFICATION_DISMISSED";
 
+    static final String EXTRA_ACTION = "action";
+    static final String EXTRA_POSITION_SECONDS = "seconds";
+
     private TurkifyPlaybackContract() {}
 
     static String cleanCommand(String value) {
-        if (COMMAND_PLAY.equals(value)
-                || COMMAND_PAUSE.equals(value)
-                || COMMAND_NEXT.equals(value)
-                || COMMAND_PREVIOUS.equals(value)
-                || COMMAND_LIKE.equals(value)
-                || COMMAND_SEEK.equals(value)) {
-            return value;
+        if (value == null) return null;
+        String trimmed = value.trim().toLowerCase();
+        if (COMMAND_PLAY.equals(trimmed)
+                || COMMAND_PAUSE.equals(trimmed)
+                || COMMAND_NEXT.equals(trimmed)
+                || COMMAND_PREVIOUS.equals(trimmed)
+                || "prev".equals(trimmed)
+                || COMMAND_LIKE.equals(trimmed)
+                || COMMAND_SEEK.equals(trimmed)) {
+            return "prev".equals(trimmed) ? COMMAND_PREVIOUS : trimmed;
         }
         return null;
     }
 
     static String commandForServiceAction(String action) {
-        if (ACTION_PLAY.equals(action)) return COMMAND_PLAY;
-        if (ACTION_PAUSE.equals(action)) return COMMAND_PAUSE;
-        if (ACTION_NEXT.equals(action)) return COMMAND_NEXT;
-        if (ACTION_PREVIOUS.equals(action)) return COMMAND_PREVIOUS;
-        if (ACTION_LIKE.equals(action)) return COMMAND_LIKE;
+        if (action == null) return null;
+        if (ACTION_PLAY.equals(action) || "play".equalsIgnoreCase(action)) return COMMAND_PLAY;
+        if (ACTION_PAUSE.equals(action) || "pause".equalsIgnoreCase(action)) return COMMAND_PAUSE;
+        if (ACTION_NEXT.equals(action) || "next".equalsIgnoreCase(action)) return COMMAND_NEXT;
+        if (ACTION_PREVIOUS.equals(action) || ACTION_PREV.equals(action)
+                || "previous".equalsIgnoreCase(action) || "prev".equalsIgnoreCase(action)) {
+            return COMMAND_PREVIOUS;
+        }
+        if (ACTION_LIKE.equals(action) || "like".equalsIgnoreCase(action)) return COMMAND_LIKE;
         return null;
     }
 

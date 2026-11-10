@@ -1,5 +1,9 @@
 package com.cany38.turkify;
 
+import android.content.Context;
+import android.net.wifi.WifiManager;
+import android.os.PowerManager;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -196,18 +200,65 @@ final class TurkifyTransfer {
         return current;
     }
 
+    private static PowerManager.WakeLock wakeLock;
+    private static WifiManager.WifiLock wifiLock;
+
+    private static synchronized void acquireLocks(Context context) {
+        if (context == null) return;
+        try {
+            PowerManager power = (PowerManager) context.getApplicationContext().getSystemService(Context.POWER_SERVICE);
+            if (power != null && (wakeLock == null || !wakeLock.isHeld())) {
+                wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Turkify:transfer");
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire(2 * 60 * 60 * 1000L); // 2 hours max
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null && (wifiLock == null || !wifiLock.isHeld())) {
+                wifiLock = wifi.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Turkify:transfer_wifi");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static synchronized void releaseLocks() {
+        if (wakeLock != null && wakeLock.isHeld()) {
+            try { wakeLock.release(); } catch (RuntimeException ignored) {}
+            wakeLock = null;
+        }
+        if (wifiLock != null && wifiLock.isHeld()) {
+            try { wifiLock.release(); } catch (RuntimeException ignored) {}
+            wifiLock = null;
+        }
+    }
+
     static void cancelCurrent() {
         cancelRequested = true;
+        releaseLocks();
     }
 
     /** Starts the pull on a worker thread; progress is polled via {@link #currentJob()}. */
     static synchronized Job start(String id, String deviceUrl, String token, TurkifyStorage storage) {
+        return start(id, deviceUrl, token, storage, null);
+    }
+
+    static synchronized Job start(String id, String deviceUrl, String token, TurkifyStorage storage, Context context) {
         Job existing = current;
         if (existing != null && "running".equals(existing.state)) return existing;
         cancelRequested = false;
         Job job = new Job(id, deviceUrl);
         current = job;
-        Thread worker = new Thread(() -> run(job, deviceUrl, token, storage), "turkify-transfer");
+        acquireLocks(context);
+        Thread worker = new Thread(() -> {
+            try {
+                run(job, deviceUrl, token, storage);
+            } finally {
+                releaseLocks();
+            }
+        }, "turkify-transfer");
         worker.setDaemon(true);
         worker.start();
         return job;
@@ -407,6 +458,9 @@ final class TurkifyTransfer {
                         if (written > MAX_FILE_BYTES) throw new IOException("Dosya cok buyuk.");
                         output.write(buffer, 0, count);
                     }
+                    output.flush();
+                } finally {
+                    Arrays.fill(buffer, (byte) 0);
                 }
                 if (written == 0) throw new IOException("Bos dosya.");
                 return temporary;
@@ -1103,6 +1157,9 @@ final class TurkifyTransfer {
                         if (written > MAX_COVER_BYTES) throw new IOException("Kapak cok buyuk.");
                         output.write(buffer, 0, count);
                     }
+                    output.flush();
+                } finally {
+                    Arrays.fill(buffer, (byte) 0);
                 }
                 if (written == 0) throw new IOException("Bos kapak.");
                 Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
@@ -1224,22 +1281,38 @@ final class TurkifyTransfer {
         return false;
     }
 
+    private static final int MAX_BODY_BYTES = 10 * 1024 * 1024; // 10MB limit
+
     private static String readBody(HttpURLConnection connection) throws IOException {
         InputStream stream = connection.getResponseCode() >= 400
                 ? connection.getErrorStream()
                 : connection.getInputStream();
         if (stream == null) return "";
         java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
-        byte[] buffer = new byte[16 * 1024];
+        byte[] buffer = new byte[8 * 1024];
         int count;
+        int totalRead = 0;
         try (InputStream input = stream) {
-            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            while ((count = input.read(buffer)) != -1) {
+                totalRead += count;
+                if (totalRead > MAX_BODY_BYTES) {
+                    throw new IOException("Yanıt gövdesi izin verilen sınırı aştı (" + totalRead + " bytes).");
+                }
+                output.write(buffer, 0, count);
+            }
+        } finally {
+            Arrays.fill(buffer, (byte) 0);
         }
         return output.toString("UTF-8");
     }
 
     private static String urlEncode(String value) {
-        return java.net.URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
+        if (value == null) return "";
+        try {
+            return java.net.URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20");
+        } catch (java.io.UnsupportedEncodingException error) {
+            return value;
+        }
     }
 
     static JSONObject jsonError(String message) {

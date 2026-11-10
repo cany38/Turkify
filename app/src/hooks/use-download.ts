@@ -10,6 +10,7 @@ import type { AudioFormat } from "../lib/audio-format";
 import { mediaDownloadQueue, type DownloadPriority, type DownloadQueueBatch } from "../lib/download-queue";
 import { createProgressId } from "../lib/android-runtime";
 import { useI18n } from "../components/locale-provider";
+import type { PodcastQuality } from "../lib/podcast";
 
 export interface DownloadState {
   trackId: string;
@@ -21,6 +22,12 @@ export interface DownloadState {
   aacRetryAvailable?: boolean;
   /** YouTube's bot check refused the download; the row shows how to get a new IP. */
   youtubeBlocked?: boolean;
+}
+
+/** Podcast rows pick a quality: audio-only, or a video capped at a height. */
+export interface PodcastDownloadOptions {
+  quality: PodcastQuality;
+  podcast: true;
 }
 
 // Server counterpart of ongoing requests: track -> progress id.
@@ -88,9 +95,12 @@ export function useDownload(audioFormat: AudioFormat) {
       formatOverride?: AudioFormat,
       onFailure?: (message: string) => void,
       queueSignal?: AbortSignal,
+      podcastOptions?: PodcastDownloadOptions,
     ): Promise<boolean> => {
       const id = track.id;
       const requestedFormat = formatOverride ?? audioFormat;
+      const videoMode = podcastOptions !== undefined && podcastOptions.quality !== "audio";
+      const videoHeight = videoMode ? Number.parseInt(podcastOptions!.quality, 10) : 0;
       const progressId = createProgressId();
       const controller = new AbortController();
       const abortFromQueue = () => controller.abort();
@@ -112,7 +122,7 @@ export function useDownload(audioFormat: AudioFormat) {
       setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
 
       const isSpotify = track.source === "spotify";
-      const payload: Record<string, string> = {
+      const payload: Record<string, unknown> = {
         progressId,
         source: track.source,
         title: track.title,
@@ -121,6 +131,8 @@ export function useDownload(audioFormat: AudioFormat) {
         cover: track.cover,
         format: requestedFormat,
         ...(formatOverride ? { priority: "codec" } : {}),
+        ...(podcastOptions ? { podcast: true } : {}),
+        ...(videoMode ? { mode: "video", quality: String(videoHeight) } : {}),
       };
       // Expected duration weeds out the wrong version at match time.
       if (track.duration > 0) {
@@ -187,7 +199,7 @@ export function useDownload(audioFormat: AudioFormat) {
         }
 
         stopped = true;
-        const declaredSize = Number(res.headers.get("Content-Length"));
+        const declaredSize = Number(res.headers.get("X-File-Size") ?? res.headers.get("Content-Length"));
         if (Number.isFinite(declaredSize) && declaredSize > 0 && declaredSize < 1024) {
           const msg = t.download.fileTooSmall;
           setStates((prev) => ({
@@ -278,6 +290,8 @@ export function useDownload(audioFormat: AudioFormat) {
           origin: track.source,
           externalId: track.id,
           fileName,
+          ...(podcastOptions ? { podcast: true } : {}),
+          ...(videoMode ? { videoHeight } : {}),
           ...(Number.isFinite(declaredSize) && declaredSize > 0
             ? { fileSize: declaredSize }
             : {}),
@@ -329,6 +343,7 @@ export function useDownload(audioFormat: AudioFormat) {
       track: ExternalTrack,
       onSaved: (local: LocalTrack) => void,
       formatOverride?: AudioFormat,
+      podcastOptions?: PodcastDownloadOptions,
     ): Promise<boolean> => {
       const id = track.id;
       if (mediaDownloadQueue.has(id)) return false;
@@ -343,7 +358,7 @@ export function useDownload(audioFormat: AudioFormat) {
         formatOverride,
         run: (signal) => {
           didRun = true;
-          return performDownload(track, onSaved, formatOverride, undefined, signal);
+          return performDownload(track, onSaved, formatOverride, undefined, signal, podcastOptions);
         },
       });
       const result = await queued;
@@ -369,6 +384,7 @@ export function useDownload(audioFormat: AudioFormat) {
       tracks: ExternalTrack[],
       onSaved: (local: LocalTrack) => void,
       callbacks?: Pick<DownloadQueueBatch<boolean>, "onTaskStart" | "onTaskSettled">,
+      podcastOptionsFor?: (track: ExternalTrack) => PodcastDownloadOptions | undefined,
     ): Promise<boolean[]> => {
       for (const track of tracks) {
         cancelledRef.current.delete(track.id);
@@ -379,7 +395,7 @@ export function useDownload(audioFormat: AudioFormat) {
         priority: "normal",
         tasks: tracks.map((track) => ({
           id: track.id,
-          run: (signal) => performDownload(track, onSaved, undefined, undefined, signal),
+          run: (signal) => performDownload(track, onSaved, undefined, undefined, signal, podcastOptionsFor?.(track)),
         })),
         ...callbacks,
       });

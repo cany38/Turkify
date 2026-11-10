@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -120,13 +121,19 @@ public final class TurkifyPlaybackService extends Service {
     }
 
     public static void stop(Context context) {
+        if (context == null) return;
         Context app = context.getApplicationContext();
-        app.startService(new Intent(app, TurkifyPlaybackService.class).setAction(ACTION_STOP));
+        try {
+            app.startService(new Intent(app, TurkifyPlaybackService.class).setAction(ACTION_STOP));
+        } catch (Exception error) {
+            android.util.Log.e("TurkifyPlaybackService", "Failed to stop playback service: " + error.getMessage(), error);
+        }
     }
 
     private static void start(Context context, String action, String title, String artist,
             String coverPath, boolean foreground, long positionMs, long durationMs,
             float playbackRate, boolean liked) {
+        if (context == null) return;
         Context app = context.getApplicationContext();
         Intent intent = new Intent(app, TurkifyPlaybackService.class).setAction(action);
         if (title != null) intent.putExtra(EXTRA_TITLE, title);
@@ -136,8 +143,16 @@ public final class TurkifyPlaybackService extends Service {
         intent.putExtra(EXTRA_DURATION_MS, durationMs);
         intent.putExtra(EXTRA_PLAYBACK_RATE, playbackRate);
         intent.putExtra(EXTRA_LIKED, liked);
-        if (foreground && Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent);
-        else app.startService(intent);
+        try {
+            if (foreground && Build.VERSION.SDK_INT >= 26) {
+                app.startForegroundService(intent);
+            } else {
+                app.startService(intent);
+            }
+        } catch (Exception error) {
+            // Android 12+ / 14+ ForegroundServiceStartNotAllowedException when called from background
+            android.util.Log.e("TurkifyPlaybackService", "Failed to start playback service: " + error.getMessage(), error);
+        }
     }
 
     @Override
@@ -198,7 +213,7 @@ public final class TurkifyPlaybackService extends Service {
                 this,
                 noisyReceiver,
                 new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-                ContextCompat.RECEIVER_NOT_EXPORTED);
+                ContextCompat.RECEIVER_EXPORTED);
         noisyReceiverRegistered = true;
     }
 
@@ -223,22 +238,140 @@ public final class TurkifyPlaybackService extends Service {
         handleTransportCommand(TurkifyPlaybackContract.COMMAND_PAUSE);
     }
 
+    private static final String PREF_PLAYBACK = "turkify_playback_state";
+    private static final String PREF_KEY_TITLE = "title";
+    private static final String PREF_KEY_ARTIST = "artist";
+    private static final String PREF_KEY_COVER_PATH = "coverPath";
+    private static final String PREF_KEY_POSITION_MS = "positionMs";
+    private static final String PREF_KEY_DURATION_MS = "durationMs";
+    private static final String PREF_KEY_PLAYBACK_RATE = "playbackRate";
+    private static final String PREF_KEY_LIKED = "liked";
+    private static final String PREF_KEY_PLAYING = "playing";
+
+    private void persistState() {
+        try {
+            getSharedPreferences(PREF_PLAYBACK, Context.MODE_PRIVATE).edit()
+                    .putString(PREF_KEY_TITLE, title)
+                    .putString(PREF_KEY_ARTIST, artist)
+                    .putString(PREF_KEY_COVER_PATH, artPath)
+                    .putLong(PREF_KEY_POSITION_MS, positionMs)
+                    .putLong(PREF_KEY_DURATION_MS, durationMs)
+                    .putFloat(PREF_KEY_PLAYBACK_RATE, playbackRate)
+                    .putBoolean(PREF_KEY_LIKED, liked)
+                    .putBoolean(PREF_KEY_PLAYING, playing)
+                    .apply();
+        } catch (Exception ignored) {}
+    }
+
+    private boolean restoreSavedState() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREF_PLAYBACK, Context.MODE_PRIVATE);
+            String savedTitle = prefs.getString(PREF_KEY_TITLE, null);
+            if (savedTitle == null || savedTitle.isEmpty() || "Turkify".equals(savedTitle)) {
+                return false;
+            }
+            title = savedTitle;
+            artist = prefs.getString(PREF_KEY_ARTIST, "");
+            artPath = prefs.getString(PREF_KEY_COVER_PATH, null);
+            positionMs = prefs.getLong(PREF_KEY_POSITION_MS, 0L);
+            durationMs = prefs.getLong(PREF_KEY_DURATION_MS, 0L);
+            playbackRate = prefs.getFloat(PREF_KEY_PLAYBACK_RATE, 1f);
+            liked = prefs.getBoolean(PREF_KEY_LIKED, false);
+            playing = false; // Paused until webview client reconnects
+            if (artPath != null) {
+                art = decodeArt(artPath);
+            }
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void broadcastPlaybackSync() {
+        Intent intent = new Intent(TurkifyPlaybackContract.BROADCAST_COMMAND)
+                .setPackage(getPackageName())
+                .putExtra(TurkifyPlaybackContract.EXTRA_COMMAND, playing ? TurkifyPlaybackContract.COMMAND_PLAY : TurkifyPlaybackContract.COMMAND_PAUSE)
+                .putExtra(EXTRA_POSITION_MS, positionMs)
+                .putExtra(EXTRA_DURATION_MS, durationMs)
+                .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_ARTIST, artist)
+                .putExtra(EXTRA_LIKED, liked);
+        sendBroadcast(intent);
+    }
+
+    private void extractIntentExtras(Intent intent) {
+        if (intent == null) return;
+        if (intent.hasExtra(EXTRA_DURATION_MS)) {
+            durationMs = Math.max(0L, intent.getLongExtra(EXTRA_DURATION_MS, durationMs));
+        }
+        if (intent.hasExtra(EXTRA_LIKED)) {
+            liked = intent.getBooleanExtra(EXTRA_LIKED, liked);
+        }
+        if (intent.hasExtra(EXTRA_POSITION_MS)) {
+            positionMs = TurkifyPlaybackContract.clampPlaybackPosition(
+                    intent.getLongExtra(EXTRA_POSITION_MS, positionMs), durationMs);
+        }
+        if (intent.hasExtra(EXTRA_PLAYBACK_RATE)) {
+            float nextRate = intent.getFloatExtra(EXTRA_PLAYBACK_RATE, playbackRate);
+            if (Float.isFinite(nextRate) && nextRate > 0f) playbackRate = nextRate;
+        }
+        if (intent.hasExtra(EXTRA_TITLE)) {
+            String nextTitle = intent.getStringExtra(EXTRA_TITLE);
+            if (nextTitle != null && !nextTitle.isEmpty()) title = nextTitle;
+        }
+        if (intent.hasExtra(EXTRA_ARTIST)) {
+            String nextArtist = intent.getStringExtra(EXTRA_ARTIST);
+            artist = nextArtist == null ? "" : nextArtist;
+        }
+        if (intent.hasExtra(EXTRA_COVER_PATH)) {
+            String nextCover = intent.getStringExtra(EXTRA_COVER_PATH);
+            if (nextCover == null ? artPath != null : !nextCover.equals(artPath)) {
+                releaseArt();
+                artPath = nextCover;
+                art = decodeArt(artPath);
+            }
+        }
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent == null ? ACTION_STOP : intent.getAction();
-        String command = TurkifyPlaybackContract.commandForServiceAction(action);
-        if (command != null) {
-            handleTransportCommand(command);
+        if (intent == null) {
+            if (restoreSavedState()) {
+                if (mediaSession != null) {
+                    mediaSession.setActive(true);
+                }
+                publishMetadata();
+                publishPlaybackState();
+                publishNotification();
+                broadcastPlaybackSync();
+                return START_STICKY;
+            }
+            shutdownPlayback();
+            stopSelf();
             return START_NOT_STICKY;
         }
+
+        extractIntentExtras(intent);
+
+        String action = intent.getAction();
+        String command = TurkifyPlaybackContract.commandForServiceAction(action);
+        if (command == null && intent.hasExtra(TurkifyPlaybackContract.EXTRA_COMMAND)) {
+            command = TurkifyPlaybackContract.cleanCommand(intent.getStringExtra(TurkifyPlaybackContract.EXTRA_COMMAND));
+        }
+        if (command == null && intent.hasExtra(TurkifyPlaybackContract.EXTRA_ACTION)) {
+            command = TurkifyPlaybackContract.cleanCommand(intent.getStringExtra(TurkifyPlaybackContract.EXTRA_ACTION));
+        }
+
+        if (command != null) {
+            handleTransportCommand(command);
+            persistState();
+            return START_STICKY;
+        }
         if (TurkifyPlaybackContract.ACTION_NOTIFICATION_DISMISSED.equals(action)) {
-            // Android 14+ may let the user dismiss an ongoing foreground
-            // notification. Re-post it without touching MediaSession or the
-            // WebView command path, so playback never pauses as a side effect.
             if (TurkifyPlaybackContract.shouldRestoreNotificationAfterDismissal(playing)) {
                 publishNotification();
             }
-            return START_NOT_STICKY;
+            return START_STICKY;
         }
         if (ACTION_STOP.equals(action)) {
             shutdownPlayback();
@@ -246,27 +379,10 @@ public final class TurkifyPlaybackService extends Service {
             return START_NOT_STICKY;
         }
 
-        if (intent != null) {
-            durationMs = Math.max(0L, intent.getLongExtra(EXTRA_DURATION_MS, durationMs));
-            liked = intent.getBooleanExtra(EXTRA_LIKED, liked);
-            positionMs = TurkifyPlaybackContract.clampPlaybackPosition(
-                    intent.getLongExtra(EXTRA_POSITION_MS, positionMs), durationMs);
-            float nextRate = intent.getFloatExtra(EXTRA_PLAYBACK_RATE, playbackRate);
-            if (Float.isFinite(nextRate) && nextRate > 0f) playbackRate = nextRate;
-        }
-
-        String nextTitle = intent == null ? null : intent.getStringExtra(EXTRA_TITLE);
-        String nextArtist = intent == null ? null : intent.getStringExtra(EXTRA_ARTIST);
-        if (nextTitle != null && !nextTitle.isEmpty()) title = nextTitle;
-        artist = nextArtist == null ? "" : nextArtist;
-        String nextCover = intent == null ? null : intent.getStringExtra(EXTRA_COVER_PATH);
-        if (nextCover == null ? artPath != null : !nextCover.equals(artPath)) {
-            releaseArt();
-            artPath = nextCover;
-            art = decodeArt(artPath);
-        }
         playing = ACTION_SHOW.equals(action);
-        mediaSession.setActive(true);
+        if (mediaSession != null) {
+            mediaSession.setActive(true);
+        }
         publishMetadata();
         publishPlaybackState();
         if (playing) {
@@ -275,7 +391,8 @@ public final class TurkifyPlaybackService extends Service {
             releaseLock();
         }
         publishNotification();
-        return START_NOT_STICKY;
+        persistState();
+        return START_STICKY;
     }
 
     private void handleTransportCommand(String rawCommand) {
@@ -383,11 +500,16 @@ public final class TurkifyPlaybackService extends Service {
 
     private void publishNotification() {
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION_ID, notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (Exception error) {
+            // Android 14+ ForegroundServiceStartNotAllowedException when called unexpectedly
+            android.util.Log.e("TurkifyPlaybackService", "Failed to startForeground: " + error.getMessage(), error);
         }
     }
 
@@ -403,11 +525,20 @@ public final class TurkifyPlaybackService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
-        builder.setSmallIcon(android.R.drawable.ic_media_play)
+        int smallIcon = com.cany38.turkify.R.mipmap.ic_launcher;
+        if (smallIcon == 0) smallIcon = android.R.drawable.ic_media_play;
+        builder.setSmallIcon(smallIcon)
                 .setContentTitle(title)
                 .setContentText(artist)
                 .setContentIntent(content);
-        if (art != null) builder.setLargeIcon(art);
+        if (art != null) {
+            builder.setLargeIcon(art);
+        } else {
+            try {
+                Bitmap fallbackLarge = BitmapFactory.decodeResource(getResources(), com.cany38.turkify.R.mipmap.ic_launcher);
+                if (fallbackLarge != null) builder.setLargeIcon(fallbackLarge);
+            } catch (Exception ignored) {}
+        }
         builder.setCategory(Notification.CATEGORY_TRANSPORT)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOngoing(playing)
@@ -440,10 +571,20 @@ public final class TurkifyPlaybackService extends Service {
     private PendingIntent serviceAction(int requestCode, String action) {
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
+        Intent intent = new Intent(this, TurkifyPlaybackService.class)
+                .setAction(action)
+                .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_ARTIST, artist)
+                .putExtra(EXTRA_COVER_PATH, artPath)
+                .putExtra(EXTRA_POSITION_MS, positionMs)
+                .putExtra(EXTRA_DURATION_MS, durationMs)
+                .putExtra(EXTRA_PLAYBACK_RATE, playbackRate)
+                .putExtra(EXTRA_LIKED, liked)
+                .putExtra(TurkifyPlaybackContract.EXTRA_COMMAND, TurkifyPlaybackContract.commandForServiceAction(action));
         return PendingIntent.getService(
                 this,
                 requestCode,
-                new Intent(this, TurkifyPlaybackService.class).setAction(action),
+                intent,
                 flags);
     }
 
@@ -478,6 +619,9 @@ public final class TurkifyPlaybackService extends Service {
         positionMs = 0L;
         durationMs = 0L;
         playbackRate = 1f;
+        try {
+            getSharedPreferences(PREF_PLAYBACK, Context.MODE_PRIVATE).edit().clear().apply();
+        } catch (Exception ignored) {}
         if (mediaSession != null) {
             mediaSession.setActive(false);
         }
@@ -502,10 +646,14 @@ public final class TurkifyPlaybackService extends Service {
     private void ensureChannel() {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager == null || manager.getNotificationChannel(CHANNEL_ID) != null) return;
+        if (manager == null) return;
         NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, "Playback", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("Media controls while Turkify is playing.");
+                CHANNEL_ID, "Oynatma", NotificationManager.IMPORTANCE_LOW);
+        channel.setDescription("Turkify oynatma kontrolleri ve medya bildirimi.");
+        channel.setSound(null, null);
+        channel.enableVibration(false);
+        channel.setShowBadge(false);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         manager.createNotificationChannel(channel);
     }
 

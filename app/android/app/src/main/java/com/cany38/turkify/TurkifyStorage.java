@@ -1,6 +1,11 @@
 package com.cany38.turkify;
 
+import android.content.ContentUris;
 import android.content.Context;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Environment;
+import android.provider.MediaStore;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -11,6 +16,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 final class TurkifyStorage {
@@ -20,13 +30,50 @@ final class TurkifyStorage {
     private static final String STAGED_SETTINGS_FILE = ".turkify-staged-settings.json";
     private static final int MAX_LIBRARY_BYTES = 60 * 1024 * 1024;
 
+    private final Context context;
     private final File musicDirectory;
+    private final List<File> fallbackDirectories = new ArrayList<>();
 
     TurkifyStorage(Context context) {
-        musicDirectory = new File(context.getFilesDir(), "Musics");
+        this.context = context;
+        this.musicDirectory = resolveMusicDirectory(context);
         if (!musicDirectory.exists() && !musicDirectory.mkdirs()) {
             throw new IllegalStateException("Musics directory could not be created");
         }
+        setupFallbackDirectories(context);
+    }
+
+    private static File resolveMusicDirectory(Context context) {
+        File internalDir = new File(context.getFilesDir(), "Musics");
+        if (internalDir.exists() && internalDir.isDirectory()) {
+            File[] files = internalDir.listFiles();
+            if (files != null && files.length > 0) {
+                return internalDir;
+            }
+        }
+        File externalDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC);
+        if (externalDir != null && (externalDir.exists() || externalDir.mkdirs()) && externalDir.canWrite()) {
+            return externalDir;
+        }
+        if (!internalDir.exists()) internalDir.mkdirs();
+        return internalDir;
+    }
+
+    private void setupFallbackDirectories(Context context) {
+        File internalDir = new File(context.getFilesDir(), "Musics");
+        if (!internalDir.equals(musicDirectory) && internalDir.exists()) {
+            fallbackDirectories.add(internalDir);
+        }
+        File externalMusic = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC);
+        if (externalMusic != null && !externalMusic.equals(musicDirectory) && externalMusic.exists()) {
+            fallbackDirectories.add(externalMusic);
+        }
+        try {
+            File publicMusic = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "Turkify");
+            if (!publicMusic.equals(musicDirectory) && publicMusic.exists()) {
+                fallbackDirectories.add(publicMusic);
+            }
+        } catch (Exception ignored) {}
     }
 
     File musicDirectory() {
@@ -97,59 +144,130 @@ final class TurkifyStorage {
     synchronized JSONArray listTracks() throws JSONException {
         JSONObject metadata = readJsonObject(new File(musicDirectory, META_FILE));
         JSONArray result = new JSONArray();
-        File[] entries = musicDirectory.listFiles();
-        if (entries == null) return result;
+        Set<String> seenNames = new HashSet<>();
 
-        for (File file : entries) {
-            if (!file.isFile() || file.getName().startsWith(".") || !isAudioFile(file.getName().toLowerCase())) {
-                continue;
-            }
-            String fileName = file.getName();
-            String stem = fileName.substring(0, fileName.lastIndexOf('.'));
-            JSONObject meta = metadata.optJSONObject(fileName);
-            JSONObject item = new JSONObject();
-            item.put("duration", meta == null ? 0 : meta.optDouble("duration", 0));
-            item.put("fileName", fileName);
-            item.put("title", meta == null ? stem : meta.optString("title", stem));
-            item.put("artist", meta == null ? "" : meta.optString("artist", ""));
-            item.put("album", meta == null ? "" : meta.optString("album", ""));
-            item.put("size", file.length());
-            item.put("modifiedAt", file.lastModified());
-            item.put("nativePath", file.getAbsolutePath());
-            if (meta != null) {
-                copyOptional(meta, item, "origin");
-                copyOptional(meta, item, "externalId");
-                if (item.has("externalId")) {
-                    item.put("externalId", normalizeExternalId(item.optString("externalId", "")));
-                }
-                if (meta.has("videoHeight")) {
-                    item.put("videoHeight", meta.optInt("videoHeight", 0));
-                }
-                // Videos saved before the flag was written still carry a height.
-                if (meta.optBoolean("podcast", false) || meta.optInt("videoHeight", 0) > 0) {
-                    item.put("podcast", true);
-                }
-                copyOptional(meta, item, "libraryId");
-                // Ids a transfer replaced: the page maps them to this song.
-                JSONArray previousIds = meta.optJSONArray("previousLibraryIds");
-                if (previousIds != null) {
-                    JSONArray valid = new JSONArray();
-                    for (int index = 0; index < previousIds.length(); index++) {
-                        String id = previousIds.optString(index, "");
-                        if (TurkifyTransfer.validId(id)) valid.put(id);
-                    }
-                    if (valid.length() > 0) item.put("previousLibraryIds", valid);
-                }
-                String coverFile = meta.optString("coverFile", "");
-                File cover = safeChild(coverFile);
-                if (cover != null && cover.isFile()) {
-                    item.put("coverFile", coverFile);
-                    item.put("coverNativePath", cover.getAbsolutePath());
-                }
-            }
-            result.put(item);
+        List<File> allDirs = new ArrayList<>();
+        allDirs.add(musicDirectory);
+        for (File fb : fallbackDirectories) {
+            if (!allDirs.contains(fb)) allDirs.add(fb);
         }
+
+        for (File dir : allDirs) {
+            File[] entries = dir.listFiles();
+            if (entries == null) continue;
+
+            for (File file : entries) {
+                if (!file.isFile() || file.getName().startsWith(".") || !isAudioFile(file.getName().toLowerCase(Locale.ROOT))) {
+                    continue;
+                }
+                String fileName = file.getName();
+                String lower = fileName.toLowerCase(Locale.ROOT);
+                if (seenNames.contains(lower)) continue;
+                seenNames.add(lower);
+
+                String stem = fileName.substring(0, fileName.lastIndexOf('.'));
+                JSONObject meta = metadata.optJSONObject(fileName);
+                JSONObject item = new JSONObject();
+                item.put("duration", meta == null ? 0 : meta.optDouble("duration", 0));
+                item.put("fileName", fileName);
+                item.put("title", meta == null ? stem : meta.optString("title", stem));
+                item.put("artist", meta == null ? "" : meta.optString("artist", ""));
+                item.put("album", meta == null ? "" : meta.optString("album", ""));
+                item.put("size", file.length());
+                item.put("modifiedAt", file.lastModified());
+                item.put("nativePath", file.getAbsolutePath());
+                if (meta != null) {
+                    copyOptional(meta, item, "origin");
+                    copyOptional(meta, item, "externalId");
+                    if (item.has("externalId")) {
+                        item.put("externalId", normalizeExternalId(item.optString("externalId", "")));
+                    }
+                    if (meta.has("videoHeight")) {
+                        item.put("videoHeight", meta.optInt("videoHeight", 0));
+                    }
+                    if (meta.optBoolean("podcast", false) || meta.optInt("videoHeight", 0) > 0) {
+                        item.put("podcast", true);
+                    }
+                    copyOptional(meta, item, "libraryId");
+                    JSONArray previousIds = meta.optJSONArray("previousLibraryIds");
+                    if (previousIds != null) {
+                        JSONArray valid = new JSONArray();
+                        for (int index = 0; index < previousIds.length(); index++) {
+                            String id = previousIds.optString(index, "");
+                            if (TurkifyTransfer.validId(id)) valid.put(id);
+                        }
+                        if (valid.length() > 0) item.put("previousLibraryIds", valid);
+                    }
+                    String coverFile = meta.optString("coverFile", "");
+                    File cover = safeChild(coverFile);
+                    if (cover != null && cover.isFile()) {
+                        item.put("coverFile", coverFile);
+                        item.put("coverNativePath", cover.getAbsolutePath());
+                    }
+                }
+                result.put(item);
+            }
+        }
+
+        appendMediaStoreTracks(result, seenNames);
         return result;
+    }
+
+    private void appendMediaStoreTracks(JSONArray result, Set<String> seenNames) {
+        if (context == null) return;
+        try {
+            android.content.ContentResolver resolver = context.getContentResolver();
+            Uri uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            String[] projection = new String[]{
+                    MediaStore.Audio.Media._ID,
+                    MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST,
+                    MediaStore.Audio.Media.ALBUM,
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.SIZE,
+                    MediaStore.Audio.Media.DATE_MODIFIED,
+                    MediaStore.Audio.Media.DISPLAY_NAME,
+                    MediaStore.Audio.Media.DATA
+            };
+            String selection = MediaStore.Audio.Media.IS_MUSIC + " != 0";
+            try (Cursor cursor = resolver.query(uri, projection, selection, null, null)) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID);
+                    int titleCol = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE);
+                    int artistCol = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
+                    int albumCol = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
+                    int durationCol = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
+                    int sizeCol = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE);
+                    int dateCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED);
+                    int nameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME);
+                    int dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA);
+
+                    while (cursor.moveToNext() && result.length() < 1000) {
+                        String name = nameCol >= 0 ? cursor.getString(nameCol) : null;
+                        if (name == null || seenNames.contains(name.toLowerCase(Locale.ROOT))) continue;
+                        if (!isAudioFile(name.toLowerCase(Locale.ROOT))) continue;
+
+                        long id = idCol >= 0 ? cursor.getLong(idCol) : 0;
+                        Uri contentUri = ContentUris.withAppendedId(uri, id);
+                        String path = dataCol >= 0 ? cursor.getString(dataCol) : contentUri.toString();
+
+                        JSONObject item = new JSONObject();
+                        item.put("fileName", name);
+                        item.put("title", titleCol >= 0 ? cursor.getString(titleCol) : name);
+                        item.put("artist", artistCol >= 0 ? cursor.getString(artistCol) : "");
+                        item.put("album", albumCol >= 0 ? cursor.getString(albumCol) : "");
+                        item.put("duration", durationCol >= 0 ? cursor.getLong(durationCol) / 1000.0 : 0);
+                        item.put("size", sizeCol >= 0 ? cursor.getLong(sizeCol) : 0);
+                        item.put("modifiedAt", dateCol >= 0 ? cursor.getLong(dateCol) * 1000L : System.currentTimeMillis());
+                        item.put("nativePath", path);
+                        item.put("contentUri", contentUri.toString());
+                        item.put("origin", "mediastore");
+                        result.put(item);
+                        seenNames.add(name.toLowerCase(Locale.ROOT));
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
     }
 
     synchronized void saveTrackMetadata(String fileName, JSONObject payload, String coverFile, String libraryId)
@@ -351,12 +469,18 @@ final class TurkifyStorage {
         if (fileName == null || fileName.isBlank() || fileName.contains("/") || fileName.contains("\\")) {
             return null;
         }
-        // ".." inside a plain name (e.g. "X ... - Y.mp3") is harmless: the
-        // canonical containment check below is what actually jails the file
-        // inside the music directory. Rejecting it here only fails real
-        // tracks at copy time while listing kept advertising them.
         try {
             File child = new File(musicDirectory, fileName);
+            if (child.getCanonicalFile().getParentFile().equals(musicDirectory.getCanonicalFile())) {
+                if (child.exists()) return child;
+            }
+            for (File fallback : fallbackDirectories) {
+                File fbChild = new File(fallback, fileName);
+                if (fbChild.getCanonicalFile().getParentFile().equals(fallback.getCanonicalFile())) {
+                    if (fbChild.exists()) return fbChild;
+                }
+            }
+            // Return target in primary musicDirectory if new file
             return child.getCanonicalFile().getParentFile().equals(musicDirectory.getCanonicalFile()) ? child : null;
         } catch (IOException error) {
             return null;

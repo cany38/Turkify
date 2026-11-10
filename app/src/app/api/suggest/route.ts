@@ -7,7 +7,7 @@ const cache = new Map<string, { values: string[]; expires: number }>();
  * bytes; read as UTF-8, Turkish letters turn to replacement chars. Try strict UTF-8 first,
  * fall back to windows-1254.
  */
-export function decodeSuggestBody(bytes: ArrayBuffer): string {
+function decodeSuggestBody(bytes: ArrayBuffer): string {
   const view = new Uint8Array(bytes);
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(view);
