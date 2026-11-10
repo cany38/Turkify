@@ -35,10 +35,17 @@ export function proxy(request: NextRequest) {
       return new NextResponse("LAN pairing required", { status: 403 });
     }
   }
+  // Kendi sayfamizin paylasim anahtari tarayicidan gelir ve Origin tasir:
+  // fetch her zaman Origin basligi koyar, eski proxy bunu reddederdi.
+  // Guvenlik host-only kontrolunde (`lan-guard`), burada degil: bu kapida
+  // sadece "Origin, Host ile ayni mi" bakilir.
   const host = request.headers.get("host") ?? "";
   const origin = request.headers.get("origin");
   const unsafe = !["GET", "HEAD", "OPTIONS"].includes(request.method);
-  if ((origin && origin !== `http://${host}` && origin !== `https://${host}`) || (unsafe && !origin)) {
+  if (origin && origin !== `http://${host}` && origin !== `https://${host}`) {
+    return new NextResponse("Same-origin request required", { status: 403 });
+  }
+  if (unsafe && !origin) {
     return new NextResponse("Same-origin request required", { status: 403 });
   }
   return NextResponse.next();

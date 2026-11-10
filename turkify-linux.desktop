@@ -2,7 +2,12 @@
 Type=Application
 Name=Turkify
 Comment=Personal music app, runs locally in your browser
-Exec=sh -c 'cd -- "$(dirname -- "%k")" && exec ./.venv/bin/python3 scripts/launcher.py start'
+Exec=bash -c 'TARGET="%k"; while [ -L "$TARGET" ]; do DIR="$(cd -P "$(dirname "$TARGET")" >/dev/null 2>&1 && pwd)"; TARGET="$(readlink "$TARGET")"; [[ $TARGET != /* ]] && TARGET="$DIR/$TARGET"; done; DIR="$(cd -P "$(dirname "$TARGET")" >/dev/null 2>&1 && pwd)"; cd -- "$DIR" && exec ./Launcher.sh'
 Terminal=false
 Categories=Audio;Music;AudioVideo;
 StartupNotify=false
+Icon=turkify
+# Path is left unset on purpose: the desktop entry spec forbids field codes
+# like %k inside it, and the folder a portable copy lives in is not known at
+# install time. Exec already resolves the symlinked launcher and starts it
+# from its own directory, which is what Path would have been for.

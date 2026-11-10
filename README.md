@@ -28,7 +28,7 @@ When setup finishes, start the app with `./Launcher.sh` or double-click `turkify
 
 ## Starting and stopping
 
-Run `./Launcher.sh` from the folder. Your browser opens at `http://127.0.0.1:3402` and the terminal returns right away. To reach Turkify from a phone on the same Wi-Fi, run `./Lan.sh` instead. It prints a pairing URL for the phone; the iPhone steps live in the `turkify ios` folder.
+Run `./Launcher.sh` from the folder. Your browser opens at `http://127.0.0.1:3402` and the terminal returns right away. To reach Turkify from a phone on the same Wi-Fi, open Settings and turn on the sharing switch: it starts a read-only gateway and shows the pairing URL; the iPhone steps live in the `turkify ios` folder.
 
 To stop the server, run `./Stop.sh`. Closing the browser tab leaves it running. If port 3402 is taken, the launcher errors out instead of touching the other process, so stop the older copy yourself first.
 

@@ -8,5 +8,5 @@ done
 node -e 'if(Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'
 if [[ -x .venv/bin/python3 ]]; then .venv/bin/python3 scripts/launcher.py stop || true; fi
 python3.12 scripts/offline-setup.py
-chmod u+x Launcher.sh Stop.sh Setup.sh Lan.sh
+chmod u+x Launcher.sh Stop.sh Setup.sh
 echo 'Setup complete. Run ./Launcher.sh or use turkify-linux.desktop.'

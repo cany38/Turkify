@@ -12,6 +12,8 @@ interface Props {
     tracks: ImportedPlaylistTrack[],
     youtubeId: string,
   ) => void;
+  /** A podcast list: the rows are tagged as podcasts and the title is yellow. */
+  podcast?: boolean;
 }
 
 interface ImportStrings {
@@ -25,7 +27,7 @@ interface ImportStrings {
   updateNote: string;
 }
 
-const STRINGS: Record<Locale, ImportStrings> = {
+const MUSIC_STRINGS: Record<Locale, ImportStrings> = {
   tr: {
     title: "YouTube’dan playlist aktar",
     intro:
@@ -64,13 +66,53 @@ const STRINGS: Record<Locale, ImportStrings> = {
   },
 };
 
-export function YoutubePlaylistImport({ onImport }: Props) {
+const VIDEO_STRINGS: Record<Locale, ImportStrings> = {
+  tr: {
+    title: "Video listesi aktar",
+    intro:
+      "Herkese açık bir YouTube video listesi bağlantısını yapıştır; liste adı, kapağı ve tüm videolar video olarak kaydedilir. Videolar müzik sayılmaz, Videolar sayfasında görünür. Dosyalar otomatik inmez, sonra satırdan indirirsin.",
+    urlLabel: "Playlist bağlantısı (herkese açık olmalı)",
+    import: "Video listesini aktar",
+    importing: "Aktarılıyor…",
+    imported: (p: { count: number; skipped: number }) =>
+      `${p.count} video aktarıldı.` + (p.skipped > 0 ? ` ${p.skipped} kayıt atlandı.` : ""),
+    privateHint: "Gizli liste aktarılamaz. YouTube’da listeyi herkese açık yapıp bağlantıyı öyle yapıştır.",
+    updateNote: "Aynı YouTube listesini tekrar aktarırsan kopya oluşmaz, mevcut liste güncellenir.",
+  },
+  en: {
+    title: "Import video playlists",
+    intro:
+      "Paste a public YouTube video playlist link; the name, cover and all videos are saved as videos. Videos are not treated as music and show on the Videos page. Files are not downloaded automatically, download them per row later.",
+    urlLabel: "Playlist link (must be public)",
+    import: "Import video list",
+    importing: "Importing…",
+    imported: (p: { count: number; skipped: number }) =>
+      `${p.count} videos imported.` + (p.skipped > 0 ? ` ${p.skipped} entries skipped.` : ""),
+    privateHint: "Private lists cannot be imported. Make the list public on YouTube, then paste the link.",
+    updateNote: "Re-importing the same YouTube list updates it instead of duplicating.",
+  },
+  az: {
+    title: "Video pleylisti idxal et",
+    intro:
+      "Hamı üçün açıq YouTube video pleylist keçidini yapışdırın; pleylistin adı, üz qabığı və bütün videolar video kimi saxlanılacaq. Videolar mahnı sayılmır və Videolar səhifəsində görünür. Fayllar avtomatik endirilmir, onları daha sonra sətirdən endirə bilərsiniz.",
+    urlLabel: "Pleylist keçidi (hamı üçün açıq olmalıdır)",
+    import: "Video pleylistini idxal et",
+    importing: "İdxal olunur…",
+    imported: (p) =>
+      `${p.count} video idxal olundu.` + (p.skipped > 0 ? ` ${p.skipped} qeyd ötürüldü.` : ""),
+    privateHint: "Məxfi pleylisti idxal etmək mümkün deyil. YouTube-da pleylisti hamı üçün açıq edin və keçidi yenidən yapışdırın.",
+    updateNote: "Eyni YouTube pleylistini yenidən idxal etdikdə surət yaradılmır, mövcud pleylist yenilənir.",
+  },
+};
+
+export function YoutubePlaylistImport({ onImport, podcast = false }: Props) {
   const { locale } = useI18n();
-  const t = STRINGS[locale];
+  const t = (podcast ? VIDEO_STRINGS : MUSIC_STRINGS)[locale];
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
+  const inputId = podcast ? "youtube-podcast-playlist-url" : "youtube-playlist-url";
 
   async function importPlaylist() {
     if (!url.trim()) return;
@@ -82,7 +124,7 @@ export function YoutubePlaylistImport({ onImport }: Props) {
         headers: {
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, ...(podcast ? { podcast: true } : {}) }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
@@ -101,11 +143,11 @@ export function YoutubePlaylistImport({ onImport }: Props) {
     <section className="flex max-w-2xl flex-col gap-3 border-t border-[#282828] pt-6">
       <h2 className="text-xl font-bold">{t.title}</h2>
       <p className="text-sm text-[#B3B3B3]">{t.intro}</p>
-      <label htmlFor="youtube-playlist-url" className="text-sm font-medium">
+      <label htmlFor={inputId} className="text-sm font-medium">
         {t.urlLabel}
       </label>
       <input
-        id="youtube-playlist-url"
+        id={inputId}
         value={url}
         onChange={(e) => setUrl(e.target.value)}
         placeholder="https://www.youtube.com/playlist?list=..."
@@ -118,7 +160,9 @@ export function YoutubePlaylistImport({ onImport }: Props) {
           type="button"
           disabled={busy || !url.trim()}
           onClick={() => void importPlaylist()}
-          className="min-h-[44px] w-fit rounded-full bg-[#FF0000] px-5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-40"
+          className={`min-h-[44px] w-fit rounded-full px-5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-40 ${
+            podcast ? "bg-[#F5C518] text-black" : "bg-[#FF0000] text-white"
+          }`}
         >
           {busy ? t.importing : t.import}
         </button>

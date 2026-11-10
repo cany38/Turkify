@@ -172,7 +172,14 @@ def boot_time():
                     return line.split()[1]
     except (OSError, IndexError):
         pass
-    return None
+    # Fallback when /proc/stat does not provide btime (containers / WSL / minimal kernels):
+    try:
+        with open('/proc/uptime') as handle:
+            uptime_seconds = float(handle.read().split()[0])
+            return str(int(time.time() - uptime_seconds))
+    except (OSError, IndexError, ValueError):
+        pass
+    return '0'
 
 
 def start_ticks(pid):
@@ -223,17 +230,24 @@ def read_ticket(state):
     try:
         saved = json.loads(pidfile.read_text())
         pid = int(saved['pid'])
-        boot, start = saved['boot'], saved['start']
+        boot, start = saved.get('boot'), saved.get('start')
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         # Unreadable, or a bare PID written by an older launcher: unverifiable.
         clear_ticket(state)
         return None, None
-    if boot is None or start is None:
+    if not pid_alive(pid):
         clear_ticket(state)
         return None, None
-    if not pid_alive(pid) or boot != boot_time() or start != start_ticks(pid):
-        clear_ticket(state)
-        return None, None
+    curr_boot = boot_time()
+    curr_start = start_ticks(pid)
+    if boot and curr_boot and boot != '0' and curr_boot != '0':
+        if boot != curr_boot:
+            clear_ticket(state)
+            return None, None
+    if start is not None and curr_start is not None:
+        if start != curr_start:
+            clear_ticket(state)
+            return None, None
     return ticket.read_text().strip(), pid
 
 
@@ -347,13 +361,19 @@ def control(action, lan=False):
     env = server_env(root, token, host)
     env['TURKIFY_INSTANCE'] = instance
     log = (state / 'server.log').open('ab')
+    def _detach():
+        os.setsid()
+        if hasattr(signal, 'SIGHUP'):
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+
     proc = subprocess.Popen(
         ['npm', 'start', '--', '--hostname', '0.0.0.0' if lan else '127.0.0.1', '-p', str(PORT)],
         cwd=str(root / 'app'),
         env=env,
+        stdin=subprocess.DEVNULL,
         stdout=log,
         stderr=subprocess.STDOUT,
-        start_new_session=True,
+        preexec_fn=_detach,
     )
     write_ticket(state, proc.pid)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -373,15 +393,96 @@ def control(action, lan=False):
     raise RuntimeError('Server did not become ready. See .runtime/server.log for details.')
 
 
+def systemd_unit_path():
+    config_home = os.environ.get('XDG_CONFIG_HOME') or str(Path.home() / '.config')
+    return Path(config_home) / 'systemd' / 'user' / 'turkify.service'
+
+
+def systemd_unit_content(root, lan=False):
+    venv_python = root / '.venv/bin/python3'
+    launcher = root / 'scripts/launcher.py'
+    cmd_start = f'{venv_python} {launcher} start' + (' --lan' if lan else '')
+    cmd_stop = f'{venv_python} {launcher} stop'
+    return f"""[Unit]
+Description=Turkify Music Server
+Documentation=https://github.com/canyi/Turkify
+After=network.target
+
+[Service]
+Type=forking
+WorkingDirectory={root}
+ExecStart={cmd_start}
+ExecStop={cmd_stop}
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def install_systemd_service(root, lan=False):
+    unit_file = systemd_unit_path()
+    unit_file.parent.mkdir(parents=True, exist_ok=True)
+    content = systemd_unit_content(root, lan=lan)
+    unit_file.write_text(content, encoding='utf-8')
+    print(f'Systemd user unit written: {unit_file}')
+    try:
+        subprocess.run(['systemctl', '--user', 'daemon-reload'], check=False)
+        subprocess.run(['systemctl', '--user', 'enable', 'turkify.service'], check=False)
+        print('Systemd user unit enabled: turkify.service')
+        print('You can manage it with: systemctl --user {start|stop|status} turkify.service')
+    except OSError:
+        print('Note: systemctl command not available. Service unit written, activate when systemd is running.')
+
+
+def uninstall_systemd_service():
+    unit_file = systemd_unit_path()
+    try:
+        subprocess.run(['systemctl', '--user', 'stop', 'turkify.service'], check=False)
+        subprocess.run(['systemctl', '--user', 'disable', 'turkify.service'], check=False)
+    except OSError:
+        pass
+    if unit_file.is_file():
+        unit_file.unlink()
+        print(f'Systemd user unit removed: {unit_file}')
+        try:
+            subprocess.run(['systemctl', '--user', 'daemon-reload'], check=False)
+        except OSError:
+            pass
+    else:
+        print('Systemd user unit was not installed.')
+
+
+def show_service_status():
+    unit_file = systemd_unit_path()
+    print(f'Systemd unit file: {unit_file} (exists: {unit_file.is_file()})')
+    try:
+        subprocess.run(['systemctl', '--user', 'status', 'turkify.service'], check=False)
+    except OSError:
+        print('systemctl not available.')
+
+
 if __name__ == '__main__':
     try:
         args = sys.argv[1:]
         lan = '--lan' in args
         args = [a for a in args if a != '--lan']
         action = args[0] if len(args) == 1 else 'start'
-        if action not in ('start', 'stop'):
-            raise RuntimeError('Expected start or stop.')
-        control(action, lan)
+        valid_actions = ('start', 'stop', 'install-service', 'uninstall-service', 'status')
+        if action not in valid_actions:
+            raise RuntimeError(f'Expected one of: {", ".join(valid_actions)}')
+        root_dir = Path(__file__).resolve().parents[1]
+        if action == 'install-service':
+            install_systemd_service(root_dir, lan=lan)
+        elif action == 'uninstall-service':
+            uninstall_systemd_service()
+        elif action == 'status':
+            show_service_status()
+        else:
+            control(action, lan)
     except Exception as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)

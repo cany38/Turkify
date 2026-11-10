@@ -7,7 +7,6 @@ update.sh
 Setup.sh
 Launcher.sh
 Stop.sh
-Lan.sh
 turkify-linux.desktop
 requirements.txt
 requirements-lock.txt

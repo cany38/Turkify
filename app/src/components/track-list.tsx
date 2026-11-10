@@ -4,14 +4,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExternalTrack, LocalTrack, Playlist, Track } from "../lib/types";
 import { formatDuration } from "../data/tracks";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
-import { CheckIcon, CloseIcon, DownloadIcon, HeartIcon, PlusIcon, TrashIcon } from "./icons";
+import { CheckIcon, CloseIcon, DownloadIcon, HeartIcon, PlusIcon, TrashIcon , PodcastBadge, SpotifyLogo, YoutubeLogo } from "./icons";
 import { useI18n } from "./locale-provider";
 import { ConfirmDialog } from "./confirm-dialog";
 import { useFormatInfo } from "../hooks/use-format-info";
 import type { DownloadState } from "../hooks/use-download";
 import { YoutubeBlockHint } from "./youtube-block-hint";
 import { DEFAULT_AUDIO_FORMAT, type AudioFormat } from "../lib/audio-format";
+import { PODCAST_QUALITIES, DEFAULT_PODCAST_QUALITY, type PodcastQuality } from "../lib/podcast";
 import { inferDownloadedFormatInfo } from "../lib/format-info-cache";
+import { CodecBadge, VideoQualityBadge } from "./quality-badge";
 import { TrackCover } from "./track-cover";
 import { TrackActionMenu, useTrackActionMenu, useTrackQueue } from "./track-action-menu";
 import type { FormatInfo } from "../lib/format-info-cache";
@@ -24,10 +26,14 @@ interface TrackListDownloadTools {
   downloadedFormats: Record<string, FormatInfo>;
   states: Record<string, DownloadState>;
   bulkRunning: boolean;
+  /** Podcast rows open a quality menu; picking one updates the remembered default. */
+  podcastQuality?: PodcastQuality;
+  onPodcastQualityChange?: (quality: PodcastQuality) => void;
   download: (
     track: ExternalTrack,
     onSaved: (local: LocalTrack) => void,
     formatOverride?: AudioFormat,
+    podcastOptions?: { quality: PodcastQuality; podcast: true },
   ) => Promise<boolean>;
   onDownloaded: (track: LocalTrack) => void;
 }
@@ -68,6 +74,8 @@ export function TrackList({
 }: TrackListProps) {
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
+  // A video row opens its quality menu instead of downloading straight away.
+  const [qualityMenuFor, setQualityMenuFor] = useState<string | null>(null);
   // Library deletion is irreversible (the downloaded file goes too), so it
   // always passes through the confirm dialog before reaching onRemoveTrack.
   const [pendingRemove, setPendingRemove] = useState<Track | null>(null);
@@ -154,6 +162,8 @@ export function TrackList({
         const liked = likeState.liked;
         const pickerOpen = pickerFor === track.id;
         const downloadTrack = downloadById.get(track.id);
+        const qualityMenuOpen = qualityMenuFor === track.id;
+        const isPodcastDownload = Boolean(downloadTrack?.podcast);
         const downloadState = downloadTrack ? downloadTools?.states[downloadTrack.id] : undefined;
         const isDownloading = downloadState?.stage === "downloading";
         const isDownloadError = downloadState?.stage === "error";
@@ -163,17 +173,20 @@ export function TrackList({
           downloadTrack &&
             (downloadedIds.has(downloadTrack.id) || downloadState?.stage === "done"),
         );
-        // Disk tracks (including liked ones) resolve from the extension; queued ones enrich from the queue info.
+        // Disk tracks (including Likes) resolve their format from the extension; download-queue tracks use the queue's richer info.
         const diskFile = "fileName" in track ? track : undefined;
+        const isPodcast = Boolean(track.podcast);
+        const isPodcastVideo = Boolean(diskFile?.podcast && diskFile?.videoHeight);
+        // A video the user added: it carries a picture but no quality record.
+        const isLocalVideo = Boolean(diskFile?.hasVideo && !diskFile?.podcast);
+        const showVideoChip = isPodcastVideo || isLocalVideo;
         const inferred = diskFile?.fileName
-          ? inferDownloadedFormatInfo(diskFile.fileName, diskFile.fileSize, diskFile.duration)
+          ? inferDownloadedFormatInfo(diskFile.fileName, diskFile.fileSize, diskFile.duration, Boolean(diskFile.videoHeight))
           : undefined;
+        const showCodecChip = !isPodcast && !isLocalVideo && Boolean(downloadTrack || inferred);
         const format = downloadTrack
           ? downloadTools?.downloadedFormats[downloadTrack.id] ?? formats[downloadTrack.id] ?? inferred
           : inferred;
-        const codecLabel = format
-          ? `${format.codec.split(".")[0]?.toUpperCase() ?? ""}${format.bitrate ? ` ${format.bitrate}k` : ""}`
-          : null;
         const codecTitle = format
           ? t.externalSearch.codecTitle({
               codec: format.codec,
@@ -212,31 +225,35 @@ export function TrackList({
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-2 text-[15px] font-medium text-white">
                   <span className="min-w-0 truncate">{track.title}</span>
-                  {track.source === "local" && track.origin && (
+                  {track.source === "local" && track.podcast && (
+                    <span className="shrink-0" role="img" aria-label={t.trackList.badgePodcast}>
+                      <PodcastBadge className="h-4 w-4" />
+                    </span>
+                  )}
+                  {track.source === "local" && !track.podcast && track.origin && (
                     <span
-                      className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                        track.origin === "spotify"
-                          ? "bg-[#1DB954]/20 text-[#1DB954]"
-                          : "bg-[#FF0000]/20 text-[#FF6B6B]"
-                      }`}
+                      className="shrink-0"
+                      role="img"
+                      aria-label={track.origin === "spotify" ? t.trackList.badgeSpotify : t.trackList.badgeYoutube}
                     >
                       {track.origin === "spotify"
-                        ? t.trackList.badgeSpotify
-                        : t.trackList.badgeYoutube}
+                        ? <SpotifyLogo className="h-4 w-4" />
+                        : <YoutubeLogo className="h-4 w-4" />}
                     </span>
                   )}
                 </span>
                 <span className="truncate text-sm text-[#B3B3B3]">
                   {track.artist} • {track.album}
                 </span>
-                {(downloadTrack || inferred) && (
-                  <span className="mt-1 min-h-4 text-[10px] text-[#8A8A8A] sm:hidden">
-                    {format === undefined ? (
-                      "…"
-                    ) : codecLabel ? (
-                      <span className="rounded border border-[#3E3E3E] px-1.5 py-0.5">
-                        {codecLabel}
-                      </span>
+                {(showCodecChip || showVideoChip) && (
+                  <span className="mt-1 flex min-h-4 items-center gap-1 sm:hidden">
+                    {format === undefined && !showVideoChip ? (
+                      <span className="text-[10px] text-[#8A8A8A]">…</span>
+                    ) : showCodecChip && format ? (
+                      <CodecBadge codec={format.codec} bitrate={format.bitrate} title={codecTitle} />
+                    ) : null}
+                    {showVideoChip ? (
+                      <VideoQualityBadge height={diskFile?.videoHeight} />
                     ) : null}
                   </span>
                 )}
@@ -250,17 +267,15 @@ export function TrackList({
                 )}
               </span>
               </span>
-              {(downloadTrack || inferred) && (
-                <span
-                  className="pointer-events-none relative z-10 hidden min-w-[72px] shrink-0 text-right text-xs text-[#8A8A8A] sm:block"
-                  title={codecTitle}
-                >
-                  {format === undefined ? (
-                    "…"
-                  ) : codecLabel ? (
-                    <span className="rounded border border-[#3E3E3E] px-1.5 py-0.5">
-                      {codecLabel}
-                    </span>
+              {(showCodecChip || showVideoChip) && (
+                <span className="pointer-events-none relative z-10 hidden min-w-[72px] shrink-0 items-center justify-end gap-1 sm:flex">
+                  {format === undefined && !showVideoChip ? (
+                    <span className="text-xs text-[#8A8A8A]">…</span>
+                  ) : showCodecChip && format ? (
+                    <CodecBadge codec={format.codec} bitrate={format.bitrate} title={codecTitle} />
+                  ) : null}
+                  {showVideoChip ? (
+                    <VideoQualityBadge height={diskFile?.videoHeight} />
                   ) : null}
                 </span>
               )}
@@ -288,7 +303,48 @@ export function TrackList({
                     </button>
                   </span>
                 )}
-                {!canRetryAsAac && <button
+                {!canRetryAsAac && isPodcastDownload && !isDownloaded && !isDownloading ? (
+                  <span className={`relative flex items-center ${qualityMenuOpen ? "z-40" : ""}`}>
+                    <button
+                      type="button"
+                      disabled={downloadTools.bulkRunning}
+                      onClick={() => setQualityMenuFor(qualityMenuOpen ? null : track.id)}
+                      aria-expanded={qualityMenuOpen}
+                      aria-label={`${t.download.action} ${track.title}`}
+                      title={t.externalSearch.downloadQuality}
+                      className="flex h-10 w-10 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-default"
+                    >
+                      <DownloadIcon className="h-5 w-5" />
+                    </button>
+                    {qualityMenuOpen && (
+                      <ul className="absolute right-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
+                        {PODCAST_QUALITIES.map((q) => (
+                          <li key={q}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQualityMenuFor(null);
+                                downloadTools.onPodcastQualityChange?.(q);
+                                void downloadTools.download(
+                                  downloadTrack,
+                                  (local) => downloadTools.onDownloaded(local),
+                                  undefined,
+                                  { quality: q, podcast: true },
+                                );
+                              }}
+                              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-white transition-colors hover:bg-[#383838] focus-visible:outline-2 focus-visible:outline-[#F5C518]"
+                            >
+                              <span>{q === "audio" ? t.externalSearch.audioOnly : t.externalSearch.videoQuality({ height: q })}</span>
+                              {q === (downloadTools.podcastQuality ?? DEFAULT_PODCAST_QUALITY) && (
+                                <span className="shrink-0 text-[10px] font-bold text-[#F5C518]">{t.externalSearch.defaultQualityTag}</span>
+                              )}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </span>
+                ) : !canRetryAsAac && <button
                   type="button"
                   disabled={isDownloading || isDownloaded || downloadTools.bulkRunning}
                   onClick={() => {

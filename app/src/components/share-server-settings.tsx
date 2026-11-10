@@ -13,17 +13,17 @@ interface ShareServerSettingsProps {
 }
 
 /**
- * The half of transfer a phone never had: giving.
+ * Aktarimin verme yarisi: telefonda telefondaki anahtar, burada
+ * bilgisayardaki anahtar.
  *
- * A computer is a source by merely running, so its settings only ever had to
- * list *other* devices. A phone answers its own `/api/*` calls inside its
- * WebView, where no second device can reach them, so it could receive a
- * library and never hand one on. This section is the switch that opens a real
- * socket on the phone plus the one line the other device needs.
+ * Onceki durumda bilgisayar "calisiyorsa kaynaktir"di ama pratikte kaynagin
+ * acik olmasi icin ayri bir baslatma betigi gerekirdi. Artik `/api/lan-server`
+ * rotasi bu bilgisayarda da var: acildiginda yerel agda yalnizca okuma sunan
+ * ayri bir gecit dinler, kapatildiginda soket kapanir. Cekme tarafinda hicbir
+ * sey degismez.
  *
- * It renders only where that socket exists. On a desktop build the route is
- * absent, the first read fails to parse, and the whole section stays out of
- * the page rather than showing a switch that cannot do anything.
+ * Rota yoksa (eski paket) ilk okuma parse edilemez ve bolum hic
+ * gosterilmez; calismayan anahtar gosterilmez.
  */
 export function ShareServerSettings({ onOpen, settingsError = null }: ShareServerSettingsProps) {
   const { t } = useI18n();
@@ -125,14 +125,15 @@ export function ShareServerSettings({ onOpen, settingsError = null }: ShareServe
 
   const enabled = status?.enabled ?? false;
   const blocker = lanServerBlocker(status);
+  const noAddress = blocker === "offline";
   const pairingUrl = status?.pairingUrl ?? null;
 
   return (
     <section aria-labelledby="share-server-title" className="mt-8">
       <h2 id="share-server-title" className="text-xl font-bold sm:text-2xl">
-        {t.settings.shareServerTitle}
+        {t.settings.shareServerDesktopTitle}
       </h2>
-      <p className="mt-1 text-sm text-[#B3B3B3]">{t.settings.shareServerDescription}</p>
+      <p className="mt-1 text-sm text-[#B3B3B3]">{t.settings.shareServerDesktopDescription}</p>
 
       <div className="mt-4 flex flex-wrap items-center gap-3 rounded-lg bg-[#181818] px-4 py-3">
         <span
@@ -148,7 +149,7 @@ export function ShareServerSettings({ onOpen, settingsError = null }: ShareServe
         </span>
         <button
           type="button"
-          disabled={busy || (!enabled && blocker === "offline")}
+          disabled={busy}
           onClick={() => void toggle(!enabled)}
           className={`min-h-[40px] rounded-full px-4 text-sm font-bold transition-transform focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-50 ${
             enabled
@@ -160,8 +161,8 @@ export function ShareServerSettings({ onOpen, settingsError = null }: ShareServe
         </button>
       </div>
 
-      {!enabled && blocker === "offline" && (
-        <p className="mt-2 text-xs text-[#B3B3B3]">{t.settings.shareServerOfflineHint}</p>
+      {noAddress && (
+        <p className="mt-2 text-xs text-[#8A8A8A]">{t.settings.shareServerOfflineHint}</p>
       )}
 
       {enabled && settingsError && (
@@ -194,7 +195,7 @@ export function ShareServerSettings({ onOpen, settingsError = null }: ShareServe
             </span>
           </label>
           <p className="mt-2 text-xs text-[#B3B3B3]">{t.settings.shareServerHint}</p>
-          <p className="mt-1 text-xs text-[#8A8A8A]">{t.settings.shareServerBatteryHint}</p>
+          <p className="mt-1 text-xs text-[#8A8A8A]">{t.settings.shareServerFirewallHint}</p>
         </div>
       )}
 

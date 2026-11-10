@@ -19,10 +19,14 @@ def verify_vendor(vendor):
         raise RuntimeError('Bundled integrity manifest is invalid.')
 
     expected_paths = set(manifest)
+    ignored_patterns = {'.DS_Store', '.directory', 'desktop.ini', 'Thumbs.db'}
     actual_paths = {
         file.relative_to(vendor).as_posix()
         for file in vendor.rglob('*')
-        if file.is_file() and file.name != 'SHA256.json'
+        if file.is_file()
+        and file.name != 'SHA256.json'
+        and file.name not in ignored_patterns
+        and not file.name.startswith('._')
     }
     unexpected = sorted(actual_paths - expected_paths)
     if unexpected:
