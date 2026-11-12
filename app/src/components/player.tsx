@@ -30,7 +30,7 @@ import {
   VideoIcon,
   VolumeIcon,
 } from "./icons";
-import { PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
+import { PODCAST_QUALITIES, SONG_SPEED_MAX, VIDEO_SPEED_MAX, isVideoTrack, type PodcastQuality } from "../lib/podcast";
 import { useI18n } from "./locale-provider";
 import { YoutubeBlockHint } from "./youtube-block-hint";
 import { isYoutubeBlockError } from "../lib/youtube-block-hint";
@@ -470,7 +470,9 @@ export function Player({
                 id="remix-speed"
                 type="range"
                 min={0.5}
-                max={1.5}
+                // A video's picture follows the sound at any rate, so its
+                // ceiling is 2x; a song's slider stays where it always was.
+                max={isVideoTrack(currentTrack) ? VIDEO_SPEED_MAX : SONG_SPEED_MAX}
                 step={0.05}
                 value={remix.speed}
                 onChange={(e) =>
