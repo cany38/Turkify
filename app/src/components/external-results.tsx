@@ -179,10 +179,13 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
     return () => observer.disconnect();
   }, [visibleTracks]);
   const visibleIdSet = useMemo(() => new Set(visibleFormatIds), [visibleFormatIds]);
+  // Podcast rows wear a video-quality chip, never a codec one, so probing
+  // their format is a yt-dlp run whose result nothing shows. Skipping them
+  // keeps long videos off the extractor entirely.
   const formatTargets = useMemo(
     () =>
       visibleTracks.filter(
-        (track) => visibleIdSet.has(track.id) && !downloadedFormats?.[track.id],
+        (track) => visibleIdSet.has(track.id) && !downloadedFormats?.[track.id] && !track.podcast,
       ),
     [visibleTracks, visibleIdSet, downloadedFormats],
   );
