@@ -38,6 +38,8 @@ export const TRANSFER_ARCHIVE_VERSION = 1;
 export const TRANSFER_MANIFEST_ENTRY = "turkify-transfer.json";
 /** Same cap as the phone's IndexedDB store; a larger file would be refused there anyway. */
 export const TRANSFER_MAX_AUDIO_BYTES = 200 * 1024 * 1024;
+/** Video podcasts run far larger; the download route itself allows up to 4 GB. */
+export const TRANSFER_MAX_VIDEO_BYTES = 4096 * 1024 * 1024;
 
 const MAX_COVER_BYTES = 5 * 1024 * 1024;
 const MAX_SETTINGS_ENTRIES = 500;
@@ -47,6 +49,10 @@ const READ_CHUNK = 1024 * 1024;
 const DURATIONS_FILE = ".turkify-durations.json";
 
 const AUDIO_EXTENSIONS = new Set([".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac"]);
+// A downloaded podcast is part of the library like any song is, so it rides
+// the same archive. Only the containers the app can actually play.
+const VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".webm", ".mkv", ".mov"]);
+const TRANSFERABLE_EXTENSIONS = new Set([...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]);
 const COVER_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 
 export interface TransferSettings {
@@ -165,7 +171,7 @@ export async function planTransferArchive(
   const audioNames = entries
     .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
     .map((entry) => entry.name)
-    .filter((name) => AUDIO_EXTENSIONS.has(path.extname(name).toLowerCase()))
+    .filter((name) => TRANSFERABLE_EXTENSIONS.has(path.extname(name).toLowerCase()))
     .sort((a, b) => a.localeCompare(b));
 
   const tracks: TransferManifestTrack[] = [];
@@ -176,7 +182,8 @@ export async function planTransferArchive(
     const audioPath = path.join(dir, fileName);
     const stat = await statFile(audioPath);
     if (!stat || stat.size === 0) continue;
-    if (stat.size > TRANSFER_MAX_AUDIO_BYTES) {
+    const isVideo = VIDEO_EXTENSIONS.has(path.extname(fileName).toLowerCase());
+    if (stat.size > (isVideo ? TRANSFER_MAX_VIDEO_BYTES : TRANSFER_MAX_AUDIO_BYTES)) {
       skippedLarge += 1;
       continue;
     }
