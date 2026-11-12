@@ -22,16 +22,24 @@ import {
   resolveYoutubeVideoId,
 } from "../../../lib/external-audio";
 import { downloadKills } from "../../../lib/download-jobs";
+import { killChildTree, registerChild } from "../../../lib/child-processes";
 import { pushJsRuntimeArgs } from "../../../lib/js-runtime";
 import { noteYoutubeFailure } from "../../../lib/youtube-cooldown";
 import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, friendlyYoutubeError, pushCookies, pushFallbackClients } from "../../../lib/yt-dlp-auth";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 120;
+// The ceiling follows what the route fetches: a video podcast runs minutes,
+// not the two minutes a song needs, and the platform must not cut it off
+// before its own timeout can report the failure cleanly.
+export const maxDuration = 600;
 const progressGlobal = globalThis as typeof globalThis & { __downloadProgress?: Map<string, { percent: number; phase: "matching" | "downloading"; updatedAt: number }> };
 const progress = progressGlobal.__downloadProgress ??= new Map();
 export async function GET(request: NextRequest) {
+  // The progress id is a uuid the holder of the download knows; anything a
+  // paired phone could learn about what this machine is fetching stays home.
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   const id = request.nextUrl.searchParams.get("id") ?? "";
   return NextResponse.json(progress.get(id) ?? { percent: 0 }, { headers: { "Cache-Control": "no-store" } });
 }
@@ -84,28 +92,38 @@ function runCommand(
       return;
     }
     const child = spawn(command, args, { windowsHide: true });
+    // Registered: the shutdown path kills everything still running, and a
+    // helper left unregistered survives the server that started it.
+    const unregister = registerChild(child, "download");
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let settled = false;
     const timer = setTimeout(() => {
       timedOut = true;
       try {
-        child.kill();
+        killChildTree(child);
       } catch {
         // ignore
       }
     }, opts.timeoutMs);
     const onAbort = () => {
       try {
-        child.kill();
+        killChildTree(child);
       } catch {
         // ignore
       }
     };
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     const done = (result: { code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }) => {
+      if (settled) return;
+      settled = true;
+      unregister();
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
+      child.stdout?.removeAllListeners();
+      child.stderr?.removeAllListeners();
+      child.removeAllListeners();
       resolve(result);
     };
 
@@ -136,6 +154,25 @@ function runCommand(
 const AUDIO_EXTS = [".m4a", ".mp3", ".opus", ".webm", ".ogg", ".oga", ".aac", ".flac"];
 // Video podcasts: preferred first so a merged video file wins over a stray audio.
 const VIDEO_EXTS = [".mp4", ".webm", ".mkv", ".mov", ".m4v"];
+
+// Windows keeps a killed helper's handle for a moment, so a cancelled
+// download's folder can answer EPERM/EBUSY on the first delete. Retrying
+// with a short backoff clears what a single attempt leaves behind.
+async function removeDirWithRetry(dir: string, retries = 5, delayMs = 150): Promise<void> {
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+      return;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < retries - 1) {
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      break;
+    }
+  }
+}
 
 async function findFirstMedia(dir: string, videoOnly = false): Promise<string | null> {
   try {
@@ -509,9 +546,13 @@ export async function POST(request: NextRequest) {
       } catch {
         // ignore
       }
-      ytArgs.push(downloadUrl);
+      // `--` ends the options: a query the user typed can never reach yt-dlp
+      // as an argument of its own (argument injection).
+      ytArgs.push("--", downloadUrl);
       return await runCommand(process.env.TURKIFY_PYTHON || "python3", ytArgs, {
-        timeoutMs: 120_000,
+        // A video is tens of times larger than a song; 1080p does not fit in
+        // the 120 s an audio download gets. A cancel still lands instantly.
+        timeoutMs: videoMode ? 300_000 : 120_000,
         onProgress,
         signal: jobController.signal,
       });
@@ -550,7 +591,9 @@ export async function POST(request: NextRequest) {
         const alternateId = firstVideoId(probe.stdout);
         if (alternateId) {
           console.info(`[download] trying the next upload: ${displayBase}`);
-          result = await runYtDlp(`https://www.youtube.com/watch?v=${alternateId}`);
+          // A video download keeps its selector here too, or the alternate
+          // upload lands audio-only and the video search finds no file.
+          result = await runYtDlp(`https://www.youtube.com/watch?v=${alternateId}`, false, videoOptions?.primary);
         }
       }
     }
@@ -606,7 +649,9 @@ export async function POST(request: NextRequest) {
           const fallbackUrl = `https://www.youtube.com/watch?v=${fallbackId}`;
           if (fallbackUrl !== downloadUrl) {
             console.info(`[download] retrying (${fallbackId}): ${displayBase}`);
-            result = await runYtDlp(fallbackUrl);
+            // Same road for video: the retry must ask for the video flavour,
+            // never quietly drop to an audio-only download.
+            result = await runYtDlp(fallbackUrl, false, videoOptions?.primary);
           }
         }
       }
@@ -774,7 +819,7 @@ export async function POST(request: NextRequest) {
   } finally {
     releaseDownloadLock();
     clearProgressState();
-    void fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => {
+    await removeDirWithRetry(workDir).catch(() => {
       // ignore
     });
   }
