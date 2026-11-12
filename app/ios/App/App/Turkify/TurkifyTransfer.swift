@@ -31,6 +31,10 @@ final class TurkifyTransfer {
     static let shared = TurkifyTransfer()
 
     static let maxFileBytes = 200 * 1024 * 1024
+    /// Video podcasts run far larger; the download route allows up to 4 GB.
+    static let maxVideoFileBytes = 4096 * 1024 * 1024
+    /// Containers a video can land as, so the size cap can follow the kind.
+    private static let videoExtensions: Set<String> = ["mp4", "m4v", "webm", "mkv", "mov", "3gp"]
     static let maxCoverBytes = 5 * 1024 * 1024
     /// Marks a file that is still being written; never an audio extension.
     private static let partSuffix = ".part-"
@@ -359,6 +363,11 @@ final class TurkifyTransfer {
         guard let target = storage.safeChild(fileName) else {
             throw TurkifyTransferFailure("Geçersiz dosya adı.")
         }
+        // A video podcast is allowed the size its download got; the audio cap
+        // stays where it was for songs.
+        let limit = videoExtensions.contains(TurkifySupport.pathExtension(fileName))
+            ? maxVideoFileBytes
+            : maxFileBytes
         // Unique per attempt: a leftover from a killed run must never be appended to or mistaken for this one's staging file.
         let temporary = target.deletingLastPathComponent()
             .appendingPathComponent(target.lastPathComponent + "\(partSuffix)\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)")
@@ -387,7 +396,7 @@ final class TurkifyTransfer {
             if buffer.count >= 256 * 1024 {
                 try flushBuffer()
             }
-            if written > TurkifyTransfer.maxFileBytes {
+            if written > limit {
                 try? handle.close()
                 try? FileManager.default.removeItem(at: temporary)
                 throw TurkifyTransferFailure("Dosya çok büyük.")

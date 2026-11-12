@@ -64,6 +64,13 @@ enum TurkifySupport {
 
     // MARK: - File names
 
+    /// Lowercase extension of a file name, without the dot. "" when absent.
+    static func pathExtension(_ name: String) -> String {
+        let lowered = name.lowercased()
+        guard let dot = lowered.lastIndex(of: "."), dot != lowered.startIndex else { return "" }
+        return String(lowered[lowered.index(after: dot)...])
+    }
+
     static let audioExtensions: Set<String> = [
         ".m4a", ".opus", ".mp3", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac",
         ".mp4", ".m4v", ".mkv", ".mov", ".3gp",
