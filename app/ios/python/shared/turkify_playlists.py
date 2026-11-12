@@ -15,6 +15,7 @@ YouTube: same yt-dlp flat extraction as `scripts/youtube-playlist.py`.
 
 import json
 import re
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -296,9 +297,13 @@ def youtube_playlist(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | No
         "socket_timeout": 30,
         "extractor_args": {"youtube": {"player_client": ["android", "mweb"]}},
     }
+    started = time.monotonic()
     try:
         with ydl_factory(options) as client:
             info = client.extract_info(f"https://www.youtube.com/playlist?list={playlist_id}", download=False)
+            # Entries arrive lazily, one page request per hundred videos.
+            if isinstance(info, dict) and info.get("entries") is not None:
+                info["entries"] = list(info["entries"])
     except Exception as error:
         message = _short(error)
         if YOUTUBE_NOT_FOUND_RE.search(message):
@@ -308,6 +313,7 @@ def youtube_playlist(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | No
     info = info if isinstance(info, dict) else {}
     entries = info.get("entries")
     entries = list(entries) if entries is not None else []
+    print(f"[turkify-playlist] {len(entries)} entries in {time.monotonic() - started:.1f} s")
     cover = _best_image(info.get("thumbnails"))
     tracks = [track for track in (map_youtube_entry(entry, cover, podcast) for entry in entries) if track]
     name = info.get("title")
