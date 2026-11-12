@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import { MUSICS_DIR } from "../../../../lib/musics-dir";
 import { readTrackMeta, removeTrackMetaEntry } from "../../../../lib/track-meta";
+import { hostOnlyRejection } from "../../../../lib/lan-guard";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +25,10 @@ const ALLOWED_EXT = new Set([
  * Body `{ fileName }`; plain file names only, no path traversal.
  */
 export async function POST(request: NextRequest) {
+  // A delete belongs to the machine: a paired phone must not be able to
+  // empty the library through the API.
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   let body: unknown;
   try {
     body = await request.json();
