@@ -1,3 +1,5 @@
+import { VIDEO_SPEED_MAX } from "./podcast";
+
 /**
  * Turkify remix audio engine: speed / reverb / bass boost.
  *
@@ -299,7 +301,12 @@ export function remapTrackRemixKeys(mapping: Record<string, string>): boolean {
 }
 
 const SPEED_MIN = 0.5;
-const SPEED_MAX = 1.5;
+/**
+ * Outer bound for a stored speed. The song slider tops out at
+ *  + [char]96 + SONG_SPEED_MAX + [char]96 + ; a video's 2x has to survive a save/read round trip, so
+ * the clamp itself sits above both and  + [char]96 + isVideoTrack + [char]96 +  decides per track.
+ */
+const SPEED_MAX = VIDEO_SPEED_MAX;
 const AMOUNT_MIN = 0;
 const AMOUNT_MAX = 1;
 /** Lowshelf gain at bass = 1; never exceeded. */
