@@ -4,6 +4,7 @@ import path from "path";
 import { getYtDlpSelector, parseAudioFormat } from "./audio-format";
 import { getYtDlpVideoStreamSelector } from "./podcast";
 import { resolveYoutubeVideoId, runCommand } from "./external-audio";
+import { pushJsRuntimeArgs } from "./js-runtime";
 import { isSignInRequired, friendlyYoutubeError, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
 import type { AudioFormat } from "./audio-format";
 
@@ -165,8 +166,9 @@ async function runResolve(
     // other hand, cannot solve YouTube's challenge without a JS runtime at
     // all. So: default client, no runtime; embedded player, runtime.
     try {
-      const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
-      if (fs.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
+      // The resolver knows this device's runtimes: `deno` on Termux, the
+      // server's own Node as the backup.
+      pushJsRuntimeArgs(args);
     } catch {
       // ignore
     }

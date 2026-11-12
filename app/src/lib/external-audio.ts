@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { registerChild, type ChildPurpose } from "./child-processes";
+import { pushJsRuntimeArgs } from "./js-runtime";
 
 import {
   audioFormatExtension,
@@ -217,9 +218,9 @@ export async function downloadTrackedAudio(input: {
       path.join(input.outputDir, "replacement.%(ext)s"),
     ];
     pushCookies(args);
-    const toolsDir = path.join(os.homedir(), ".spotdl");
-    const ffmpegPath = path.join(toolsDir, "ffmpeg.exe");
-    const denoPath = path.join(toolsDir, "deno.exe");
+    // Termux names carry no `.exe`; TURKIFY_TOOLS_DIR points elsewhere.
+    const toolsDir = process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl");
+    const ffmpegPath = path.join(toolsDir, "ffmpeg");
     if (fsSync.existsSync(ffmpegPath)) args.push("--ffmpeg-location", toolsDir);
     args.push(url);
     result = await runCommand("python", args, 120_000);
@@ -231,10 +232,10 @@ export async function downloadTrackedAudio(input: {
     ) {
       const retryArgs = [...args];
       pushFallbackClients(retryArgs);
-      // Deno only here: a JS runtime makes the default client hand back
-      // addresses that answer 403 (measured 2026-11-08), and the embedded
-      // player cannot solve YouTube's challenge without one.
-      if (fsSync.existsSync(denoPath)) retryArgs.push("--js-runtimes", `deno:${denoPath}`);
+      // The JS runtime rides the fallback only: with one attached the default
+      // client hands back addresses that answer 403 (measured 2026-11-08),
+      // while the embedded player cannot solve YouTube's challenge without it.
+      pushJsRuntimeArgs(retryArgs);
       result = await runCommand("python", retryArgs, 120_000);
     }
     // The age gate is answered by nothing but a session, so the next road is
@@ -304,7 +305,7 @@ export async function embedCoverInM4a(
     throw new Error("unsupported cover image");
   }
 
-  const bundled = path.join(os.homedir(), ".spotdl", "ffmpeg.exe");
+  const bundled = path.join(process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl"), "ffmpeg");
   const command = fsSync.existsSync(bundled) ? bundled : "ffmpeg";
   const output = path.join(
     path.dirname(audioPath),
@@ -355,7 +356,7 @@ export async function embedCoverInM4a(
 export async function inspectAudioFile(
   filePath: string,
 ): Promise<{ codec: string; ext: string; duration?: number }> {
-  const bundled = path.join(os.homedir(), ".spotdl", "ffmpeg.exe");
+  const bundled = path.join(process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl"), "ffmpeg");
   const command = fsSync.existsSync(bundled) ? bundled : "ffmpeg";
   const nullTarget = process.platform === "win32" ? "NUL" : "/dev/null";
   const result = await runCommand(
@@ -464,8 +465,7 @@ export async function resolveYoutubeVideoId(
     const args = ["-m", "yt_dlp", "--no-playlist", "--flat-playlist", "--no-warnings", "--print"];
     args.push(useDuration ? "%(id)s|%(duration)s" : "id");
     pushCookies(args);
-    const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
-    if (fsSync.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
+    pushJsRuntimeArgs(args);
     args.push(`${useDuration ? "ytsearch5" : "ytsearch1"}:${query}`);
     const result = await runCommand(
       "python",

@@ -8,6 +8,7 @@ import {
   parseAudioFormat,
 } from "../../../lib/audio-format";
 import { resolveYoutubeVideoId, runCommand } from "../../../lib/external-audio";
+import { pushJsRuntimeArgs } from "../../../lib/js-runtime";
 import { takeBadgeSlot, youtubeCooldownRemaining } from "../../../lib/youtube-cooldown";
 import { pushCookies } from "../../../lib/yt-dlp-auth";
 import type { AudioFormat } from "../../../lib/audio-format";
@@ -68,12 +69,7 @@ async function probe(
     "--no-warnings",
   ];
   pushCookies(args);
-  try {
-    const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
-    if (fs.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
-  } catch {
-    // ignore
-  }
+  pushJsRuntimeArgs(args);
   args.push(target);
 
   const result = await runCommand("python", args, PROBE_TIMEOUT_MS, signal, "badge");
