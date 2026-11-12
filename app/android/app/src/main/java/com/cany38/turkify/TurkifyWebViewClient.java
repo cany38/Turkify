@@ -10,8 +10,6 @@ import android.webkit.WebView;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
 
-import java.io.FilterInputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLConnection;
 import java.util.HashMap;
@@ -100,21 +98,10 @@ public class TurkifyWebViewClient extends BridgeWebViewClient {
                     return new WebResourceResponse(mimeType, null, 416, "Range Not Satisfiable", headers, null);
                 }
 
-                long toSkip = fromRange;
-                while (toSkip > 0) {
-                    long s = stream.skip(toSkip);
-                    if (s <= 0) {
-                        if (stream.read() == -1) break;
-                        toSkip--;
-                    } else {
-                        toSkip -= s;
-                    }
-                }
-
+                // The stream goes back whole and unskipped: the WebView reads
+                // the request's Range header itself and skips to the start on
+                // its own. Skipping here as well lands at twice the offset.
                 if (toRange >= fromRange) {
-                    long contentLength = toRange - fromRange + 1;
-                    stream = new BoundedInputStream(stream, contentLength);
-                    headers.put("Content-Length", String.valueOf(contentLength));
                     headers.put("Content-Range", "bytes " + fromRange + "-" + toRange + "/" + (totalLength > 0 ? totalLength : "*"));
                 } else {
                     headers.put("Content-Range", "bytes " + fromRange + "-*/" + (totalLength > 0 ? totalLength : "*"));
@@ -128,37 +115,6 @@ public class TurkifyWebViewClient extends BridgeWebViewClient {
             return new WebResourceResponse(mimeType, null, 200, "OK", headers, stream);
         } catch (Exception e) {
             return null;
-        }
-    }
-
-    private static class BoundedInputStream extends FilterInputStream {
-        private long remaining;
-
-        BoundedInputStream(InputStream in, long length) {
-            super(in);
-            this.remaining = length;
-        }
-
-        @Override
-        public int read() throws IOException {
-            if (remaining <= 0) return -1;
-            int b = super.read();
-            if (b != -1) remaining--;
-            return b;
-        }
-
-        @Override
-        public int read(byte[] b, int off, int len) throws IOException {
-            if (remaining <= 0) return -1;
-            int toRead = (int) Math.min(len, remaining);
-            int read = super.read(b, off, toRead);
-            if (read != -1) remaining -= read;
-            return read;
-        }
-
-        @Override
-        public int available() throws IOException {
-            return (int) Math.min(super.available(), remaining);
         }
     }
 }

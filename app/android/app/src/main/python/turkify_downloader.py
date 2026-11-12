@@ -1,10 +1,14 @@
 import json
 import os
 import re
+import struct
+import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 from uuid import uuid4
+
+import turkify_mp4
 
 
 MAX_AUDIO_BYTES = 80 * 1024 * 1024
@@ -141,6 +145,8 @@ def _yt_base_options(
     options: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
+        # `quiet` alone still prints a progress line per block into the log.
+        "noprogress": True,
         "extractor_args": {
             "youtube": {
                 "player_client": list(
@@ -373,6 +379,27 @@ def _merge_streams(video: Path, audio: Path, output: Path, progress: Any = None)
         raise ValueError(f"Video ve ses birleştirilemedi: {reason}") from error
 
 
+def _join_fragmented(video: Path, audio: Path, output: Path, progress: Any = None) -> None:
+    """Joins the two DASH files by copying; the bar runs 70..99 and a cancel lands."""
+
+    def report(done: float) -> None:
+        if progress is None:
+            return
+        if _cancel_requested(progress):
+            raise ValueError("İndirme iptal edildi.")
+        try:
+            progress.onProgress(70 + round(max(0.0, min(1.0, done)) * 29))
+        except Exception:
+            pass
+
+    try:
+        turkify_mp4.merge(video, audio, output, report)
+    except turkify_mp4.Mp4Error as error:
+        raise ValueError(f"Video ve ses birleştirilemedi: {error}") from error
+    except (OSError, struct.error) as error:
+        raise ValueError(f"Video ve ses birleştirilemedi: {type(error).__name__}") from error
+
+
 def _download_video(
     target: str,
     title: str,
@@ -444,6 +471,16 @@ def _download_video(
         v_options["default_search"] = default_search
 
     final_path = root / f"{file_id}.mp4"
+    # Stage times go to the log: "slow" is one of three different stages.
+    stage_started = time.monotonic()
+
+    def stage(label: str, path: Path | None = None) -> None:
+        nonlocal stage_started
+        now = time.monotonic()
+        size = f", {path.stat().st_size / 1e6:.1f} MB" if path is not None and path.is_file() else ""
+        print(f"[turkify-video] {label}: {now - stage_started:.1f} s{size}")
+        stage_started = now
+
     try:
         # Step 1: Download video stream with retries & fallbacks
         attempt = 0
@@ -496,6 +533,7 @@ def _download_video(
             else:
                 raise _missing_stream(info, "Video")
 
+        stage("picture", v_path)
         a_codec = info.get("acodec") or ""
         real_video_id = str(info.get("id") or "")
 
@@ -545,14 +583,21 @@ def _download_video(
                     v_path.unlink(missing_ok=True)
                     raise _missing_stream(a_info, "Ses")
 
-            # Step 3: Mux using TurkifyMediaMuxer
+            stage("sound", a_path)
+            # Step 3: join the two files
             if progress is not None:
                 try:
                     progress.onProgress(70)
                 except Exception:
                     pass
 
-            if DEFER_VIDEO_MERGE:
+            # YouTube's two DASH files are joined right here by copying; only
+            # another container shape goes to the platform's own muxer.
+            if turkify_mp4 is not None and turkify_mp4.is_fragmented(v_path) and turkify_mp4.is_fragmented(a_path):
+                _join_fragmented(v_path, a_path, final_path, progress)
+                v_path.unlink(missing_ok=True)
+                a_path.unlink(missing_ok=True)
+            elif DEFER_VIDEO_MERGE:
                 return {
                     "path": str(final_path),
                     "fileName": final_path.name,
@@ -562,14 +607,15 @@ def _download_video(
                     "mergeVideo": str(v_path),
                     "mergeAudio": str(a_path),
                 }
-
-            _merge_streams(v_path, a_path, final_path, progress)
-            v_path.unlink(missing_ok=True)
-            a_path.unlink(missing_ok=True)
+            else:
+                _merge_streams(v_path, a_path, final_path, progress)
+                v_path.unlink(missing_ok=True)
+                a_path.unlink(missing_ok=True)
 
             if not final_path.is_file() or final_path.stat().st_size < 1024:
                 final_path.unlink(missing_ok=True)
                 raise ValueError("Video ve ses birleştirilemedi.")
+            stage("join", final_path)
 
         size = final_path.stat().st_size
     except BaseException as error:
