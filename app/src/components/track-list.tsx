@@ -134,9 +134,11 @@ export function TrackList({
   }, [downloadTrackIds, tracks]);
 
   const visibleIdSet = useMemo(() => new Set(visibleFormatIds), [visibleFormatIds]);
+  // A podcast row wears a video-quality chip, never a codec one: probing its
+  // format is a yt-dlp run whose result nothing shows.
   const formatTargets = useMemo(
     () => downloadTracks.filter(
-      (track) => visibleIdSet.has(track.id) && !downloadTools?.downloadedFormats[track.id],
+      (track) => visibleIdSet.has(track.id) && !downloadTools?.downloadedFormats[track.id] && !track.podcast,
     ),
     [downloadTracks, downloadTools?.downloadedFormats, visibleIdSet],
   );

@@ -286,10 +286,12 @@ export function PodcastVideoDock({
 
   // Pull the picture back when it drifts too far from the sound (seeks). A
   // seek still on its way is left to land: on a phone's stream it can take
-  // longer than the drift limit, and restarting it froze the picture.
+  // longer than the drift limit, and restarting it froze the picture. A
+  // picture that is still buffering is left alone too - its currentTime is
+  // not the truth yet, and seeking it there cancels the request in flight.
   const syncPicture = useCallback(() => {
     const el = videoRef.current;
-    if (!el || el.readyState === 0 || el.seeking) return;
+    if (!el || el.readyState < 3 || el.seeking) return;
     // Sound can outlast the picture; asking past its end would never settle.
     const target = Number.isFinite(el.duration) ? Math.min(timeRef.current, el.duration) : timeRef.current;
     if (Math.abs(el.currentTime - target) > MAX_DRIFT) {
