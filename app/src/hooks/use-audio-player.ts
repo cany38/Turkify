@@ -23,6 +23,7 @@ import {
   writeTrackRemixForTrack,
 } from "../lib/audio-effects";
 import type { EqSettings, RemixChain, RemixSettings } from "../lib/audio-effects";
+import { SONG_SPEED_MAX, isVideoTrack } from "../lib/podcast";
 import { beginPlaybackResolve } from "../lib/playback-priority";
 import {
   afterOutsideStart,
@@ -191,7 +192,7 @@ interface PitchPreservingMediaElement {
 }
 
 /** Speed stays out of the graph: the browser's high-quality resampling is used. */
-function applySpeedToElement(el: HTMLAudioElement, speed: number): void {
+function applySpeedToElement(el: HTMLAudioElement, speed: number, preservePitch = false): void {
   try {
     el.playbackRate = speed;
   } catch {
@@ -558,7 +559,7 @@ export function useAudioPlayer(options: Options = {}) {
       const el = audioRef.current;
       if (!el) return;
       // Speed is not graph-bound; applies even without Web Audio support.
-      applySpeedToElement(el, remixRef.current.speed);
+      applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
       // Nothing to colour the sound with, and no graph built yet: stay native.
       // Once a graph exists the element is already routed through it, so there
       // is no going back and the settings still have to be applied below.
@@ -807,7 +808,7 @@ export function useAudioPlayer(options: Options = {}) {
       loadedTrackIdRef.current = track.id;
       // A source switch can reset speed; reapply the current setting after the
       // source so it survives track changes.
-      applySpeedToElement(el, remixRef.current.speed);
+      applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
       const activeChain = chainRef.current;
       if (activeChain) {
         try {
@@ -1078,7 +1079,7 @@ export function useAudioPlayer(options: Options = {}) {
     el.volume = 0.9;
     // The new element starts at the current speed; the lazily built chain
     // starts with current settings too (ensureAudioGraph).
-    applySpeedToElement(el, remixRef.current.speed);
+    applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
     audioRef.current = el;
 
     let lastTick = performance.now();
@@ -1324,7 +1325,7 @@ export function useAudioPlayer(options: Options = {}) {
         remixRef.current = stored;
         setRemixState(stored);
         const el = audioRef.current;
-        if (el) applySpeedToElement(el, stored.speed);
+        if (el) applySpeedToElement(el, stored.speed, isVideoTrack(currentRef.current));
         const chain = chainRef.current;
         if (chain) {
           try {
@@ -1344,7 +1345,7 @@ export function useAudioPlayer(options: Options = {}) {
   // sound stays in sync. No state writes, only the live element/chain.
   useEffect(() => {
     const el = audioRef.current;
-    if (el) applySpeedToElement(el, remix.speed);
+    if (el) applySpeedToElement(el, remix.speed, isVideoTrack(currentRef.current));
     const chain = chainRef.current;
     if (chain) {
       try {
@@ -1591,7 +1592,7 @@ export function useAudioPlayer(options: Options = {}) {
         if (url.startsWith("/api/stream")) return;
         el.src = url;
         loadedTrackIdRef.current = track.id;
-        applySpeedToElement(el, remixRef.current.speed);
+        applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
         el.load();
       } catch {
         loadedTrackIdRef.current = null;
@@ -2214,7 +2215,7 @@ export function useAudioPlayer(options: Options = {}) {
       writeStoredRemix(sanitized);
     }
     const el = audioRef.current;
-    if (el) applySpeedToElement(el, sanitized.speed);
+    if (el) applySpeedToElement(el, sanitized.speed, isVideoTrack(currentRef.current));
     // Turning an effect on is the moment the graph has to exist.
     if (needsAudioGraph(sanitized, eqRef.current, levelerRef.current)) ensureAudioGraph();
     const chain = chainRef.current;

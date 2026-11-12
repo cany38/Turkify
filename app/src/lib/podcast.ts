@@ -124,3 +124,26 @@ export function isVideoFileName(fileName: string): boolean {
   const lower = fileName.toLowerCase();
   return VIDEO_EXTENSIONS.some((extension) => lower.endsWith(extension));
 }
+
+/**
+ * True when a track carries a picture: a podcast, or a video the user added.
+ * The two are told apart from a song by nothing but this flag, so every
+ * video-only behaviour asks it rather than guessing from the file name.
+ */
+export function isVideoTrack(track: unknown): boolean {
+  if (typeof track !== "object" || track === null) return false;
+  const t = track as { podcast?: unknown; hasVideo?: unknown; videoHeight?: unknown };
+  return (
+    t.podcast === true ||
+    t.hasVideo === true ||
+    (typeof t.videoHeight === "number" && t.videoHeight > 0)
+  );
+}
+
+/** How fast a song may play; the slider's ceiling, unchanged for music. */
+export const SONG_SPEED_MAX = 1.5;
+/**
+ * How fast a video may play. The picture follows the sound at any rate, so
+ * only the sound's own limits apply; the song ceiling above stays as it was.
+ */
+export const VIDEO_SPEED_MAX = 2;

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { parseAudioFormat } from "../../../lib/audio-format";
 import { cleanTrackRemixMap, sanitizeEq, sanitizeRemix, isDefaultEq, isDefaultRemix } from "../../../lib/audio-effects";
+import { VIDEO_SPEED_MAX } from "../../../lib/podcast";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
 import { clearStagedSettings, stageSettings, stagedSettings, type StagedBundle } from "../../../lib/staged-settings";
@@ -29,7 +30,7 @@ function cleanRemix(value: unknown): StagedBundle["remix"] {
   if (!isRecord(value)) return undefined;
   const { speed, reverb, bass } = value as { speed?: unknown; reverb?: unknown; bass?: unknown };
   if (
-    typeof speed !== "number" || !Number.isFinite(speed) || speed < 0.5 || speed > 1.5 ||
+    typeof speed !== "number" || !Number.isFinite(speed) || speed < 0.5 || speed > VIDEO_SPEED_MAX ||
     typeof reverb !== "number" || !Number.isFinite(reverb) || reverb < 0 || reverb > 1 ||
     typeof bass !== "number" || !Number.isFinite(bass) || bass < 0 || bass > 1
   ) {
