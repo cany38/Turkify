@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { SmartNotice } from "../lib/smart-queue";
+import { SONG_SPEED_MAX, VIDEO_SPEED_MAX, isVideoTrack } from "../lib/podcast";
 
 /** How long a shuffle/repeat notice stays above the controls. */
 const NOTICE_MS = 2600;
@@ -493,7 +494,9 @@ export function Player({
                 id="remix-speed"
                 type="range"
                 min={0.5}
-                max={1.5}
+                // A video's picture follows the sound at any rate, so its
+                // ceiling is 2x; a song's slider stays where it always was.
+                max={isVideoTrack(currentTrack) ? VIDEO_SPEED_MAX : SONG_SPEED_MAX}
                 step={0.05}
                 value={remix.speed}
                 onChange={(e) =>
