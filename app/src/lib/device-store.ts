@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { resolveDataDir } from "./data-dir";
 import {
+  isValidPairingToken,
   normalizeDeviceUrl,
   sanitizeDeviceList,
   type DeviceRecord,
@@ -21,10 +22,32 @@ import {
 
 export const DEVICE_STORE_FILE = ".turkify-devices.json";
 
-interface DeviceFile {
+export interface DeviceFile {
   devices: DeviceRecord[];
   /** Origin the user wants to come back to; empty means "this one". */
   mainUrl: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validates the parsed structure of a `.turkify-devices.json` file.
+ * Protects pairing tokens and list entries from schema corruption.
+ */
+export function validateDeviceFile(value: unknown): { valid: boolean; data?: DeviceFile } {
+  if (!isRecord(value)) return { valid: false };
+  if (!Array.isArray(value.devices)) return { valid: false };
+  const devices = sanitizeDeviceList(value.devices);
+  const mainUrl = normalizeDeviceUrl(value.mainUrl) ?? "";
+  return {
+    valid: true,
+    data: {
+      devices,
+      mainUrl: devices.some((d) => d.url === mainUrl) ? mainUrl : "",
+    },
+  };
 }
 
 function configPath(): string {
@@ -32,18 +55,43 @@ function configPath(): string {
 }
 
 export async function readDevices(): Promise<DeviceFile> {
+  const target = configPath();
+  const backup = `${target}.bak`;
   try {
-    const raw = await fs.readFile(configPath(), "utf8");
-    const parsed = JSON.parse(raw.replace(/^\uFEFF/, "")) as Record<string, unknown>;
-    return {
-      devices: sanitizeDeviceList(parsed.devices),
-      mainUrl: normalizeDeviceUrl(parsed.mainUrl) ?? "",
-    };
+    const raw = await fs.readFile(target, "utf8");
+    const trimmed = raw.replace(/^\uFEFF/, "").trim();
+    if (trimmed.length === 0) {
+      throw new SyntaxError("0-byte devices file");
+    }
+    const parsed: unknown = JSON.parse(trimmed);
+    const validated = validateDeviceFile(parsed);
+    if (!validated.valid || !validated.data) {
+      throw new SyntaxError("Invalid schema in devices file");
+    }
+    return validated.data;
   } catch (err) {
     // A missing file is an empty list. A read error is thrown so a transient
     // failure (EBUSY, EPERM) never wipes the stored pairing tokens.
-    // A corrupt file holds nothing recoverable and must stay replaceable.
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT" || err instanceof SyntaxError) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { devices: [], mainUrl: "" };
+    }
+    if (err instanceof SyntaxError) {
+      // Auto-recovery from .bak on corruption or schema failure
+      try {
+        const bakRaw = await fs.readFile(backup, "utf8");
+        const bakTrimmed = bakRaw.replace(/^\uFEFF/, "").trim();
+        if (bakTrimmed.length > 0) {
+          const parsed: unknown = JSON.parse(bakTrimmed);
+          const recovered = validateDeviceFile(parsed);
+          if (recovered.valid && recovered.data) {
+            console.warn("Bozuk cihaz dosyasi (.bak dosyasindan kurtarildi).");
+            await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
+            return recovered.data;
+          }
+        }
+      } catch {
+        // backup missing or corrupt
+      }
       return { devices: [], mainUrl: "" };
     }
     throw err;
@@ -60,10 +108,22 @@ export async function readDevices(): Promise<DeviceFile> {
  * the update (a freshly pasted pairing URL) still replaces the stored one.
  */
 export function keepStoredTokens(next: DeviceRecord[], stored: DeviceRecord[]): DeviceRecord[] {
-  const tokens = new Map(stored.filter((d) => d.token).map((d) => [d.url, d.token as string]));
+  if (!Array.isArray(stored)) return next;
+  const tokensByUrl = new Map(
+    stored
+      .filter((d) => isValidPairingToken(d.token))
+      .map((d) => [d.url, (d.token as string).trim()]),
+  );
+  const tokensById = new Map(
+    stored
+      .filter((d) => isValidPairingToken(d.token) && d.id)
+      .map((d) => [d.id, (d.token as string).trim()]),
+  );
   return next.map((device) => {
-    if (device.token) return device;
-    const token = tokens.get(device.url);
+    if (isValidPairingToken(device.token)) {
+      return { ...device, token: device.token.trim() };
+    }
+    const token = (device.id ? tokensById.get(device.id) : undefined) ?? tokensByUrl.get(device.url);
     return token ? { ...device, token } : device;
   });
 }
@@ -97,12 +157,39 @@ async function writeDevicesUnlocked(input: unknown): Promise<DeviceFile> {
   const dir = resolveDataDir();
   await fs.mkdir(dir, { recursive: true });
   const target = configPath();
+  const backup = `${target}.bak`;
   // Unique per write: two concurrent writers must not share a temp name,
   // or one's finally unlink drops the other's rename.
   const temporary = `${target}.tmp-${process.pid}-${randomUUID()}`;
   try {
     await fs.writeFile(temporary, JSON.stringify(payload), "utf8");
+
+    // Maintain .bak backup of existing file ONLY IF IT IS VALID and not corrupted
+    try {
+      const existing = await fs.readFile(target, "utf8");
+      if (existing.trim().length > 0) {
+        const parsedExisting = JSON.parse(existing.replace(/^\uFEFF/, ""));
+        if (validateDeviceFile(parsedExisting).valid) {
+          const bakTmp = `${backup}.tmp-${process.pid}-${randomUUID()}`;
+          await fs.writeFile(bakTmp, existing, "utf8");
+          await fs.rename(bakTmp, backup).catch(() => undefined);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
     await fs.rename(temporary, target);
+
+    // If no backup exists yet, keep initial valid backup
+    try {
+      const bakExists = await fs.stat(backup).then(() => true).catch(() => false);
+      if (!bakExists) {
+        await fs.writeFile(backup, JSON.stringify(payload), "utf8");
+      }
+    } catch {
+      // ignore
+    }
   } finally {
     await fs.unlink(temporary).catch(() => undefined);
   }

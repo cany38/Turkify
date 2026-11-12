@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
 
 /**
  * Registry of living helper processes.
@@ -16,7 +16,7 @@ import type { ChildProcess } from "node:child_process";
  * survives module reload in dev mode.
  */
 
-export type ChildPurpose = "badge" | "playback" | "download";
+export type ChildPurpose = "badge" | "playback" | "download" | "playlist";
 
 interface Entry {
   child: ChildProcess;
@@ -51,6 +51,41 @@ export function registerChild(child: ChildProcess, purpose: ChildPurpose): () =>
 }
 
 /**
+ * Kills the process together with whatever it spawned.
+ *
+ * Why `/T` is not optional: `child.kill()` only signals the direct child.
+ * A helper started through a `cmd.exe` shim survives the shim, and
+ * measurement showed the counter still holding a stray process after a
+ * plain kill. `taskkill /T /F` walks the whole tree, which is what the
+ * launcher's own `Durdur` path already does.
+ */
+export function killChildTree(child: ChildProcess): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const pid = child.pid;
+  if (pid == null) {
+    try {
+      child.kill();
+    } catch {
+      // The process may already be dead; the record is cleaned up on `close`.
+    }
+    return;
+  }
+  if (process.platform === "win32") {
+    try {
+      spawnSync("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
+      return;
+    } catch {
+      // taskkill missing or denied: fall through to the plain signal.
+    }
+  }
+  try {
+    child.kill();
+  } catch {
+    // The process may already be dead; the record is cleaned up on `close`.
+  }
+}
+
+/**
  * Kills every process with the given purpose and returns how many it killed.
  * The record is not deleted here: when the process emits `close` it calls
  * its own release function and cleans up, so there is no double-delete race.
@@ -60,12 +95,23 @@ export function killByPurpose(purpose: ChildPurpose): number {
   for (const entry of registry.values()) {
     if (entry.purpose !== purpose) continue;
     if (entry.child.exitCode !== null || entry.child.signalCode !== null) continue;
-    try {
-      entry.child.kill();
-      killed += 1;
-    } catch {
-      // The process may already be dead; the record is cleaned up on `close`.
-    }
+    killChildTree(entry.child);
+    killed += 1;
+  }
+  return killed;
+}
+
+/**
+ * Kills everything still registered and returns how many it killed. Used by
+ * the shutdown route: `process.exit` leaves the helpers orphaned otherwise,
+ * and they keep holding sockets after the server is gone.
+ */
+export function killAllChildren(): number {
+  let killed = 0;
+  for (const entry of registry.values()) {
+    if (entry.child.exitCode !== null || entry.child.signalCode !== null) continue;
+    killChildTree(entry.child);
+    killed += 1;
   }
   return killed;
 }

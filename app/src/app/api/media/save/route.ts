@@ -4,6 +4,7 @@ import path from "path";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { MUSICS_DIR, claimExclusiveFile, sanitizeMusicFileName } from "../../../../lib/musics-dir";
+import { hostOnlyRejection } from "../../../../lib/lan-guard";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -43,6 +44,10 @@ async function streamBodyToFile(
  * reports "skipped".
  */
 export async function POST(request: NextRequest) {
+  // Writing into the library belongs to the machine: a paired phone that
+  // found the API must not be able to fill the disk with uploads.
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   const rawName = request.nextUrl.searchParams.get("name")?.trim() ?? "";
   if (!rawName) {
     return NextResponse.json({ error: "Dosya adı gerekli." }, { status: 400 });
