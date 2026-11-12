@@ -54,7 +54,11 @@ if not exist "%APP_DIR%\node_modules\" (
 )
 
 echo Turkify baslatiliyor, bu pencere birazdan kapanacak...
-powershell -NoProfile -WindowStyle Hidden -Command "$root=$env:TURKIFY_ROOT; $log=Join-Path $root '.runtime\server.log'; $app=Join-Path $root 'app'; Start-Process -FilePath 'cmd.exe' -ArgumentList '/c',('npm run dev -- -p 3400 -H 127.0.0.1 > ""' + $log + '"" 2>&1') -WorkingDirectory $app -WindowStyle Hidden"
+REM Sunucu cmd.exe uzerinden degil, dogrudan npm.cmd ile baslatiliyor:
+REM '> ""...""' bicimindeki yonlendirme bosluklu yollarda sessizce hicbir sey
+REM yapmiyor (cmd 0 donup cikiyor, sunucu hic acilmiyor). PowerShell'in kendi
+REM yonlendirmesi kullaniliyor; iki akim ayri dosyalarda toplaniyor.
+powershell -NoProfile -WindowStyle Hidden -Command "$root=$env:TURKIFY_ROOT; $log=Join-Path $root '.runtime\server.log'; $err=Join-Path $root '.runtime\server.err.log'; $app=Join-Path $root 'app'; Start-Process -FilePath 'npm.cmd' -ArgumentList 'run','dev','--','-p','3400','-H','127.0.0.1' -WorkingDirectory $app -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $err"
 powershell -NoProfile -Command "$n=0; while ($n -lt 60) { try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3400,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1000); $c.Close(); if ($ok) { exit 0 } } catch { }; Start-Sleep -Seconds 1; $n=$n+1 }; exit 1"
 set /a "LAUNCH_ERR=%ERRORLEVEL%"
 del "%RUNTIME_DIR%\launcher.lock" 2>nul
@@ -64,6 +68,11 @@ if %LAUNCH_ERR% neq 0 (
     echo.
     echo Son sunucu kayitlari:
     powershell -NoProfile -Command "$root=$env:TURKIFY_ROOT; Get-Content -LiteralPath (Join-Path $root '.runtime\server.log') -Tail 15 -ErrorAction SilentlyContinue"
+  )
+  if exist "%RUNTIME_DIR%\server.err.log" (
+    echo.
+    echo Hata kayitlari:
+    powershell -NoProfile -Command "$root=$env:TURKIFY_ROOT; $p=Join-Path $root '.runtime\server.err.log'; if ((Get-Item -LiteralPath $p -ErrorAction SilentlyContinue).Length -gt 0) { Get-Content -LiteralPath $p -Tail 15 -ErrorAction SilentlyContinue }"
   )
   echo.
   echo Durdur ile temizleyip tekrar dene.
