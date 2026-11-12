@@ -39,7 +39,10 @@ import { readSharedSettings } from "./transfer";
  *   anahtarsiz cevap verir, baska hicbir sey vermez.
  */
 
+/** Audio road cap; a video podcast is allowed the size its download got. */
 const MAX_SERVED_BYTES = 200 * 1024 * 1024;
+const MAX_SERVED_VIDEO_BYTES = 4096 * 1024 * 1024;
+const VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".webm", ".mkv", ".mov"]);
 
 const CONTENT_TYPES: Record<string, string> = {
   ".mp3": "audio/mpeg",
@@ -51,6 +54,10 @@ const CONTENT_TYPES: Record<string, string> = {
   ".wav": "audio/wav",
   ".flac": "audio/flac",
   ".aac": "audio/aac",
+  ".mp4": "video/mp4",
+  ".m4v": "video/x-m4v",
+  ".mkv": "video/x-matroska",
+  ".mov": "video/quicktime",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
@@ -191,7 +198,14 @@ export async function handleRequest(request: http.IncomingMessage, response: htt
   jsonError(response, 404, "Bu adres yok.");
 }
 
-const TRACK_EXT = new Set([".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac"]);
+/**
+ * Ses ve video: karsi cihaz bir video podcast'u da kendi kutuphanesine
+ * cekebilir. Yalnizca oynatilabilir kaplar.
+ */
+const TRACK_EXT = new Set([
+  ".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac",
+  ".mp4", ".m4v", ".mkv", ".mov",
+]);
 
 /** `/api/media/list` ile ayni sekil: karsi cihazin bekledigi liste. */
 async function serveTrackList(response: http.ServerResponse): Promise<void> {
@@ -309,7 +323,10 @@ async function serveFile(
     return;
   }
   const size = stat.size;
-  if (size <= 0 || size > MAX_SERVED_BYTES) {
+  const limit = VIDEO_EXTENSIONS.has(path.extname(fileName).toLowerCase())
+    ? MAX_SERVED_VIDEO_BYTES
+    : MAX_SERVED_BYTES;
+  if (size <= 0 || size > limit) {
     jsonError(response, 404, "Dosya okunamadi.");
     return;
   }

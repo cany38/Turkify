@@ -303,6 +303,10 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
 
     for (const [fileName, entry] of Object.entries(meta)) {
       if (!audioFileSet.has(fileName)) continue;
+      // A video podcast shares the `.webm` extension with an audio download,
+      // and its record is the only thing that tells them apart. Migrating one
+      // would replace the picture with an audio-only file, so it stays put.
+      if (entry.videoHeight) continue;
       if (!entry.libraryId || !entry.origin || !entry.externalId) continue;
       tracks.push({
         libraryId: entry.libraryId,

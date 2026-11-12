@@ -103,28 +103,20 @@ export function getYtDlpVideoStreamSelector(height: number): string {
 /** Height a streamed (not downloaded) video podcast opens at. */
 export const DEFAULT_STREAM_VIDEO_HEIGHT = 480;
 
-/** Video extensions a downloaded podcast may land as. */
+/**
+ * Containers a video can land as.
+ *
+ * Deliberately the set `/api/media` serves and a WebView can decode. The
+ * wider list once advertised containers Chromium has no decoder for (avi,
+ * wmv, flv, ts, mpg, vob…): a row appeared in the library and then refused
+ * to play, which reads as a broken song rather than an unsupported file.
+ */
 export const VIDEO_EXTENSIONS = [
   ".mp4",
   ".m4v",
   ".webm",
   ".mkv",
   ".mov",
-  ".avi",
-  ".wmv",
-  ".flv",
-  ".f4v",
-  ".ts",
-  ".mts",
-  ".m2ts",
-  ".mpg",
-  ".mpeg",
-  ".m2v",
-  ".3gp",
-  ".3g2",
-  ".ogv",
-  ".vob",
-  ".divx",
 ] as const;
 
 /** True when a file name ends in a video container the app can carry. */

@@ -213,7 +213,11 @@ export function PodcastVideoDock({
   // Pull the picture back when it drifts too far from the sound (seeks).
   useEffect(() => {
     const el = videoRef.current;
-    if (!el || el.readyState === 0) return;
+    // A buffering picture has no currentTime worth trusting yet: seeking it
+    // there cancels the request that was already in flight, which starts the
+    // next one, and the two keep cancelling each other. Only a picture with
+    // data in hand is corrected.
+    if (!el || el.readyState < 3) return;
     if (Math.abs(el.currentTime - currentTime) > MAX_DRIFT) {
       try {
         el.currentTime = currentTime;
