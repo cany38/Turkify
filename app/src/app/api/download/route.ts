@@ -29,7 +29,10 @@ import { noteYoutubeFailure } from "../../../lib/youtube-cooldown";
 import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, friendlyYoutubeError, pushCookies, pushFallbackClients } from "../../../lib/yt-dlp-auth";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 120;
+// The ceiling follows what the route fetches: a video podcast runs minutes,
+// not the two minutes a song needs, and the platform must not cut it off
+// before its own timeout can report the failure cleanly.
+export const maxDuration = 600;
 const progressGlobal = globalThis as typeof globalThis & { __downloadProgress?: Map<string, { percent: number; phase: "matching" | "downloading"; updatedAt: number }> };
 const progress = progressGlobal.__downloadProgress ??= new Map();
 export async function GET(request: NextRequest) {
@@ -560,7 +563,9 @@ export async function POST(request: NextRequest) {
       }
       ytArgs.push("--", downloadUrl);
       return await runCommand("python", ytArgs, {
-        timeoutMs: 120_000,
+        // A video is tens of times larger than a song; 1080p does not fit in
+        // the 120 s an audio download gets. A cancel still lands instantly.
+        timeoutMs: videoMode ? 300_000 : 120_000,
         onProgress,
         signal: jobController.signal,
       });
@@ -599,7 +604,9 @@ export async function POST(request: NextRequest) {
         const alternateId = firstVideoId(probe.stdout);
         if (alternateId) {
           console.info(`[download] trying the next upload: ${displayBase}`);
-          result = await runYtDlp(`https://www.youtube.com/watch?v=${alternateId}`);
+          // A video download keeps its selector here too, or the alternate
+          // upload lands audio-only and the video search finds no file.
+          result = await runYtDlp(`https://www.youtube.com/watch?v=${alternateId}`, false, videoOptions?.primary);
         }
       }
     }
@@ -663,7 +670,9 @@ export async function POST(request: NextRequest) {
           const fallbackUrl = `https://www.youtube.com/watch?v=${fallbackId}`;
           if (fallbackUrl !== downloadUrl) {
             console.info(`[download] retrying (${fallbackId}): ${displayBase}`);
-            result = await runYtDlp(fallbackUrl);
+            // Same road for video: the retry must ask for the video flavour,
+            // never quietly drop to an audio-only download.
+            result = await runYtDlp(fallbackUrl, false, videoOptions?.primary);
           }
         }
       }
