@@ -104,8 +104,9 @@ def search_youtube(query: str, limit: int = 10, podcast: bool = False) -> str:
 
 @_reporting_failures
 def probe_format(source: str, value: str, audio_format: str = "aac",
-                 music_directory: str = "") -> str:
-    return turkify_downloader.probe_format_json(source, value, audio_format, music_directory)
+                 music_directory: str = "", expected_duration: int = 0) -> str:
+    return turkify_downloader.probe_format_json(
+        source, value, audio_format, music_directory, expected_duration)
 
 
 @_reporting_failures

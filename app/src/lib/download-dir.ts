@@ -31,6 +31,10 @@ export function normalizeDownloadDirInput(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().replace(/^"(.*)"$/, "$1").trim();
   if (!trimmed || trimmed.includes("\0")) return null;
+  // A UNC path (\\server\share) opens an SMB connection to a host the user
+  // typed; an attacker can point it at their own machine and harvest the
+  // NetNTLMv2 hash. The download folder must be a local path.
+  if (/^[\\/]{2}/.test(trimmed)) return null;
   if (!path.isAbsolute(trimmed)) return null;
   return path.normalize(trimmed);
 }
@@ -73,7 +77,15 @@ export async function checkDownloadDir(dir: string): Promise<string | null> {
     return null;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return "Klasör bulunamadı.";
+    if (code === "ENOENT") {
+      // The folder may simply not exist yet; accept it when it can be made.
+      try {
+        await fs.promises.mkdir(dir, { recursive: true });
+        return null;
+      } catch {
+        return "Klasör bulunamadı.";
+      }
+    }
     if (code === "EACCES" || code === "EPERM") return "Bu klasöre yazma izni yok.";
     return "Klasöre erişilemedi.";
   }

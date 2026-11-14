@@ -180,6 +180,13 @@ final class TurkifyStorage {
                     item["coverNativePath"] = cover.path
                 }
             }
+            let ext = ".\((fileName as NSString).pathExtension.lowercased())"
+            let entryMeta = metadata[fileName] as? [String: Any]
+            let metaVideo = entryMeta?["video"] as? Bool == true
+            let metaVideoHeight = (entryMeta?["videoHeight"] as? NSNumber)?.intValue ?? 0
+            if TurkifySupport.videoByExtensionSet.contains(ext) || metaVideo || metaVideoHeight > 0 {
+                item["video"] = true
+            }
             result.append(item)
         }
         return result
@@ -241,6 +248,22 @@ final class TurkifyStorage {
             let height = Int(payload["quality"] as? String ?? "") ?? 0
             if height > 0 { entry["videoHeight"] = height }
         }
+        metadata[fileName] = entry
+        try writeAtomically(metaURL(), data: TurkifySupport.jsonString(metadata).data(using: .utf8) ?? Data())
+    }
+
+    /// Flags an uploaded media track (such as a .webm video) as carrying video.
+    func markUploadedVideo(fileName: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var metadata = (try? readMetaForWriteLocked()) ?? [:]
+        var entry = metadata[fileName] as? [String: Any] ?? [:]
+        if entry["title"] == nil {
+            let stem = (fileName as NSString).deletingPathExtension
+            entry["title"] = stem.isEmpty ? fileName : stem
+        }
+        entry["video"] = true
+        entry["updatedAt"] = Int(Date().timeIntervalSince1970 * 1000)
         metadata[fileName] = entry
         try writeAtomically(metaURL(), data: TurkifySupport.jsonString(metadata).data(using: .utf8) ?? Data())
     }

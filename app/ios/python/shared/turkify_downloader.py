@@ -827,6 +827,7 @@ def download_search(
     if len(cleaned) < 2:
         raise ValueError("Search query is too short")
     target = _search_target(1, cleaned)
+    search_fallback = "ytsearch1"
     if expected_duration > 0:
         factory = ydl_factory
         if factory is None:
@@ -836,7 +837,11 @@ def download_search(
         matched = match_by_duration(cleaned, expected_duration, factory, music_directory)
         if matched:
             target = f"https://www.youtube.com/watch?v={matched}"
-    return _download(target, title, music_directory, progress, ydl_factory, "ytsearch1", audio_format, video_height)
+            # A duration match already names the video, so the search
+            # fallback has nothing to add - and would turn that URL into a
+            # "search query" the moment an age gate asks for another upload.
+            search_fallback = None
+    return _download(target, title, music_directory, progress, ydl_factory, search_fallback, audio_format, video_height)
 
 
 def download_search_json(
@@ -883,16 +888,21 @@ def search_youtube(
         raise _friendly_yt_error(error) from error
     results = []
     for entry in (info or {}).get("entries") or []:
+        # A flat search lists unavailable videos as None; skipping them keeps
+        # one dead row from taking the whole search down.
+        if not isinstance(entry, dict):
+            continue
         video_id = str(entry.get("id") or "")
         if not video_id:
             continue
+        seconds = entry.get("duration")
         results.append(
             {
                 "id": f"youtube-{video_id}",
                 "title": str(entry.get("title") or "Unknown")[:200],
                 "artist": str(entry.get("uploader") or entry.get("channel") or "YouTube")[:200],
                 "album": "YouTube",
-                "duration": int(entry.get("duration") or 0),
+                "duration": int(seconds) if isinstance(seconds, (int, float)) and seconds > 0 else 0,
                 "cover": str(entry.get("thumbnail") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"),
                 "source": "youtube",
                 "videoId": video_id,
@@ -948,6 +958,7 @@ def resolve_stream(
     if selector is None:
         raise ValueError("Unsupported stream format")
     default_search = None
+    query = ""
     if source == "youtube":
         target = f"https://www.youtube.com/watch?v={value}"
         if not _is_youtube_url(target):
@@ -1045,13 +1056,16 @@ def probe_format(
     audio_format: str = "aac",
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
     music_directory: str = "",
+    expected_duration: int = 0,
 ) -> dict[str, Any] | None:
     """Codec badge: what the chosen format really arrives as (desktop `/api/format` contract).
 
     Same yt-dlp match as playback and download, so the badge shows what the
-    user gets. None when nothing matching the requested format is available.
+    user gets. `expected_duration` is the track's length: passing it keeps the
+    badge on the same upload the player will pick. None when nothing matching
+    the requested format is available.
     """
-    stream = resolve_stream(source, value, audio_format, ydl_factory, 0, music_directory)
+    stream = resolve_stream(source, value, audio_format, ydl_factory, expected_duration, music_directory)
     codec = stream["acodec"].lower()
     ext = stream["ext"]
     wanted_opus = audio_format == "opus"
@@ -1072,6 +1086,13 @@ def probe_format(
 
 
 def probe_format_json(
-    source: str, value: str, audio_format: str = "aac", music_directory: str = ""
+    source: str,
+    value: str,
+    audio_format: str = "aac",
+    music_directory: str = "",
+    expected_duration: int = 0,
 ) -> str:
-    return json.dumps(probe_format(source, value, audio_format, None, music_directory), ensure_ascii=False)
+    return json.dumps(
+        probe_format(source, value, audio_format, None, music_directory, expected_duration),
+        ensure_ascii=False,
+    )

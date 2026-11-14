@@ -1,4 +1,5 @@
 import type { AudioFormat } from "./audio-format";
+import { getMediaExtension, VIDEO_MEDIA_EXTENSIONS } from "./media-formats";
 
 /**
  * Podcast download quality.
@@ -122,7 +123,8 @@ export const VIDEO_EXTENSIONS = [
 /** True when a file name ends in a video container the app can carry. */
 export function isVideoFileName(fileName: string): boolean {
   const lower = fileName.toLowerCase();
-  return VIDEO_EXTENSIONS.some((extension) => lower.endsWith(extension));
+  if (VIDEO_EXTENSIONS.some((extension) => lower.endsWith(extension))) return true;
+  return VIDEO_MEDIA_EXTENSIONS.has(getMediaExtension(lower));
 }
 
 /**
@@ -132,11 +134,12 @@ export function isVideoFileName(fileName: string): boolean {
  */
 export function isVideoTrack(track: unknown): boolean {
   if (typeof track !== "object" || track === null) return false;
-  const t = track as { podcast?: unknown; hasVideo?: unknown; videoHeight?: unknown };
+  const t = track as { podcast?: unknown; hasVideo?: unknown; videoHeight?: unknown; fileName?: unknown };
   return (
     t.podcast === true ||
     t.hasVideo === true ||
-    (typeof t.videoHeight === "number" && t.videoHeight > 0)
+    (typeof t.videoHeight === "number" && t.videoHeight > 0) ||
+    (typeof t.fileName === "string" && VIDEO_MEDIA_EXTENSIONS.has(getMediaExtension(t.fileName)))
   );
 }
 

@@ -6,6 +6,11 @@ import { ensureTrackLibraryIds, pruneOrphanedTrackData, readTrackMeta } from "..
 import { readCodecMigrationLegacyNames } from "../../../../lib/codec-migration";
 import { inspectAudioFile } from "../../../../lib/external-audio";
 import { VIDEO_EXTENSIONS } from "../../../../lib/podcast";
+import {
+  ALLOWED_MEDIA_EXTENSIONS,
+  AUDIO_MEDIA_EXTENSIONS,
+  VIDEO_MEDIA_EXTENSIONS,
+} from "../../../../lib/media-formats";
 import { randomUUID } from "node:crypto";
 
 export const dynamic = "force-dynamic";
@@ -25,12 +30,12 @@ const AUDIO_EXT = new Set([
 // Video podcasts land in the same folder; the player reads their audio track
 // and the rows wear a video-quality badge. The list carries the wide video
 // set so a hand-added video shows up too.
-const VIDEO_EXT = new Set<string>(VIDEO_EXTENSIONS);
+const VIDEO_EXT = new Set<string>([...VIDEO_EXTENSIONS, ...VIDEO_MEDIA_EXTENSIONS]);
 // A `.webm` is usually the audio-only opus download; only its record (a
 // videoHeight) can tell it apart from a video, so the extension alone is not
 // enough for that one.
-const VIDEO_BY_EXT = new Set<string>(VIDEO_EXTENSIONS.filter((extension) => extension !== ".webm"));
-const ALLOWED_EXT = new Set([...AUDIO_EXT, ...VIDEO_EXT]);
+const VIDEO_BY_EXT = new Set<string>(Array.from(VIDEO_EXT).filter((extension) => extension !== ".webm"));
+const ALLOWED_EXT = new Set([...ALLOWED_MEDIA_EXTENSIONS, ...AUDIO_MEDIA_EXTENSIONS, ...VIDEO_EXT]);
 
 /**
  * Lists the audio files at the root of the `Musics` folder.
@@ -152,7 +157,7 @@ export async function GET() {
         ...(entryMeta?.libraryId ? { libraryId: entryMeta.libraryId } : {}),
         ...(entryMeta?.podcast ? { podcast: true as const } : {}),
         ...(entryMeta?.videoHeight ? { videoHeight: entryMeta.videoHeight } : {}),
-        ...(VIDEO_BY_EXT.has(ext) || entryMeta?.videoHeight ? { video: true as const } : {}),
+        ...(VIDEO_BY_EXT.has(ext) || entryMeta?.videoHeight || entryMeta?.video ? { video: true as const } : {}),
         ...(entryMeta?.libraryId
           ? {
               previousFileNames: Array.from(

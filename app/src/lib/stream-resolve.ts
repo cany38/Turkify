@@ -32,6 +32,8 @@ const RESOLVE_TIMEOUT_MS = 25_000;
  */
 const ALTERNATE_TIMEOUT_MS = 40_000;
 
+const CACHE_MAX_ENTRIES = 500;
+
 interface CacheEntry {
   url: string;
   expiresAt: number;
@@ -42,12 +44,45 @@ interface FailureEntry {
   expiresAt: number;
 }
 
+type DirectResolveResult = { url: string | null; error: string; aborted: boolean };
+
 const cacheGlobal = globalThis as typeof globalThis & {
   __turkifyStreamUrlCache?: Map<string, CacheEntry>;
   __turkifyStreamFailCache?: Map<string, FailureEntry>;
+  __turkifyStreamInFlight?: Map<string, Promise<DirectResolveResult>>;
 };
 const urlCache = (cacheGlobal.__turkifyStreamUrlCache ??= new Map<string, CacheEntry>());
 const failCache = (cacheGlobal.__turkifyStreamFailCache ??= new Map<string, FailureEntry>());
+const inFlight = (cacheGlobal.__turkifyStreamInFlight ??= new Map<string, Promise<DirectResolveResult>>());
+
+function rememberUrl(key: string, url: string, expiresAt = Date.now() + CACHE_TTL_MS): void {
+  const now = Date.now();
+  urlCache.delete(key);
+  urlCache.set(key, { url, expiresAt });
+  for (const [k, entry] of urlCache) {
+    if (entry.expiresAt <= now) urlCache.delete(k);
+  }
+  while (urlCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = urlCache.keys().next();
+    if (oldest.done) break;
+    urlCache.delete(oldest.value);
+  }
+}
+
+function rememberFailure(key: string, error: string): void {
+  const now = Date.now();
+  failCache.delete(key);
+  failCache.set(key, { error, expiresAt: now + NEGATIVE_TTL_MS });
+  for (const [k, entry] of failCache) {
+    if (entry.expiresAt <= now) failCache.delete(k);
+  }
+  while (failCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = failCache.keys().next();
+    if (oldest.done) break;
+    failCache.delete(oldest.value);
+  }
+}
+
 
 export interface StreamTarget {
   cacheKey: string;
@@ -281,12 +316,38 @@ async function getDirectUrl(
   const now = Date.now();
   const cached = urlCache.get(cacheKey);
   if (cached && now < cached.expiresAt) return { url: cached.url, error: "", aborted: false };
+  if (signal.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
 
-  const resolved = await resolveDirectUrl(target, selector, signal, alternateQuery);
-  if (resolved.url) {
-    urlCache.set(cacheKey, { url: resolved.url, expiresAt: now + CACHE_TTL_MS });
+  let shared = inFlight.get(cacheKey);
+  if (!shared) {
+    const controller = new AbortController();
+    shared = resolveDirectUrl(target, selector, controller.signal, alternateQuery)
+      .then((resolved) => {
+        if (resolved.url) rememberUrl(cacheKey, resolved.url);
+        return resolved;
+      })
+      .finally(() => {
+        inFlight.delete(cacheKey);
+      });
+    inFlight.set(cacheKey, shared);
   }
-  return resolved;
+
+  return new Promise((resolve) => {
+    const onAbort = () => resolve({ url: null, error: "İstek iptal edildi.", aborted: true });
+    signal.addEventListener("abort", onAbort, { once: true });
+    void shared!.then(
+      (res) => {
+        signal.removeEventListener("abort", onAbort);
+        if (!signal.aborted) resolve(res);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        if (!signal.aborted) {
+          resolve({ url: null, error: err instanceof Error ? err.message : String(err), aborted: false });
+        }
+      },
+    );
+  });
 }
 
 /** Drops a resolved address from the cache; called when a stale address errors. */
@@ -348,7 +409,7 @@ async function resolveFirst(
         alternateQuery,
       );
       if (matched.url) {
-        urlCache.set(spec.cacheKey, { url: matched.url, expiresAt: Date.now() + CACHE_TTL_MS });
+        rememberUrl(spec.cacheKey, matched.url);
       }
       if (matched.url || matched.aborted) return matched;
     }
@@ -415,10 +476,7 @@ export async function resolveStream(
       if (fallback.url) {
         // Also write the fallback address under the real key: when the
         // stream endpoint repeats the same request, yt-dlp stays idle.
-        urlCache.set(spec.cacheKey, {
-          url: fallback.url,
-          expiresAt: Date.now() + CACHE_TTL_MS,
-        });
+        rememberUrl(spec.cacheKey, fallback.url);
       }
       url = fallback.url;
       error = fallback.error;
@@ -429,10 +487,7 @@ export async function resolveStream(
   // read it); what leaves the module is the app's own wording.
   const message = friendlyYoutubeError(error) ?? error;
   if (!url && !signal.aborted) {
-    failCache.set(spec.cacheKey, {
-      error: message || "Ses akışı bulunamadı.",
-      expiresAt: Date.now() + NEGATIVE_TTL_MS,
-    });
+    rememberFailure(spec.cacheKey, message || "Ses akışı bulunamadı.");
   }
   return { url, error: message, aborted: false, cached: false };
 }

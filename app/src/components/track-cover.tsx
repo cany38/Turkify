@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 const MAX_CONCURRENT_COVERS = 2;
 const COVER_TIMEOUT_MS = 2_000;
+const MAX_RESOLVED_COVERS = 500;
 
 interface CoverJob {
   cancelled: boolean;
@@ -16,6 +17,16 @@ interface CoverJob {
 const pendingJobs: CoverJob[] = [];
 const resolvedCovers = new Map<string, string>();
 let activeJobs = 0;
+
+function rememberCover(key: string, url: string): void {
+  resolvedCovers.delete(key);
+  resolvedCovers.set(key, url);
+  while (resolvedCovers.size > MAX_RESOLVED_COVERS) {
+    const oldest = resolvedCovers.keys().next();
+    if (oldest.done) break;
+    resolvedCovers.delete(oldest.value);
+  }
+}
 
 function preloadCover(url: string): Promise<boolean> {
   return new Promise((resolve) => {
@@ -49,7 +60,7 @@ function pumpCoverQueue(): void {
       for (const url of job.urls) {
         if (job.cancelled) return;
         if (await preloadCover(url)) {
-          resolvedCovers.set(job.key, url);
+          rememberCover(job.key, url);
           if (!job.cancelled) job.onReady(url);
           return;
         }

@@ -1,5 +1,4 @@
 import Foundation
-import PythonKit
 
 /// Runs the Android build's own downloader on iOS.
 ///
@@ -27,10 +26,19 @@ final class TurkifyPython {
 
     /// Where the app keeps music, so the Python side can find `cookies.txt`
     /// before any download has run. Set once from the plugin's `load()`.
-    private static var musicDirectory = ""
+    private static let directoryLock = NSLock()
+    private static var _musicDirectory = ""
 
     static func setMusicDirectory(_ directory: String) {
-        musicDirectory = directory
+        directoryLock.lock()
+        _musicDirectory = directory
+        directoryLock.unlock()
+    }
+
+    private static func currentMusicDirectory() -> String {
+        directoryLock.lock()
+        defer { directoryLock.unlock() }
+        return _musicDirectory
     }
 
     private enum State { case idle, ready, unavailable }
@@ -78,11 +86,19 @@ final class TurkifyPython {
         setenv("PYTHONDONTWRITEBYTECODE", "1", 1)
         setenv("PYTHONUTF8", "1", 1)
 
-        do {
-            _ = try Python.attemptImport("turkify_ios_bridge")
+        // Trigger PythonInterface.init() (which calls Py_Initialize() on this thread),
+        // then immediately release the GIL via PyEval_SaveThread() so any GCD thread
+        // can safely acquire/release the GIL via PyGILState_Ensure/PyGILState_Release.
+        _ = Python.builtins
+        _ = PyEval_SaveThread()
+
+        let imported: Bool = Self.withGIL {
+            (try? Python.attemptImport("turkify_ios_bridge")) != nil
+        }
+        if imported {
             state = .ready
             return true
-        } catch {
+        } else {
             state = .unavailable
             return false
         }
@@ -114,16 +130,19 @@ final class TurkifyPython {
         call { bridge in bridge.search_youtube(query, limit) }
     }
 
-    func probeFormat(source: String, value: String, format: String) -> Outcome {
+    func probeFormat(source: String, value: String, format: String,
+                     expectedDuration: Int = 0) -> Outcome {
+        let dir = Self.currentMusicDirectory()
         call { bridge in
-            bridge.probe_format(source, value, format, Self.musicDirectory)
+            bridge.probe_format(source, value, format, dir, expectedDuration)
         }
     }
 
     func resolveStream(source: String, value: String, format: String,
                        expectedDuration: Int, videoHeight: Int = 0) -> Outcome {
-        call { bridge in
-            bridge.resolve_stream(source, value, format, expectedDuration, Self.musicDirectory, videoHeight)
+        let dir = Self.currentMusicDirectory()
+        return call { bridge in
+            bridge.resolve_stream(source, value, format, expectedDuration, dir, videoHeight)
         }
     }
 
@@ -141,23 +160,31 @@ final class TurkifyPython {
 
     // MARK: - Plumbing
 
+    private static func withGIL<T>(_ work: () throws -> T) rethrows -> T {
+        let gil = PyGILState_Ensure()
+        defer { PyGILState_Release(gil) }
+        return try work()
+    }
+
     private func call(_ body: (PythonObject) -> PythonObject) -> Outcome {
         guard start() else {
             return .failed("Python çalıştırıcısı bu pakette yok.")
         }
-        do {
-            let bridge = try Python.attemptImport("turkify_ios_bridge")
-            let result = body(bridge)
-            let text = result.description
-            // The bridge hands an exception back instead of raising it.
-            if text.hasPrefix("{\"bridgeError\""),
-               let message = TurkifySupport.parseObject(text)["bridgeError"] as? String {
-                return .failed(message)
+        return Self.withGIL {
+            do {
+                let bridge = try Python.attemptImport("turkify_ios_bridge")
+                let result = body(bridge)
+                let text = result.description
+                // The bridge hands an exception back instead of raising it.
+                if text.hasPrefix("{\"bridgeError\""),
+                   let message = TurkifySupport.parseObject(text)["bridgeError"] as? String {
+                    return .failed(message)
+                }
+                // A Python None comes back as the string "None".
+                return text == "None" ? .failed("İndirici boş yanıt döndürdü.") : .ok(text)
+            } catch {
+                return .failed(Self.describe(error))
             }
-            // A Python None comes back as the string "None".
-            return text == "None" ? .failed("İndirici boş yanıt döndürdü.") : .ok(text)
-        } catch {
-            return .failed(Self.describe(error))
         }
     }
 

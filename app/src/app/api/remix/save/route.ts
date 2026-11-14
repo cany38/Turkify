@@ -106,6 +106,7 @@ export async function POST(request: NextRequest) {
   let name = desired;
   let target = path.join(dir, name);
   let written = 0;
+  let tooLarge = false;
 
   try {
     // The file handle opens before the body streams: a transient OS lock
@@ -118,12 +119,18 @@ export async function POST(request: NextRequest) {
     const source = Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]);
     source.on("data", (chunk: Buffer) => {
       written += chunk.byteLength;
-      if (written > MAX_BYTES) source.destroy(new Error("Dosya çok büyük."));
+      if (written > MAX_BYTES) {
+        tooLarge = true;
+        source.destroy(new Error("Dosya çok büyük."));
+      }
     });
     await pipeline(source, opened.stream);
   } catch (err) {
     // No half file may linger on disk; the user must not find a broken WAV.
     await fs.promises.rm(target, { force: true }).catch(() => undefined);
+    if (tooLarge) {
+      return NextResponse.json({ error: "Dosya çok büyük." }, { status: 413 });
+    }
     return NextResponse.json({ error: describeWriteError(err, target) }, { status: 500 });
   }
 

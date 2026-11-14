@@ -189,15 +189,15 @@ interface PitchPreservingMediaElement {
 /** Speed stays out of the graph: the browser's high-quality resampling is used. */
 function applySpeedToElement(el: HTMLAudioElement, speed: number, preservePitch = false): void {
   try {
-    el.playbackRate = speed;
+    const target = el as unknown as PitchPreservingMediaElement;
+    target.preservesPitch = preservePitch;
+    target.webkitPreservesPitch = preservePitch;
+    target.mozPreservesPitch = preservePitch;
   } catch {
     // ignore
   }
   try {
-    const target = el as unknown as PitchPreservingMediaElement;
-    target.preservesPitch = false;
-    target.webkitPreservesPitch = false;
-    target.mozPreservesPitch = false;
+    el.playbackRate = speed;
   } catch {
     // ignore
   }
@@ -458,13 +458,14 @@ export function useAudioPlayer(options: Options = {}) {
     writeStoredLeveler(false);
   }, []);
 
-  const ensureAudioGraph = useCallback(() => {
+  const ensureAudioGraph = useCallback((preservePitchOverride?: boolean) => {
     try {
       if (typeof window === "undefined") return;
       const el = audioRef.current;
       if (!el) return;
       // Speed is not graph-bound; applies even without Web Audio support.
-      applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
+      const preservePitch = preservePitchOverride ?? isVideoTrack(currentRef.current);
+      applySpeedToElement(el, remixRef.current.speed, preservePitch);
       // Nothing to colour the sound with, and no graph built yet: stay native.
       // Once a graph exists the element is already routed through it, so there
       // is no going back and the settings still have to be applied below.
@@ -605,8 +606,9 @@ export function useAudioPlayer(options: Options = {}) {
     setRemixState(nextRemix);
     if (shouldRestoreDirectPlayback(Boolean(chainRef.current), nextRemix, eqRef.current)) {
       restoreDirectAudioRef.current();
+      if (audioRef.current) applySpeedToElement(audioRef.current, nextRemix.speed, isVideoTrack(track));
     } else {
-      ensureAudioGraph();
+      ensureAudioGraph(isVideoTrack(track));
     }
     const el = audioRef.current;
     const myRequest = ++requestRef.current;
@@ -867,7 +869,7 @@ export function useAudioPlayer(options: Options = {}) {
     const order = orderIdsRef.current;
     const effective = queueRef.current;
     const cur = from;
-    if (!order || !cur) return;
+    if (!order || order.length === 0 || !cur) return;
     const pos = order.indexOf(cur.id);
     const base = pos >= 0 ? pos : orderPosRef.current;
     let nextPos = base + direction;
@@ -940,6 +942,7 @@ export function useAudioPlayer(options: Options = {}) {
       streamRetryRef.current = null;
       const d = Number.isFinite(el.duration) ? el.duration : 0;
       setDuration(d);
+      applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
       const pending = pendingSeekRef.current;
       if (pending !== null) {
         const position = d > 0 ? Math.min(pending, Math.max(0, d - 0.25)) : pending;
@@ -974,6 +977,7 @@ export function useAudioPlayer(options: Options = {}) {
       // pass ensureAudioGraph: undo a suspend issued at the last pause.
       window.clearTimeout(graphSuspendTimerRef.current);
       cancelPendingPause(pendingPauseRef);
+      applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
       const ctx = audioCtxRef.current;
       if (ctx && ctx.state !== "closed") {
         try {
@@ -1161,6 +1165,7 @@ export function useAudioPlayer(options: Options = {}) {
       direct.volume = volume;
       direct.muted = muted;
       audioRef.current = direct;
+      applySpeedToElement(direct, remixRef.current.speed, isVideoTrack(currentRef.current));
       detachCurrent = attach(direct);
       if (!source) return;
 

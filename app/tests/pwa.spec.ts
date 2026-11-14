@@ -57,7 +57,10 @@ test("PWA hides computer-transfer and download-only settings", async ({ page }) 
 
   await page.getByRole("button", { name: "Settings", exact: true }).first().click();
   await expect(page.getByRole("heading", { name: "Audio format" })).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Devices" })).toHaveCount(0);
+  // The PWA keeps a Devices section, but only for the file import: the
+  // paired-device list and its "Add device" form stay on the computer.
+  await expect(page.getByText("Your paired Turkify devices.")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add device" })).toHaveCount(0);
 });
 
 test("PWA opens an online result in a visible YouTube player", async ({ page }) => {

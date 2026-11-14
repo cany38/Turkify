@@ -253,6 +253,7 @@ async function stillReachable(
       cache: "no-store",
       signal: AbortSignal.any([signal, AbortSignal.timeout(REACHABILITY_TIMEOUT_MS)]),
     });
+    void response.body?.cancel().catch(() => undefined);
     return response.status >= 0;
   } catch {
     return false;

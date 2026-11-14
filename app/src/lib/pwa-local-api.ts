@@ -5,11 +5,11 @@ import {
   type PwaAudioRepository,
   type PwaAudioRecord,
 } from "./pwa-audio-store.ts";
+import { ALLOWED_MEDIA_EXTENSIONS, VIDEO_MEDIA_EXTENSIONS } from "./media-formats.ts";
 import { PWA_TRANSFER_SETTINGS_KEY } from "./pwa-transfer-import.ts";
 
-const AUDIO_EXTENSIONS = new Set([
-  ".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac",
-]);
+const AUDIO_EXTENSIONS = ALLOWED_MEDIA_EXTENSIONS;
+const chunkedUploads = new Map<string, Blob[]>();
 const EMPTY_LIBRARY: LibraryState = {
   likedIds: [],
   playlists: [],
@@ -164,10 +164,44 @@ export function createPwaRuntimeFetch(
         return json({ error: "Desteklenmeyen veya gecersiz dosya adi." }, 400);
       }
       const blob = await requestBlob(input, init);
-      if (blob.size < 256) return json({ error: "Dosya cok kucuk." }, 400);
+      if (blob.size < 1) return json({ error: "Dosya bos olamaz." }, 400);
       if (blob.size > PWA_MAX_AUDIO_BYTES) return json({ error: "Dosya cok buyuk." }, 413);
+
+      const uploadId = url.searchParams.get("uploadId")?.trim() ?? "";
+      let finalBlob = blob;
+      if (uploadId) {
+        const chunkIndex = Number(url.searchParams.get("chunkIndex"));
+        const totalChunks = Number(url.searchParams.get("totalChunks"));
+        if (
+          !Number.isInteger(chunkIndex) ||
+          !Number.isInteger(totalChunks) ||
+          totalChunks < 1 ||
+          chunkIndex < 0 ||
+          chunkIndex >= totalChunks
+        ) {
+          return json({ error: "Gecersiz parca bilgisi." }, 400);
+        }
+        const chunks = chunkedUploads.get(uploadId) ?? [];
+        if (chunkIndex === 0) chunks.length = 0;
+        if (chunks.length !== chunkIndex) {
+          return json({ error: "Parca sirasi uyusmuyor." }, 409);
+        }
+        const totalSoFar = chunks.reduce((sum, part) => sum + part.size, 0) + blob.size;
+        if (totalSoFar > PWA_MAX_AUDIO_BYTES) {
+          chunkedUploads.delete(uploadId);
+          return json({ error: "Dosya cok buyuk." }, 413);
+        }
+        chunks.push(blob);
+        if (chunkIndex + 1 < totalChunks) {
+          chunkedUploads.set(uploadId, chunks);
+          return json({ saved: false, skipped: false, partial: true, chunkIndex });
+        }
+        chunkedUploads.delete(uploadId);
+        finalBlob = new Blob(chunks, { type: blob.type || "application/octet-stream" });
+      }
+
       try {
-        const record = await repository.save(fileName, blob);
+        const record = await repository.save(fileName, finalBlob);
         return json({ saved: true, skipped: false, name: record.fileName });
       } catch (error) {
         const message = error instanceof Error ? error.message : "Kaydedilemedi.";
@@ -203,6 +237,7 @@ export function createPwaRuntimeFetch(
             artist: "",
             album: "",
             libraryId: record.id,
+            ...(VIDEO_MEDIA_EXTENSIONS.has(extensionOf(record.fileName)) ? { video: true as const } : {}),
             size: record.size,
             modifiedAt: record.modifiedAt,
             objectUrl,
@@ -220,6 +255,7 @@ export function createPwaRuntimeFetch(
           ...(meta.externalId ? { externalId: meta.externalId } : {}),
           ...(meta.libraryId ? { libraryId: meta.libraryId } : {}),
           ...(meta.previousFileNames?.length ? { previousFileNames: meta.previousFileNames } : {}),
+          ...(VIDEO_MEDIA_EXTENSIONS.has(extensionOf(record.fileName)) ? { video: true as const } : {}),
           size: record.size,
           modifiedAt: record.modifiedAt,
           objectUrl,

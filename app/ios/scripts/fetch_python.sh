@@ -14,7 +14,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 IOS_DIR="$(cd "$HERE/.." && pwd)"            # app/ios
 PROJECT_DIR="$IOS_DIR/App"                   # the Xcode project folder
 BUNDLE_PY="$PROJECT_DIR/app"                 # copied into the app bundle as /app
-REPO_ROOT="$(cd "$IOS_DIR/../../../.." && pwd)"
+REPO_ROOT="$(cd "$IOS_DIR/../../.." 2>/dev/null && pwd || pwd)"
 FORCE="${FORCE:-0}"
 
 # --- CPython (Python-Apple-support) ---------------------------------------
@@ -25,7 +25,7 @@ FORCE="${FORCE:-0}"
 if [ ! -d "$PROJECT_DIR/Python.xcframework" ] || [ "$FORCE" = "1" ]; then
   echo "==> fetching Python-Apple-support"
   TAG="$(curl -fsSL 'https://api.github.com/repos/beeware/Python-Apple-support/releases?per_page=100' \
-        | grep -o '"tag_name": *"[^"]*"' | cut -d'"' -f4 | grep -m1 '^3\.13-')"
+        | python3 -c 'import sys,json;d=json.load(sys.stdin);print(next((r["tag_name"] for r in d if str(r.get("tag_name","")).startswith("3.13-")), ""))')"
   if [ -z "$TAG" ]; then
     echo "    could not find a 3.13 release" >&2
     exit 1

@@ -1011,7 +1011,19 @@ final class TurkifyTransfer {
 
     private static func request(_ url: URL, token: String?) throws -> (Data, Int) {
         let httpRequest = try checkedRequest(url, token: token)
-        let (data, response) = try transferSession.data(for: httpRequest)
+        let semaphore = DispatchSemaphore(value: 0)
+        var outcome: Swift.Result<(Data, URLResponse), Error> = .failure(TurkifyTransferFailure("Cihaza bağlanılamadı."))
+        let task = transferSession.dataTask(with: httpRequest) { data, response, error in
+            if let error = error {
+                outcome = .failure(error)
+            } else if let response = response {
+                outcome = .success((data ?? Data(), response))
+            }
+            semaphore.signal()
+        }
+        task.resume()
+        semaphore.wait()
+        let (data, response) = try outcome.get()
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         return (data, status)
     }

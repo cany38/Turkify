@@ -36,13 +36,18 @@ Kurulum ve cihaz checklist'i güncel `README.md` içindedir. PWA için HTTPS Nex
 
 **Doğrulama durumu (dürüst):** `npm run test:unit` **9/9 geçti**, `npm run typecheck` **geçti**, `npm run lint` **0 error / 21 warning ile geçti**. Lint için generated `ios/App/App/public/**` çıktısı ignore edildi; kalan warning'ler mevcut `img`, hook dependency ve unused-field uyarılarıdır. `npm run mobile:build` geçti ve `dist-mobile` yenilendi. `cap sync ios` iki denemede de Node `uv_os_get_passwd ... ENOMEM` ile, Capacitor başlamadan, makinenin kaynak baskısı nedeniyle başarısız oldu; bu yüzden mevcut iOS `public` klasörü bu son local build ile sync edilmedi. CI workflow'u kendi macOS runner'ında `npm run mobile:sync` çalıştırır.
 
-## Mimari kararlar (neden böyle)
+## Mimari kararlar (güncel — gömülü CPython 3.13 + yt-dlp ile bağımsız indirme)
 
 - Capacitor 8.5.2 + SPM (CocoaPods yok). appId `com.cany38.turkify`.
-- **iOS'ta indirme yok** (yt-dlp/Chaquopy karşılığı yok, kullanıcı onayladı). Müzik telefona iki yolla gider:
-  1. **Transfer**: bilgisayardan dosya+kapak+like+playlist+geçmiş+ayarlar çekilir, offline çalar.
-  2. **Streaming**: aktarılmamış parça, bilgisayar açıkken onun `/api/stream`'inden akıtılır; bilgisayar yoksa net hata mesajı (i18n: `download.iosPlayNeedsComputer`).
-- **`turkifystream://` WKURLSchemeHandler** (`TurkifyStreamHandler.swift`): audio element → handler → bilgisayarın `/api/stream`'i. Cookie native tarafta eklenir (device store'dan origin'e bakılır), token sayfaya ASLA verilmez, redirect takip edilmez, Range pass-through (seek çalışır). URL formatı: `turkifystream://stream/?u=<encodeURIComponent(bilgisayarUrl + "/api/stream?...")>`.
+- **iOS'ta bilgisayardan bağımsız indirme ve akış var** (`Python.xcframework` / Python 3.13 + `yt-dlp` + `TurkifyPython.swift` + `turkify_ios_bridge.py` + `turkify_downloader.py`):
+  1. **Doğrudan İndirme & Akış (On-Device)**: Arama (`search_youtube`), akıştan çalma (`resolve_stream`), format sorgulama (`probe_format`), şarkı ve video (144p–1080p, Python tarafında fragmented MP4 birleştirme ile) indirme, Spotify/YouTube çalma listesi aktarma doğrudan telefondaki gömülü Python 3.13 yorumlayıcısı üzerinden çalışır (`CAN_DOWNLOAD = true`).
+  2. **Transfer / LAN Yedeği**: Bilgisayardan dosya+kapak+like+playlist+geçmiş+ayarlar çekme ve LAN üzerinden akış hâlâ desteklenir; gömülü Python olmadığında yedek olarak devreye girer.
+- **`turkifystream://` WKURLSchemeHandler** (`TurkifyStreamHandler.swift`): hem doğrudan çözümlenen YouTube akışlarını (gerekli HTTP başlıklarıyla) hem de bilgisayarın `/api/stream`'ini Range desteğiyle (`206 Partial Content`) vekillik ederek WKWebView'a akıtır.
+- **CPython GIL ve Swift 5 / Xcode 16 uyumluluğu**:
+  - `TurkifyPython.swift`, `project.pbxproj` (`PBXBuildFile`, `PBXFileReference`, `PBXGroup`, `PBXSourcesBuildPhase`) içine eklendi ve modül içi `PythonKit` ile bağlandı.
+  - `Py_Initialize()` sonrasında `PyEval_SaveThread()` çağrılarak ana/başlatıcı thread'in GIL'i bırakması sağlandı; tüm Python çağrıları `PyGILState_Ensure()` / `PyGILState_Release()` (`withGIL`) ile sarıldı.
+  - Python 3.13'te kaldırılan `_Py_ZeroStruct` sembolü `_Py_FalseStruct` (legacy fallback: `_Py_ZeroStruct`) olarak güncellendi; `PythonKit.swift` içindeki eski `@_fixed_layout` öznitelikleri temizlendi.
+  - `TurkifyVerify.swift`, `TurkifyTransfer.swift` ve `TurkifyNowPlaying.swift` içindeki eşzamanlı `URLSession` ve `MediaPlayer` derleme engelleri giderildi.
 - **Dosya formatları desktop/Android ile byte-uyumlu**: `Documents/Musics/` içinde audio + `.turkify-library.json` + `.turkify-meta.json` + `.turkify-shared-settings.json`; devices dosyası `Documents/.turkify-devices.json`. Transfer protokolü `TurkifyTransfer.java`'nın birebir port'u.
 - **Cleartext policy Swift'te**: http sadece loopback / RFC1918 / 100.64.0.0/10 (Tailscale); hostname http'de reddedilir; public host https ister; redirect hiçbir yerde takip edilmez. Info.plist'te `NSAllowsArbitraryLoads` açık çünkü telefon keyfi LAN adresine bağlanır — gerçek kapı koddaki politika.
 - **Arka plan ses**: `UIBackgroundModes: audio` + `/api/playback/state` POST'u `AVAudioSession`(.playback) aktive eder; `MPRemoteCommandCenter` komutları web'e `turkify-native-media-action` CustomEvent olarak gider (Android ile aynı kanal). Bu, cihazda test edilmemiş en riskli kalem.

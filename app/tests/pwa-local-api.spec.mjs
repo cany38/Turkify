@@ -110,3 +110,68 @@ test("PWA local API leaves hosted search requests on HTTPS", async () => {
   assert.equal(response?.status, 200);
   assert.equal(requestedUrl, "https://turkify.example/api/search?q=metallica");
 });
+
+test("PWA local API accepts wide audio formats and chunked video uploads", async () => {
+  const localApi = await loadLocalApi();
+  const records = new Map();
+  let seq = 0;
+  const repository = {
+    async list() {
+      return [...records.values()];
+    },
+    async save(fileName, blob) {
+      seq += 1;
+      const record = {
+        id: `pwa-track-${seq}`,
+        fileName,
+        blob,
+        size: blob.size,
+        modifiedAt: 5678,
+      };
+      records.set(fileName, record);
+      return record;
+    },
+    async delete(fileName) {
+      return records.delete(fileName);
+    },
+  };
+  const runtimeFetch = localApi?.createPwaRuntimeFetch(
+    async () => new Response("unexpected server request", { status: 500 }),
+    repository,
+    { createObjectUrl: (blob) => `blob:pwa/${blob.size}` },
+  );
+  assert.equal(typeof runtimeFetch, "function");
+
+  const wavRes = await runtimeFetch("https://turkify.example/api/media/save?name=sample.wav", {
+    method: "POST",
+    body: new Blob([new Uint8Array(64)], { type: "audio/wav" }),
+  });
+  assert.equal(wavRes.status, 200);
+
+  const part1 = new Uint8Array([1, 2, 3, 4]);
+  const part2 = new Uint8Array([5, 6, 7]);
+  const c1 = await runtimeFetch(
+    "https://turkify.example/api/media/save?name=movie.mp4&uploadId=u1&chunkIndex=0&totalChunks=2&video=1",
+    { method: "POST", body: part1 },
+  );
+  assert.equal(c1.status, 200);
+  assert.equal((await c1.json()).partial, true);
+
+  const c2 = await runtimeFetch(
+    "https://turkify.example/api/media/save?name=movie.mp4&uploadId=u1&chunkIndex=1&totalChunks=2&video=1",
+    { method: "POST", body: part2 },
+  );
+  assert.equal(c2.status, 200);
+  assert.deepEqual(await c2.json(), {
+    saved: true,
+    skipped: false,
+    name: "movie.mp4",
+  });
+
+  const listed = await (await runtimeFetch("https://turkify.example/api/media/list")).json();
+  const wavItem = listed.find((item) => item.fileName === "sample.wav");
+  const mp4Item = listed.find((item) => item.fileName === "movie.mp4");
+  assert.equal(wavItem.video, undefined);
+  assert.equal(mp4Item.video, true);
+  assert.equal(mp4Item.size, 7);
+});

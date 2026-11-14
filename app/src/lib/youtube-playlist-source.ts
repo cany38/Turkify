@@ -96,7 +96,7 @@ export function mapFetchedYoutubeTracks(
 export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylist> {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(resolveScriptsDir(), "youtube-playlist.py");
-    const child = spawn(process.env.TURKIFY_PYTHON || "python3", [scriptPath, playlistId], { windowsHide: true });
+    const child = spawn(process.env.TURKIFY_PYTHON || "python3", [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
     let stdout = "";
     let timedOut = false;
     const timer = setTimeout(() => {

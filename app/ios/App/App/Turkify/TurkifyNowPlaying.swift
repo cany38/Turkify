@@ -123,7 +123,7 @@ final class TurkifyNowPlaying {
             info.removeValue(forKey: MPMediaItemPropertyPlaybackDuration)
         }
         info[MPNowPlayingInfoPropertyPlaybackRate] = rate
-        info[MPNowPlayingInfoPropertyIsLiked] = liked
+        MPRemoteCommandCenter.shared().likeCommand.isActive = liked
 
         if let coverURL = TurkifyRuntime.coverURL(for: cover) {
             if let image = UIImage(contentsOfFile: coverURL.path),

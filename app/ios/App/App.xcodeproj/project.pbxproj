@@ -28,6 +28,7 @@
 		7A1F00000000000000000020 /* TurkifyVerify.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1F00000000000000000010 /* TurkifyVerify.swift */; };
 		7A1F00000000000000000024 /* TurkifyLanServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1F00000000000000000022 /* TurkifyLanServer.swift */; };
 		7A1F00000000000000000025 /* TurkifyMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1F00000000000000000023 /* TurkifyMigration.swift */; };
+		7A1F00000000000000000032 /* TurkifyPython.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1F00000000000000000031 /* TurkifyPython.swift */; };
 		7A1F00000000000000000027 /* Python.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 7A1F00000000000000000026 /* Python.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		7A1F00000000000000000039 /* Python.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7A1F00000000000000000026 /* Python.xcframework */; };
 		7A1F00000000000000000036 /* PythonKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A1F00000000000000000033 /* PythonKit.swift */; };
@@ -72,6 +73,7 @@
 		7A1F00000000000000000010 /* TurkifyVerify.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurkifyVerify.swift; sourceTree = "<group>"; };
 		7A1F00000000000000000022 /* TurkifyLanServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurkifyLanServer.swift; sourceTree = "<group>"; };
 		7A1F00000000000000000023 /* TurkifyMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurkifyMigration.swift; sourceTree = "<group>"; };
+		7A1F00000000000000000031 /* TurkifyPython.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TurkifyPython.swift; sourceTree = "<group>"; };
 		7A1F00000000000000000026 /* Python.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Python.xcframework; sourceTree = "<group>"; };
 		7A1F00000000000000000033 /* PythonKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PythonKit.swift; sourceTree = "<group>"; };
 		7A1F00000000000000000034 /* PythonLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PythonLibrary.swift; sourceTree = "<group>"; };
@@ -137,6 +139,7 @@
 				7A1F00000000000000000033 /* PythonKit.swift */,
 				7A1F00000000000000000034 /* PythonLibrary.swift */,
 				7A1F00000000000000000035 /* PythonLibrarySymbols.swift */,
+				7A1F00000000000000000031 /* TurkifyPython.swift */,
 				7A1F00000000000000000003 /* TurkifyPlugin.swift */,
 				7A1F00000000000000000004 /* TurkifySearchService.swift */,
 				7A1F00000000000000000005 /* TurkifyStorage.swift */,
@@ -245,7 +248,7 @@
 			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
+			shellPath = /bin/bash;
 			shellScript = "set -euo pipefail\n\n# Stage CPython and yt-dlp before anything is compiled: the framework is\n# linked and the modules are imported, so both have to exist by the time the\n# Sources phase runs. The script is idempotent and skips the download when\n# Python.xcframework is already there.\n\"$SRCROOT/../scripts/fetch_python.sh\"\n";
 		};
 		7A1F00000000000000000040 /* Process Python libraries */ = {
@@ -264,7 +267,7 @@
 			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
+			shellPath = /bin/bash;
 			shellScript = "set -euo pipefail\n\n# The CPython iOS project's own post-processing step: it copies the standard\n# library out of the XCFramework into the bundle and turns every .so into a\n# framework iOS will load. Runs after resources are copied and before the\n# frameworks are embedded and signed, which is the order it requires.\n# The helper has shipped under both names; take whichever is there.\nBUILD_UTILS=\"$SRCROOT/Python.xcframework/build/build_utils.sh\"\n[ -f \"$BUILD_UTILS\" ] || BUILD_UTILS=\"$SRCROOT/Python.xcframework/build/utils.sh\"\nsource \"$BUILD_UTILS\"\n\n# install_python signs each converted framework. A build with signing turned\n# off (the CI runner) leaves the identity empty, which codesign rejects; ad-hoc\n# signing is the right answer there - Sideloadly re-signs the whole app anyway.\nif [ -z \"${EXPANDED_CODE_SIGN_IDENTITY:-}\" ]; then\n  EXPANDED_CODE_SIGN_IDENTITY=\"-\"\n  EXPANDED_CODE_SIGN_IDENTITY_NAME=\"ad-hoc\"\n  export EXPANDED_CODE_SIGN_IDENTITY EXPANDED_CODE_SIGN_IDENTITY_NAME\nfi\n\ninstall_python Python.xcframework\n\n# The app's own Python modules, copied in as /app - the third entry of the\n# PYTHONPATH the interpreter is configured with.\nmkdir -p \"$CODESIGNING_FOLDER_PATH/app\"\nrsync -au \"$SRCROOT/app/\" \"$CODESIGNING_FOLDER_PATH/app/\"\nprocess_dylibs Python.xcframework app\n";
 		};
 /* End PBXShellScriptBuildPhase section */
@@ -288,6 +291,7 @@
 				7A1F00000000000000000020 /* TurkifyVerify.swift in Sources */,
 				7A1F00000000000000000024 /* TurkifyLanServer.swift in Sources */,
 				7A1F00000000000000000025 /* TurkifyMigration.swift in Sources */,
+				7A1F00000000000000000032 /* TurkifyPython.swift in Sources */,
 				7A1F00000000000000000036 /* PythonKit.swift in Sources */,
 				7A1F00000000000000000037 /* PythonLibrary.swift in Sources */,
 				7A1F00000000000000000038 /* PythonLibrarySymbols.swift in Sources */,

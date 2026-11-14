@@ -139,14 +139,15 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
   const downloadedStemSet = useMemo(() => new Set(downloadedStems ?? []), [downloadedStems]);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [prevQuery, setPrevQuery] = useState(query);
+  const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   // A new query resets the counter; fix during render instead of an effect
   // (no setState in the effect body, fits the current lint pattern).
   if (prevQuery !== query) {
     setPrevQuery(query);
     setVisibleCount(PAGE_SIZE);
+    setVisibleFormatIds([]);
   }
   const visibleTracks = useMemo(() => tracks.slice(0, visibleCount), [tracks, visibleCount]);
-  const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
   // Speed win: never start a yt-dlp probe for invisible rows.
   useEffect(() => {
@@ -246,6 +247,9 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
         {warnings.length > 0 && (
           <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{warnings.join(" • ")}</p>
         )}
+        {notice && (
+          <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{notice}</p>
+        )}
       </div>
     );
   }
@@ -259,6 +263,9 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
       )}
       {warnings.length > 0 && (
         <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{warnings.join(" • ")}</p>
+      )}
+      {notice && (
+        <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{notice}</p>
       )}
       <ul ref={listRef} className="flex flex-col" aria-label={t.trackList.listLabel}>
         {visibleTracks.map((track, index) => {
@@ -283,7 +290,10 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           const isDone = st?.stage === "done";
           const isError = st?.stage === "error";
           const needsAacConfirmation = st?.stage === "needs-aac-confirmation";
-          const canRetryAsAac = needsAacConfirmation || Boolean(isError && st?.aacRetryAvailable);
+          const isVideoDownload = isPodcast && (podcastQuality ?? DEFAULT_PODCAST_QUALITY) !== "audio";
+          const canRetryAsAac =
+            !isVideoDownload &&
+            (needsAacConfirmation || Boolean(isError && st?.aacRetryAvailable));
           // A folder record means no re-download; the button greys out.
           // No id (old download) means check the file-name pattern.
           const alreadyDownloaded = downloadedIdSet.has(track.id)

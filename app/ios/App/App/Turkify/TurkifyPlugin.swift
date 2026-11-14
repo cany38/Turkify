@@ -715,7 +715,9 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
 
         let source = videoId.isEmpty ? "spotify" : "youtube"
         let value = videoId.isEmpty ? query : videoId
-        switch TurkifyPython.shared.probeFormat(source: source, value: value, format: format) {
+        let expectedDuration = Self.durationSeconds(Self.queryValue(requestUrl, "duration"))
+        switch TurkifyPython.shared.probeFormat(
+            source: source, value: value, format: format, expectedDuration: expectedDuration) {
         case .ok(let json) where json != "null":
             resolve(call, 200, json, nil)
         case .ok:
@@ -828,13 +830,16 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
 
         let semaphore = DispatchSemaphore(value: 0)
         let outcome = CoverOutcome()
-        URLSession.shared.downloadTask(with: request) { location, response, _ in
+        let task = URLSession.shared.downloadTask(with: request) { location, response, _ in
             defer { semaphore.signal() }
             guard let location = location,
                   let status = (response as? HTTPURLResponse)?.statusCode,
                   (200..<300).contains(status),
                   let size = try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int,
                   size > 0, size <= 5 * 1024 * 1024 else { return }
+            outcome.lock.lock()
+            defer { outcome.lock.unlock() }
+            guard !outcome.timedOut else { return }
             do {
                 try? FileManager.default.removeItem(at: target)
                 try FileManager.default.moveItem(at: location, to: target)
@@ -842,9 +847,19 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             } catch {
                 // A cover is decoration; a failure here must not fail the track.
             }
-        }.resume()
-        _ = semaphore.wait(timeout: .now() + 15)
-        return outcome.written ? target.lastPathComponent : nil
+        }
+        task.resume()
+        if semaphore.wait(timeout: .now() + 15) == .timedOut {
+            outcome.lock.lock()
+            outcome.timedOut = true
+            outcome.lock.unlock()
+            task.cancel()
+            return nil
+        }
+        outcome.lock.lock()
+        let saved = outcome.written
+        outcome.lock.unlock()
+        return saved ? target.lastPathComponent : nil
     }
 
     /// Query parameter from a relative request path, percent-decoded.
@@ -884,10 +899,14 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Writes a track picked on the phone into the `Musics` folder - the
     /// Swift twin of the desktop's /api/media/save. Same size cap, same
     /// same-name-same-size skip, same unique-name fallback.
+    private static let maxUploadBytes = 1024 * 1024 * 1024
+    private static let maxUploadChunks = 2048
+    private static let uploadChunkLock = NSLock()
+    private static var uploadNextChunk: [String: Int] = [:]
+
+    /// Writes a locally picked audio or video file into the app's Musics folder.
+    /// Supports both single-shot POSTs and sequential uploadId chunks.
     private func mediaSave(_ call: CAPPluginCall, requestUrl: String, data: Data?) throws {
-        let allowedExtensions: Set<String> = [
-            ".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac",
-        ]
         guard let url = URL(string: requestUrl),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               let rawName = components.queryItems?.first(where: { $0.name == "name" })?.value?
@@ -901,30 +920,96 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let ext = String(rawName[dot...]).lowercased()
-        guard allowedExtensions.contains(ext) else {
+        guard TurkifySupport.audioExtensions.contains(ext) else {
             resolveJson(call, 400, TurkifySupport.jsonError("Desteklenmeyen dosya türü."))
             return
         }
-        guard let data = data, data.count >= 1024 else {
-            resolveJson(call, 400, TurkifySupport.jsonError("Dosya çok küçük."))
+        guard let data = data, !data.isEmpty else {
+            resolveJson(call, 400, TurkifySupport.jsonError("Dosya boş olamaz."))
             return
         }
-        guard data.count <= 100 * 1024 * 1024 else {
+        guard data.count <= Self.maxUploadBytes else {
             resolveJson(call, 413, TurkifySupport.jsonError("Dosya çok büyük."))
             return
         }
 
         let stem = sanitizeMusicFileName(String(rawName[..<dot]))
         let desired = "\(stem)\(ext)"
+        let videoParam = components.queryItems?.first(where: { $0.name == "video" })?.value
+        let isVideoHint = videoParam == "1" || TurkifySupport.videoByExtensionSet.contains(ext)
+        let uploadId = components.queryItems?.first(where: { $0.name == "uploadId" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        // The bytes land in a private staging file first, then moveItem claims
-        // the name: it fails when the destination exists, so two concurrent
-        // saves of the same name never overwrite each other - the loser tries
-        // the next suffix instead of silently dropping the first file.
-        let staging = TurkifyStorage.shared.musicDirectory
-            .appendingPathComponent(".\(desired).save-\(UUID().uuidString)")
-        try data.write(to: staging, options: .atomic)
+        let staging: URL
+        if !uploadId.isEmpty {
+            guard uploadId.range(of: "^[a-zA-Z0-9_-]{4,64}$", options: .regularExpression) != nil else {
+                resolveJson(call, 400, TurkifySupport.jsonError("Geçersiz yükleme kimliği."))
+                return
+            }
+            guard let chunkIndex = Int(components.queryItems?.first(where: { $0.name == "chunkIndex" })?.value ?? ""),
+                  let totalChunks = Int(components.queryItems?.first(where: { $0.name == "totalChunks" })?.value ?? ""),
+                  totalChunks >= 1, totalChunks <= Self.maxUploadChunks,
+                  chunkIndex >= 0, chunkIndex < totalChunks else {
+                resolveJson(call, 400, TurkifySupport.jsonError("Geçersiz parça bilgisi."))
+                return
+            }
+            let stagingDir = TurkifyStorage.shared.musicDirectory.appendingPathComponent(".upload-chunks", isDirectory: true)
+            try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+            let partUrl = stagingDir.appendingPathComponent("\(uploadId).part")
+
+            var sequenceError = false
+            Self.uploadChunkLock.lock()
+            if chunkIndex == 0 {
+                try? FileManager.default.removeItem(at: partUrl)
+                Self.uploadNextChunk[uploadId] = 0
+            }
+            if Self.uploadNextChunk[uploadId] != chunkIndex {
+                sequenceError = true
+            }
+            Self.uploadChunkLock.unlock()
+
+            if sequenceError {
+                resolveJson(call, 409, TurkifySupport.jsonError("Parça sırası uyuşmuyor."))
+                return
+            }
+
+            let existingSize = (try? FileManager.default.attributesOfItem(atPath: partUrl.path)[.size] as? Int) ?? 0
+            if existingSize + data.count > Self.maxUploadBytes {
+                try? FileManager.default.removeItem(at: partUrl)
+                Self.uploadChunkLock.lock()
+                Self.uploadNextChunk.removeValue(forKey: uploadId)
+                Self.uploadChunkLock.unlock()
+                resolveJson(call, 413, TurkifySupport.jsonError("Dosya çok büyük."))
+                return
+            }
+
+            if chunkIndex == 0 || !FileManager.default.fileExists(atPath: partUrl.path) {
+                try data.write(to: partUrl, options: .atomic)
+            } else {
+                let handle = try FileHandle(forWritingTo: partUrl)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            }
+
+            if chunkIndex + 1 < totalChunks {
+                Self.uploadChunkLock.lock()
+                Self.uploadNextChunk[uploadId] = chunkIndex + 1
+                Self.uploadChunkLock.unlock()
+                resolveJson(call, 200, ["saved": false, "skipped": false, "partial": true, "chunkIndex": chunkIndex])
+                return
+            }
+            Self.uploadChunkLock.lock()
+            Self.uploadNextChunk.removeValue(forKey: uploadId)
+            Self.uploadChunkLock.unlock()
+            staging = partUrl
+        } else {
+            staging = TurkifyStorage.shared.musicDirectory
+                .appendingPathComponent(".\(desired).save-\(UUID().uuidString)")
+            try data.write(to: staging, options: .atomic)
+        }
         defer { try? FileManager.default.removeItem(at: staging) }
+        let totalSize = (try? FileManager.default.attributesOfItem(atPath: staging.path)[.size] as? Int) ?? data.count
         var name = desired
         var index = 2
         for _ in 0..<502 {
@@ -933,7 +1018,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 // Same name and same size: the track is already here.
                 if name == desired,
                    let size = try? FileManager.default.attributesOfItem(atPath: candidate.path)[.size] as? Int,
-                   size == data.count {
+                   size == totalSize {
                     resolveJson(call, 200, ["saved": false, "skipped": true, "name": desired])
                     return
                 }
@@ -941,6 +1026,9 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 do {
                     try FileManager.default.moveItem(at: staging, to: candidate)
                     TurkifyStorage.excludeFromBackup(candidate)
+                    if isVideoHint && !TurkifySupport.videoByExtensionSet.contains(ext) {
+                        try? TurkifyStorage.shared.markUploadedVideo(fileName: name)
+                    }
                     resolveJson(call, 200, ["saved": true, "skipped": false, "name": name])
                     return
                 } catch {
@@ -1009,6 +1097,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
 enum TurkifyStreamCache {
 
     private static let lock = NSLock()
+    private static let maxEntries = 256
     private static var entries: [String: (url: String, expires: Date)] = [:]
 
     /// Addresses expire the way YouTube's own signed URLs do; four hours is
@@ -1016,10 +1105,17 @@ enum TurkifyStreamCache {
     static func store(_ key: String, url: String, ttl: TimeInterval = 4 * 3600) {
         lock.lock()
         defer { lock.unlock() }
-        entries[key] = (url, Date().addingTimeInterval(ttl))
+        let now = Date()
+        entries[key] = (url, now.addingTimeInterval(ttl))
         if entries.count > 64 {
-            let now = Date()
             entries = entries.filter { $0.value.expires > now }
+        }
+        while entries.count > maxEntries {
+            if let oldestKey = entries.min(by: { $0.value.expires < $1.value.expires })?.key {
+                entries.removeValue(forKey: oldestKey)
+            } else {
+                break
+            }
         }
     }
 
@@ -1035,5 +1131,7 @@ enum TurkifyStreamCache {
 /// caller read it. A captured `var` would do the same job, but the completion
 /// runs on a URLSession queue and the compiler is right to complain about it.
 private final class CoverOutcome {
+    let lock = NSLock()
     var written = false
+    var timedOut = false
 }

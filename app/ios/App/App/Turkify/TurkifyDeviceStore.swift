@@ -66,7 +66,15 @@ final class TurkifyDeviceStore {
     func write(_ requestBody: String?) throws -> [Device] {
         let body = TurkifySupport.parseObject(requestBody)
         let incoming = sanitizeList(body["devices"] as? [Any] ?? [])
-        let knownUrls = Set(read().map { $0.url })
+
+        lock.lock()
+        defer { lock.unlock() }
+        var existingTokens: [String: String] = [:]
+        for existing in readLocked() {
+            if let token = existing.token {
+                existingTokens[existing.url] = token
+            }
+        }
 
         var array: [[String: Any]] = []
         for device in incoming {
@@ -76,8 +84,7 @@ final class TurkifyDeviceStore {
                 "url": device.url,
             ]
             // A fresh token wins; otherwise hold on to the one already here.
-            let token = device.token ?? tokenFor(knownUrls: knownUrls, url: device.url)
-            if let token = token {
+            if let token = device.token ?? existingTokens[device.url] {
                 entry["token"] = token
             }
             array.append(entry)
@@ -89,16 +96,9 @@ final class TurkifyDeviceStore {
         }
 
         let payload: [String: Any] = ["devices": array, "mainUrl": mainUrl]
-        lock.lock()
-        defer { lock.unlock() }
         let data = TurkifySupport.jsonString(payload).data(using: .utf8) ?? Data()
         try TurkifyStorage.shared.writeAtomically(storeURL, data: data)
         return incoming
-    }
-
-    private func tokenFor(knownUrls: Set<String>, url: String) -> String? {
-        guard knownUrls.contains(url) else { return nil }
-        return readLocked().first(where: { $0.url == url })?.token
     }
 
     // MARK: - Sanitizing

@@ -72,13 +72,20 @@ enum TurkifySupport {
     }
 
     static let audioExtensions: Set<String> = [
-        ".m4a", ".opus", ".mp3", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac",
-        ".mp4", ".m4v", ".mkv", ".mov", ".3gp",
+        ".m4a", ".opus", ".mp3", ".mp2", ".ogg", ".oga", ".spx", ".webm", ".wav", ".flac", ".aac",
+        ".wma", ".aiff", ".aif", ".alac", ".amr", ".awb", ".mka", ".caf", ".ac3", ".dts", ".wv",
+        ".ape", ".mpc", ".3ga",
+        ".mp4", ".m4v", ".mkv", ".mov", ".3gp", ".3g2", ".ogv", ".avi", ".wmv", ".flv", ".f4v",
+        ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".m2v", ".vob", ".divx",
+    ]
+    static let videoByExtensionSet: Set<String> = [
+        ".mp4", ".m4v", ".mkv", ".mov", ".3gp", ".3g2", ".ogv", ".avi", ".wmv", ".flv", ".f4v",
+        ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".m2v", ".vob", ".divx",
     ]
     static let imageExtensions: Set<String> = [".jpg", ".jpeg", ".png", ".webp"]
 
     private static let audioFileNameRegex = try? NSRegularExpression(
-        pattern: "^[a-z0-9][a-z0-9._-]{0,126}\\.(m4a|opus|mp3|ogg|oga|webm|wav|flac|aac|mp4|m4v|mkv|mov|3gp)$")
+        pattern: "^[a-z0-9][a-z0-9._-]{0,126}\\.(m4a|opus|mp3|mp2|ogg|oga|spx|webm|wav|flac|aac|wma|aiff|aif|alac|amr|awb|mka|caf|ac3|dts|wv|ape|mpc|3ga|mp4|m4v|mkv|mov|3gp|3g2|ogv|avi|wmv|flv|f4v|ts|mts|m2ts|mpg|mpeg|m2v|vob|divx)$")
     private static let tokenRegex = try? NSRegularExpression(pattern: "^[A-Za-z0-9_-]{16,256}$")
     private static let idRegex = try? NSRegularExpression(pattern: "^[A-Za-z0-9_-]{1,64}$")
 

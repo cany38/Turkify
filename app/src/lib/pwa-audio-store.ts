@@ -2,7 +2,7 @@ const DB_NAME = "turkify_pwa_audio";
 const DB_VERSION = 1;
 const TRACK_STORE = "tracks";
 
-export const PWA_MAX_AUDIO_BYTES = 200 * 1024 * 1024;
+export const PWA_MAX_AUDIO_BYTES = 1024 * 1024 * 1024;
 
 export interface PwaTrackMeta {
   title: string;

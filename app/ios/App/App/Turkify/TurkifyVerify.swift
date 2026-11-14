@@ -38,8 +38,7 @@ final class TurkifyVerify {
         do {
             let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
             let url = URL(string: "\(TurkifyVerify.youtubeVideosUrl)?part=id&id=\(TurkifyVerify.probeVideoId)&key=\(encodedKey)")!
-            let (data, response) = try session.data(for: URLRequest(url: url))
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let (data, status) = try perform(URLRequest(url: url))
             if (200..<300).contains(status) {
                 event(&out, "key", "ok", nil)
             } else {
@@ -49,6 +48,24 @@ final class TurkifyVerify {
             event(&out, "key", "fail", "YouTube'a bağlanılamadı.")
         }
         return out
+    }
+
+    private func perform(_ request: URLRequest) throws -> (Data, Int) {
+        let semaphore = DispatchSemaphore(value: 0)
+        var outcome: Swift.Result<(Data, URLResponse), Error> = .failure(URLError(.cannotConnectToHost))
+        let task = session.dataTask(with: request) { data, response, error in
+            if let error = error {
+                outcome = .failure(error)
+            } else if let response = response {
+                outcome = .success((data ?? Data(), response))
+            }
+            semaphore.signal()
+        }
+        task.resume()
+        semaphore.wait()
+        let (data, response) = try outcome.get()
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        return (data, status)
     }
 
     // MARK: - Error wording (kept identical to the desktop)
