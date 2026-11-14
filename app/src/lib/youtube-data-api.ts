@@ -87,10 +87,12 @@ async function durationsOf(ids: string[], apiKey: string, signal?: AbortSignal):
   try {
     const res = await fetch(url.toString(), { cache: "no-store", signal: timeoutSignal(signal) });
     if (!res.ok) return durations;
-    const data = (await res.json()) as {
+    const raw = (await res.json().catch(() => null)) as unknown;
+    const data = (raw && typeof raw === "object" ? raw : {}) as {
       items?: { id?: string; contentDetails?: { duration?: string } }[];
     };
-    for (const item of data.items ?? []) {
+    const items = Array.isArray(data.items) ? data.items : [];
+    for (const item of items) {
       if (item.id && item.contentDetails?.duration) {
         durations.set(item.id, parseIsoDuration(item.contentDetails.duration));
       }
@@ -144,14 +146,15 @@ export async function searchYoutubeWithKey(
     throw new YoutubeDataApiError(`YouTube Data API hatası (${res.status}): ${text.slice(0, 200)}`);
   }
 
-  const data = (await res.json()) as {
+  const raw = (await res.json().catch(() => null)) as unknown;
+  const data = (raw && typeof raw === "object" ? raw : {}) as {
     items?: YoutubeSearchItem[];
     error?: { message?: string };
     nextPageToken?: string;
   };
   if (data.error) throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
 
-  const items = data.items ?? [];
+  const items = Array.isArray(data.items) ? data.items : [];
   const ids = items.map((item) => item.id?.videoId).filter((id): id is string => Boolean(id));
   const durations = await durationsOf(ids, apiKey, signal);
 
@@ -186,7 +189,8 @@ export async function lookupYoutubeVideoWithKey(
     throw new YoutubeDataApiError(`YouTube Data API hatası (${res.status}): ${text.slice(0, 200)}`);
   }
 
-  const data = (await res.json()) as {
+  const raw = (await res.json().catch(() => null)) as unknown;
+  const data = (raw && typeof raw === "object" ? raw : {}) as {
     items?: {
       id?: string;
       snippet?: {
@@ -200,7 +204,7 @@ export async function lookupYoutubeVideoWithKey(
   };
   if (data.error) throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
 
-  const item = data.items?.[0];
+  const item = Array.isArray(data.items) ? data.items[0] : undefined;
   const title = decodeHtmlEntities(item?.snippet?.title ?? "").trim();
   if (!item?.id || !title) return null;
 
