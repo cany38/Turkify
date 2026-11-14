@@ -6,28 +6,77 @@ export interface FormatInfo {
 }
 
 const DOWNLOADED_CODEC_BY_EXTENSION: Record<string, string> = {
+  "3ga": "aac",
   aac: "aac",
+  ac3: "ac3",
+  aif: "aiff",
+  aiff: "aiff",
+  alac: "alac",
+  amr: "amr",
+  ape: "ape",
+  awb: "amr-wb",
+  caf: "caf",
+  dts: "dts",
   flac: "flac",
   m4a: "aac",
+  mka: "mka",
+  mp2: "mp2",
   mp3: "mp3",
+  mpc: "mpc",
   oga: "opus",
   ogg: "opus",
   opus: "opus",
-  wav: "pcm",
+  spx: "speex",
+  wav: "wav",
   webm: "opus",
+  wma: "wma",
+  wv: "wavpack",
 };
 
-/** In a file the app downloaded, the codec is known from the extension; no remote probe is needed. */
+/** Containers that only ever hold video; their size never estimates audio. */
+const VIDEO_ONLY_EXTS = new Set([
+  "mp4",
+  "m4v",
+  "mov",
+  "mkv",
+  "3gp",
+  "3g2",
+  "ogv",
+  "avi",
+  "wmv",
+  "flv",
+  "f4v",
+  "ts",
+  "mts",
+  "m2ts",
+  "mpg",
+  "mpeg",
+  "m2v",
+  "vob",
+  "divx",
+]);
+
+/**
+ * In a file the app downloaded, the codec is known from the extension.
+ *
+ * Average bitrate is computed from the local file size and real duration.
+ * A video file's size also holds the video stream, so its estimate would read
+ * far too high (the "opus 1536k" bug) and the audio bitrate is not stored in
+ * the container anyway; there only the codec shows.
+ */
 export function inferDownloadedFormatInfo(
   fileName: string,
   fileSize: number | undefined,
   duration: number,
+  videoFile = false,
 ): FormatInfo | null {
   const match = /\.([A-Za-z0-9]+)$/.exec(fileName.trim());
   const ext = match?.[1]?.toLowerCase() ?? "";
-  const codec = DOWNLOADED_CODEC_BY_EXTENSION[ext];
+  const codec = DOWNLOADED_CODEC_BY_EXTENSION[ext] ?? VIDEO_CONTAINER_AUDIO_CODEC[ext];
   if (!codec) return null;
   const bitrate =
+    !videoFile &&
+    !VIDEO_ONLY_EXTS.has(ext) &&
     typeof fileSize === "number" &&
     Number.isFinite(fileSize) &&
     fileSize > 0 &&
@@ -36,6 +85,36 @@ export function inferDownloadedFormatInfo(
       ? Math.max(1, Math.round((fileSize * 8) / duration / 1000))
       : null;
   return { codec, bitrate, ext, sampleRate: null };
+}
+
+/** Audio codec inside a downloaded video container; the bitrate is not derivable. */
+const VIDEO_CONTAINER_AUDIO_CODEC: Record<string, string> = {
+  mp4: "aac",
+  m4v: "aac",
+  mov: "aac",
+  webm: "opus",
+  mkv: "aac",
+  "3gp": "aac",
+  "3g2": "aac",
+  ogv: "vorbis",
+  avi: "mp3",
+  wmv: "wma",
+  flv: "aac",
+  f4v: "aac",
+  ts: "aac",
+  mts: "aac",
+  m2ts: "aac",
+  mpg: "mp2",
+  mpeg: "mp2",
+  m2v: "mp2",
+  vob: "ac3",
+  divx: "mp3",
+};
+
+export function inferVideoAudioCodec(fileName: string): string | null {
+  const match = /\.([A-Za-z0-9]+)$/.exec(fileName.trim());
+  const ext = match?.[1]?.toLowerCase() ?? "";
+  return VIDEO_CONTAINER_AUDIO_CODEC[ext] ?? null;
 }
 
 export const FORMAT_INFO_STORAGE_KEY = "turkify:format-info:v1";
@@ -101,6 +180,7 @@ export function storeFormatInfo(key: string, info: FormatInfo, now = Date.now())
         .slice(0, MAX_FORMAT_INFO_ENTRIES),
     );
     window.localStorage.setItem(FORMAT_INFO_STORAGE_KEY, JSON.stringify(limited));
+    window.dispatchEvent(new CustomEvent("turkify:format-info-updated", { detail: { key, info } }));
     return true;
   } catch {
     return false;

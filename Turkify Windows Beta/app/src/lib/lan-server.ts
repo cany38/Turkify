@@ -1,4 +1,16 @@
-/** The phone's own transfer server, as the settings screen sees it; a desktop build has no route and the section stays hidden. */
+/**
+ * The phone's own transfer server, as the settings screen sees it.
+ *
+ * A computer is a source of transfers by simply running: the launcher starts
+ * Next.js on a port and prints the pairing line. A phone has no launcher and
+ * no port - its `/api/*` calls are answered inside its own WebView - so being
+ * a source is something it has to be switched into, and something it has to
+ * be able to show an address for. That switch and that address are what this
+ * state describes.
+ *
+ * Reading is safe on every platform: a desktop build simply has no
+ * `/api/lan-server` route and the section stays hidden.
+ */
 
 export interface LanServerStatus {
   enabled: boolean;
@@ -20,7 +32,11 @@ function optionalString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-/** Reads a status reply, refusing anything malformed rather than rendering a half state. */
+/**
+ * Reads a status reply, refusing anything malformed rather than rendering a
+ * half state. The switch shows "off" when this returns null, which is the
+ * honest reading: nothing proved it is on.
+ */
 export function parseLanServerStatus(value: unknown): LanServerStatus | null {
   if (!isRecord(value)) return null;
   if (typeof value.enabled !== "boolean") return null;
@@ -39,7 +55,13 @@ export function parseLanServerStatus(value: unknown): LanServerStatus | null {
   };
 }
 
-/** Why the phone cannot be a source right now, or null when it can. */
+/**
+ * Why the phone cannot be a source right now, or null when it can.
+ *
+ * `offline` covers both "no Wi-Fi" and "mobile data only": the server refuses
+ * to advertise a public carrier address, so a phone with no private address
+ * has nothing a second phone could dial.
+ */
 export type LanServerBlocker = "offline";
 
 export function lanServerBlocker(status: LanServerStatus | null): LanServerBlocker | null {

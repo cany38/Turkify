@@ -2,7 +2,13 @@
 
 import { EQ_MAX_DB } from "../lib/audio-effects";
 
-/** Gain color scale: red at the bottom, dark green at the top; one normalized value drives band and color. */
+/**
+ * Gain color scale: red at the bottom, orange/yellow in the middle, dark
+ * green at the top. The value is taken directly as band gain (dB).
+ *
+ * The scale is managed from one place; both band position and color use the
+ * same normalized value (`t`, 0 = bottom, 1 = top).
+ */
 const STOPS: { t: number; rgb: [number, number, number] }[] = [
   { t: 0.0, rgb: [239, 68, 68] }, // red
   { t: 0.25, rgb: [249, 115, 22] }, // orange

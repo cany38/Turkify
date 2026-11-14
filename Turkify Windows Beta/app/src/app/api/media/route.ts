@@ -3,26 +3,53 @@ import fs from "fs";
 import path from "path";
 import { Readable } from "stream";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
+import { TRACK_META_FILE, readTrackMeta } from "../../../lib/track-meta";
+
+import { MEDIA_CONTENT_TYPES } from "../../../lib/media-formats";
 
 export const dynamic = "force-dynamic";
 
 const CONTENT_TYPES: Record<string, string> = {
-  ".mp3": "audio/mpeg",
-  ".m4a": "audio/mp4",
-  ".opus": "audio/opus",
-  ".ogg": "audio/ogg",
-  ".oga": "audio/ogg",
-  ".webm": "audio/webm",
-  ".wav": "audio/wav",
-  ".flac": "audio/flac",
-  ".aac": "audio/aac",
+  ...MEDIA_CONTENT_TYPES,
+  // Downloaded tracks' cover images sit in this folder too, same endpoint serves them.
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".webp": "image/webp",
 };
 
-// Serves Musics folder with Range support.
+/**
+ * Serves files from the `Musics` folder.
+ *
+ * The folder sits at the project root outside `public/`, so Next never
+ * serves it on its own. Range support included: seeking in long tracks
+ * works because of it.
+ */
+
+// Recorded video names, refreshed only when the info file itself changed:
+// a long video streams its bytes in many range requests, and re-reading
+// the JSON for each one would be wasted work.
+let recordedVideoNames: { mtimeMs: number; names: Set<string> } | null = null;
+
+/** True when the info file carries a video height for this name. */
+async function isRecordedVideoName(fileName: string): Promise<boolean> {
+  try {
+    const metaPath = path.join(MUSICS_DIR, TRACK_META_FILE);
+    const stat = await fs.promises.stat(metaPath);
+    if (!recordedVideoNames || recordedVideoNames.mtimeMs !== stat.mtimeMs) {
+      const meta = await readTrackMeta(MUSICS_DIR);
+      const names = new Set<string>();
+      for (const [name, entry] of Object.entries(meta)) {
+        if (entry.videoHeight || entry.video) names.add(name);
+      }
+      recordedVideoNames = { mtimeMs: stat.mtimeMs, names };
+    }
+    return recordedVideoNames.names.has(fileName);
+  } catch {
+    // No readable record: treat it as the audio-only download it looks like.
+    return false;
+  }
+}
 export async function GET(request: NextRequest) {
   const requested = request.nextUrl.searchParams.get("f")?.trim() ?? "";
   if (!requested) {
@@ -36,9 +63,16 @@ export async function GET(request: NextRequest) {
   }
 
   const ext = path.extname(fileName).toLowerCase();
-  const contentType = CONTENT_TYPES[ext];
+  let contentType = CONTENT_TYPES[ext];
   if (!contentType) {
     return NextResponse.json({ error: "Desteklenmeyen dosya türü." }, { status: 400 });
+  }
+  // A `.webm` is either an audio-only download or a video podcast; only its
+  // record says which. The dock's `<video>` refuses an `audio/webm` address,
+  // so a recorded video is served as `video/webm`. The audio element plays
+  // both types either way, the same way it already plays `video/mp4`.
+  if (ext === ".webm" && (await isRecordedVideoName(fileName))) {
+    contentType = "video/webm";
   }
 
   const filePath = path.join(MUSICS_DIR, fileName);
@@ -71,6 +105,7 @@ export async function GET(request: NextRequest) {
       let start = startRaw ? parseInt(startRaw, 10) : 0;
       let end = endRaw ? parseInt(endRaw, 10) : size - 1;
       if (!startRaw && endRaw) {
+        // "bytes=-500" means the last 500 bytes.
         start = Math.max(0, size - parseInt(endRaw, 10));
         end = size - 1;
       }

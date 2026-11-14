@@ -11,7 +11,12 @@ interface ConfirmDialogProps {
   onCancel: () => void;
 }
 
-/** Confirm dialog for irreversible actions. */
+/**
+ * Confirm dialog for irreversible actions.
+ *
+ * Focus lands on the Cancel button at open and Escape closes; even an
+ * accidental touch hitting Enter cannot trigger deletion.
+ */
 export function ConfirmDialog({
   title,
   message,
@@ -21,9 +26,18 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const cancelRef = useRef<HTMLButtonElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    cancelRef.current?.focus();
+    openerRef.current = (document.activeElement as HTMLElement) ?? null;
+    cancelRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (openerRef.current && document.contains(openerRef.current)) {
+        openerRef.current.focus({ preventScroll: true });
+      } else {
+        (document.activeElement as HTMLElement)?.blur?.();
+      }
+    };
   }, []);
 
   useEffect(() => {

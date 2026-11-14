@@ -19,7 +19,12 @@ interface EqSettingsPanelProps {
   onEq: (next: EqSettings) => void;
 }
 
-/** Vertical EQ bands. */
+/**
+ * Equalizer of vertical bands. Band height moves in 1 dB steps across
+ * -20..+20 dB; arrow keys move 1 dB, 3 dB with Shift. Color follows gain
+ * from red to dark green; both the channel-filling fill and the slider
+ * thumb wear the same color.
+ */
 export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
   const { t } = useI18n();
   const [preview, setPreview] = useState<number | null>(null);
@@ -72,10 +77,13 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {
+      // ignore
     }
   };
 
-  // Wheel adjusts the band under the cursor; native non-passive listener.
+  // Mouse wheel: moves the band under the cursor 1 dB, the page never scrolls.
+  // React binds wheel passively so preventDefault never fires; hence a native
+  // listener with `passive: false` (same pattern as player.tsx).
   useEffect(() => {
     const root = trackRef.current;
     if (!root) return;
@@ -94,7 +102,10 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
     return () => root.removeEventListener("wheel", onWheel);
   }, [eq]);
 
-  // Touch fallback for WebViews that still scroll.
+  // Touch: a vertical finger drag on a band must adjust the band, not scroll
+  // the page. `touch-none` covers modern WebViews; this non-passive listener
+  // is the fallback for WebViews that still start a scroll (and cancel the
+  // pointer) despite it.
   useEffect(() => {
     const root = trackRef.current;
     if (!root) return;
@@ -160,6 +171,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
           })}
         </div>
         <div className="flex gap-3">
+          {/* dB axis; aligned to the track area */}
           <div className="relative w-7 shrink-0" aria-hidden="true">
             <span className="absolute top-0 right-0 -translate-y-1/2 text-[10px] font-medium text-[#6A6A6A]">
               +20
@@ -173,6 +185,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
           </div>
 
           <div className="min-w-0 flex-1">
+            {/* Track area: grid + bands */}
             <div
               ref={trackRef}
               className={`relative flex h-[15rem] touch-none items-stretch select-none ${bandGap}`}
@@ -224,6 +237,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
                     }}
                     className="group relative min-w-0 flex-1 cursor-ns-resize touch-none rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
                   >
+                    {/* Fill: base to current position; red to current color */}
                     <span
                       aria-hidden="true"
                       className="absolute bottom-0 left-1/2 w-2 -translate-x-1/2 rounded-full transition-[height] duration-75"
@@ -232,6 +246,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
                         background: `linear-gradient(to top, ${gainColor(-EQ_MAX_DB, 0.35)}, ${fill})`,
                       }}
                     />
+                    {/* Slider thumb */}
                     <span
                       aria-hidden="true"
                       className="absolute left-1/2 h-2.5 w-6 -translate-x-1/2 rounded-full transition-[bottom] duration-75"
@@ -259,6 +274,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
               })}
             </div>
 
+            {/* Frequency labels; same width/gap alignment as the bands */}
             <div className={`mt-2 flex ${bandGap}`} aria-hidden="true">
               {EQ_FREQUENCIES.map((frequency) => (
                 <span

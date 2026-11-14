@@ -15,7 +15,20 @@ export const dynamic = "force-dynamic";
 const NO_STORE = { "Cache-Control": "no-store" };
 const MAX_SETTINGS_LENGTH = 2 * 1024 * 1024;
 
-// Send to iPhone; POST streams tar, host-only.
+/**
+ * "Send to iPhone" (Settings → Devices).
+ *
+ * GET: what the file would hold, so the button can say it before anything
+ * downloads. POST: the tar itself, streamed from `Musics`.
+ *
+ * POST is a plain form post from this computer's browser: the browser writes
+ * the response straight to disk, where a fetch would first hold gigabytes of
+ * music in page memory. The form carries the settings that only that browser
+ * knows (API keys, EQ, history).
+ *
+ * Host-only: the archive holds the whole library and the API keys, so a
+ * paired phone on the LAN may not pull it.
+ */
 export async function GET(request: NextRequest) {
   const rejected = hostOnlyRejection(request);
   if (rejected) return rejected;

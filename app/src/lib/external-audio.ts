@@ -80,7 +80,7 @@ export function runCommand(
     });
   }
   return new Promise((resolve) => {
-    const child = spawn(command, args, { windowsHide: true });
+    const child = spawn(command, args, { windowsHide: true, detached: process.platform !== "win32" });
     const unregister = registerChild(child, purpose);
     let stdout = "";
     let stderr = "";
@@ -511,7 +511,7 @@ export function parseYoutubeCandidates(output: string): YoutubeCandidate[] {
   return candidates;
 }
 
-const UNWANTED_MATCH_RE = /\b(karaoke|cover|instrumental|enstr[uÃ¼]mantal|backing\s+track|playback|tribute|tutorial)\b/i;
+const UNWANTED_MATCH_RE = /\b(karaoke|cover|instrumental|enstr[uü]mantal|backing\s+track|playback|tribute|tutorial)\b/i;
 
 function isUnwantedCandidate(candidate: YoutubeCandidate, targetQuery?: string): boolean {
   const text = `${candidate.title ?? ""} ${candidate.channel ?? ""}`.trim();
@@ -592,7 +592,7 @@ export function pickBestCandidate(
     if (diff < bestDiff) closest = candidate;
   }
   console.warn(
-    `YouTube match missed the duration: expected ${expectedDuration}s (tolerance Â±${tolerance}s), picked ${closest.duration}s (${closest.id}).`,
+    `YouTube match missed the duration: expected ${expectedDuration}s (tolerance ±${tolerance}s), picked ${closest.duration}s (${closest.id}).`,
   );
   return closest;
 }
@@ -618,7 +618,7 @@ export function sanitizeSearchTitle(title: string): string {
 
   // 3. Remove trailing " - Remastered...", " - Live at...", " - Acoustic...", " - Single Version", etc.
   clean = clean.replace(
-    /\s*[-â€“â€”|]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|live(?:\s+(?:at|from|in)\b[^-â€“â€”|]*)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|expanded(?:\s+edition)?|single\s+version|album\s+version|acoustic(?:\s+version)?|radio\s+edit|original\s+mix|instrumental|karaoke|official\s+video|official\s+audio)\s*$/i,
+    /\s*[-–—|]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|live(?:\s+(?:at|from|in)\b[^-–—|]*)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|expanded(?:\s+edition)?|single\s+version|album\s+version|acoustic(?:\s+version)?|radio\s+edit|original\s+mix|instrumental|karaoke|official\s+video|official\s+audio)\s*$/i,
     "",
   );
 

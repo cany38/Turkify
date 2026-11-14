@@ -1,6 +1,8 @@
 import { spawn } from "child_process";
 import path from "path";
 import { resolveScriptsDir } from "./data-dir";
+import { registerChild, killChildTree } from "./child-processes";
+import { pythonBin } from "./python-bin";
 import type { ImportedPlaylistTrack } from "./types";
 
 /** Raw track record the script writes to stdout; album/cover may be empty on old clients. */
@@ -24,6 +26,8 @@ export interface FetchedPlaylist {
 
 // Kept generous for a 1000-track list; spotDL pages internally.
 const FETCH_TIMEOUT_MS = 90_000;
+/** Oversized output must not bloat memory; finish early past the limit. */
+const MAX_OUTPUT_BYTES = 20_000_000;
 
 /** Turns script stdout into a `FetchedPlaylist`; throws a readable error when broken. */
 export function parsePlaylistScriptOutput(stdout: string): FetchedPlaylist {
@@ -72,7 +76,13 @@ function isFetchedTrack(value: unknown): value is FetchedPlaylistTrack {
   );
 }
 
-/** Converts script output into the track the UI uses; a pure function. */
+/**
+ * Converts script output into the track the UI uses; a pure function.
+ *
+ * Raw SpotAPI data normally carries album and cover. In old/incomplete
+ * client output an empty album falls to "Spotify", an empty cover to the
+ * playlist cover (or the default when that is missing too).
+ */
 export function mapFetchedTracks(
   tracks: FetchedPlaylistTrack[],
   playlistCover: string,
@@ -100,13 +110,15 @@ export function mapFetchedTracks(
 export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylist> {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(resolveScriptsDir(), "spotify-playlist.py");
-    const child = spawn("python", [scriptPath, playlistId], { windowsHide: true });
+    const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
+    const unregister = registerChild(child, "playlist");
     let stdout = "";
     let timedOut = false;
+    let tooLarge = false;
     const timer = setTimeout(() => {
       timedOut = true;
       try {
-        child.kill();
+        killChildTree(child);
       } catch {
         // ignore
       }
@@ -114,15 +126,32 @@ export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylis
 
     child.stdout?.on("data", (d: Buffer) => {
       stdout += d.toString();
+      // The YouTube side caps its output; this one did not, so a playlist
+      // dumped in a shape the parser never expected could grow the heap
+      // without end before the timeout fired.
+      if (stdout.length > MAX_OUTPUT_BYTES) {
+        tooLarge = true;
+        try {
+          killChildTree(child);
+        } catch {
+          // ignore
+        }
+      }
     });
     child.on("error", () => {
+      unregister();
       clearTimeout(timer);
       reject(new Error("Liste okunamadı: python veya spotDL çalıştırılamadı."));
     });
     child.on("close", (code) => {
+      unregister();
       clearTimeout(timer);
       if (timedOut) {
         reject(new Error("Liste okunamadı: işlem zaman aşımına uğradı."));
+        return;
+      }
+      if (tooLarge) {
+        reject(new Error("Liste okunamadı: çıktı çok büyük."));
         return;
       }
       if (code !== 0 && !stdout.trim()) {

@@ -12,6 +12,9 @@ export const dynamic = "force-dynamic";
 // own title is filtered per request, not cached.
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const EMPTY_TTL_MS = 5 * 60 * 1000;
+/** An artist lookup is never repeated for the same artist, so the cache is a
+ *  fixed-size ring: the oldest entry leaves when a new one arrives, and a
+ *  stale entry is dropped on the way past instead of piling up. */
 const CACHE_MAX_ENTRIES = 200;
 const similarCache = new Map<string, { expires: number; candidates: SpotifyTrack[] }>();
 
@@ -70,6 +73,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ results: excludeLibrarySongs(candidates, seed).slice(0, limit) });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
+    // The upstream wording stays in the log; the browser gets a sentence the
+    // player can show, not another server's internals.
     console.error(`Spotify similar unavailable: ${reason}`);
     return NextResponse.json(
       { results: [], error: "Benzer sarkilar simdilik alinamiyor." },

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExternalTrack, LocalTrack } from "../lib/types";
 import { stableDownloadTrackId } from "../lib/library-identity";
 import { createProgressId } from "../lib/access-mode";
@@ -78,6 +78,18 @@ export function useDownload(audioFormat: AudioFormat) {
   const controllersRef = useRef(new Map<string, AbortController>());
   const cancelledRef = useRef(new Set<string>());
   const queueIdsRef = useRef(new Map<string, string>());
+  const doneTimersRef = useRef(new Map<string, number>());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const timers = doneTimersRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
 
   const clearStateEntry = useCallback((id: string) => {
     setStates((prev) => {
@@ -98,6 +110,7 @@ export function useDownload(audioFormat: AudioFormat) {
       const id = track.id;
       const requestedFormat = formatOverride ?? audioFormat;
       const videoMode = podcastOptions !== undefined && podcastOptions.quality !== "audio";
+      const allowAacFallback = !videoMode && requestedFormat === "opus";
       const videoHeight = videoMode ? Number.parseInt(podcastOptions!.quality, 10) : 0;
       const progressId = createProgressId();
       const controller = new AbortController();
@@ -188,7 +201,7 @@ export function useDownload(audioFormat: AudioFormat) {
               try {
                 const data = (await res.json()) as { code?: string; error?: string };
                 if (data.error) msg = data.error;
-                if (data.code === "OPUS_UNAVAILABLE" && requestedFormat === "opus") {
+                if (data.code === "OPUS_UNAVAILABLE" && allowAacFallback) {
                   setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "needs-aac-confirmation", message: data.error, percent: prev[id]?.percent } }));
                   return false;
                 }
@@ -205,7 +218,7 @@ export function useDownload(audioFormat: AudioFormat) {
 
               // Do not retry on non-transient client errors
               if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 499) {
-                setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", youtubeBlocked, message: msg, ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}) } }));
+                setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", youtubeBlocked, message: msg, ...(allowAacFallback ? { aacRetryAvailable: true } : {}) } }));
                 return false;
               }
 
@@ -213,7 +226,7 @@ export function useDownload(audioFormat: AudioFormat) {
                 continue;
               }
 
-              setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", youtubeBlocked, message: msg, ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}) } }));
+              setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", youtubeBlocked, message: msg, ...(allowAacFallback ? { aacRetryAvailable: true } : {}) } }));
               return false;
             }
 
@@ -221,7 +234,7 @@ export function useDownload(audioFormat: AudioFormat) {
             const declaredSize = Number(res.headers.get("X-File-Size") ?? res.headers.get("Content-Length"));
             if (Number.isFinite(declaredSize) && declaredSize > 0 && declaredSize < 1024) {
               if (attempt < MAX_RETRIES) continue;
-              setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", message: "Dosya cok kucuk veya bos.", ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}) } }));
+              setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", message: "Dosya cok kucuk veya bos.", ...(allowAacFallback ? { aacRetryAvailable: true } : {}) } }));
               return false;
             }
             void res.body?.cancel().catch(() => undefined);
@@ -274,8 +287,13 @@ export function useDownload(audioFormat: AudioFormat) {
             };
 
             onSaved(local);
+            if (!mountedRef.current) return true;
             setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "done" } }));
-            window.setTimeout(() => {
+            const prevDoneTimer = doneTimersRef.current.get(id);
+            if (prevDoneTimer !== undefined) window.clearTimeout(prevDoneTimer);
+            const doneTimer = window.setTimeout(() => {
+              doneTimersRef.current.delete(id);
+              if (!mountedRef.current) return;
               setStates((prev) => {
                 const next = { ...prev };
                 const cur = next[id];
@@ -283,6 +301,7 @@ export function useDownload(audioFormat: AudioFormat) {
                 return next;
               });
             }, 4000);
+            doneTimersRef.current.set(id, doneTimer);
             return true;
           } catch (err) {
             if (controller.signal.aborted || cancelledRef.current.has(id)) {
@@ -294,7 +313,7 @@ export function useDownload(audioFormat: AudioFormat) {
               continue;
             }
             const msg = err instanceof Error ? err.message : String(err);
-            setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", message: msg.slice(0, 400), ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}) } }));
+            setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", message: msg.slice(0, 400), ...(allowAacFallback ? { aacRetryAvailable: true } : {}) } }));
             return false;
           }
         }

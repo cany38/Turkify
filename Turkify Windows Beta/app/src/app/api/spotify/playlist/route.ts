@@ -4,6 +4,7 @@ import {
   fetchSpotifyPlaylist,
   mapFetchedTracks,
 } from "../../../../lib/spotify-playlist-source";
+import { fetchSpotifyPlaylistWeb } from "../../../../lib/spotify-web";
 
 export const dynamic = "force-dynamic";
 
@@ -70,13 +71,67 @@ export async function POST(request: NextRequest) {
     );
   }
   try {
-    const fetched = await fetchSpotifyPlaylist(id);
-    const tracks = mapFetchedTracks(fetched.tracks, fetched.cover);
-    const skipped = fetched.tracks.length - tracks.length;
+    let tracks: ImportedPlaylistTrack[] = [];
+    let playlistName = "Spotify playlist";
+    let playlistCover: string | undefined;
+    let skipped = 0;
+
+    try {
+      // First try the script path
+      const fetched = await fetchSpotifyPlaylist(id);
+      playlistName = fetched.name || playlistName;
+      playlistCover = fetched.cover || undefined;
+      tracks = mapFetchedTracks(fetched.tracks, fetched.cover);
+      skipped = fetched.tracks.length - tracks.length;
+
+      // If the script only yielded 100 tracks (typical unpaginated boundary),
+      // query web player pathfinder to pull complete paginated tracks if longer.
+      if (fetched.tracks.length === 100) {
+        try {
+          const webPl = await fetchSpotifyPlaylistWeb(id);
+          if (webPl.tracks.length > 100) {
+            playlistName = webPl.name || playlistName;
+            playlistCover = webPl.cover || playlistCover;
+            tracks = webPl.tracks.map((t) => ({
+              id: t.id,
+              source: "spotify",
+              spotifyId: t.id.replace(/^spotify-/, ""),
+              spotifyUrl: t.externalUrl,
+              title: t.title,
+              artist: t.artist,
+              album: t.album,
+              duration: t.duration,
+              cover: t.cover,
+            }));
+            skipped = 0;
+          }
+        } catch {
+          // If web player query fails, keep the 100 tracks from script
+        }
+      }
+    } catch {
+      // Script failed: fall back to web player Pathfinder directly
+      const webPl = await fetchSpotifyPlaylistWeb(id);
+      playlistName = webPl.name || playlistName;
+      playlistCover = webPl.cover || undefined;
+      tracks = webPl.tracks.map((t) => ({
+        id: t.id,
+        source: "spotify",
+        spotifyId: t.id.replace(/^spotify-/, ""),
+        spotifyUrl: t.externalUrl,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        duration: t.duration,
+        cover: t.cover,
+      }));
+      skipped = 0;
+    }
+
     return NextResponse.json({
       id,
-      name: fetched.name || "Spotify playlist",
-      cover: fetched.cover || undefined,
+      name: playlistName,
+      cover: playlistCover,
       tracks,
       skipped,
     });

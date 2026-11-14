@@ -206,17 +206,17 @@ interface PitchPreservingMediaElement {
 /** Speed stays out of the graph: the browser's high-quality resampling is used. */
 function applySpeedToElement(el: HTMLAudioElement, speed: number, preservePitch = false): void {
   try {
-    el.playbackRate = speed;
-  } catch {
-    // ignore
-  }
-  try {
     const target = el as unknown as PitchPreservingMediaElement;
     // A video carries a voice that must not thicken or thin with the rate, so
     // its pitch is preserved; a song keeps the characterful detune.
     target.preservesPitch = preservePitch;
     target.webkitPreservesPitch = preservePitch;
     target.mozPreservesPitch = preservePitch;
+  } catch {
+    // ignore
+  }
+  try {
+    el.playbackRate = speed;
   } catch {
     // ignore
   }
@@ -598,13 +598,14 @@ export function useAudioPlayer(options: Options = {}) {
     writeStoredLeveler(false);
   }, []);
 
-  const ensureAudioGraph = useCallback(() => {
+  const ensureAudioGraph = useCallback((preservePitchOverride?: boolean) => {
     try {
       if (typeof window === "undefined") return;
       const el = audioRef.current;
       if (!el) return;
       // Speed is not graph-bound; applies even without Web Audio support.
-      applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
+      const preservePitch = preservePitchOverride ?? isVideoTrack(currentRef.current);
+      applySpeedToElement(el, remixRef.current.speed, preservePitch);
       // Nothing to colour the sound with, and no graph built yet: stay native.
       // Once a graph exists the element is already routed through it, so there
       // is no going back and the settings still have to be applied below.
@@ -805,7 +806,7 @@ export function useAudioPlayer(options: Options = {}) {
       : { ...resolvedRemix, speed: SONG_SPEED_MAX };
     remixRef.current = nextRemix;
     setRemixState(nextRemix);
-    ensureAudioGraph();
+    ensureAudioGraph(isVideoTrack(track));
     const el = audioRef.current;
     const myRequest = ++requestRef.current;
     // Cancel a previous resolve immediately: it kills the server's yt-dlp

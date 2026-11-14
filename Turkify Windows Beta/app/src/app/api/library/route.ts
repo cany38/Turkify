@@ -12,8 +12,10 @@ const NO_STORE = { "Cache-Control": "no-store" };
 /** The whole library state; a save this large means something is wrong. */
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
-
-// Library state stored on server; survives wiped browser data.
+/**
+ * Library state (likes, lists) is stored on the server; even when browser
+ * data is wiped, it comes back when the project starts.
+ */
 export async function GET() {
   try {
     const { state, revision } = await readLibraryRecord(MUSICS_DIR);
@@ -27,6 +29,7 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
+  // Likes and lists belong to the machine, not to a phone that found the API.
   const rejected = hostOnlyRejection(request);
   if (rejected) return rejected;
   let body: unknown;

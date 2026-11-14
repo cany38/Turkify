@@ -23,7 +23,7 @@ export function useSearchSuggestions(query: string, enabled: boolean) {
         if (cache.size >= 100) cache.delete(cache.keys().next().value!);
         cache.set(q, { values, expires: Date.now() + 300_000 });
         setResult({ query: q, values });
-      } catch {}
+      } catch { /* Suggestions must not block search. */ }
     }, cache.has(q) ? 0 : 150);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [q, enabled]);

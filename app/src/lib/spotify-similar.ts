@@ -8,7 +8,25 @@ import type { ExternalTrack, LocalTrack, Track } from "./types";
 const SESSION_TTL_MS = 30 * 60 * 1000;
 /** An empty answer (artist unknown to Spotify) is asked again soon; errors are never kept. */
 const EMPTY_TTL_MS = 2 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 200;
 const sessionCache = new Map<string, { expires: number; tracks: ExternalTrack[] }>();
+
+function rememberSimilarSession(cacheKey: string, tracks: ExternalTrack[]): void {
+  const now = Date.now();
+  sessionCache.delete(cacheKey);
+  sessionCache.set(cacheKey, {
+    expires: now + (tracks.length > 0 ? SESSION_TTL_MS : EMPTY_TTL_MS),
+    tracks,
+  });
+  for (const [key, entry] of sessionCache) {
+    if (entry.expires <= now) sessionCache.delete(key);
+  }
+  while (sessionCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = sessionCache.keys().next();
+    if (oldest.done) break;
+    sessionCache.delete(oldest.value);
+  }
+}
 
 /** Similar tracks, or the real reason none came. Aborted requests carry neither. */
 export interface SimilarResult {
@@ -62,10 +80,7 @@ export async function fetchSimilarTracks(
       return { tracks: [], error: reason };
     }
     const tracks = Array.isArray(data.results) ? data.results.filter(isExternalTrack) : [];
-    sessionCache.set(cacheKey, {
-      expires: Date.now() + (tracks.length > 0 ? SESSION_TTL_MS : EMPTY_TTL_MS),
-      tracks,
-    });
+    rememberSimilarSession(cacheKey, tracks);
     return { tracks: tracks.slice(0, limit) };
   } catch (err) {
     if (signal?.aborted) return { tracks: [] };

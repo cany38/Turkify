@@ -1,5 +1,6 @@
 import type { YoutubeTrack } from "./types";
 import { decodeHtmlEntities } from "./html-entities";
+import { searchYoutube, lookupYoutubeVideo } from "./youtube-web";
 
 /**
  * YouTube through the official Data API v3: the backup road.
@@ -12,6 +13,7 @@ import { decodeHtmlEntities } from "./html-entities";
  *
  * Quota is the reason it stays a backup: one search is 100 units of the 10,000
  * a day a project gets, so a key cannot be the default road for a busy library.
+ * When quota is exhausted (403 Quota Exceeded), calls automatically fall back to InnerTube.
  *
  * Server side only.
  */
@@ -23,6 +25,24 @@ const YOUTUBE_TIMEOUT_MS = 10_000;
 const FALLBACK_COVER = "/covers/demo-01.svg";
 
 export class YoutubeDataApiError extends Error {}
+
+export class YoutubeQuotaExceededError extends YoutubeDataApiError {
+  constructor(message = "YouTube Data API kotası aşıldı.") {
+    super(message);
+    this.name = "YoutubeQuotaExceededError";
+  }
+}
+
+export function isQuotaExceeded(err: unknown): boolean {
+  if (err instanceof YoutubeQuotaExceededError) return true;
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    /quota\s*exceeded|exceeded.*quota|dailyLimitExceeded|rateLimitExceeded/i.test(msg) ||
+    /403.*quota/i.test(msg) ||
+    /quota.*403/i.test(msg) ||
+    /\b403\b/.test(msg)
+  );
+}
 
 interface YoutubeThumbnails {
   high?: { url?: string };
@@ -58,7 +78,7 @@ function coverOf(thumbnails: YoutubeThumbnails | undefined): string {
   return thumbnails?.high?.url ?? thumbnails?.medium?.url ?? thumbnails?.default?.url ?? FALLBACK_COVER;
 }
 
-function mapSearchItem(item: YoutubeSearchItem, duration: number): YoutubeTrack | null {
+function mapSearchItem(item: YoutubeSearchItem, duration: number, podcast: boolean): YoutubeTrack | null {
   const videoId = item.id?.videoId;
   const title = decodeHtmlEntities(item.snippet?.title ?? "").trim();
   if (!videoId || !title) return null;
@@ -72,6 +92,7 @@ function mapSearchItem(item: YoutubeSearchItem, duration: number): YoutubeTrack 
     source: "youtube",
     videoId,
     externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    ...(podcast ? { podcast: true } : {}),
   };
 }
 
@@ -86,10 +107,18 @@ async function durationsOf(ids: string[], apiKey: string, signal?: AbortSignal):
   try {
     const res = await fetch(url.toString(), { cache: "no-store", signal: timeoutSignal(signal) });
     if (!res.ok) return durations;
-    const data = (await res.json()) as {
+    const text = await res.text().catch(() => "");
+    if (!text || !text.trim()) return durations;
+    let data: {
       items?: { id?: string; contentDetails?: { duration?: string } }[];
     };
-    for (const item of data.items ?? []) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return durations;
+    }
+    const items = Array.isArray(data?.items) ? data.items : [];
+    for (const item of items) {
       if (item.id && item.contentDetails?.duration) {
         durations.set(item.id, parseIsoDuration(item.contentDetails.duration));
       }
@@ -103,13 +132,14 @@ async function durationsOf(ids: string[], apiKey: string, signal?: AbortSignal):
 export interface YoutubeKeySearchPage {
   tracks: YoutubeTrack[];
   nextToken?: string;
+  fellBackToWeb?: boolean;
 }
 
 /**
  * One page of search through the Data API.
  *
- * Throws `YoutubeDataApiError` on anything that is not a usable answer, so the
- * caller can tell "the backup is also down" from "the query found nothing".
+ * If the quota is exceeded (HTTP 403 / quotaExceeded), automatically falls back
+ * to InnerTube's keyless search so search keeps answering.
  */
 export async function searchYoutubeWithKey(
   query: string,
@@ -117,13 +147,17 @@ export async function searchYoutubeWithKey(
   pageToken: string | undefined,
   limit: number,
   signal?: AbortSignal,
+  options?: { podcast?: boolean },
 ): Promise<YoutubeKeySearchPage> {
+  const podcast = options?.podcast === true;
   const url = new URL(YOUTUBE_SEARCH_URL);
   url.searchParams.set("part", "snippet");
   url.searchParams.set("q", query);
   url.searchParams.set("type", "video");
   url.searchParams.set("maxResults", String(limit));
-  url.searchParams.set("videoCategoryId", "10");
+  // The music road restricts to the Music category; the podcast road must
+  // not, or talk shows and interviews would never surface.
+  if (!podcast) url.searchParams.set("videoCategoryId", "10");
   url.searchParams.set("key", apiKey);
   if (pageToken) url.searchParams.set("pageToken", pageToken);
 
@@ -134,25 +168,69 @@ export async function searchYoutubeWithKey(
     const reason = err instanceof Error ? err.message : String(err);
     throw new YoutubeDataApiError(`YouTube Data API'ye ulaşılamadı (${reason.slice(0, 120)}).`);
   }
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new YoutubeDataApiError(`YouTube Data API hatası (${res.status}): ${text.slice(0, 200)}`);
+
+  if (res.status === 403) {
+    // Quota exceeded: seamlessly fallback to InnerTube
+    console.warn("YouTube Data API v3 403 Quota Exceeded. Falling back to InnerTube.");
+    const webPage = await searchYoutube(query, pageToken, signal, options);
+    return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
   }
 
-  const data = (await res.json()) as {
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    if (isQuotaExceeded(text)) {
+      console.warn("YouTube Data API v3 quota exceeded. Falling back to InnerTube.");
+      const webPage = await searchYoutube(query, pageToken, signal, options);
+      return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
+    }
+    try {
+      const webPage = await searchYoutube(query, pageToken, signal, options);
+      if (webPage.tracks.length > 0) {
+        return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
+      }
+    } catch {
+      // fallback failed
+    }
+    return { tracks: [] };
+  }
+
+  const text = await res.text().catch(() => "");
+  if (!text || !text.trim()) {
+    try {
+      const webPage = await searchYoutube(query, pageToken, signal, options);
+      return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
+    } catch {
+      return { tracks: [] };
+    }
+  }
+
+  let data: {
     items?: YoutubeSearchItem[];
-    error?: { message?: string };
+    error?: { message?: string; errors?: Array<{ reason?: string }> };
     nextPageToken?: string;
   };
-  if (data.error) throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { tracks: [] };
+  }
+  if (data.error) {
+    const reasons = (data.error.errors ?? []).map((e) => e.reason).join(" ");
+    if (data.error.message?.includes("quota") || reasons.includes("quotaExceeded")) {
+      console.warn("YouTube Data API quotaExceeded in payload. Falling back to InnerTube.");
+      const webPage = await searchYoutube(query, pageToken, signal, options);
+      return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
+    }
+    throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
+  }
 
-  const items = data.items ?? [];
+  const items = Array.isArray(data?.items) ? data.items : [];
   const ids = items.map((item) => item.id?.videoId).filter((id): id is string => Boolean(id));
   const durations = await durationsOf(ids, apiKey, signal);
 
   const tracks: YoutubeTrack[] = [];
   for (const item of items) {
-    const track = mapSearchItem(item, durations.get(item.id?.videoId ?? "") ?? 0);
+    const track = mapSearchItem(item, durations.get(item.id?.videoId ?? "") ?? 0, podcast);
     if (track) tracks.push(track);
   }
   return { tracks, nextToken: data.nextPageToken };
@@ -176,12 +254,28 @@ export async function lookupYoutubeVideoWithKey(
     const reason = err instanceof Error ? err.message : String(err);
     throw new YoutubeDataApiError(`YouTube Data API'ye ulaşılamadı (${reason.slice(0, 120)}).`);
   }
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new YoutubeDataApiError(`YouTube Data API hatası (${res.status}): ${text.slice(0, 200)}`);
+
+  if (res.status === 403) {
+    // Quota exceeded: fallback to InnerTube
+    console.warn("YouTube Data API v3 403 Quota Exceeded on lookup. Falling back to InnerTube.");
+    return await lookupYoutubeVideo(videoId, signal);
   }
 
-  const data = (await res.json()) as {
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    if (isQuotaExceeded(text)) {
+      console.warn("YouTube Data API quota exceeded on lookup. Falling back to InnerTube.");
+      return await lookupYoutubeVideo(videoId, signal);
+    }
+    return await lookupYoutubeVideo(videoId, signal);
+  }
+
+  const text = await res.text().catch(() => "");
+  if (!text || !text.trim()) {
+    return await lookupYoutubeVideo(videoId, signal);
+  }
+
+  let data: {
     items?: {
       id?: string;
       snippet?: {
@@ -191,11 +285,23 @@ export async function lookupYoutubeVideoWithKey(
       };
       contentDetails?: { duration?: string };
     }[];
-    error?: { message?: string };
+    error?: { message?: string; errors?: Array<{ reason?: string }> };
   };
-  if (data.error) throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return await lookupYoutubeVideo(videoId, signal);
+  }
+  if (data.error) {
+    const reasons = (data.error.errors ?? []).map((e) => e.reason).join(" ");
+    if (data.error.message?.includes("quota") || reasons.includes("quotaExceeded")) {
+      console.warn("YouTube Data API quotaExceeded in lookup payload. Falling back to InnerTube.");
+      return await lookupYoutubeVideo(videoId, signal);
+    }
+    throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
+  }
 
-  const item = data.items?.[0];
+  const item = Array.isArray(data?.items) ? data.items[0] : undefined;
   const title = decodeHtmlEntities(item?.snippet?.title ?? "").trim();
   if (!item?.id || !title) return null;
 

@@ -9,6 +9,7 @@ import type {
   PlaylistMutationResult,
 } from "../lib/types";
 import { loadLibrary, migrateLocalIdsToDisk, saveLibrary } from "../lib/storage";
+import { sanitizePlaylistName } from "../lib/playlist-name";
 import { toTurkishLower } from "../data/tracks";
 import { useI18n } from "../components/locale-provider";
 import { remapLibraryState } from "../lib/library-identity";
@@ -60,7 +61,9 @@ export function useLibrary() {
   );
   const [hydrated, setHydrated] = useState(false);
   const serverSaveChainRef = useRef(Promise.resolve());
-  // True once a full record shows on the server; stops an empty snapshot overwriting it.
+  // True once a full record shows on the server/migration path; stops an
+  // empty snapshot from overwriting the full one.
+  // Written only in async callbacks, read in the effect body.
   const serverHasContentRef = useRef(false);
   // Nothing goes to the server before it has answered once. A page that could
   // not read it at startup runs on its local copy, which may be older than
@@ -125,14 +128,19 @@ export function useLibrary() {
     saveLibrary(next);
   }, [currentState]);
 
-  // Read once before any write; the server file wins, local moves up on first launch.
+  // Read once on the client; never write before the read commits. Cancellable
+  // async init, so a StrictMode replay never lets empty state crush the record.
+  // The server file is the source: applied when present, otherwise the local
+  // record moves up on first launch. No server contact means local continues.
   useEffect(() => {
     let cancelled = false;
     void migrateLocalIdsToDisk()
       .then(() => loadLibrary())
       .then(async (stored) => {
         if (cancelled) return;
-        // Empty server file + full local record = first migration: local moves up.
+        // The server file is the source; but "file exists" is not enough, it
+        // must be full inside. Empty file + full local record = first
+        // migration: local moves up, local is used.
         let server: LibraryState | null = null;
         // Only a read that answered may decide the server is empty; a failed
         // one (dev compile, a hiccup) is retried, never taken as "empty".
@@ -215,7 +223,18 @@ export function useLibrary() {
     };
   }, [adoptServerState]);
 
-  /** Re-reads the library after a device transfer merged into it on the server. */
+  /**
+   * Re-reads the library after a device transfer merged into it.
+   *
+   * The merge happens on the server, behind this page's back. Without this
+   * the page would not only miss the likes and lists that arrived - its own
+   * save, which runs on the next change, would push the pre-merge state
+   * straight back over them. So this is as much about not losing the merge as
+   * it is about showing it.
+   *
+   * Only a server record with content replaces what is on screen; an empty
+   * read is ignored, exactly as at startup.
+   */
   useEffect(() => {
     const adopt = () => {
       void (async () => {
@@ -235,7 +254,10 @@ export function useLibrary() {
     return () => window.removeEventListener("turkify-library-updated", adopt);
   }, [adoptServerState]);
 
-  // Never save empty state before the read commits; on the server, last state wins.
+  // Never save empty state before the read commits (so user data survives).
+  // The local backup always writes; the server file queues up, last state wins.
+  // An empty snapshot never moves up unless a full record showed on the server
+  // (an empty PUT from a fresh profile must not crush the full file).
   useEffect(() => {
     if (!hydrated) return;
     const snapshot: LibraryState = { likedIds, playlists, removedTrackIds, externalTracks };
@@ -323,7 +345,11 @@ export function useLibrary() {
     setExternalTracks((prev) => prev.filter((t) => !ids.includes(t.id)));
   }, []);
 
-  /** Liking an undownloaded search hit keeps a playable copy in the Liked view. */
+  /**
+   * Liking an undownloaded search hit: the id goes to likes, and a copy of
+   * the card itself is kept so it can play in the Liked view. Unliking
+   * deletes the copy too.
+   */
   const toggleExternalLike = useCallback((track: ExternalTrack) => {
     const liked = likedIdsRef.current.includes(track.id);
     toggleLike(track.id);
@@ -336,7 +362,7 @@ export function useLibrary() {
 
   const createPlaylist = useCallback(
     (rawName: string, cover?: string): CreatePlaylistResult => {
-      const name = rawName.trim();
+      const name = sanitizePlaylistName(rawName, "");
       if (name.length === 0) {
         return { ok: false, message: t.playlists.emptyName };
       }
@@ -381,7 +407,7 @@ export function useLibrary() {
       if (!target) return { ok: false, message: t.playlists.notFound };
       let nextName = target.name;
       if (patch.name !== undefined) {
-        const name = patch.name.trim().slice(0, 60);
+        const name = sanitizePlaylistName(patch.name, "");
         if (name.length === 0) return { ok: false, message: t.playlists.emptyName };
         const normalized = normalizeName(name);
         const duplicate = playlists.some(
@@ -489,7 +515,11 @@ export function useLibrary() {
     [],
   );
 
-  /** Adds an undownloaded search hit to a list; it plays via stream, download is separate. */
+  /**
+   * Adds an undownloaded search hit to a list: the record sits in
+   * `importedTracks` with its metadata and plays via stream in the list view.
+   * Download stays a separate step; adding never starts one.
+   */
   const addExternalToPlaylist = useCallback(
     (playlistId: string, track: ExternalTrack): PlaylistMutationResult => {
       const target = playlists.find((p) => p.id === playlistId);
@@ -509,6 +539,7 @@ export function useLibrary() {
               album: track.album,
               duration: track.duration,
               cover: track.cover,
+              ...(track.podcast ? { podcast: true as const } : {}),
             }
           : {
               id: track.id,
@@ -526,7 +557,8 @@ export function useLibrary() {
           p.id === playlistId
             ? {
                 ...p,
-                // A bare external id in trackIds never showed; the imported entry replaces it.
+                // A bare external id left in trackIds never showed; the
+                // imported entry replaces it.
                 trackIds: p.trackIds.filter((id) => id !== track.id),
                 importedTracks: [...(p.importedTracks ?? []), entry],
               }

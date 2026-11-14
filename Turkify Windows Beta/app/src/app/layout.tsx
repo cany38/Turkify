@@ -5,7 +5,8 @@ import { LocaleProvider } from "../components/locale-provider";
 import { SwRegister } from "../components/sw-register";
 import "./globals.css";
 
-// Fonts ship locally; remote fetch broke offline installs.
+// The font files ship in the package (src/fonts). Fetching them from Google
+// at build time broke offline and network-restricted installs.
 const geistSans = localFont({
   src: "../fonts/geist-latin.woff2",
   variable: "--font-geist-sans",
@@ -36,6 +37,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: "#121212",
+  viewportFit: "cover",
 };
 
 // Some browser extensions stamp bis_skin_checked / bis_register on every div
@@ -57,7 +59,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <head>
-        {/* Manifest needs credentials behind pairing cookie. */}
+        {/*
+          A manifest link is fetched without cookies by default. On the LAN the
+          manifest is behind the pairing cookie, so it has to be asked for with
+          credentials or the phone gets a 403 and loses the app identity.
+        */}
         <link rel="manifest" href="/manifest.webmanifest" crossOrigin="use-credentials" />
         {/*
           One script, not two: the extension that stamps bis_* attributes also

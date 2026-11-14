@@ -1,4 +1,10 @@
-/** Decodes HTML-escaped YouTube titles so the raw form never shows on screen or in file names. */
+/**
+ * YouTube Data API titles come back HTML-escaped ("Howl&#39;s"). Decoded so
+ * the raw form never shows on screen or in file names.
+ *
+ * Moved here for shared server- and script-side use; contains nothing
+ * Node-specific (`fs`, `path`).
+ */
 export function decodeHtmlEntities(value: string): string {
   return value
     .replace(/&#(\d+);/g, (match, code: string) => fromCodePoint(parseInt(code, 10), match))

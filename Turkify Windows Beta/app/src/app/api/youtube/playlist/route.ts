@@ -8,7 +8,7 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
-  const body = (await request.json().catch(() => null)) as { url?: string } | null;
+  const body = (await request.json().catch(() => null)) as { url?: string; podcast?: boolean } | null;
   const id = body?.url ? extractYoutubePlaylistId(body.url) : null;
   if (!id) {
     return NextResponse.json(
@@ -17,8 +17,10 @@ export async function POST(request: NextRequest) {
     );
   }
   try {
+    // The list reads via yt-dlp; no user key needed, and the script pages
+    // internally.
     const fetched = await fetchYoutubePlaylist(id);
-    const tracks = mapFetchedYoutubeTracks(fetched.tracks, fetched.cover);
+    const tracks = mapFetchedYoutubeTracks(fetched.tracks, fetched.cover, body?.podcast === true);
     const skipped = fetched.tracks.length - tracks.length;
     return NextResponse.json({
       id,
@@ -29,6 +31,10 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "YouTube playlist okunamadı.";
+    // A missing list and a list that could not be reached right now look
+    // similar in yt-dlp's wording. Only a clear "not there" is a 404: a rate
+    // limit or a timeout is a temporary failure and the user should retry,
+    // not be told the playlist does not exist.
     const temporary = /geçici|gecici|timeout|zaman aşımı|zaman asimi|429|too many requests|503|rate limit|econnreset|etimedout|unavailable/i.test(message);
     if (temporary) {
       return NextResponse.json(

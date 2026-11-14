@@ -9,9 +9,16 @@ interface BaseTrack {
   cover: string;
   /** Local fallback when the primary cover fails to load. */
   fallbackCover?: string;
+  /**
+   * A podcast: found through the Podcast source or downloaded as one. Rows
+   * wear the yellow microphone badge and stay out of the song lists.
+   */
+  podcast?: boolean;
+  /** The external catalog record that started the download; for local playback mapping. */
+  externalId?: string;
 }
 
-export type TrackSource = "library" | "local" | "spotify" | "youtube";
+export type TrackSource = "library" | "local" | "spotify" | "youtube" | "podcast";
 
 /** Spotify search hit: external catalog record, not directly playable. */
 export interface SpotifyTrack extends BaseTrack {
@@ -33,7 +40,7 @@ export interface YoutubeTrack extends BaseTrack {
 
 export type ExternalTrack = SpotifyTrack | YoutubeTrack;
 
-export type SearchSource = "local" | "spotify" | "youtube" | "mixed";
+export type SearchSource = "local" | "spotify" | "youtube" | "podcast" | "mixed";
 
 export interface SearchApiResponse {
   source: SearchSource;
@@ -60,6 +67,8 @@ export interface ImportedPlaylistTrack extends BaseTrack {
   youtubeId?: string;
   youtubeUrl?: string;
   localTrackId?: string;
+  /** A podcast added to the list: the row wears the yellow badge. */
+  podcast?: boolean;
 }
 
 /** YouTube Data API v3 key; browser storage only. */
@@ -70,7 +79,7 @@ export interface YoutubeKey {
 /** Local library record: a full track under `public/audio`. */
 export interface LibraryTrack extends BaseTrack {
   source: "library";
-  /** Root-relative full track URL (e.g. `/audio/song.mp3`). */
+  /** Root-relative full track URL (e.g. `/audio/ben-boyleyim.mp3`). */
   url: string;
 }
 
@@ -83,10 +92,15 @@ export interface LocalTrack extends BaseTrack {
   fileName?: string;
   /** Local file size in bytes; for average bitrate math. */
   fileSize?: number;
-  /** Which service the track was downloaded from; the badge only shows when set. */
+  /**
+   * Which service the track was downloaded from. Undefined on files the
+   * user uploaded themselves; the badge only shows when this is set.
+   */
   origin?: "spotify" | "youtube";
-  /** The external catalog record that started the download; for local playback mapping. */
-  externalId?: string;
+  /** Video height in pixels of a downloaded video podcast; absent for audio-only. */
+  videoHeight?: number;
+  /** The file itself carries a picture (a video the user added, or a video podcast). */
+  hasVideo?: boolean;
 }
 
 export type Track = LibraryTrack | LocalTrack;
@@ -108,13 +122,16 @@ export interface LibraryState {
   playlists: Playlist[];
   /** Permanent ids of tracks the user removed from the app catalog. */
   removedTrackIds: string[];
-  /** Stored copy of undownloaded search hits so they can play in the Liked/list views. */
+  /**
+   * Stored copy of undownloaded search hits so they can play in the
+   * Liked/list views (matched by id).
+   */
   externalTracks: ExternalTrack[];
 }
 
 export type RepeatMode = "off" | "context" | "one";
 
-export type MainView = "home" | "search" | "library" | "liked" | "playlist" | "settings";
+export type MainView = "home" | "search" | "library" | "podcasts" | "liked" | "playlist" | "settings";
 
 export interface CreatePlaylistResult {
   ok: boolean;

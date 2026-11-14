@@ -26,18 +26,18 @@ export function parseYoutubePlaylistOutput(stdout: string): FetchedPlaylist {
     // The script writes one JSON line; the trailing blank line is stripped.
     parsed = JSON.parse(stdout.trim().split("\n").filter(Boolean).pop() ?? "");
   } catch {
-    throw new Error("Liste okunamadÄ±: python veya yt-dlp Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±.");
+    throw new Error("Liste okunamadı: python veya yt-dlp çalıştırılamadı.");
   }
   if (typeof parsed !== "object" || parsed === null) {
-    throw new Error("Liste okunamadÄ±: python veya yt-dlp Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±.");
+    throw new Error("Liste okunamadı: python veya yt-dlp çalıştırılamadı.");
   }
   const record = parsed as { ok?: unknown; error?: unknown };
   if (record.ok !== true) {
     const detail =
       typeof record.error === "string" && record.error.trim()
         ? record.error.trim().slice(0, 200)
-        : "YouTube playlist okunamadÄ±.";
-    throw new Error(`Liste okunamadÄ±: ${detail}`);
+        : "YouTube playlist okunamadı.";
+    throw new Error(`Liste okunamadı: ${detail}`);
   }
   const body = record as {
     name?: unknown;
@@ -86,7 +86,7 @@ export function mapFetchedYoutubeTracks(
       youtubeId: track.id,
       youtubeUrl: track.url || `https://www.youtube.com/watch?v=${track.id}`,
       title: track.title,
-      artist: track.artist || "Bilinmeyen sanatÃ§Ä±",
+      artist: track.artist || "Bilinmeyen sanatçı",
       album: track.album || "YouTube",
       duration: Math.round(track.duration),
       cover: track.cover || fallbackCover,
@@ -101,7 +101,7 @@ export function mapFetchedYoutubeTracks(
 export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylist> {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(resolveScriptsDir(), "youtube-playlist.py");
-    const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true });
+    const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
     const unregister = registerChild(child, "playlist");
     let stdout = "";
     let timedOut = false;
@@ -128,23 +128,23 @@ export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylis
     child.on("error", () => {
       unregister();
       clearTimeout(timer);
-      reject(new Error("Liste okunamadÄ±: python veya yt-dlp Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±."));
+      reject(new Error("Liste okunamadı: python veya yt-dlp çalıştırılamadı."));
     });
     child.on("close", (code) => {
       unregister();
       clearTimeout(timer);
       if (timedOut) {
-        reject(new Error("Liste okunamadÄ±: iÅŸlem zaman aÅŸÄ±mÄ±na uÄŸradÄ±."));
+        reject(new Error("Liste okunamadı: işlem zaman aşımına uğradı."));
         return;
       }
       if (code !== 0 && !stdout.trim()) {
-        reject(new Error("Liste okunamadÄ±: python veya yt-dlp Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±."));
+        reject(new Error("Liste okunamadı: python veya yt-dlp çalıştırılamadı."));
         return;
       }
       try {
         resolve(parseYoutubePlaylistOutput(stdout));
       } catch (error) {
-        reject(error instanceof Error ? error : new Error("Liste okunamadÄ±."));
+        reject(error instanceof Error ? error : new Error("Liste okunamadı."));
       }
     });
   });

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { killByPurpose } from "../../../lib/child-processes";
+import { isStreamUrlExpired } from "../../../lib/external-audio";
 import {
   forgetStreamUrl,
   readStreamTarget,
@@ -9,17 +10,29 @@ import {
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// Resolves address then pipes bytes; Range passes through.
+/**
+ * Instant listening endpoint.
+ *
+ * `/api/download` pulls the track end to end and re-encodes, so the whole
+ * job must finish before the first sound. No download here: the address
+ * resolves and bytes pipe to the client. The Range header passes upward,
+ * so seeking works too.
+ *
+ * Resolution shares a cache with `/api/stream/resolve`. The player calls
+ * there first, so the address is ready on arrival and this request starts
+ * streaming bytes instantly. The element never hangs on a half-open download.
+ */
 export async function GET(request: NextRequest) {
   const spec = readStreamTarget(request.nextUrl.searchParams);
   if (!spec.ok) {
     return NextResponse.json({ error: spec.error }, { status: spec.status });
   }
 
-  // Kill badge probes; tap drops running work.
+  // The user's rule: whatever runs gets dropped on tap. Badge probes share
+  // playback's yt-dlp, so they go first.
   killByPurpose("badge");
 
-  const outcome = await resolveStream(spec.value, request.signal);
+  let outcome = await resolveStream(spec.value, request.signal);
   if (outcome.aborted || request.signal.aborted) {
     return new NextResponse(null, { status: 499 });
   }
@@ -30,6 +43,19 @@ export async function GET(request: NextRequest) {
     );
   }
 
+  // BUG #090: Check if resolved URL is expired
+  if (isStreamUrlExpired(outcome.url)) {
+    forgetStreamUrl(spec.value.cacheKey);
+    outcome = await resolveStream(spec.value, request.signal);
+    if (!outcome.url || outcome.aborted) {
+      return NextResponse.json(
+        { error: outcome.error || "Ses akışı süresi doldu ve yenilenemedi." },
+        { status: 502 },
+      );
+    }
+  }
+
+  // Pass Range upward verbatim; seeking works because of it.
   const range = request.headers.get("range");
   let upstream: Response;
   try {
@@ -39,6 +65,7 @@ export async function GET(request: NextRequest) {
       signal: request.signal,
     });
   } catch (err) {
+    // The address may be stale; drop the cache so the next attempt re-resolves.
     forgetStreamUrl(spec.value.cacheKey);
     if (request.signal.aborted) return new NextResponse(null, { status: 499 });
     const msg = err instanceof Error ? err.message : String(err);
@@ -57,11 +84,12 @@ export async function GET(request: NextRequest) {
   }
 
   const headers = new Headers();
-  headers.set(
-    "Content-Type",
-    upstream.headers.get("content-type") ??
-      (spec.value.format === "opus" ? "audio/webm" : "audio/mp4"),
-  );
+  const fallbackType = spec.value.videoHeight
+    ? "video/mp4"
+    : spec.value.format === "opus"
+      ? "audio/webm"
+      : "audio/mp4";
+  headers.set("Content-Type", upstream.headers.get("content-type") ?? fallbackType);
   headers.set("Accept-Ranges", "bytes");
   headers.set("Cache-Control", "no-store");
   const len = upstream.headers.get("content-length");

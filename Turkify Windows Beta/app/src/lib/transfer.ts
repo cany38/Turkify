@@ -1,4 +1,6 @@
 import fs from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -60,7 +62,7 @@ export interface TransferJob {
   finishedAt: number | null;
 }
 
-/** Audio only; the main device also keeps covers and bookkeeping files. */
+/** Audio and video files; the main device also keeps covers and bookkeeping files. */
 const ALLOWED_EXT = new Set([
   ".mp3",
   ".m4a",
@@ -71,9 +73,58 @@ const ALLOWED_EXT = new Set([
   ".wav",
   ".flac",
   ".aac",
+  ".mp4",
+  ".m4v",
+  ".mkv",
+  ".mov",
 ]);
 
+/** Audio road cap; the phone's IndexedDB store refuses anything larger anyway. */
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
+/** Video podcasts run far larger; the download route itself allows up to 4 GB. */
+const MAX_VIDEO_FILE_BYTES = 4096 * 1024 * 1024;
+
+const VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".webm", ".mkv", ".mov"]);
+
+/** The per-file cap that applies to this name: a video is allowed its size. */
+function maxBytesFor(fileName: string): number {
+  return VIDEO_EXTENSIONS.has(path.extname(fileName).toLowerCase()) ? MAX_VIDEO_FILE_BYTES : MAX_FILE_BYTES;
+}
+
+/**
+ * Writes a response body straight into `target`, refusing anything past
+ * `maxBytes`.
+ *
+ * The body arrives as a web stream, so it is piped chunk by chunk instead of
+ * being buffered whole: a 1080p podcast easily passes 500 MB, and holding
+ * that twice in memory (arrayBuffer plus Buffer.from) is how a pull of a
+ * large video used to die. The cap is enforced while the bytes land, not
+ * after the fact.
+ */
+async function writeResponseToFile(response: Response, target: string, maxBytes: number): Promise<void> {
+  const body = response.body;
+  if (!body) throw new Error("Bos dosya.");
+  const stream = createWriteStream(target);
+  let written = 0;
+  try {
+    for await (const chunk of Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0])) {
+      const buffer = chunk as Buffer;
+      written += buffer.byteLength;
+      if (written > maxBytes) throw new Error("Dosya cok buyuk.");
+      if (!stream.write(buffer)) {
+        await new Promise<void>((resolve) => stream.once("drain", resolve));
+      }
+    }
+    await new Promise<void>((resolve, reject) => {
+      stream.end(() => resolve());
+      stream.on("error", reject);
+    });
+  } catch (error) {
+    stream.destroy();
+    throw error;
+  }
+  if (written === 0) throw new Error("Bos dosya.");
+}
 
 /**
  * A remote file name may not escape the Musics folder or hide as a dotfile.
@@ -131,6 +182,7 @@ async function stillReachable(
       cache: "no-store",
       signal: AbortSignal.any([signal, AbortSignal.timeout(REACHABILITY_TIMEOUT_MS)]),
     });
+    void response.body?.cancel().catch(() => undefined);
     return response.status >= 0;
   } catch {
     return false;
@@ -319,6 +371,33 @@ export function releaseTransfer(id: string, error: string | null = null): void {
   job.state = error ? "error" : "cancelled";
   job.error = error;
   job.finishedAt = Date.now();
+  sweepFinishedJobs();
+}
+
+/** How long a finished transfer stays listable for the progress row. */
+const FINISHED_JOB_TTL_MS = 10 * 60 * 1000;
+/** And how many of them: the row only ever shows the newest. */
+const MAX_FINISHED_JOBS = 8;
+
+/**
+ * Drops finished transfers: the map is keyed by a fresh uuid per run, so
+ * without this every transfer ever started stays in memory for the life of
+ * the server process.
+ */
+function sweepFinishedJobs(): void {
+  const finished = [...transferJobs.values()].filter((job) => job.state !== "running");
+  const newest = finished
+    .slice()
+    .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
+    .slice(0, MAX_FINISHED_JOBS);
+  const keep = new Set(newest.map((job) => job.id));
+  for (const job of finished) {
+    const expired = job.finishedAt !== null && Date.now() - job.finishedAt > FINISHED_JOB_TTL_MS;
+    if (expired || !keep.has(job.id)) {
+      transferJobs.delete(job.id);
+      transferAborts.delete(job.id);
+    }
+  }
 }
 
 export function runningTransfer(): TransferJob | null {
@@ -510,13 +589,11 @@ async function copyOne(
     { headers: authHeaders(token), cache: "no-store", signal },
   );
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const limit = maxBytesFor(track.fileName);
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_FILE_BYTES) {
+  if (Number.isFinite(declared) && declared > limit) {
     throw new Error("Dosya cok buyuk.");
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.byteLength === 0) throw new Error("Bos dosya.");
-  if (buffer.byteLength > MAX_FILE_BYTES) throw new Error("Dosya cok buyuk.");
 
   await fs.mkdir(deps.musicsDir, { recursive: true });
   const target = path.join(deps.musicsDir, track.fileName);
@@ -524,7 +601,7 @@ async function copyOne(
   // interleave bytes and then rename the result over the real file.
   const temporary = partialName(target);
   try {
-    await fs.writeFile(temporary, buffer);
+    await writeResponseToFile(response, temporary, limit);
     const coverFile = track.coverFile
       ? await pullCover(deviceUrl, token, track.coverFile, deps, signal)
       : null;

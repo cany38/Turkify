@@ -47,6 +47,8 @@ const RESOLVE_TIMEOUT_MS = 25_000;
  */
 const ALTERNATE_TIMEOUT_MS = 40_000;
 
+const CACHE_MAX_ENTRIES = 500;
+
 interface CacheEntry {
   url: string;
   expiresAt: number;
@@ -64,6 +66,34 @@ const cacheGlobal = globalThis as typeof globalThis & {
 };
 const urlCache = (cacheGlobal.__turkifyStreamUrlCache ??= new Map<string, CacheEntry>());
 const failCache = (cacheGlobal.__turkifyStreamFailCache ??= new Map<string, FailureEntry>());
+
+function rememberUrl(key: string, url: string, expiresAt = Date.now() + CACHE_TTL_MS): void {
+  const now = Date.now();
+  urlCache.delete(key);
+  urlCache.set(key, { url, expiresAt });
+  for (const [k, entry] of urlCache) {
+    if (entry.expiresAt <= now) urlCache.delete(k);
+  }
+  while (urlCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = urlCache.keys().next();
+    if (oldest.done) break;
+    urlCache.delete(oldest.value);
+  }
+}
+
+function rememberFailure(key: string, error: string): void {
+  const now = Date.now();
+  failCache.delete(key);
+  failCache.set(key, { error, expiresAt: now + NEGATIVE_TTL_MS });
+  for (const [k, entry] of failCache) {
+    if (entry.expiresAt <= now) failCache.delete(k);
+  }
+  while (failCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = failCache.keys().next();
+    if (oldest.done) break;
+    failCache.delete(oldest.value);
+  }
+}
 const inFlightResolutions = (cacheGlobal.__turkifyInFlightResolutions ??= new Map<
   string,
   Promise<ResolveOutcome>
@@ -106,7 +136,7 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
 
   const parsedFormat = parseAudioFormat(params.get("format"));
   if (!parsedFormat.ok) {
-    return { ok: false, error: "GeÃ§ersiz ses formatÄ±.", status: 400 };
+    return { ok: false, error: "Geçersiz ses formatı.", status: 400 };
   }
   const format = parsedFormat.value;
 
@@ -122,7 +152,7 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
 
   if (videoId) {
     if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {
-      return { ok: false, error: "GeÃ§ersiz video kimliÄŸi.", status: 400 };
+      return { ok: false, error: "Geçersiz video kimliği.", status: 400 };
     }
     return {
       ok: true,
@@ -141,7 +171,7 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
 
   if (query) {
     if (query.length < 2 || query.length > 200) {
-      return { ok: false, error: "Sorgu Ã§ok kÄ±sa veya Ã§ok uzun.", status: 400 };
+      return { ok: false, error: "Sorgu çok kısa veya çok uzun.", status: 400 };
     }
     // Spotify rows carry no playable audio; search YouTube for the match.
     return {
@@ -159,7 +189,7 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
     };
   }
 
-  return { ok: false, error: "Ã‡alÄ±nacak kaynak belirtilmedi.", status: 400 };
+  return { ok: false, error: "Çalınacak kaynak belirtilmedi.", status: 400 };
 }
 
 /** One yt-dlp run; `fallback` asks through the embedded player instead; `skipCookies` enables anonymous fallback. */
@@ -193,9 +223,9 @@ async function runResolve(
     signal,
     "playback",
   );
-  if (result.aborted) return { url: null, error: "Ä°stek iptal edildi.", aborted: true };
+  if (result.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
   if (result.timedOut) {
-    return { url: null, error: "Ses adresi Ã§Ã¶zÃ¼lÃ¼rken zaman aÅŸÄ±mÄ±.", aborted: false };
+    return { url: null, error: "Ses adresi çözülürken zaman aşımı.", aborted: false };
   }
 
   // BUG #086: If cookies are corrupt/unreadable, retry anonymously
@@ -252,9 +282,9 @@ async function runResolveAlternates(
   args.push("--", `ytsearch5:${cleaned}`);
 
   const result = await runCommand(pythonBin(), args, ALTERNATE_TIMEOUT_MS, signal, "playback");
-  if (result.aborted) return { url: null, error: "Ä°stek iptal edildi.", aborted: true };
+  if (result.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
   if (result.timedOut) {
-    return { url: null, error: "Ses adresi Ã§Ã¶zÃ¼lÃ¼rken zaman aÅŸÄ±mÄ±.", aborted: false };
+    return { url: null, error: "Ses adresi çözülürken zaman aşımı.", aborted: false };
   }
 
   // BUG #086: Anonymous fallback for alternates
@@ -315,10 +345,11 @@ async function getDirectUrl(
   const resolved = await resolveDirectUrl(target, selector, signal, alternateQuery);
   if (resolved.url) {
     const expiry = parseStreamUrlExpiry(resolved.url);
+    const resolvedAt = Date.now();
     const ttl = expiry
-      ? Math.max(10_000, Math.min(now + CACHE_TTL_MS, expiry - 30_000))
-      : now + CACHE_TTL_MS;
-    urlCache.set(cacheKey, { url: resolved.url, expiresAt: ttl });
+      ? Math.max(10_000, Math.min(resolvedAt + CACHE_TTL_MS, expiry - 30_000))
+      : resolvedAt + CACHE_TTL_MS;
+    rememberUrl(cacheKey, resolved.url, ttl);
   }
   return resolved;
 }
@@ -369,7 +400,7 @@ async function resolveFirst(
       signal,
       "playback",
     );
-    if (signal.aborted) return { url: null, error: "Ä°stek iptal edildi.", aborted: true };
+    if (signal.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
     if (matchedId) {
       const matched = await getDirectUrl(
         `${keyPrefixFor(spec)}:v:${matchedId}`,
@@ -383,7 +414,7 @@ async function resolveFirst(
         const ttl = expiry
           ? Math.max(10_000, Math.min(Date.now() + CACHE_TTL_MS, expiry - 30_000))
           : Date.now() + CACHE_TTL_MS;
-        urlCache.set(spec.cacheKey, { url: matched.url, expiresAt: ttl });
+        rememberUrl(spec.cacheKey, matched.url, ttl);
       }
       if (matched.url || matched.aborted) return matched;
     }
@@ -439,10 +470,7 @@ async function doResolveStream(
         const ttl = expiry
           ? Math.max(10_000, Math.min(Date.now() + CACHE_TTL_MS, expiry - 30_000))
           : Date.now() + CACHE_TTL_MS;
-        urlCache.set(spec.cacheKey, {
-          url: fallback.url,
-          expiresAt: ttl,
-        });
+        rememberUrl(spec.cacheKey, fallback.url, ttl);
       }
       url = fallback.url;
       error = fallback.error;
@@ -451,10 +479,7 @@ async function doResolveStream(
 
   const message = friendlyYoutubeError(error) ?? error;
   if (!url && !signal.aborted) {
-    failCache.set(spec.cacheKey, {
-      error: message || "Ses akÄ±ÅŸÄ± bulunamadÄ±.",
-      expiresAt: Date.now() + NEGATIVE_TTL_MS,
-    });
+    rememberFailure(spec.cacheKey, message || "Ses akışı bulunamadı.");
   }
   return { url, error: message, aborted: false, cached: false };
 }

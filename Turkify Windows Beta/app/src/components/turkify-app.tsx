@@ -12,27 +12,29 @@ import { useAudioPlayer, canPlayTrack } from "../hooks/use-audio-player";
 import { LocaleSwitcher, useI18n } from "./locale-provider";
 import { CountBadge, Navigation } from "./navigation";
 import { TrackList } from "./track-list";
-import { TrackQueueContext, type TrackQueueActions } from "./track-action-menu";
+import { TrackActionMenu, TrackQueueContext, useTrackActionMenu, type TrackQueueActions } from "./track-action-menu";
 import { ExternalResults } from "./external-results";
 import { YoutubeLinkSearch } from "./youtube-link-search";
-import { YoutubeKeyPanel } from "./youtube-key-panel";
 import { ConfirmDialog } from "./confirm-dialog";
 import { Player } from "./player";
+import { PodcastVideoDock } from "./podcast-video-dock";
 import { BackupKeyNotice } from "./backup-key-notice";
 import { QueuePanel } from "./queue-panel";
 import { PlaylistAddSongs, PlaylistEditForm, PlaylistPanel } from "./playlist-panel";
-import { BackIcon, CheckIcon, CloseIcon, DownloadIcon, HeartIcon, LibraryIcon, MusicIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, SearchIcon, TurkifyLogo, UploadIcon , SpotifyLogo, YoutubeLogo } from "./icons";
+import { BackIcon, CheckIcon, ChevronDownIcon, CloseIcon, DownloadIcon, HeartIcon, LibraryIcon, MusicIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, PodcastBadge, PodcastIcon, SearchIcon, TurkifyLogo, UploadIcon , SpotifyLogo, YoutubeLogo } from "./icons";
 import { useMusicSearch } from "../hooks/use-music-search";
 import { useDiskLibrary } from "../hooks/use-disk-library";
 import { useTransferWatch } from "../hooks/use-transfer-watch";
 import { syncTrackToMusics } from "../lib/musics-sync";
-import { clearYoutubeKey, isValidYoutubeKey, loadYoutubeKey, saveYoutubeKey } from "../lib/youtube-key";
+import { isValidYoutubeKey, loadYoutubeKey, saveYoutubeKey, clearYoutubeKey } from "../lib/youtube-key";
 import { selectHomeTracks, type HomeTab } from "../lib/home-tabs";
 import { useAudioFormat } from "../hooks/use-audio-format";
 import { isStreamedSessionTrack, streamedTrackToExternal } from "../lib/spotify-similar";
 import { CodecSettings } from "./codec-settings";
 import EqSettingsPanel from "./eq-settings";
+import { YoutubeKeyPanel } from "./youtube-key-panel";
 import { useSearchSuggestions } from "../hooks/use-search-suggestions";
+import { useSearchViewport } from "../hooks/use-search-viewport";
 import { addSearchHistoryEntry, buildSearchSuggestionItems, DISMISSED_SEARCHES_STORAGE_KEY, parseDismissedSearches, parseSearchHistory, removeSearchHistoryEntry, SEARCH_HISTORY_STORAGE_KEY } from "../lib/search-history";
 import { rankFeaturedItems } from "../lib/listening-history";
 import { SMART_RECENT_MS } from "../lib/smart-queue";
@@ -41,7 +43,7 @@ import { resolveTrackLikeState } from "../lib/library-identity";
 import { loadListeningHistory } from "../lib/listening-history";
 import { DEFAULT_REMIX, isDefaultEq, isDefaultRemix, loadTrackRemixMap, readAdoptedTrackRemix, readStoredRemix, readTrackRemix, remapTrackRemixKeys, removeTrackRemix, sanitizeEq, sanitizeRemix, syncTrackRemixMap, writeAdoptedTrackRemix, writeTrackRemix } from "../lib/audio-effects";
 import { stageTransferSnapshot } from "../lib/transfer-stage";
-import { playlistArtwork } from "../lib/playlist-art";
+import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import { SpotifyPlaylistImport } from "./spotify-playlist-import";
 import { YoutubePlaylistImport } from "./youtube-playlist-import";
 import { DeviceSettings } from "./device-settings";
@@ -62,8 +64,10 @@ import {
   importedTrackToExternalTrack,
   pendingPlaylistDownloads,
 } from "../lib/playlist-download";
+import { MEDIA_EXT_PATTERN, MEDIA_FILE_ACCEPT } from "../lib/media-formats";
 import { inferDownloadedFormatInfo, type FormatInfo } from "../lib/format-info-cache";
-import { DEFAULT_SEARCH_SOURCES, readStoredSearchSources, writeStoredSearchSources, type SearchSources } from "../lib/search-mode";
+import { DEFAULT_PODCAST_QUALITY, DEFAULT_STREAM_VIDEO_HEIGHT, PODCAST_QUALITIES, isVideoFileName, readStoredPodcastQuality, writeStoredPodcastQuality, type PodcastQuality } from "../lib/podcast";
+import { DEFAULT_SEARCH_MODE, DEFAULT_SEARCH_SOURCES, readStoredSearchMode, readStoredSearchSources, writeStoredSearchMode, writeStoredSearchSources, type SearchMode, type SearchSources } from "../lib/search-mode";
 
 interface PlaylistBulkDownloadState {
   playlistId: string;
@@ -89,61 +93,94 @@ const LOCAL_COVERS = [
   "/covers/demo-10.svg",
 ];
 
-const AUDIO_EXT = /\.(mp3|wav|ogg|oga|m4a|aac|flac|webm|opus)$/i;
+const MEDIA_EXT = MEDIA_EXT_PATTERN;
 
-/** Library track url becomes the player's objectUrl; local files pass through. */
+/**
+ * Library tracks carry a root-relative `url` (`/audio/...`). The player hook
+ * sits outside that scope, so it reads the audio source from the `objectUrl`
+ * field; at the playback boundary the library record becomes an `objectUrl`
+ * view pointing at the same audio bytes. No byte copies, no revoke (not a
+ * blob, a persistent path). Local files pass through untouched.
+ */
 function toPlayerTrack(track: Track): Track {
   if (track.source === "local") return track;
   const { url, ...rest } = track;
   return { ...rest, source: "local" as const, objectUrl: url };
 }
 
-/** Stream address of an undownloaded external record; no download needed. */
+/**
+ * Stream address of an undownloaded external record. The video id is exact
+ * on YouTube; on Spotify a title+artist search resolves it. No download needed.
+ */
 function externalStreamUrl(track: ExternalTrack, format: AudioFormat): string {
   if (track.source === "youtube") {
     return `/api/stream?v=${encodeURIComponent(track.videoId)}&format=${format}`;
   }
-  const durationParam = track.duration > 0 ? `&duration=${Math.round(track.duration)}` : "";
-  return `/api/stream?q=${encodeURIComponent(`${track.title} ${track.artist}`)}&title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist)}&format=${format}${durationParam}`;
+  // Sent when the duration is known: matching should pick the
+  // right-length record instead of a wrong version (remix, live, long edit).
+  const title = (track?.title && typeof track.title === "string" ? track.title : "") || "";
+  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || "";
+  const duration = typeof track?.duration === "number" && Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0;
+  const durationParam = duration > 0 ? `&duration=${Math.round(duration)}` : "";
+  return `/api/stream?q=${encodeURIComponent(`${title} ${artist}`.trim())}&title=${encodeURIComponent(title)}&artist=${encodeURIComponent(artist)}&format=${format}${durationParam}`;
 }
 
 /** Turns an external record into a playable session track; the id stays the raw external id. */
 function externalToStreamedTrack(track: ExternalTrack, format: AudioFormat): LocalTrack {
+  const title = (track?.title && typeof track.title === "string" ? track.title : "") || "Bilinmeyen Şarkı";
+  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || "Bilinmeyen Sanatçı";
+  const album = (track?.album && typeof track.album === "string" ? track.album : "") || "";
+  const duration = typeof track?.duration === "number" && Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0;
+  const cover = typeof track?.cover === "string" ? track.cover : "";
+
   return {
-    id: track.id,
-    title: track.title,
-    artist: track.artist,
-    album: track.album,
-    duration: track.duration,
-    cover: track.cover,
+    id: track?.id || "",
+    title,
+    artist,
+    album,
+    duration,
+    cover,
     source: "local",
     objectUrl: externalStreamUrl(track, format),
-    origin: track.source,
+    origin: track?.source || "spotify",
+    ...(track?.source === "youtube" && track?.podcast ? { podcast: true } : {}),
   };
 }
 
 /** Keeps the external id but reads the audio bytes from the downloaded local file. */
 function externalToDownloadedTrack(track: ExternalTrack, local: LocalTrack): LocalTrack {
-  const catalogCover = track.cover.trim();
+  const catalogCover = typeof track?.cover === "string" ? track.cover.trim() : "";
+  const title = (track?.title && typeof track.title === "string" ? track.title : "") || local?.title || "Bilinmeyen Şarkı";
+  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || local?.artist || "Bilinmeyen Sanatçı";
+  const album = (track?.album && typeof track.album === "string" ? track.album : "") || local?.album || "";
+  const duration = (typeof track?.duration === "number" && Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0) || local?.duration || 0;
+  const localCover = local?.cover || "";
+  const cover = catalogCover || localCover;
+
   return {
     ...local,
-    id: track.id,
-    title: track.title,
-    artist: track.artist,
-    album: track.album,
-    duration: track.duration || local.duration,
-    // Catalog cover first; the disk cover backs it up on network error.
-    cover: catalogCover || local.cover,
-    ...(catalogCover && catalogCover !== local.cover
-      ? { fallbackCover: local.cover }
+    id: track?.id || local?.id || "",
+    title,
+    artist,
+    album,
+    duration,
+    // Never push hundreds of playlist covers into the same local connection
+    // queue as audio. The catalog cover is the fast path; the disk cover
+    // stays as backup on network error.
+    cover,
+    ...(catalogCover && localCover && catalogCover !== localCover
+      ? { fallbackCover: localCover }
       : {}),
     source: "local",
-    origin: track.source,
-    externalId: track.id,
+    origin: track?.source || local?.origin || "spotify",
+    externalId: track?.id || local?.externalId || local?.id || "",
   };
 }
 
-/** A repeated id scrambles the list on key collision; the first wins. */
+/**
+ * A repeated id scrambles the list on React key collision (duplicated/skipped
+ * rows, wrong numbers). The first wins.
+ */
 function uniqueTracksById<T extends { id: string }>(tracks: T[]): T[] {
   const seen = new Set<string>();
   return tracks.filter((track) => {
@@ -177,27 +214,71 @@ export function TurkifyApp() {
   const { locale, t } = useI18n();
   const [view, setView] = useState<MainView>("home");
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
-  // Home defaults to the liked view.
+  // The home page defaults to the liked view; the user may switch to the whole library.
   const [homeTab, setHomeTab] = useState<HomeTab>("liked");
+  const [podcastTab, setPodcastTab] = useState<HomeTab>("liked");
   const [homeFilter, setHomeFilter] = useState("");
   const [youtubeKey, setYoutubeKey] = useState<YoutubeKey | null>(null);
   const [keysReady, setKeysReady] = useState(false);
+  // Why staging this device's settings for sharing last failed, or null.
+  const [stageError, setStageError] = useState<string | null>(null);
   const [searchSources, setSearchSources] = useState<SearchSources>(DEFAULT_SEARCH_SOURCES);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSearchSources(readStoredSearchSources("music")), 0);
-    return () => window.clearTimeout(timer);
+  // Music or podcast: the switch flips the YouTube road between the music
+  // search and the podcast search (long videos, yellow badge). The choice is
+  // remembered, so the next visit opens on the same mode.
+  const [searchMode, setSearchMode] = useState<SearchMode>(DEFAULT_SEARCH_MODE);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const selectSearchMode = useCallback((mode: SearchMode) => {
+    setSearchMode(mode);
+    writeStoredSearchMode(mode);
+    // Music and videos each come back with their own ticked sources.
+    setSearchSources(readStoredSearchSources(mode));
   }, []);
   const toggleSearchSource = (source: keyof SearchSources, checked: boolean) => {
     const next = { ...searchSources, [source]: checked };
     setSearchSources(next);
-    writeStoredSearchSources("music", next);
+    writeStoredSearchSources(searchMode, next);
   };
-  const externalSources = [searchSources.spotify ? "spotify" : "", searchSources.youtube ? "youtube" : ""].filter(Boolean).join(",");
+  const externalSources = [
+    searchSources.spotify && searchMode === "music" ? "spotify" : "",
+    searchSources.youtube ? (searchMode === "podcast" ? "podcast" : "youtube") : "",
+  ].filter(Boolean).join(",");
   const musicSearch = useMusicSearch(youtubeKey, externalSources);
-  // Tapped search results, newest first; shown before anything is typed.
+  // The last podcast quality picked; the next podcast download defaults to it.
+  const [podcastQuality, setPodcastQuality] = useState<PodcastQuality>(DEFAULT_PODCAST_QUALITY);
+  const handlePodcastQualityChange = useCallback((quality: PodcastQuality) => {
+    setPodcastQuality(quality);
+    writeStoredPodcastQuality(quality);
+  }, []);
+  // The video window is open by default; the PiP close or the bar's video
+  // button hides it, and a new track brings it back.
+  const [videoDockOpen, setVideoDockOpen] = useState(true);
+  // Songs tapped in search results (played or downloaded), newest first —
+  // the search tab shows these before anything is typed.
   const [searchRecents, setSearchRecents] = useState<ExternalTrack[]>([]);
+  const [recentsPickerFor, setRecentsPickerFor] = useState<string | null>(null);
+  const [recentsPickerMessage, setRecentsPickerMessage] = useState<string | null>(null);
+  // A video in the search history asks its quality first, like the search rows.
+  const [recentsQualityFor, setRecentsQualityFor] = useState<string | null>(null);
+  // Son aradıkların satırlarında da sağ tık / uzun basma menüsü: sıraya ekle,
+  // beğen, listeye ekle. Diğer listelerle aynı TrackActionMenu.
+  const recentsMenu = useTrackActionMenu<ExternalTrack>();
   useEffect(() => {
     setSearchRecents(readSearchRecents());
+  }, []);
+  // The remembered podcast quality is read once on the client.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setPodcastQuality(readStoredPodcastQuality()), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  // The remembered search mode is read once on the client.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const mode = readStoredSearchMode();
+      setSearchMode(mode);
+      setSearchSources(readStoredSearchSources(mode));
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
   const rememberSearchTap = useCallback((track: ExternalTrack) => {
     pushSearchRecent(track);
@@ -206,15 +287,19 @@ export function TurkifyApp() {
   const handleRemoveSearchRecent = useCallback((trackId: string) => {
     removeSearchRecent(trackId);
     setSearchRecents(readSearchRecents());
+    setRecentsPickerFor((prev) => (prev === trackId ? null : prev));
   }, []);
   const codecPreference = useAudioFormat();
   // Re-reads the library and adopts pulled settings after a device transfer,
   // whichever screen is open.
   useTransferWatch();
-  // A LAN phone is a companion: downloads belong to the Musics-folder machine.
+  // A phone on the LAN is a companion: it plays, searches and edits the
+  // library, but downloading belongs to the machine that owns the Musics
+  // folder. The server refuses those calls too; this only keeps the UI honest.
   const { downloadsEnabled } = useAccessMode();
   const playlistDownloader = useDownload(codecPreference.audioFormat);
-  // Search downloads live at app level so leaving the page keeps them running.
+  // Search downloads also live at app level; leaving the results page never
+  // stops a download, and the row shows fresh status on return.
   const searchDownloader = useDownload(codecPreference.audioFormat);
   const query = musicSearch.query;
   const setQuery = musicSearch.setQuery;
@@ -223,7 +308,24 @@ export function TurkifyApp() {
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const [dismissedSearches, setDismissedSearches] = useState<string[]>([]);
   const suggestions = useSearchSuggestions(query, suggestionsOpen);
-  const suggestionItems = useMemo(() => buildSearchSuggestionItems(searchHistory, suggestions, dismissedSearches, query, locale), [searchHistory, suggestions, dismissedSearches, query, locale]);
+  const suggestionItems = useMemo(
+    () => buildSearchSuggestionItems(searchHistory, suggestions, dismissedSearches, query, locale),
+    [searchHistory, suggestions, dismissedSearches, query, locale],
+  );
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const { maxHeight: suggestionsMaxHeight } = useSearchViewport(suggestionsOpen, searchContainerRef);
+
+  useEffect(() => {
+    if (!suggestionsOpen) return;
+    const handleOutsidePointer = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (searchContainerRef.current && target && !searchContainerRef.current.contains(target)) {
+        setSuggestionsOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", handleOutsidePointer);
+    return () => document.removeEventListener("pointerdown", handleOutsidePointer);
+  }, [suggestionsOpen]);
   const persistSearchHistory = (history: string[], dismissed: string[]) => {
     setSearchHistory(history);
     setDismissedSearches(dismissed);
@@ -236,7 +338,10 @@ export function TurkifyApp() {
     try {
       setSearchHistory(parseSearchHistory(localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY), locale));
       setDismissedSearches(parseDismissedSearches(localStorage.getItem(DISMISSED_SEARCHES_STORAGE_KEY), locale));
-    } catch { setSearchHistory([]); setDismissedSearches([]); }
+    } catch {
+      setSearchHistory([]);
+      setDismissedSearches([]);
+    }
   };
   const submitSearch = (value: string) => {
     const trimmed = value.trim();
@@ -252,7 +357,7 @@ export function TurkifyApp() {
     persistSearchHistory(next.history, next.dismissed);
     setActiveSuggestion(-1);
   };
-  // The Musics folder is the single source; IndexedDB holds no audio.
+  // Single source: the Musics folder. The list reads from disk, IndexedDB holds no audio.
   const diskLibrary = useDiskLibrary();
   const localTracks = diskLibrary.tracks;
   const [recentDownloadedTracks, setRecentDownloadedTracks] = useState<Record<string, LocalTrack>>({});
@@ -292,6 +397,8 @@ export function TurkifyApp() {
   const [playlistAddOpen, setPlaylistAddOpen] = useState(false);
   const [playlistViewFeedback, setPlaylistViewFeedback] = useState<string | null>(null);
   const [playlistBulkDownload, setPlaylistBulkDownload] = useState<PlaylistBulkDownloadState | null>(null);
+  // The bulk button opens a quality menu when the list holds videos.
+  const [bulkQualityMenuOpen, setBulkQualityMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const localUrlsRef = useRef(new Map<string, string>());
   const appliedIdentityMappingRef = useRef("");
@@ -304,9 +411,10 @@ export function TurkifyApp() {
     stopRequested: boolean;
     cancelRequested: boolean;
     currentId: string | null;
+    quality?: PodcastQuality;
   }>());
 
-  // The YouTube key lives in the browser; no writes before the read lands.
+  // The YouTube key lives in the browser only; no writes before the read lands.
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve()
@@ -319,6 +427,16 @@ export function TurkifyApp() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // The backup key is optional: saving or clearing it never blocks a search.
+  const handleSaveYoutubeKey = useCallback((key: YoutubeKey) => {
+    if (saveYoutubeKey(key)) setYoutubeKey(key);
+  }, []);
+
+  const handleRemoveYoutubeKey = useCallback(() => {
+    clearYoutubeKey();
+    setYoutubeKey(null);
   }, []);
 
   const library = useLibrary();
@@ -349,7 +467,8 @@ export function TurkifyApp() {
   );
 
   const handleDownloaded = useCallback((track: LocalTrack) => {
-    // Watch the folder until the new file shows; no page refresh.
+    // The server wrote the file into the Musics folder; watch until it shows
+    // in the list so the page never needs a refresh.
     if (track.fileName) void diskLibrary.reloadUntilVisible(track.fileName);
     else void reloadDisk();
     if (track.externalId) {
@@ -370,7 +489,9 @@ export function TurkifyApp() {
 
   // Bulk download cancel confirmation.
   const [pendingBulkCancel, setPendingBulkCancel] = useState(false);
-  // Player-menu trash; held here so a track change mid-dialog deletes the right song.
+  // Player-menu trash: the track to remove once confirmed, with the same
+  // dialog as the row trash. Held here, so a track change while the dialog
+  // is open never deletes the next song.
   const [pendingCurrentRemoval, setPendingCurrentRemoval] = useState<Track | null>(null);
 
   /** Stop: the current download finishes, the queue halts. Restart resumes where it left off. */
@@ -398,17 +519,6 @@ export function TurkifyApp() {
     setPendingBulkCancel(false);
   }, [playlistBulkDownload, playlistDownloader]);
 
-
-  const handleSaveYoutubeKey = useCallback((key: YoutubeKey) => {
-    if (saveYoutubeKey(key)) setYoutubeKey(key);
-  }, []);
-
-  // The backup key is optional: saving or clearing it never blocks a search.
-  const handleRemoveYoutubeKey = useCallback(() => {
-    clearYoutubeKey();
-    setYoutubeKey(null);
-  }, []);
-
   // Duration is learned while playing; never stored permanently with the disk list.
   const handleLocalDuration = useCallback(() => {}, []);
 
@@ -428,9 +538,25 @@ export function TurkifyApp() {
   });
 
   /**
-   * Adopt keys/settings a transfer left here; blanks only, never an overwrite.
-   * Compared against values read when the bundle arrives: the effect is armed
-   * once, and its first-render closure let a later EQ look "default".
+   * Keys and audio settings a transfer pulled from another device.
+   *
+   * The keys live in the browser, never on the server, so a transfer can only
+   * leave them in a file for this page to pick up. Until it did, pulling from
+   * a phone brought the songs and left the account behind: search stayed dead
+   * until the keys were typed in again by hand.
+   *
+   * Blanks only, never an overwrite. Anything already set on this device
+   * wins, so adopting can never undo a choice made here - which is also why
+   * no "already adopted" bookkeeping is needed: a value that is no longer
+   * blank is simply skipped next time.
+   *
+   * Runs once the keys have been read from storage, and again after every
+   * finished transfer.
+   *
+   * The values compared against are read when a bundle arrives, not when the
+   * effect was set up. The effect is armed once, so its closure used to keep
+   * the codec, EQ and id mapping of that first render: an EQ set later still
+   * looked "default" and the source's EQ was written over it.
    */
   const adoptInputsRef = useRef({ codecPreference, player, legacyIdMapping: diskLibrary.legacyIdMapping });
   useEffect(() => {
@@ -442,7 +568,8 @@ export function TurkifyApp() {
     const adopt = () => {
       void (async () => {
         try {
-          // ?pulled=1: another device's bundle, never our own staged snapshot.
+          // `?pulled=1`: what another device gave this one, never this one's
+          // own staged snapshot - which is what used to come back.
           const res = await fetch("/api/device-keys?pulled=1", { cache: "no-store" });
           if (!res.ok || cancelled) return;
           const bundle = ((await res.json()) as { bundle?: Record<string, unknown> | null }).bundle;
@@ -465,13 +592,18 @@ export function TurkifyApp() {
             if (isDefaultEq(player.eq) && !isDefaultEq(eq)) player.setEq(eq);
           }
           if (bundle.remix && typeof bundle.remix === "object") {
-            // The general preset was sent but never read here; blank-only.
+            // The general preset was staged and sent but never read here, so
+            // only per-song remixes ever arrived. Blank-only, like the rest.
             const remix = sanitizeRemix(bundle.remix);
             const stored = readStoredRemix();
             if ((!stored || isDefaultRemix(stored)) && !isDefaultRemix(remix)) player.adoptGeneralRemix(remix);
           }
           {
-            // Per-song remix profiles: the source's value wins for songs not re-tuned here.
+            // Per-song remix profiles. The source's value wins for every song
+            // this device has not re-tuned since the last sync, so a profile
+            // changed there updates here and one set here stays. Writing the
+            // map is enough to make them real: a track reads its own profile
+            // when it starts playing.
             const incoming = bundle.trackRemix;
             const { adopted } = syncTrackRemixMap(
               incoming && typeof incoming === "object" && !Array.isArray(incoming)
@@ -484,7 +616,9 @@ export function TurkifyApp() {
             writeAdoptedTrackRemix(adopted);
           }
           if (bundle.history && typeof bundle.history === "object" && !Array.isArray(bundle.history)) {
-            // Play counts keep Most Played populated on the receiving device.
+            // Play counts, so Most Played is not empty on a device that just
+            // received a library. Old file-name ids ride along as their
+            // extension-independent counterparts.
             const remapped: Record<string, unknown> = {};
             for (const [id, entry] of Object.entries(bundle.history as Record<string, unknown>)) {
               remapped[legacyIdMapping[id] ?? id] = entry;
@@ -492,7 +626,8 @@ export function TurkifyApp() {
             player.mergeListeningHistory(remapped);
           }
         } catch {
-          // No bundle is the ordinary case; most transfers are music only.
+          // No bundle to adopt is the ordinary case, not an error worth
+          // showing: most transfers are music only.
         }
       })();
     };
@@ -503,25 +638,45 @@ export function TurkifyApp() {
       clearTimeout(timer);
       window.removeEventListener("turkify-library-updated", adopt);
     };
-    // The rest is read from adoptInputsRef when a bundle arrives.
+    // Everything else is read from `adoptInputsRef` when a bundle arrives; the
+    // effect re-arms when the keys become readable, which is all it needs.
   }, [keysReady]);
+
+  /**
+   * This device's keys, audio settings and listening history, staged for a
+   * paired device to pull while sharing is open.
+   *
+   * Runs by itself - on load, when a setting changes, every 20 minutes - and
+   * once more when sharing is opened, so the history that goes out is the one
+   * on screen. A failure is kept for the sharing section to show; nothing
+   * else would tell the user that their key stayed behind.
+   */
+  const stageSettingsNow = useCallback(
+    () =>
+      stageTransferSnapshot(
+        {
+          youtube: youtubeKey,
+          audioFormat: codecPreference.audioFormat,
+          eq: player.eq,
+          // The stored general preset, not the live remix: a song-specific
+          // remix playing right now must not become the phone's default.
+          remix: readStoredRemix() ?? DEFAULT_REMIX,
+          trackRemix: loadTrackRemixMap(),
+        },
+        loadListeningHistory(),
+      ).then(
+        () => setStageError(null),
+        (err: unknown) => setStageError(err instanceof Error ? err.message : String(err)),
+      ),
+    [youtubeKey, codecPreference.audioFormat, player.eq],
+  );
 
   useEffect(() => {
     if (!keysReady) return;
     let disposed = false;
     const stage = () => {
       if (disposed) return;
-      void stageTransferSnapshot(
-        {
-          youtube: youtubeKey,
-          audioFormat: codecPreference.audioFormat,
-          eq: player.eq,
-          // The stored preset, not the live song-specific remix.
-          remix: readStoredRemix() ?? DEFAULT_REMIX,
-          trackRemix: loadTrackRemixMap(),
-        },
-        loadListeningHistory(),
-      ).catch(() => undefined);
+      void stageSettingsNow();
     };
     stage();
     const refresh = window.setInterval(stage, 20 * 60 * 1000);
@@ -532,13 +687,7 @@ export function TurkifyApp() {
       window.clearInterval(refresh);
       window.removeEventListener("turkify-track-remix-saved", stage);
     };
-  }, [
-    keysReady,
-    youtubeKey,
-    codecPreference.audioFormat,
-    player.eq,
-    player.remix,
-  ]);
+  }, [keysReady, stageSettingsNow, player.remix]);
 
   const tracksById = useMemo(() => {
     const map = new Map<string, Track>();
@@ -564,12 +713,50 @@ export function TurkifyApp() {
         local.fileName,
         local.fileSize,
         local.duration,
+        Boolean(local.videoHeight),
       );
       if (format) formats[local.externalId] = format;
     }
     return formats;
   }, [localTracks, recentDownloadedTracks]);
-  // The ranking needs both halves of allTracks; keep the grid empty until songs arrive once.
+
+  /**
+   * The picture the video window shows for the playing podcast.
+   *
+   * A downloaded file always wins: it carries the quality the user picked, so
+   * downloading 144p while a 480p stream plays switches the picture to 144p,
+   * and an audio-only download switches the picture off entirely. With no
+   * file yet, an undownloaded podcast streams video-only at the default
+   * height. Anything that is not a podcast has no picture.
+   */
+  const dockVideoUrl = useMemo(() => {
+    const track = player.currentTrack;
+    if (!track || track.source !== "local") return null;
+    const downloaded = downloadedLocalByExternalId.get(track.id);
+    if (downloaded) return downloaded.videoHeight ? downloaded.objectUrl ?? null : null;
+    // A video the user added plays its own picture, no stream needed.
+    if (track.hasVideo) return track.objectUrl ?? null;
+    if (!track.podcast) return null;
+    if (track.videoHeight) return track.objectUrl ?? null;
+    const url = track.objectUrl ?? "";
+    if (!url.startsWith("/api/stream")) return null;
+    const videoId = new URLSearchParams(url.slice(url.indexOf("?") + 1)).get("v");
+    if (!videoId) return null;
+    return `/api/stream?v=${encodeURIComponent(videoId)}&video=${DEFAULT_STREAM_VIDEO_HEIGHT}`;
+  }, [player.currentTrack, downloadedLocalByExternalId]);
+
+  // A new track opens its video window again, even after a PiP close.
+  useEffect(() => {
+    setVideoDockOpen(true);
+  }, [player.currentTrackId]);
+  // Most listened, mixed: a heavy list jumps ahead, unless a song outlistens it.
+  //
+  // The ranking needs both halves of `allTracks`. Lists hydrate from
+  // `/api/library` in one small read, the songs from `/api/media/list` over a
+  // folder that can hold hundreds of files. Ranking in between shows a
+  // lists-only grid that rearranges itself the moment the songs land. So the
+  // grid stays empty until the songs have arrived once; later reloads keep
+  // the list that is already on screen.
   const featuredReady =
     libraryHydrated && (localTracks.length > 0 || !diskLibrary.isLoading);
   const featuredItems = useMemo(
@@ -589,16 +776,29 @@ export function TurkifyApp() {
     const registry = localUrlsRef.current;
     return () => {
       for (const url of registry.values()) {
-          try {
-            URL.revokeObjectURL(url);
-          } catch {
-          }
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // yok say
+        }
       }
       registry.clear();
     };
   }, []);
 
-  /** A new page opens at its top; keyed so in-page changes keep your position. */
+  /**
+   * A new page opens at its top.
+   *
+   * The window itself is what scrolls - there is no inner scroller - so it
+   * keeps the position of the page you left behind. Tapping a playlist from
+   * halfway down the library dropped you into the middle of its track list,
+   * which reads as the app having lost your place rather than having moved.
+   *
+   * Keyed on the page and the open playlist, so it fires on a page change and
+   * on nothing that happens inside one: filtering a list, switching the home
+   * tab, or the library growing during a transfer all leave your position
+   * where you put it.
+   */
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [view, selectedPlaylistId]);
@@ -634,7 +834,11 @@ export function TurkifyApp() {
     const rejected: string[] = [];
     const base = Date.now();
     Array.from(files).forEach((file, i) => {
-      const typeOk = file.type ? file.type.startsWith("audio/") : AUDIO_EXT.test(file.name);
+      const isVideo = file.type.startsWith("video/") || isVideoFileName(file.name);
+      const typeOk =
+        file.type.startsWith("audio/") ||
+        file.type.startsWith("video/") ||
+        MEDIA_EXT.test(file.name);
       if (!typeOk) {
         rejected.push(file.name);
         return;
@@ -650,6 +854,7 @@ export function TurkifyApp() {
         source: "local",
         objectUrl: "",
         fileName: file.name,
+        ...(isVideo ? { hasVideo: true } : {}),
       };
       added.push(track);
       filesToSave.push({ track, blob: file });
@@ -662,6 +867,7 @@ export function TurkifyApp() {
             item.track.id,
             item.track.fileName ?? item.track.title,
             item.blob,
+            item.track.hasVideo,
           ),
         ),
       ).then(async (results) => {
@@ -686,11 +892,13 @@ export function TurkifyApp() {
   }, [t, reloadDisk, localTracks.length]);
 
   const handleRemoveLocal = useCallback(
-    async (trackId: string) => {
+    async (trackId: string, explicitFileName?: string) => {
       setRemoveError(null);
       // Single source folder: dropping a track from the list must delete the file too.
-      const removed = localTracks.find((t) => t.id === trackId);
-      const fileName = removed?.fileName;
+      const removed =
+        localTracks.find((t) => t.id === trackId) ?? downloadedLocalByExternalId.get(trackId);
+      const resolvedLocalId = removed?.id ?? trackId;
+      const fileName = removed?.fileName ?? explicitFileName;
       if (fileName) {
         try {
           const response = await fetch("/api/media/delete", {
@@ -701,6 +909,20 @@ export function TurkifyApp() {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           player.removeTrack(trackId);
           library.detachTrackEverywhere(trackId);
+          if (resolvedLocalId !== trackId) {
+            player.removeTrack(resolvedLocalId);
+            library.detachTrackEverywhere(resolvedLocalId);
+          }
+          // The freshly downloaded copy is remembered separately so it shows
+          // without a reload; the file is gone now, so that memory goes too,
+          // or the next play would point at a deleted file and read as corrupt.
+          setRecentDownloadedTracks((previous) => {
+            const next = { ...previous };
+            for (const [key, value] of Object.entries(next)) {
+              if (value.fileName === fileName || value.id === trackId || value.id === resolvedLocalId) delete next[key];
+            }
+            return next;
+          });
           // A like under the catalog id with no stream copy behind it would
           // stay invisible once the file is gone; it goes with the file.
           const externalId = removed?.externalId;
@@ -713,18 +935,18 @@ export function TurkifyApp() {
           if (externalId && !keptAsStream) library.detachTrackEverywhere(externalId);
           await reloadDisk();
         } catch {
-          const title = localTracks.find((track) => track.id === trackId)?.title ?? fileName;
+          const title = removed?.title ?? fileName;
           setRemoveError(t.files.removeFailed({ title }));
         }
       }
     },
-    [library, player, localTracks, reloadDisk, t],
+    [downloadedLocalByExternalId, library, player, localTracks, reloadDisk, t],
   );
 
   const handleRemoveTrack = useCallback(
     (track: Track) => {
       if (track.source === "local") {
-        handleRemoveLocal(track.id);
+        void handleRemoveLocal(track.id, track.fileName);
         return;
       }
       player.removeTrack(track.id);
@@ -763,7 +985,10 @@ export function TurkifyApp() {
     [library, player],
   );
 
-  /** Id → external record map, so like/delete on a streamed copy reaches the right record. */
+  /**
+   * Id → external record map of like/list copies. Rows render from the stream
+   * copy, so like/delete reaches the right record through the raw id.
+   */
   const externalSnapshotById = useMemo(() => {
     const map = new Map<string, ExternalTrack>();
     for (const track of library.externalTracks) map.set(track.id, track);
@@ -851,7 +1076,14 @@ export function TurkifyApp() {
   );
 
 
-  /** The player-menu trash resolves to what the library holds: file, like, or queue entry. */
+  /**
+   * The trash in the player's three-dot menus. The playing track usually
+   * carries its external id (a search hit, a like/list copy, or a download
+   * played from its search row), which the list handlers cannot find on disk,
+   * so the tap did nothing. Resolve it to what the library holds: the
+   * downloaded file (deleted, as the row trash does), the like, and at least
+   * the queue entry itself.
+   */
   const handleRemoveCurrent = useCallback((track: Track) => {
     const onDisk =
       localTracks.find((local) => local.id === track.id) ??
@@ -859,7 +1091,8 @@ export function TurkifyApp() {
     const snapshot = externalSnapshotById.get(track.id);
     // Every id the song is liked under goes, with its stream copy.
     unlikeWithAliases(track.id);
-    // The three-dot trash removes the song from the whole library, playlists included.
+    // The three-dot trash removes the song from the whole library, not one
+    // list: every playlist entry (plain and imported) goes too.
     if (snapshot || onDisk) {
       library.detachTrackEverywhere(track.id);
       for (const playlist of library.playlists) {
@@ -904,7 +1137,11 @@ export function TurkifyApp() {
     [allTracks, player],
   );
 
-  /** Plays an external hit without download; saving stays Download's job. */
+  /**
+   * Plays an external hit without waiting for download. `/api/stream` only
+   * resolves the direct audio address and pipes bytes; saving to the library
+   * stays Download's job.
+   */
   // Long-press / right-click menus on every song list reach the queue here.
   const addToQueue = player.addToQueue;
   const trackQueue = useMemo<TrackQueueActions>(
@@ -986,12 +1223,17 @@ export function TurkifyApp() {
     if (weeklyPlayable[0]) playInContext(weeklyPlayable, weeklyPlayable[0], "weekly-picks");
   }, [player, weeklyPlayable, playInContext]);
 
-  /** Tapping a list that already holds the song (green check) takes it out again. */
+  /**
+   * The list picker toggles: tapping a list that already holds the song (the
+   * green check) takes it out again, so removing needs no trash.
+   */
   const removeIfListed = useCallback(
     (playlistId: string, trackId: string): string | null => {
       const playlist = library.playlists.find((p) => p.id === playlistId);
       if (!playlist) return null;
-      // Only visible entries count; a raw external id gets added properly instead.
+      // Only an entry the list can show counts: a raw external id in
+      // trackIds (an older add from the player bar) is invisible, so the tap
+      // adds the song properly instead of "removing" nothing.
       const listed =
         (playlist.trackIds.includes(trackId) &&
           (tracksById.has(trackId) || downloadedLocalByExternalId.has(trackId))) ||
@@ -1021,7 +1263,11 @@ export function TurkifyApp() {
     [library, removeIfListed],
   );
 
-  /** Adds by id; streams go in as imported entries with their metadata. */
+  /**
+   * Adds by id. A stream or search song (the player bar, liked stream rows)
+   * has no file on disk, so its bare id would sit in trackIds unseen; it goes
+   * in with its metadata as an imported entry instead.
+   */
   const addToPlaylistMessage = useCallback(
     (playlistId: string, trackId: string): string => {
       if (!tracksById.has(trackId)) {
@@ -1080,9 +1326,30 @@ export function TurkifyApp() {
       );
   }, [library.likedIds, likeAliasesById, externalSnapshotById, tracksById, codecPreference.audioFormat, downloadedLocalByExternalId]);
 
-  // The list per tab; filters in-page by title/artist/album, no external search.
+  // Podcasts live apart from songs: the Podcasts page shows only them, and the
+  // home Liked list never mixes them in.
+  const likedSongTracks = useMemo(
+    () => likedTracks.filter((track) => !track.podcast),
+    [likedTracks],
+  );
+  const songTracks = useMemo(
+    () => allTracks.filter((track) => !track.podcast),
+    [allTracks],
+  );
+  const likedPodcastTracks = useMemo(
+    () => likedTracks.filter((track) => track.podcast),
+    [likedTracks],
+  );
+  const podcastTracks = useMemo(
+    () => localTracks.filter((track) => track.podcast),
+    [localTracks],
+  );
+
+  // The list to show per tab; the play context builds from this list too.
+  // With text in the search box, the active tab (liked/all tracks) filters
+  // inside itself by title/artist/album; no external search runs.
   const homeTracks = useMemo(() => {
-    const base = selectHomeTracks(allTracks, likedTracks, homeTab);
+    const base = selectHomeTracks(allTracks, likedSongTracks, homeTab);
     const q = homeFilter.trim();
     if (!q) return base;
     return base.filter(
@@ -1091,7 +1358,7 @@ export function TurkifyApp() {
         textIncludes(track.artist, q) ||
         textIncludes(track.album ?? "", q),
     );
-  }, [allTracks, likedTracks, homeTab, homeFilter]);
+  }, [allTracks, likedSongTracks, homeTab, homeFilter]);
 
   const selectedPlaylist = useMemo(
     () => library.playlists.find((p) => p.id === selectedPlaylistId) ?? null,
@@ -1114,7 +1381,13 @@ export function TurkifyApp() {
     [selectedPlaylist, diskLibrary.downloadedExternalIds],
   );
 
-  const handleDownloadSelectedPlaylist = useCallback(async () => {
+  // The bulk button asks for a quality only when the list still holds videos.
+  const pendingPlaylistHasPodcast = useMemo(
+    () => pendingPlaylistDownloadTracks.some((track) => track.podcast),
+    [pendingPlaylistDownloadTracks],
+  );
+
+  const handleDownloadSelectedPlaylist = useCallback(async (quality?: PodcastQuality) => {
     if (!selectedPlaylist) return;
     const batchId = `playlist:${selectedPlaylist.id}`;
     const existingControl = bulkControlsRef.current.get(batchId);
@@ -1146,8 +1419,10 @@ export function TurkifyApp() {
           stopRequested: false,
           cancelRequested: false,
           currentId: null,
+          quality,
         };
     control.queue = queue;
+    if (quality) control.quality = quality;
     control.stopRequested = false;
     control.cancelRequested = false;
     bulkControlsRef.current.set(batchId, control);
@@ -1201,7 +1476,7 @@ export function TurkifyApp() {
               : previous,
           );
         },
-      });
+      }, (track) => (track.podcast && control.quality ? { quality: control.quality, podcast: true } : undefined));
     } finally {
       control.currentId = null;
       const outcome = control.cancelRequested ? "cancelled" : control.stopRequested ? "stopped" : "done";
@@ -1229,9 +1504,12 @@ export function TurkifyApp() {
     t,
   ]);
 
-  // One resolution for the header cover, Most played and the menu.
+  // A playlist's playable tracks: the header cover, Most played and the menu
+  // share one resolution, fed from a single source.
   const resolvePlaylistTracks = useCallback((playlist: Playlist): Track[] => {
-    // Match downloads added by catalog id through the file's external id.
+    // A download added to a list by its catalog id (spotify-/youtube-) is on
+    // disk under another id; match it through the file's external id, or the
+    // song sits in the list unseen while the count includes it.
     const locals = playlist.trackIds
       .map((id) => {
         const local = tracksById.get(id);
@@ -1287,6 +1565,8 @@ export function TurkifyApp() {
     return map;
   }, [library.playlists, resolvePlaylistTracks]);
 
+  // Cover play/pause: the list's first playable track starts; when the playing
+  // track is from this list the button pauses, otherwise it opens the list fresh.
   // Total duration text on card rows; null when there is no duration.
   const playlistTotalText = (playlistId: string): string | null =>
     formatTotalDuration(playlistTotalSeconds.get(playlistId) ?? 0, locale);
@@ -1299,7 +1579,8 @@ export function TurkifyApp() {
     player.isPlaying &&
     player.contextKey === `playlist:${selectedPlaylist.id}` &&
     detachedPlaylistId !== selectedPlaylist.id;
-  // Shuffle starts from a random, recently-unplayed song.
+  // With shuffle on, the list starts from a random song, not the top.
+  // A track unplayed in the last 24h is preferred for the start.
   const pickPlaylistStart = useCallback((tracks: Track[], first: Track): Track => {
     if (player.shuffleMode === "off") return first;
     const playable = tracks.filter((track) => canPlayTrack(track));
@@ -1313,7 +1594,9 @@ export function TurkifyApp() {
     return pool[Math.floor(Math.random() * pool.length)] ?? first;
   }, [player]);
 
-  // Cover button pauses/resumes the playing list, starts it otherwise.
+  // Plays/pauses any list from its cover: pauses/resumes when the playing
+  // context is this list, starts the list otherwise. Track membership is
+  // ignored; the right list plays even when one song sits in two lists.
   const togglePlaylistPlaybackById = useCallback((playlistId: string) => {
     const playlist = library.playlists.find((p) => p.id === playlistId);
     if (!playlist) return;
@@ -1332,7 +1615,9 @@ export function TurkifyApp() {
     togglePlaylistPlaybackById(selectedPlaylist.id);
   }, [selectedPlaylist, firstPlaylistTrack, togglePlaylistPlaybackById]);
 
-  // The playing context's list, found by context not membership.
+  // The list inside the playing context (for the pause icon on menus and cards).
+  // Found by context, not by track membership; a song sitting in another
+  // list never pauses the wrong list.
   const activePlaylistId = useMemo(() => {
     const key = player.contextKey;
     if (!key.startsWith("playlist:")) return null;
@@ -1352,7 +1637,8 @@ export function TurkifyApp() {
     return ids;
   }, [library.playlists, resolvePlaylistTracks]);
 
-  // First render shows a neutral greeting; client time applies after.
+  // Hydration safety: first render shows a neutral greeting; the device local
+  // time is read and applied on the client.
   const greetingHour = useSyncExternalStore(
     subscribeGreetingHour,
     getGreetingHourSnapshot,
@@ -1364,7 +1650,10 @@ export function TurkifyApp() {
       ? t.home.greeting.neutral
       : getTimeBasedGreeting(t, greetingHour);
 
-  // Three-dot menu row actions: the disk list decides with a snapshot; streams tick off.
+  // Three-dot menu: row actions for the playing track. With an external
+  // snapshot the disk list decides. Without one the track is a local file
+  // (tick on), unless it is a non-downloaded stream such as a suggestion
+  // (tick off): those own no file and match no external record.
   const currentId = player.currentTrackId;
   const menuSnapshot = currentId
     ? externalSnapshotById.get(currentId) ??
@@ -1395,7 +1684,17 @@ export function TurkifyApp() {
                />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Mobile top bar: z-30 to stay above the rows' z-20 action cluster. */}
+        {/*
+          Mobile top bar.
+
+          z-30, not z-20: a track row's action cluster (heart, plus, trash)
+          is itself z-20 so it stays clickable above the row's full-size play
+          overlay. At an equal z-index the later element in the document wins,
+          and every row comes after this header - so scrolling used to drag
+          those buttons straight across the Turkify logo. The bar is chrome;
+          it belongs above the list, on the same level as the bottom nav and
+          the player bar, both of which are already z-30.
+        */}
         <header className="sticky top-0 z-30 flex items-center gap-2 bg-[#121212]/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
           <p className="flex min-h-[56px] items-center gap-2 text-lg font-bold">
             <TurkifyLogo className="h-6 w-6 shrink-0" />
@@ -1405,11 +1704,20 @@ export function TurkifyApp() {
 
         <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 pt-4 pb-48 sm:px-6 sm:pt-8 md:pb-32">
           {downloadRateWarning?.activeWarning && (
-            <div role="alert" className="sticky top-0 z-40 mb-4 flex items-center gap-3 rounded-lg border border-[#FF4D5E] bg-[#45121A] px-4 py-3 text-[#FFD9DD] shadow-lg">
+            <div
+              role="alert"
+              className="sticky top-0 z-40 mb-4 flex items-center gap-3 rounded-lg border border-[#FF4D5E] bg-[#45121A] px-4 py-3 text-[#FFD9DD] shadow-lg"
+            >
               <p className="min-w-0 flex-1 text-sm font-semibold leading-5">
                 {t.download.rateWarning({ count: downloadRateWarning.activeWarning.count })}
               </p>
-              <button type="button" onClick={closeDownloadRateWarning} aria-label={t.download.rateWarningClose} title={t.download.rateWarningClose} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#FF4D5E] transition-colors hover:bg-[#6A1D29] focus-visible:outline-2 focus-visible:outline-[#FF4D5E]">
+              <button
+                type="button"
+                onClick={closeDownloadRateWarning}
+                aria-label={t.download.rateWarningClose}
+                title={t.download.rateWarningClose}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#FF4D5E] transition-colors hover:bg-[#6A1D29] focus-visible:outline-2 focus-visible:outline-[#FF4D5E]"
+              >
                 <CloseIcon className="h-5 w-5" />
               </button>
             </div>
@@ -1558,8 +1866,8 @@ export function TurkifyApp() {
                   {/* The sidebar's look: icon, name and count on a rounded row. */}
                   <div role="tablist" aria-label={t.home.allTracks} className="flex flex-wrap items-center gap-2">
                     {([
-                      { key: "liked" as const, label: t.liked.title, Icon: HeartIcon, count: likedTracks.length },
-                      { key: "all" as const, label: t.home.allTracks, Icon: LibraryIcon, count: allTracks.length },
+                      { key: "liked" as const, label: t.liked.title, Icon: HeartIcon, count: likedSongTracks.length },
+                      { key: "all" as const, label: t.home.allTracks, Icon: LibraryIcon, count: songTracks.length },
                     ]).map((tab) => {
                       const active = homeTab === tab.key;
                       return (
@@ -1604,6 +1912,7 @@ export function TurkifyApp() {
                     currentTrackId={player.currentTrackId}
                     isPlaying={player.isPlaying}
                     playlists={library.playlists}
+                    isLoading={diskLibrary.isLoading && homeTracks.length === 0}
                     emptyMessage={
                       homeFilter.trim()
                         ? t.home.filterEmpty
@@ -1627,9 +1936,14 @@ export function TurkifyApp() {
                 <h1 id="search-title" className="text-3xl font-bold tracking-tight sm:text-4xl">
                   {t.search.title}
                 </h1>
-                <div className="relative max-w-xl" onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSuggestionsOpen(false);
-                }}>
+                <div
+                  ref={searchContainerRef}
+                  className="relative max-w-xl"
+                  onBlur={(event) => {
+                    const nextTarget = event.relatedTarget as Node | null;
+                    if (nextTarget && searchContainerRef.current?.contains(nextTarget)) return;
+                  }}
+                >
                 <form
                   role="search"
                   onSubmit={(e) => { e.preventDefault(); submitSearch(suggestionItems[activeSuggestion]?.value ?? query); }}
@@ -1674,23 +1988,131 @@ export function TurkifyApp() {
                   )}
                 </form>
                 {suggestionsOpen && suggestionItems.length > 0 && (
-                  <ul id="search-suggestions" role="listbox" aria-label={query.trim() ? t.search.suggestionsLabel : t.search.recentSearchesLabel} className="plk-scroll absolute inset-x-0 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-[#383838] bg-[#202020] py-1 shadow-xl">
+                  <ul
+                    id="search-suggestions"
+                    role="listbox"
+                    aria-label={query.trim() ? t.search.suggestionsLabel : t.search.recentSearchesLabel}
+                    style={suggestionsMaxHeight ? { maxHeight: `${suggestionsMaxHeight}px` } : undefined}
+                    className="plk-scroll absolute inset-x-0 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-[#383838] bg-[#202020] py-1 shadow-xl"
+                  >
                     {suggestionItems.map((item, index) => (
-                      <li key={item.value} role="none" onMouseDown={(event) => event.preventDefault()} className={`flex items-center text-sm hover:bg-[#383838] ${activeSuggestion === index ? "bg-[#383838]" : ""}`}>
-                        <button id={`suggestion-${index}`} type="button" role="option" aria-selected={activeSuggestion === index} onClick={() => submitSearch(item.value)} className="min-h-11 min-w-0 flex-1 cursor-pointer break-words px-4 py-3 text-left focus-visible:outline-2 focus-visible:outline-[#1DB954]">{item.value}</button>
-                        {item.fromHistory && <button type="button" aria-label={`${t.search.clear}: ${item.value}`} title={`${t.search.clear}: ${item.value}`} onClick={(event) => { event.stopPropagation(); removeSearchHistory(item.value); }} className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-[#ff4d4f] hover:bg-[#4a2020] hover:text-[#ff6b6d] focus-visible:outline-2 focus-visible:outline-[#ff4d4f]"><CloseIcon className="h-5 w-5 [stroke-width:1.5]" /></button>}
+                      <li
+                        key={item.value}
+                        role="none"
+                        onPointerDown={(event) => {
+                          if (event.pointerType === "mouse") {
+                            event.preventDefault();
+                          }
+                        }}
+                        className={`flex items-center text-sm hover:bg-[#383838] ${activeSuggestion === index ? "bg-[#383838]" : ""}`}
+                      >
+                        <button id={`suggestion-${index}`} type="button" role="option" aria-selected={activeSuggestion === index} onClick={() => submitSearch(item.value)} className="min-h-11 min-w-0 flex-1 cursor-pointer break-words px-4 py-3 text-left focus-visible:outline-2 focus-visible:outline-[#1DB954]">
+                          {item.value}
+                        </button>
+                        {item.fromHistory && (
+                          <button
+                            type="button"
+                            aria-label={`${t.search.clear}: ${item.value}`}
+                            title={`${t.search.clear}: ${item.value}`}
+                            onPointerDown={(event) => {
+                              if (event.pointerType === "mouse") {
+                                event.preventDefault();
+                              }
+                            }}
+                            onClick={(event) => { event.stopPropagation(); removeSearchHistory(item.value); }}
+                            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-[#ff4d4f] hover:bg-[#4a2020] hover:text-[#ff6b6d] focus-visible:outline-2 focus-visible:outline-[#ff4d4f]"
+                          >
+                            <CloseIcon className="h-5 w-5 [stroke-width:1.5]" />
+                          </button>
+                        )}
                       </li>
                     ))}
                   </ul>
                 )}
                 </div>
-                <div className="mt-3 flex flex-wrap gap-4">
-                  {(["local", "youtube", "spotify", "youtubeLink"] as const).map((source) => (
-                    <label key={source} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
-                      <input type="checkbox" checked={searchSources[source]} onChange={(event) => toggleSearchSource(source, event.target.checked)} className={`h-4 w-4 ${source === "youtubeLink" ? "accent-[#A855F7]" : "accent-[#1DB954]"}`} />
-                      {source === "local" ? t.search.localSource : source === "youtube" ? "YouTube" : source === "spotify" ? "Spotify" : t.externalSearch.youtubeLink}
-                    </label>
-                  ))}
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-3">
+                  <div
+                    className="relative"
+                    onBlur={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setModeMenuOpen(false);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setModeMenuOpen((open) => !open)}
+                      aria-haspopup="listbox"
+                      aria-expanded={modeMenuOpen}
+                      aria-label={t.search.modeLabel}
+                      className="flex min-h-[40px] items-center gap-2 rounded-full px-2 text-sm font-semibold text-white transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+                    >
+                      {searchMode === "podcast" ? <PodcastBadge className="h-4 w-4" /> : <MusicIcon className="h-4 w-4 text-[#1DB954]" />}
+                      <span>{searchMode === "podcast" ? t.search.podcastSource : t.search.musicSource}</span>
+                      <ChevronDownIcon className={`h-4 w-4 text-[#B3B3B3] transition-transform ${modeMenuOpen ? "rotate-180" : ""}`} />
+                    </button>
+                    {modeMenuOpen && (
+                      <ul role="listbox" aria-label={t.search.modeLabel} className="absolute left-0 top-full z-40 mt-1 w-44 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
+                        {(["music", "podcast"] as const).map((mode) => {
+                          const active = searchMode === mode;
+                          return (
+                            <li
+                              key={mode}
+                              role="none"
+                              onPointerDown={(event) => {
+                                if (event.pointerType === "mouse") {
+                                  event.preventDefault();
+                                }
+                              }}
+                            >
+                              <button
+                                type="button"
+                                role="option"
+                                aria-selected={active}
+                                onClick={() => {
+                                  selectSearchMode(mode);
+                                  setModeMenuOpen(false);
+                                }}
+                                className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-[#383838] focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+                                  active ? "text-white" : "text-[#B3B3B3]"
+                                }`}
+                              >
+                                {mode === "podcast" ? <PodcastBadge className="h-4 w-4" /> : <MusicIcon className="h-4 w-4" />}
+                                <span className="flex-1">{mode === "podcast" ? t.search.podcastSource : t.search.musicSource}</span>
+                                {active && <CheckIcon className="h-4 w-4 shrink-0 text-[#1DB954]" />}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                  {(["local", "youtube", "spotify", "youtubeLink"] as const)
+                    .filter((source) => !(searchMode === "podcast" && source === "spotify"))
+                    .map((source) => {
+                      const checked = searchSources[source];
+                      const accent = source === "youtubeLink" ? "#A855F7" : "#1DB954";
+                      return (
+                        <label key={source} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(event) => toggleSearchSource(source, event.target.checked)}
+                            className="peer sr-only"
+                          />
+                          <span
+                            aria-hidden="true"
+                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#1DB954]"
+                            style={
+                              checked
+                                ? { backgroundColor: accent, borderColor: accent, color: "#000000" }
+                                : { backgroundColor: "#3E3E3E", borderColor: "#5A5A5A", color: "transparent" }
+                            }
+                          >
+                            <CheckIcon className="h-3 w-3" />
+                          </span>
+                          {source === "local" ? t.search.localSource : source === "youtube" ? "YouTube" : source === "spotify" ? "Spotify" : t.externalSearch.youtubeLink}
+                        </label>
+                      );
+                    })}
                 </div>
                 <YoutubeLinkSearch
                   enabled={searchSources.youtubeLink}
@@ -1708,8 +2130,14 @@ export function TurkifyApp() {
                   downloadStates={searchDownloader.states}
                   onDownloaded={handleDownloaded}
                   onFeedback={setDownloadFeedback}
-                  onDownloadTrack={(track, onSaved, formatOverride) => { rememberSearchTap(track); return searchDownloader.download(track, onSaved, formatOverride); }}
+                  onDownloadTrack={(track, onSaved, formatOverride, quality) => {
+                    rememberSearchTap(track);
+                    return searchDownloader.download(track, onSaved, formatOverride, quality ? { quality, podcast: true } : undefined);
+                  }}
                   onClearDownloadTrackError={searchDownloader.clearError}
+                  podcast={searchMode === "podcast"}
+                  podcastQuality={podcastQuality}
+                  onPodcastQualityChange={handlePodcastQualityChange}
                 />
               </section>
               {searchSources.local && <section aria-labelledby="search-results-title">
@@ -1722,6 +2150,7 @@ export function TurkifyApp() {
                 </h2>
                 {searchResults === null ? (
                   searchRecents.length > 0 ? (
+                    <>
                     <ul className="mt-2 flex flex-col">
                       {searchRecents.map((track) => {
                         const likeState = resolveTrackLikeState(likedIdsWithAliases, track);
@@ -1730,8 +2159,10 @@ export function TurkifyApp() {
                         const isRecentsDownloaded =
                           diskLibrary.downloadedExternalIds.includes(track.id) ||
                           recentsDownloadState?.stage === "done";
+                        const recentsPickerOpen = recentsPickerFor === track.id;
+                        const recentsQualityOpen = recentsQualityFor === track.id;
                         return (
-                          <li key={track.id} className="flex min-h-[64px] items-center gap-1 rounded-lg">
+                          <li key={track.id} className={`relative flex flex-wrap select-none [-webkit-touch-callout:none] ${recentsQualityOpen ? "z-30" : ""}`} {...recentsMenu.triggerProps(track)}>
                             <button
                               type="button"
                               onClick={() => handlePlayExternal(track)}
@@ -1744,13 +2175,13 @@ export function TurkifyApp() {
                                 className="h-12 w-12 shrink-0 rounded object-cover"
                               />
                               <span className="min-w-0 flex-1">
-                                <span className="block truncate text-[15px] font-medium text-white">{track.title}<span className="ml-2 inline-flex align-middle" role="img" aria-label={track.source === "spotify" ? t.trackList.badgeSpotify : t.trackList.badgeYoutube}>{track.source === "spotify" ? <SpotifyLogo className="h-4 w-4" /> : <YoutubeLogo className="h-4 w-4" />}</span></span>
+                                <span className="block truncate text-[15px] font-medium text-white">{track.title}<span className="ml-2 inline-flex align-middle" role="img" aria-label={track.source === "spotify" ? t.trackList.badgeSpotify : track.podcast ? t.trackList.badgePodcast : t.trackList.badgeYoutube}>{track.source === "spotify" ? <SpotifyLogo className="h-4 w-4" /> : track.podcast ? <PodcastBadge className="h-4 w-4" /> : <YoutubeLogo className="h-4 w-4" />}</span></span>
                                 <span className="block truncate text-sm text-[#B3B3B3]">{track.artist}</span>
                               </span>
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleToggleLike(likeState.id)}
+                              onClick={() => handleToggleExternalLike(track)}
                               aria-pressed={likeState.liked}
                               aria-label={likeState.liked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
                               className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors ${
@@ -1759,21 +2190,64 @@ export function TurkifyApp() {
                             >
                               <HeartIcon className="h-5 w-5" filled={likeState.liked} />
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRecentsPickerFor(recentsPickerOpen ? null : track.id);
+                                setRecentsPickerMessage(null);
+                              }}
+                              aria-expanded={recentsPickerOpen}
+                              aria-label={t.trackList.addToList({ title: track.title })}
+                              title={t.trackList.addToListTitle}
+                              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                            >
+                              <PlusIcon className="h-5 w-5" />
+                            </button>
                             {!isRecentsDownloaded && (
-                              <button
-                                type="button"
-                                disabled={isRecentsDownloading}
-                                onClick={() => {
-                                  rememberSearchTap(track);
-                                  void searchDownloader.download(track, handleDownloaded);
-                                }}
-                                aria-label={isRecentsDownloading ? `${t.download.downloading}: ${track.title}` : `${t.download.action} ${track.title}`}
-                                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors ${
-                                  isRecentsDownloading ? "text-[#1DB954]" : "text-[#B3B3B3] hover:text-white"
-                                }`}
-                              >
-                                <DownloadIcon className={`h-5 w-5 ${isRecentsDownloading ? "animate-pulse" : ""}`} />
-                              </button>
+                              <span className="relative flex h-11 shrink-0 items-center">
+                                <button
+                                  type="button"
+                                  disabled={isRecentsDownloading}
+                                  aria-expanded={recentsQualityOpen}
+                                  onClick={() => {
+                                    rememberSearchTap(track);
+                                    // A video always asks its quality first.
+                                    if (track.podcast) {
+                                      setRecentsQualityFor(recentsQualityOpen ? null : track.id);
+                                      return;
+                                    }
+                                    void searchDownloader.download(track, handleDownloaded);
+                                  }}
+                                  aria-label={isRecentsDownloading ? `${t.download.downloading}: ${track.title}` : `${t.download.action} ${track.title}`}
+                                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors ${
+                                    isRecentsDownloading ? "text-[#1DB954]" : "text-[#B3B3B3] hover:text-white"
+                                  }`}
+                                >
+                                  <DownloadIcon className={`h-5 w-5 ${isRecentsDownloading ? "animate-pulse" : ""}`} />
+                                </button>
+                                {recentsQualityOpen && (
+                                  <ul className="absolute right-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
+                                    {PODCAST_QUALITIES.map((q) => (
+                                      <li key={q}>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setRecentsQualityFor(null);
+                                            handlePodcastQualityChange(q);
+                                            void searchDownloader.download(track, handleDownloaded, undefined, { quality: q, podcast: true });
+                                          }}
+                                          className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-white transition-colors hover:bg-[#383838] focus-visible:outline-2 focus-visible:outline-[#F5C518]"
+                                        >
+                                          <span>{q === "audio" ? t.externalSearch.audioOnly : t.externalSearch.videoQuality({ height: q })}</span>
+                                          {q === podcastQuality && (
+                                            <span className="shrink-0 text-[10px] font-bold text-[#F5C518]">{t.externalSearch.defaultQualityTag}</span>
+                                          )}
+                                        </button>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </span>
                             )}
                             <button
                               type="button"
@@ -1787,10 +2261,120 @@ export function TurkifyApp() {
                             >
                               <CloseIcon className="h-5 w-5" />
                             </button>
+                            {recentsPickerOpen && (
+                              <div className="min-w-0 basis-full pl-1 sm:pl-10">
+                                {library.playlists.length === 0 ? (
+                                  <p className="rounded-lg bg-[#181818] px-3 py-2 text-sm text-[#B3B3B3]">
+                                    {t.trackList.createFirst}
+                                  </p>
+                                ) : (
+                                  <div className="rounded-lg bg-[#181818] p-2">
+                                    <div className="flex items-center gap-2 pl-2 pr-1 pt-1">
+                                      <p className="min-w-0 flex-1 text-sm font-medium text-white">
+                                        {t.trackList.whichList}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRecentsPickerFor(null);
+                                          setRecentsPickerMessage(null);
+                                        }}
+                                        aria-label={t.trackList.closePicker}
+                                        title={t.trackList.closePicker}
+                                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                                      >
+                                        <CloseIcon className="h-4 w-4" />
+                                      </button>
+                                    </div>
+                                    <ul className="plk-scroll mt-1 flex max-h-64 flex-col gap-1 overflow-y-auto">
+                                      {library.playlists.map((p) => {
+                                        const contains =
+                                          p.trackIds.includes(track.id) ||
+                                          (p.importedTracks ?? []).some((imp) => imp.id === track.id);
+                                        return (
+                                          <li key={p.id}>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const message = addExternalToPlaylistMessage(p.id, track);
+                                                setRecentsPickerMessage(message);
+                                              }}
+                                              aria-label={`${p.name} (${t.playlistPanel.trackCount({ count: playlistTrackCount(p) })})`}
+                                              className="flex min-h-[56px] w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                                            >
+                                              <img
+                                                src={playlistArtwork(p)}
+                                                alt=""
+                                                loading="lazy"
+                                                className="h-10 w-10 shrink-0 rounded object-cover"
+                                              />
+                                              <span className="min-w-0 flex-1">
+                                                <span className="block truncate text-sm font-semibold text-white">
+                                                  {p.name}
+                                                </span>
+                                                <span className="block text-xs text-[#B3B3B3]">
+                                                  {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
+                                                </span>
+                                              </span>
+                                              {contains ? (
+                                                <CheckIcon className="h-5 w-5 shrink-0 text-[#1DB954]" />
+                                              ) : (
+                                                <PlusIcon className="h-5 w-5 shrink-0 text-[#B3B3B3]" />
+                                              )}
+                                            </button>
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                    {recentsPickerMessage && (
+                                      <p role="status" className="px-2 pb-1 pt-1 text-sm text-[#B3B3B3]">
+                                        {recentsPickerMessage}
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </li>
                         );
                       })}
                     </ul>
+                    {recentsMenu.menu && (() => {
+                      const menuTrack = recentsMenu.menu.item;
+                      const menuLikeState = resolveTrackLikeState(likedIdsWithAliases, menuTrack);
+                      return (
+                        <TrackActionMenu
+                          x={recentsMenu.menu.x}
+                          y={recentsMenu.menu.y}
+                          touch={recentsMenu.menu.touch}
+                          title={menuTrack.title}
+                          artist={menuTrack.artist}
+                          cover={menuTrack.cover}
+                          duration={menuTrack.duration}
+                          liked={menuLikeState.liked}
+                          likeLabel={menuLikeState.liked ? t.trackList.unlikeTitle : t.trackList.likeTitle}
+                          addLabel={t.trackList.addToListTitle}
+                          onClose={recentsMenu.close}
+                          onQueue={() => {
+                            const result = trackQueue.addExternal(menuTrack);
+                            if (result === "idle") handlePlayExternal(menuTrack);
+                            return result;
+                          }}
+                          onToggleLike={() => handleToggleExternalLike(menuTrack)}
+                          onAddToPlaylist={() => {
+                            recentsMenu.close();
+                            setRecentsPickerFor(menuTrack.id);
+                            setRecentsPickerMessage(null);
+                          }}
+                          removeLabel={t.search.clear}
+                          onRemove={() => {
+                            recentsMenu.close();
+                            handleRemoveSearchRecent(menuTrack.id);
+                          }}
+                        />
+                      );
+                    })()}
+                    </>
                   ) : (
                     <p className="mt-2 flex items-center gap-2 text-[15px] text-[#B3B3B3]">
                       <MusicIcon className="h-5 w-5 shrink-0" />
@@ -1824,7 +2408,7 @@ export function TurkifyApp() {
                 )}
                 <div className="mt-2">
                   <ExternalResults
-                    tracks={musicSearch.results.filter((track) => searchSources[track.source])}
+                    tracks={musicSearch.results.filter((track) => track.podcast ? searchMode === "podcast" : searchSources[track.source])}
                     isLoading={musicSearch.isLoading}
                     error={musicSearch.error}
                     warnings={musicSearch.warnings}
@@ -1839,7 +2423,10 @@ export function TurkifyApp() {
                     downloadedIds={diskLibrary.downloadedExternalIds}
                     downloadedStems={diskLibrary.downloadedStems}
                     downloadedFormats={downloadedFormatsByExternalId}
+                    downloadedVideoHeights={diskLibrary.videoHeightsByExternalId}
                     audioFormat={codecPreference.audioFormat}
+                    podcastQuality={podcastQuality}
+                    onPodcastQualityChange={handlePodcastQualityChange}
                     youtubeQuotaExceeded={musicSearch.youtubeQuotaExceeded}
                     likedIds={likedIdsWithAliases}
                     playlists={library.playlists}
@@ -1847,9 +2434,9 @@ export function TurkifyApp() {
                     onAddToPlaylist={addExternalToPlaylistMessage}
                     downloadsEnabled={downloadsEnabled}
                     downloadStates={searchDownloader.states}
-                    onDownloadTrack={(track, onSaved, formatOverride) => {
+                    onDownloadTrack={(track, onSaved, formatOverride, quality) => {
                       rememberSearchTap(track);
-                      return searchDownloader.download(track, onSaved, formatOverride);
+                      return searchDownloader.download(track, onSaved, formatOverride, quality ? { quality, podcast: true } : undefined);
                     }}
                     onClearDownloadTrackError={searchDownloader.clearError}
                   />
@@ -1885,7 +2472,7 @@ export function TurkifyApp() {
                       ref={fileInputRef}
                       id="local-files"
                       type="file"
-                      accept="audio/*"
+                      accept={MEDIA_FILE_ACCEPT}
                       multiple
                       onChange={(e) => handleFiles(e.target.files)}
                       className="sr-only"
@@ -1950,6 +2537,64 @@ export function TurkifyApp() {
             </div>
           )}
 
+          {view === "podcasts" && (
+            <div className="flex flex-col gap-6">
+              <section aria-labelledby="podcasts-title">
+                <h1 id="podcasts-title" className="flex items-center gap-3 text-3xl font-bold tracking-tight sm:text-4xl">
+                  <PodcastIcon className="h-8 w-8 shrink-0 text-[#F5C518]" />
+                  {t.podcasts.title}
+                </h1>
+                <p className="mt-2 text-[15px] text-[#B3B3B3]">
+                  {t.podcasts.subtitle({ count: podcastTracks.length })}
+                </p>
+                <div role="tablist" aria-label={t.podcasts.title} className="mt-4 flex flex-wrap items-center gap-2">
+                  {([
+                    { key: "liked" as const, label: t.podcasts.likedTab, Icon: HeartIcon, count: likedPodcastTracks.length },
+                    { key: "all" as const, label: t.podcasts.allTab, Icon: PodcastIcon, count: podcastTracks.length },
+                  ]).map((tab) => {
+                    const active = podcastTab === tab.key;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setPodcastTab(tab.key)}
+                        className={`flex min-h-[44px] items-center gap-3 rounded-lg px-3 text-base font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5C518] ${
+                          active ? "bg-[#282828] text-white" : "text-[#B3B3B3] hover:bg-[#282828] hover:text-white"
+                        }`}
+                      >
+                        <tab.Icon className="h-5 w-5 shrink-0" />
+                        <span>{tab.label}</span>
+                        <CountBadge count={tab.count} active={active} />
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mt-4">
+                  <TrackList
+                    tracks={podcastTab === "liked" ? likedPodcastTracks : podcastTracks}
+                    likedIds={likedIdsWithAliases}
+                    currentTrackId={player.currentTrackId}
+                    isPlaying={player.isPlaying}
+                    playlists={library.playlists}
+                    emptyMessage={podcastTab === "liked" ? t.podcasts.likedEmpty : t.podcasts.empty}
+                    onPlay={(t) =>
+                      playInContext(
+                        podcastTab === "liked" ? likedPodcastTracks : podcastTracks,
+                        t,
+                        podcastTab === "liked" ? "podcasts:liked" : "podcasts:all",
+                      )
+                    }
+                    onToggleLike={handleToggleLike}
+                    onAddToPlaylist={addToPlaylistMessage}
+                    onRemoveTrack={podcastTab === "liked" ? handleRemoveLiked : handleRemoveTrack}
+                  />
+                </div>
+              </section>
+            </div>
+          )}
+
           {view === "liked" && (
             <div className="flex flex-col gap-6">
               <section aria-labelledby="liked-title">
@@ -1957,17 +2602,17 @@ export function TurkifyApp() {
                   {t.liked.title}
                 </h1>
                 <p className="mt-2 text-[15px] text-[#B3B3B3]">
-                  {t.liked.subtitle({ count: likedTracks.length })}
+                  {t.liked.subtitle({ count: likedSongTracks.length })}
                 </p>
                 <div className="mt-4">
                   <TrackList
-                    tracks={likedTracks}
+                    tracks={likedSongTracks}
                     likedIds={likedIdsWithAliases}
                     currentTrackId={player.currentTrackId}
                     isPlaying={player.isPlaying}
                     playlists={library.playlists}
                     emptyMessage={t.liked.empty}
-                    onPlay={(t) => playInContext(likedTracks, t, "liked")}
+                    onPlay={(t) => playInContext(likedSongTracks, t, "liked")}
                     onToggleLike={handleToggleLike}
                     onAddToPlaylist={addToPlaylistMessage}
                     onRemoveTrack={handleRemoveLiked}
@@ -2050,7 +2695,8 @@ export function TurkifyApp() {
                       <PlusIcon className="h-5 w-5" />
                     </button>
                   )}
-                  {/* Swaps for stop/cancel when the download starts. */}
+                  {/* This button disappears as the download starts: stop/cancel
+                      buttons take its place, no disabled button lingers. */}
                   {downloadsEnabled &&
                     selectedPlaylist &&
                     playlistDownloadTracks.length > 0 &&
@@ -2058,10 +2704,19 @@ export function TurkifyApp() {
                       playlistBulkDownload?.playlistId === selectedPlaylist.id &&
                       (playlistBulkDownload.running || playlistBulkDownload.outcome === "stopped")
                     ) && (
+                    <span className="relative">
                     <button
                       type="button"
-                      onClick={() => void handleDownloadSelectedPlaylist()}
+                      onClick={() => {
+                        if (pendingPlaylistDownloadTracks.length === 0) return;
+                        if (pendingPlaylistHasPodcast) {
+                          setBulkQualityMenuOpen((open) => !open);
+                          return;
+                        }
+                        void handleDownloadSelectedPlaylist();
+                      }}
                       disabled={pendingPlaylistDownloadTracks.length === 0}
+                      aria-expanded={pendingPlaylistHasPodcast ? bulkQualityMenuOpen : undefined}
                       aria-label={t.download.allForPlaylist({ name: selectedPlaylist.name })}
                       title={
                         pendingPlaylistDownloadTracks.length === 0
@@ -2080,6 +2735,34 @@ export function TurkifyApp() {
                         <DownloadIcon className="h-5 w-5" />
                       )}
                     </button>
+                    {bulkQualityMenuOpen && pendingPlaylistHasPodcast && (
+                      <div className="absolute right-0 top-full z-50 mt-1 w-56 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
+                        <p className="px-3 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-[#B3B3B3]">
+                          {t.download.bulkQualityTitle}
+                        </p>
+                        {PODCAST_QUALITIES.map((q) => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => {
+                              setBulkQualityMenuOpen(false);
+                              handlePodcastQualityChange(q);
+                              void handleDownloadSelectedPlaylist(q);
+                            }}
+                            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-white transition-colors hover:bg-[#383838] focus-visible:outline-2 focus-visible:outline-[#F5C518]"
+                          >
+                            <span>{q === "audio" ? t.externalSearch.audioOnly : t.externalSearch.videoQuality({ height: q })}</span>
+                            {q === podcastQuality && (
+                              <span className="shrink-0 text-[10px] font-bold text-[#F5C518]">{t.externalSearch.defaultQualityTag}</span>
+                            )}
+                          </button>
+                        ))}
+                        <p className="border-t border-[#3E3E3E] px-3 pb-1 pt-2 text-[11px] leading-tight text-[#B3B3B3]">
+                          {t.download.bulkQualityNote}
+                        </p>
+                      </div>
+                    )}
+                    </span>
                   )}
                   {downloadsEnabled &&
                     selectedPlaylist &&
@@ -2279,6 +2962,8 @@ export function TurkifyApp() {
                           bulkRunning:
                             playlistBulkDownload?.playlistId === selectedPlaylist.id &&
                             playlistBulkDownload.running,
+                          podcastQuality,
+                          onPodcastQualityChange: handlePodcastQualityChange,
                           download: playlistDownloader.download,
                           onDownloaded: handleDownloaded,
                         } : undefined}
@@ -2299,9 +2984,6 @@ export function TurkifyApp() {
                 <h2 className="mt-6 text-xl font-bold sm:text-2xl">
                   {t.settings.languageTitle}
                 </h2>
-                <p className="mt-2 text-[15px] text-[#B3B3B3]">
-                  {t.settings.languageDescription}
-                </p>
                 <div className="mt-4">
                   <LocaleSwitcher />
                 </div>
@@ -2312,6 +2994,8 @@ export function TurkifyApp() {
                 hydrated={codecPreference.hydrated}
                 setAudioFormat={codecPreference.setAudioFormat}
                 onLibraryChanged={reloadDisk}
+                podcastQuality={podcastQuality}
+                onPodcastQualityChange={handlePodcastQualityChange}
               />
 
               <EqSettingsPanel eq={player.eq} onEq={player.setEq} />
@@ -2328,9 +3012,16 @@ export function TurkifyApp() {
                   />
                 )}
 
+                {keysReady && (
+                  <YoutubePlaylistImport
+                    podcast
+                    onImport={(name, cover, tracks, youtubeId) => library.importYoutubePlaylist(name, cover, tracks, youtubeId)}
+                  />
+                )}
+
                 <DeviceSettings />
 
-                <ShareServerSettings />
+                <ShareServerSettings onOpen={stageSettingsNow} settingsError={stageError} />
 
                 {keysReady && (
                   <YoutubeKeyPanel
@@ -2375,6 +3066,18 @@ export function TurkifyApp() {
 
       <QueuePanel queue={player.playQueue} />
 
+      <PodcastVideoDock
+        track={player.currentTrack}
+        videoUrl={videoDockOpen ? dockVideoUrl : null}
+        isPlaying={player.isPlaying}
+        currentTime={player.currentTime}
+        duration={player.duration}
+        playbackRate={player.remix.speed}
+        onToggle={player.toggle}
+        onSeek={player.seekTo}
+        onPipDismissed={() => setVideoDockOpen(false)}
+      />
+
       <Player
         currentTrack={player.currentTrack}
         isPlaying={player.isPlaying}
@@ -2415,8 +3118,20 @@ export function TurkifyApp() {
         menuDownloadError={
           menuDownloadState?.stage === "error" ? (menuDownloadState.message ?? null) : null
         }
-        onDownloadCurrent={() => {
-          if (menuSnapshot) void searchDownloader.download(menuSnapshot, (local) => handleDownloaded(local));
+        menuPodcast={menuSnapshot?.source === "youtube" && menuSnapshot.podcast === true}
+        menuPodcastQuality={podcastQuality}
+        onPodcastQualityChange={handlePodcastQualityChange}
+        hasVideo={dockVideoUrl !== null}
+        videoOpen={videoDockOpen}
+        onToggleVideo={() => setVideoDockOpen((open) => !open)}
+        onDownloadCurrent={(quality) => {
+          if (!menuSnapshot) return;
+          void searchDownloader.download(
+            menuSnapshot,
+            (local) => handleDownloaded(local),
+            undefined,
+            quality ? { quality, podcast: true } : undefined,
+          );
         }}
         onDismissError={player.dismissError}
         downloadsEnabled={downloadsEnabled}

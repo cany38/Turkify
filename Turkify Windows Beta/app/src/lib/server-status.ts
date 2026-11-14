@@ -1,4 +1,8 @@
-/** Server status; pure functions here for testability, Next-specific parts in the route files. */
+/**
+ * Server status: the Launcher starts hidden, the Server section at the
+ * bottom of Settings reads from here. Pure functions live here for
+ * testability, Next-specific parts in the route files.
+ */
 
 import { downloadsAllowed, type AccessMode } from "./access-mode";
 
@@ -14,7 +18,10 @@ export interface ServerStatus {
   uptimeSeconds: number;
   startedAt: string;
   version: string;
-  /** How this client reached the server; decides whether downloading is on the table. */
+  /**
+   * How this particular client reached the server. The UI reads it to decide
+   * whether downloading is on the table at all; see `lib/access-mode`.
+   */
   accessMode: AccessMode;
   /** Convenience mirror of `accessMode` for the download controls. */
   downloadsEnabled: boolean;
@@ -25,7 +32,11 @@ export function buildServerStatus(input: {
   now: number;
   version: string;
   port?: number;
-  /** Decided by the caller from the pairing cookies, never from a header the client can write. */
+  /**
+   * Decided by the caller from the pairing cookies, never from a header: a
+   * client can write its own `Host`, so reading it here would let a phone
+   * report itself as local and get the download UI back.
+   */
   accessMode: AccessMode;
 }): ServerStatus {
   const uptimeSeconds = Math.max(0, Math.floor((input.now - input.startedAt) / 1000));
@@ -41,7 +52,10 @@ export function buildServerStatus(input: {
   };
 }
 
-/** A stop request may only come from this machine. */
+/**
+ * A stop request may only come from this machine. A Host header from
+ * outside (e.g. another device on the network) gets a 403.
+ */
 export function isLoopbackHost(host: string | null): boolean {
   if (!host) return false;
   const first = host.split(",")[0].trim().toLowerCase();

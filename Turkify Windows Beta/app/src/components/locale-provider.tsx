@@ -27,9 +27,13 @@ interface I18nContextValue {
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function LocaleProvider({ children }: { children: ReactNode }) {
+  // First render is always the default language (hydration safety); the
+  // stored preference is read after mount and applied.
   const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
 
-  // Stored preference applies after mount.
+  // One-time read; no automatic write effect exists, so the stored
+  // preference cannot be overwritten before the read lands. Cancellable async
+  // init stops a late write from corrupting state on StrictMode replay.
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve()
@@ -43,10 +47,12 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Update the document language when the language changes.
   useEffect(() => {
     document.documentElement.lang = locale;
   }, [locale]);
 
+  // Writes happen only on user pick (no read-write race).
   const setLocale = useCallback((next: Locale) => {
     setLocaleState(next);
     writeStoredLocale(next);
@@ -72,7 +78,11 @@ const LOCALES: Locale[] = ["tr", "az", "en"];
 
 const LOCALE_SHORT: Record<Locale, string> = { tr: "TR", en: "EN", az: "AZ" };
 
-/** Small language control. */
+/**
+ * Small, measured language control. Reuses the current palette (`#282828`
+ * ground, white pill when active); no new colors/gradients. Keeps the 44px
+ * touch target and visible `focus-visible`.
+ */
 export function LocaleSwitcher() {
   const { locale, setLocale, t } = useI18n();
   const names: Record<Locale, string> = {

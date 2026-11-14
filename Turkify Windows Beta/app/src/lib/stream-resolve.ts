@@ -1,15 +1,44 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { getYtDlpSelector, parseAudioFormat } from "./audio-format";
-import { resolveYoutubeVideoId, runCommand } from "./external-audio";
-import { isSignInRequired, friendlyYoutubeError, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
+import { parseAudioFormat } from "./audio-format";
+import { pythonBin } from "./python-bin";
+import { getYtDlpVideoStreamSelector } from "./podcast";
+import {
+  isStreamUrlExpired,
+  parseStreamUrlExpiry,
+  resolveYoutubeVideoId,
+  runCommand,
+  sanitizeSearchTitle,
+} from "./external-audio";
+import {
+  isCookieError,
+  isSignInRequired,
+  friendlyYoutubeError,
+  pushCookies,
+  pushFallbackClients,
+} from "./yt-dlp-auth";
 import type { AudioFormat } from "./audio-format";
 
-/** Resolving the audio stream address: yt-dlp runs on its own endpoint, so `<audio>` only attaches a ready address. */
+/**
+ * Resolving the audio stream address.
+ *
+ * This runs yt-dlp and takes 2-25 seconds. It used to happen inside the
+ * `<audio>` element's own request: the element held a half-open download for
+ * seconds, and switching tracks forced the browser to tear that download
+ * down first. Resolution now runs on a separate endpoint, and the element
+ * only attaches to a ready address.
+ *
+ * Caches live on `globalThis` so HMR does not lose them.
+ */
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
-/** A failed resolve is remembered briefly: a second tap on a broken track should not wait from scratch. */
+/**
+ * A failed resolve is remembered briefly: tapping a broken track twice
+ * should not wait 25 seconds from scratch. Kept short on purpose - a
+ * failure is usually one video's sign-in wall, and a minute of "try again
+ * shortly" for a track that would now resolve reads as a broken app.
+ */
 const NEGATIVE_TTL_MS = 10 * 1000;
 const RESOLVE_TIMEOUT_MS = 25_000;
 /**
@@ -17,6 +46,8 @@ const RESOLVE_TIMEOUT_MS = 25_000;
  * needs more room than a single resolve.
  */
 const ALTERNATE_TIMEOUT_MS = 40_000;
+
+const CACHE_MAX_ENTRIES = 500;
 
 interface CacheEntry {
   url: string;
@@ -31,9 +62,42 @@ interface FailureEntry {
 const cacheGlobal = globalThis as typeof globalThis & {
   __turkifyStreamUrlCache?: Map<string, CacheEntry>;
   __turkifyStreamFailCache?: Map<string, FailureEntry>;
+  __turkifyInFlightResolutions?: Map<string, Promise<ResolveOutcome>>;
 };
 const urlCache = (cacheGlobal.__turkifyStreamUrlCache ??= new Map<string, CacheEntry>());
 const failCache = (cacheGlobal.__turkifyStreamFailCache ??= new Map<string, FailureEntry>());
+
+function rememberUrl(key: string, url: string, expiresAt = Date.now() + CACHE_TTL_MS): void {
+  const now = Date.now();
+  urlCache.delete(key);
+  urlCache.set(key, { url, expiresAt });
+  for (const [k, entry] of urlCache) {
+    if (entry.expiresAt <= now) urlCache.delete(k);
+  }
+  while (urlCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = urlCache.keys().next();
+    if (oldest.done) break;
+    urlCache.delete(oldest.value);
+  }
+}
+
+function rememberFailure(key: string, error: string): void {
+  const now = Date.now();
+  failCache.delete(key);
+  failCache.set(key, { error, expiresAt: now + NEGATIVE_TTL_MS });
+  for (const [k, entry] of failCache) {
+    if (entry.expiresAt <= now) failCache.delete(k);
+  }
+  while (failCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = failCache.keys().next();
+    if (oldest.done) break;
+    failCache.delete(oldest.value);
+  }
+}
+const inFlightResolutions = (cacheGlobal.__turkifyInFlightResolutions ??= new Map<
+  string,
+  Promise<ResolveOutcome>
+>());
 
 export interface StreamTarget {
   cacheKey: string;
@@ -44,13 +108,23 @@ export interface StreamTarget {
   expectedDuration: number;
   /** Fallback matching only makes sense for query-based (Spotify) requests. */
   query: string;
+  /**
+   * Set for a video stream (an undownloaded podcast's picture): the height in
+   * pixels the video-only flavour is capped at. Absent for audio.
+   */
+  videoHeight?: number;
 }
 
 export type StreamTargetResult =
   | { ok: true; value: StreamTarget }
   | { ok: false; error: string; status: number };
 
-/** Interprets request parameters; shared by the resolve and stream endpoints so the cache key always matches. */
+/**
+ * Interprets request parameters in one place.
+ *
+ * Both the resolve endpoint and the stream endpoint use it, so both produce
+ * the same cache key and the stream endpoint always finds the resolve result.
+ */
 export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
   const videoId = params.get("v")?.trim() ?? "";
   const query = params.get("q")?.trim() ?? "";
@@ -66,6 +140,16 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
   }
   const format = parsedFormat.value;
 
+  // A video stream (undownloaded podcast picture): the height caps the
+  // video-only flavour. 0 means a plain audio stream.
+  const rawVideo = params.get("video")?.trim() ?? "";
+  const parsedVideo = rawVideo ? Number.parseInt(rawVideo, 10) : 0;
+  const videoHeight =
+    Number.isFinite(parsedVideo) && parsedVideo >= 144 && parsedVideo <= 2160
+      ? Math.round(parsedVideo)
+      : 0;
+  const prefix = videoHeight > 0 ? `video${videoHeight}` : format;
+
   if (videoId) {
     if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {
       return { ok: false, error: "Geçersiz video kimliği.", status: 400 };
@@ -73,13 +157,14 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
     return {
       ok: true,
       value: {
-        cacheKey: `${format}:v:${videoId}`,
+        cacheKey: `${prefix}:v:${videoId}`,
         target: `https://www.youtube.com/watch?v=${videoId}`,
         format,
         title,
         artist,
         expectedDuration,
         query: "",
+        ...(videoHeight > 0 ? { videoHeight } : {}),
       },
     };
   }
@@ -92,14 +177,14 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
     return {
       ok: true,
       value: {
-        // The length is part of the key: it picks the video.
-        cacheKey: `${format}:q:${query.toLowerCase()}${expectedDuration > 0 ? `:${expectedDuration}` : ""}`,
+        cacheKey: `${prefix}:q:${query.toLowerCase()}${expectedDuration > 0 ? `:${expectedDuration}` : ""}`,
         target: `ytsearch1:${query}`,
         format,
         title,
         artist,
         expectedDuration,
         query,
+        ...(videoHeight > 0 ? { videoHeight } : {}),
       },
     };
   }
@@ -107,31 +192,32 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
   return { ok: false, error: "Çalınacak kaynak belirtilmedi.", status: 400 };
 }
 
-/** One yt-dlp run; `fallback` asks through the embedded player instead. */
+/** One yt-dlp run; `fallback` asks through the embedded player instead; `skipCookies` enables anonymous fallback. */
 async function runResolve(
   target: string,
-  format: AudioFormat,
+  selector: string,
   signal: AbortSignal,
   fallback: boolean,
+  skipCookies = false,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
-  const args = ["-m", "yt_dlp", "-g", "-f", getYtDlpSelector(format)];
-  pushCookies(args);
-  if (fallback) pushFallbackClients(args);
-
-  // Same JS runtime resolution as the download endpoint; some formats drop without it.
-  try {
-    const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
-    // Deno only on the fallback: with a JS runtime attached the default
-    // client returns addresses that answer 403 (measured 2026-11-08), while
-    // the embedded player cannot solve YouTube's challenge without one.
-    if (fallback && fs.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
-  } catch {
-      // ignore
+  const args = ["-m", "yt_dlp", "-g", "-f", selector];
+  if (!skipCookies) {
+    pushCookies(args);
   }
-  args.push(target);
+  if (fallback) {
+    pushFallbackClients(args);
+    try {
+      const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
+      if (fs.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
+    } catch {
+      // ignore
+    }
+  }
+  // "--" separator prevents target from being parsed as CLI options (BUG #102)
+  args.push("--", target);
 
   const result = await runCommand(
-    "python",
+    pythonBin(),
     args,
     RESOLVE_TIMEOUT_MS,
     signal,
@@ -141,13 +227,24 @@ async function runResolve(
   if (result.timedOut) {
     return { url: null, error: "Ses adresi çözülürken zaman aşımı.", aborted: false };
   }
+
+  // BUG #086: If cookies are corrupt/unreadable, retry anonymously
+  if (!skipCookies && result.code !== 0 && isCookieError(`${result.stdout}\n${result.stderr}`)) {
+    console.warn("Cookies unreadable/corrupted in runResolve. Retrying anonymously.");
+    return runResolve(target, selector, signal, fallback, true);
+  }
+
+  // BUG #103: Format unavailable fallback to general bestaudio
+  if (result.code !== 0 && /requested format is not available/i.test(`${result.stdout}\n${result.stderr}`) && selector !== "bestaudio") {
+    console.warn(`Format selector "${selector}" unavailable. Retrying with "bestaudio".`);
+    return runResolve(target, "bestaudio", signal, fallback, skipCookies);
+  }
+
   // -g can return several lines; the first valid http address is enough.
   const line = result.stdout
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l.startsWith("http"));
-  // Warnings come first and the ERROR line that explains the failure comes
-  // last, so a plain head slice showed only warnings.
   const errorLines = result.stderr
     .split("\n")
     .map((l) => l.trim())
@@ -160,18 +257,12 @@ async function runResolve(
 
 /**
  * The next upload of the same song.
- *
- * Some uploads are age-gated and some are not, and the gate cannot be
- * answered without a session. The same song usually exists several times, so
- * the next road is the next upload: ask for five results, let yt-dlp skip the
- * ones it cannot open (`--ignore-errors`), and take the first address back.
- * Measured 2026-11-08: the age-gated first hit of "aphex twin windowlicker"
- * is skipped and the second upload streams.
  */
 async function runResolveAlternates(
   query: string,
-  format: AudioFormat,
+  selector: string,
   signal: AbortSignal,
+  skipCookies = false,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
   const cleaned = query.trim();
   if (cleaned.length < 2) return { url: null, error: "", aborted: false };
@@ -181,18 +272,26 @@ async function runResolveAlternates(
     "yt_dlp",
     "-g",
     "-f",
-    getYtDlpSelector(format),
-    // One locked upload must not stop the search at the first entry.
+    selector,
     "--ignore-errors",
   ];
-  pushCookies(args);
-  args.push(`ytsearch5:${cleaned}`);
+  if (!skipCookies) {
+    pushCookies(args);
+  }
+  // "--" separator prevents query from being parsed as CLI options (BUG #102)
+  args.push("--", `ytsearch5:${cleaned}`);
 
-  const result = await runCommand("python", args, ALTERNATE_TIMEOUT_MS, signal, "playback");
+  const result = await runCommand(pythonBin(), args, ALTERNATE_TIMEOUT_MS, signal, "playback");
   if (result.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
   if (result.timedOut) {
     return { url: null, error: "Ses adresi çözülürken zaman aşımı.", aborted: false };
   }
+
+  // BUG #086: Anonymous fallback for alternates
+  if (!skipCookies && result.code !== 0 && isCookieError(`${result.stdout}\n${result.stderr}`)) {
+    return runResolveAlternates(query, selector, signal, true);
+  }
+
   const line = result.stdout
     .split("\n")
     .map((l) => l.trim())
@@ -203,50 +302,54 @@ async function runResolveAlternates(
 /**
  * Resolves the address, falling back to the embedded player and then to the
  * next upload of the same song.
- *
- * YouTube answers a growing share of videos with "Please sign in" while the
- * very same video plays through its embedded player. The second run is only
- * paid for when the first came back with that wall, so ordinary videos keep
- * the cheaper default client - and the videos that need the fallback still
- * get the native Opus stream instead of an error.
  */
 async function resolveDirectUrl(
   target: string,
-  format: AudioFormat,
+  selector: string,
   signal: AbortSignal,
   alternateQuery: string,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
-  const first = await runResolve(target, format, signal, false);
+  const first = await runResolve(target, selector, signal, false);
   if (first.url || first.aborted || signal.aborted || !isSignInRequired(first.error)) {
     return first;
   }
   // The bot check is answered by the embedded player.
-  const second = await runResolve(target, format, signal, true);
+  const second = await runResolve(target, selector, signal, true);
   if (second.url || second.aborted || signal.aborted) {
     return second.url ? second : first;
   }
   // The age gate is answered by nothing but a session, so the next road is
   // the next upload of the same song.
-  const alternate = await runResolveAlternates(alternateQuery, format, signal);
+  const alternate = await runResolveAlternates(alternateQuery, selector, signal);
   if (alternate.url || alternate.aborted) return alternate.url ? alternate : first;
-  // The first error is the more informative one when every run failed.
   return first;
 }
 
 async function getDirectUrl(
   cacheKey: string,
   target: string,
-  format: AudioFormat,
+  selector: string,
   signal: AbortSignal,
   alternateQuery: string,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
   const now = Date.now();
   const cached = urlCache.get(cacheKey);
-  if (cached && now < cached.expiresAt) return { url: cached.url, error: "", aborted: false };
+  // BUG #090: Re-resolve expired URLs
+  if (cached && now < cached.expiresAt && !isStreamUrlExpired(cached.url)) {
+    return { url: cached.url, error: "", aborted: false };
+  }
+  if (cached && isStreamUrlExpired(cached.url)) {
+    forgetStreamUrl(cacheKey);
+  }
 
-  const resolved = await resolveDirectUrl(target, format, signal, alternateQuery);
+  const resolved = await resolveDirectUrl(target, selector, signal, alternateQuery);
   if (resolved.url) {
-    urlCache.set(cacheKey, { url: resolved.url, expiresAt: now + CACHE_TTL_MS });
+    const expiry = parseStreamUrlExpiry(resolved.url);
+    const resolvedAt = Date.now();
+    const ttl = expiry
+      ? Math.max(10_000, Math.min(resolvedAt + CACHE_TTL_MS, expiry - 30_000))
+      : resolvedAt + CACHE_TTL_MS;
+    rememberUrl(cacheKey, resolved.url, ttl);
   }
   return resolved;
 }
@@ -255,26 +358,40 @@ async function getDirectUrl(
 export function forgetStreamUrl(cacheKey: string): void {
   const stale = urlCache.get(cacheKey)?.url;
   urlCache.delete(cacheKey);
-  // A fresh resolve means fresh: a remembered failure would answer it with
-  // the old error for up to a minute without trying again.
   failCache.delete(cacheKey);
   if (!stale) return;
-  // A Spotify row shares its address with the matched video's own key. Left
-  // behind, that copy made the retry resolve straight back to the dead address.
   for (const [key, entry] of urlCache) {
     if (entry.url === stale) urlCache.delete(key);
   }
 }
 
-/** First attempt: with a known length, the candidate whose duration matches is picked and streamed. */
+/** The yt-dlp format expression a target resolves with. */
+function selectorFor(spec: StreamTarget): string {
+  if (spec.videoHeight) {
+    return getYtDlpVideoStreamSelector(spec.videoHeight);
+  }
+  // BUG #103: Strengthen format selectors with Opus vs M4A quality preference and fallbacks
+  return spec.format === "opus"
+    ? "bestaudio[acodec=opus]/bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio"
+    : "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio[acodec=opus]/bestaudio";
+}
+
+/** Cache-key prefix that keeps audio and each video height apart. */
+function keyPrefixFor(spec: StreamTarget): string {
+  return spec.videoHeight ? `video${spec.videoHeight}` : spec.format;
+}
+
+/**
+ * First attempt. A Spotify row knows its length, and the top search hit is
+ * often the music video (long intro/outro) or a live cut.
+ */
 async function resolveFirst(
   spec: StreamTarget,
   signal: AbortSignal,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
-  // What to search with when the video itself is walled: the query when there
-  // is one, otherwise the title and artist the row carries.
   const alternateQuery =
-    spec.query || [spec.title, spec.artist].filter(Boolean).join(" ");
+    spec.query || [sanitizeSearchTitle(spec.title) || spec.title, spec.artist].filter(Boolean).join(" ");
+  const selector = selectorFor(spec);
   if (spec.query && spec.expectedDuration > 0) {
     const matchedId = await resolveYoutubeVideoId(
       spec.title || spec.query,
@@ -286,19 +403,23 @@ async function resolveFirst(
     if (signal.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
     if (matchedId) {
       const matched = await getDirectUrl(
-        `${spec.format}:v:${matchedId}`,
+        `${keyPrefixFor(spec)}:v:${matchedId}`,
         `https://www.youtube.com/watch?v=${matchedId}`,
-        spec.format,
+        selector,
         signal,
         alternateQuery,
       );
       if (matched.url) {
-        urlCache.set(spec.cacheKey, { url: matched.url, expiresAt: Date.now() + CACHE_TTL_MS });
+        const expiry = parseStreamUrlExpiry(matched.url);
+        const ttl = expiry
+          ? Math.max(10_000, Math.min(Date.now() + CACHE_TTL_MS, expiry - 30_000))
+          : Date.now() + CACHE_TTL_MS;
+        rememberUrl(spec.cacheKey, matched.url, ttl);
       }
       if (matched.url || matched.aborted) return matched;
     }
   }
-  return getDirectUrl(spec.cacheKey, spec.target, spec.format, signal, alternateQuery);
+  return getDirectUrl(spec.cacheKey, spec.target, selector, signal, alternateQuery);
 }
 
 export interface ResolveOutcome {
@@ -309,21 +430,13 @@ export interface ResolveOutcome {
   cached: boolean;
 }
 
-/** Resolves a target: cache first, then yt-dlp, then a title-based fallback. */
-export async function resolveStream(
+/**
+ * Internal resolver without in-flight deduplication wrapper.
+ */
+async function doResolveStream(
   spec: StreamTarget,
   signal: AbortSignal,
 ): Promise<ResolveOutcome> {
-  const now = Date.now();
-  const cachedUrl = urlCache.get(spec.cacheKey);
-  if (cachedUrl && now < cachedUrl.expiresAt) {
-    return { url: cachedUrl.url, error: "", aborted: false, cached: true };
-  }
-  const cachedFail = failCache.get(spec.cacheKey);
-  if (cachedFail && now < cachedFail.expiresAt) {
-    return { url: null, error: cachedFail.error, aborted: false, cached: true };
-  }
-
   const first = await resolveFirst(spec, signal);
   if (first.aborted || signal.aborted) {
     return { url: null, error: first.error, aborted: true, cached: false };
@@ -333,7 +446,6 @@ export async function resolveStream(
   let error = first.error;
 
   if (!url && spec.query && spec.title) {
-    // A zero-result full query falls back to the title to find a video.
     const fallbackId = await resolveYoutubeVideoId(
       spec.title,
       spec.artist,
@@ -344,9 +456,9 @@ export async function resolveStream(
     if (signal.aborted) return { url: null, error, aborted: true, cached: false };
     if (fallbackId) {
       const fallback = await getDirectUrl(
-        `${spec.format}:v:${fallbackId}`,
+        `${keyPrefixFor(spec)}:v:${fallbackId}`,
         `https://www.youtube.com/watch?v=${fallbackId}`,
-        spec.format,
+        selectorFor(spec),
         signal,
         spec.title || spec.query,
       );
@@ -354,25 +466,58 @@ export async function resolveStream(
         return { url: null, error: fallback.error, aborted: true, cached: false };
       }
       if (fallback.url) {
-        // Also write the fallback address under the real key.
-        urlCache.set(spec.cacheKey, {
-          url: fallback.url,
-          expiresAt: Date.now() + CACHE_TTL_MS,
-        });
+        const expiry = parseStreamUrlExpiry(fallback.url);
+        const ttl = expiry
+          ? Math.max(10_000, Math.min(Date.now() + CACHE_TTL_MS, expiry - 30_000))
+          : Date.now() + CACHE_TTL_MS;
+        rememberUrl(spec.cacheKey, fallback.url, ttl);
       }
       url = fallback.url;
       error = fallback.error;
     }
   }
 
-  // The raw yt-dlp text stays inside the resolve chain (the fallback steps
-  // read it); what leaves the module is the app's own wording.
   const message = friendlyYoutubeError(error) ?? error;
   if (!url && !signal.aborted) {
-    failCache.set(spec.cacheKey, {
-      error: message || "Ses akışı bulunamadı.",
-      expiresAt: Date.now() + NEGATIVE_TTL_MS,
-    });
+    rememberFailure(spec.cacheKey, message || "Ses akışı bulunamadı.");
   }
   return { url, error: message, aborted: false, cached: false };
+}
+
+/**
+ * Resolves a target: cache first, then in-flight single-flight deduplication,
+ * then yt-dlp with automatic format fallbacks and expiry management.
+ */
+export async function resolveStream(
+  spec: StreamTarget,
+  signal: AbortSignal,
+): Promise<ResolveOutcome> {
+  const now = Date.now();
+  const cachedUrl = urlCache.get(spec.cacheKey);
+  // BUG #090: Check expiration of cached stream URL
+  if (cachedUrl && now < cachedUrl.expiresAt && !isStreamUrlExpired(cachedUrl.url)) {
+    return { url: cachedUrl.url, error: "", aborted: false, cached: true };
+  }
+  if (cachedUrl && isStreamUrlExpired(cachedUrl.url)) {
+    forgetStreamUrl(spec.cacheKey);
+  }
+
+  const cachedFail = failCache.get(spec.cacheKey);
+  if (cachedFail && now < cachedFail.expiresAt) {
+    return { url: null, error: cachedFail.error, aborted: false, cached: true };
+  }
+
+  // BUG #092: In-flight deduplication for concurrent resolutions
+  const existingPromise = inFlightResolutions.get(spec.cacheKey);
+  if (existingPromise) {
+    return await existingPromise;
+  }
+
+  const resolutionPromise = doResolveStream(spec, signal);
+  inFlightResolutions.set(spec.cacheKey, resolutionPromise);
+  try {
+    return await resolutionPromise;
+  } finally {
+    inFlightResolutions.delete(spec.cacheKey);
+  }
 }

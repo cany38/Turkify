@@ -13,6 +13,7 @@ import {
   matchesAudioFormat,
   parseAudioFormat,
 } from "../../../lib/audio-format";
+import { getVideoMergeContainer, getYtDlpVideoSelector } from "../../../lib/podcast";
 import { buildContentDisposition } from "../../../lib/download-headers";
 import {
   embedCoverInM4a,
@@ -21,20 +22,29 @@ import {
   resolveYoutubeVideoId,
 } from "../../../lib/external-audio";
 import { downloadKills } from "../../../lib/download-jobs";
+import { killChildTree, registerChild } from "../../../lib/child-processes";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { acquireServerDownloadSlot, isYoutubeEnforcementSignal, serverDownloadQueue } from "../../../lib/server-download-queue";
 import { noteYoutubeFailure } from "../../../lib/youtube-cooldown";
 import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, friendlyYoutubeError, pushCookies, pushFallbackClients } from "../../../lib/yt-dlp-auth";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 120;
+// The ceiling follows what the route fetches: a video podcast runs minutes,
+// not the two minutes a song needs, and the platform must not cut it off
+// before its own timeout can report the failure cleanly.
+export const maxDuration = 600;
 const progressGlobal = globalThis as typeof globalThis & { __downloadProgress?: Map<string, { percent: number; phase: "matching" | "downloading"; updatedAt: number }> };
 const progress = progressGlobal.__downloadProgress ??= new Map();
 export async function GET(request: NextRequest) {
+  // The progress id is a uuid the holder of the download knows; anything a
+  // paired phone could learn about what this machine is fetching stays home.
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   const id = request.nextUrl.searchParams.get("id") ?? "";
   return NextResponse.json(progress.get(id) ?? { percent: 0 }, { headers: { "Cache-Control": "no-store" } });
 }
 
+/** Percent values in yt-dlp progress lines; never faked. */
 export function parseProgressPercent(chunk: string): number[] {
   const out: number[] = [];
   for (const match of chunk.matchAll(/(\d+(?:\.\d+)?)%/g)) {
@@ -46,7 +56,9 @@ export function parseProgressPercent(chunk: string): number[] {
 
 export { extractMediaUrl } from "../../../lib/external-audio";
 
-// In-process lock; one track downloads once.
+// In-process lock so two simultaneous downloads of one track never clobber
+// each other / spawn duplicate files. Kept on globalThis because the module
+// can reload under dev-server HMR.
 const globalDownloadLocks = globalThis as typeof globalThis & {
   __turkifyActiveDownloads?: Set<string>;
 };
@@ -54,10 +66,17 @@ const activeDownloads =
   globalDownloadLocks.__turkifyActiveDownloads ??
   (globalDownloadLocks.__turkifyActiveDownloads = new Set<string>());
 
-// Passthrough: source audio lands as m4a with no re-encode.
 function wellFormedHeader(value: string): string {
   return value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 }
+
+/**
+ * Downloads are passthrough: source audio lands as m4a with no re-encode.
+ *
+ * YouTube's best audio is ~130 kbps AAC / ~129 kbps Opus; converting to MP3
+ * would grow the file and add a second lossy squeeze, so no conversion
+ * anymore, the file is stored as is.
+ */
 
 function sanitizeForFile(value: string): string {
   return sanitizeMusicFileName(value);
@@ -69,31 +88,42 @@ function runCommand(
   opts: { timeoutMs: number; onProgress?: (percent: number) => void; signal?: AbortSignal },
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }> {
   return new Promise((resolve) => {
+    // Never start the process on a late cancel.
     if (opts.signal?.aborted) {
       resolve({ code: null, stdout: "", stderr: "", timedOut: false, aborted: true });
       return;
     }
-    const child = spawn(command, args, { windowsHide: true });
+    const child = spawn(command, args, { windowsHide: true, detached: process.platform !== "win32" });
+    const unregister = registerChild(child, "download");
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let settled = false;
     const timer = setTimeout(() => {
       timedOut = true;
       try {
-        child.kill();
+        killChildTree(child);
       } catch {
+        // ignore
       }
     }, opts.timeoutMs);
     const onAbort = () => {
       try {
-        child.kill();
+        killChildTree(child);
       } catch {
+        // ignore
       }
     };
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     const done = (result: { code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }) => {
+      if (settled) return;
+      settled = true;
+      unregister();
       clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
+      child.stdout?.removeAllListeners();
+      child.stderr?.removeAllListeners();
+      child.removeAllListeners();
       resolve(result);
     };
 
@@ -120,21 +150,43 @@ function runCommand(
   });
 }
 
-const AUDIO_EXTS = [".m4a", ".mp3", ".opus", ".webm", ".ogg", ".oga", ".aac", ".flac"];
+async function removeDirWithRetry(dir: string, retries = 5, delayMs = 150): Promise<void> {
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+      return;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if ((code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < retries - 1) {
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      break;
+    }
+  }
+}
 
-async function findFirstAudio(dir: string): Promise<string | null> {
+// Supported audio extensions; .m4a preferred first.
+const AUDIO_EXTS = [".m4a", ".mp3", ".opus", ".webm", ".ogg", ".oga", ".aac", ".flac"];
+// Video podcasts: preferred first so a merged video file wins over a stray audio.
+const VIDEO_EXTS = [".mp4", ".webm", ".mkv", ".mov", ".m4v"];
+
+async function findFirstMedia(dir: string, videoOnly = false): Promise<string | null> {
   try {
     const entries = await fs.promises.readdir(dir, { withFileTypes: true });
-    for (const ext of AUDIO_EXTS) {
+    const order = videoOnly ? [...VIDEO_EXTS] : [...AUDIO_EXTS, ...VIDEO_EXTS];
+    for (const ext of order) {
       for (const e of entries) {
-        if (e.isFile() && e.name.toLowerCase().endsWith(ext)) {
-          return path.join(dir, e.name);
-        }
+        if (!e.isFile() || !e.name.toLowerCase().endsWith(ext)) continue;
+        // yt-dlp leaves `.f137.mp4`-style stream fragments behind when a merge
+        // fails; they are not the finished media.
+        if (/\.f\d+\./i.test(e.name)) continue;
+        return path.join(dir, e.name);
       }
     }
     for (const e of entries) {
       if (e.isDirectory()) {
-        const nested = await findFirstAudio(path.join(dir, e.name));
+        const nested = await findFirstMedia(path.join(dir, e.name), videoOnly);
         if (nested) return nested;
       }
     }
@@ -144,6 +196,7 @@ async function findFirstAudio(dir: string): Promise<string | null> {
   }
 }
 
+// Response Content-Type value by extension.
 function contentTypeForExt(ext: string): string {
   switch (ext.toLowerCase()) {
     case ".m4a":
@@ -160,12 +213,22 @@ function contentTypeForExt(ext: string): string {
       return "audio/aac";
     case ".flac":
       return "audio/flac";
+    case ".mp4":
+      return "video/mp4";
+    case ".m4v":
+      return "video/x-m4v";
+    case ".mkv":
+      return "video/x-matroska";
+    case ".mov":
+      return "video/quicktime";
     default:
       return "application/octet-stream";
   }
 }
 
-// Cover allowlist; mismatch skips cover.
+// Addresses a cover image may download from: CDNs the search endpoints gave.
+// The server never requests a random address, so the list stays closed; on a
+// mismatch the cover is skipped and the download continues as is (backup cover shows).
 const COVER_HOSTS = ["i.scdn.co", "scdn.co", "i.ytimg.com", "ytimg.com", "ggpht.com", "googleusercontent.com"];
 
 function isAllowedCoverHost(hostname: string): boolean {
@@ -180,6 +243,11 @@ function coverExtFor(contentType: string): string {
   return ".jpg";
 }
 
+/**
+ * Downloads a remote cover image into memory. The same bytes embed into the
+ * M4A and store as a separate file for the fast list view.
+ * Trouble at any step returns undefined; the download is unaffected.
+ */
 async function fetchCoverAsset(
   coverUrl: string,
 ): Promise<{ data: Buffer; extension: string } | undefined> {
@@ -227,7 +295,9 @@ export async function POST(request: NextRequest) {
   const onPhase = (phase: "matching" | "downloading") => {
     if (progressId) progress.set(progressId, { percent: progress.get(progressId)?.percent ?? 0, phase, updatedAt: Date.now() });
   };
-  // Client abort kills yt-dlp; no half file.
+  // Closing the client connection (tab closed / cancel) kills yt-dlp, half
+  // work is cleaned, no track lands in Musics. The queue died client side,
+  // so no new download starts server side.
   const jobController = new AbortController();
   const onRequestAbort = () => {
     if (progressId) progress.delete(progressId);
@@ -249,6 +319,15 @@ export async function POST(request: NextRequest) {
   }
   const audioFormat = parsedFormat.value;
   const source = typeof record.source === "string" ? record.source : "";
+  // Podcast rows pick a quality: "audio" downloads the plain music road, a
+  // number downloads a video capped at that height, audio stream copied as is.
+  const videoMode = record.mode === "video";
+  const rawQuality = typeof record.quality === "string" ? record.quality.trim() : "";
+  const videoHeight = videoMode ? Number.parseInt(rawQuality, 10) : 0;
+  if (videoMode && ![144, 360, 480, 720, 1080].includes(videoHeight)) {
+    return NextResponse.json({ error: "Geçersiz video kalitesi." }, { status: 400 });
+  }
+  const isPodcast = record.podcast === true;
   const videoId = typeof record.videoId === "string" ? record.videoId.trim() : "";
   const spotifyId = typeof record.spotifyId === "string" ? record.spotifyId.trim() : "";
   const spotifyUrl = typeof record.spotifyUrl === "string" ? record.spotifyUrl.trim() : "";
@@ -257,6 +336,7 @@ export async function POST(request: NextRequest) {
   const artist = typeof record.artist === "string" ? record.artist.trim() : "";
   const album = typeof record.album === "string" ? record.album.trim() : "";
   const cover = typeof record.cover === "string" ? record.cover.trim() : "";
+  // Spotify's duration; for picking the right version among YouTube candidates.
   const expectedDuration = (() => {
     const raw = record.duration;
     const value = typeof raw === "number" ? raw : Number.parseFloat(String(raw ?? ""));
@@ -266,6 +346,8 @@ export async function POST(request: NextRequest) {
 
   let url: string | null = null;
   let useYtDlp = false;
+  // Permanent id of the search record; written to the info file, the row
+  // button greys out from here. Query downloads carry no id, stays empty.
   let externalId: string | undefined;
 
   if (source === "youtube" && videoId) {
@@ -276,17 +358,13 @@ export async function POST(request: NextRequest) {
     useYtDlp = true;
     externalId = `youtube-${videoId}`;
   } else if (source === "spotify" && (spotifyId || spotifyUrl)) {
-    if (spotifyUrl && spotifyUrl.startsWith("https://open.spotify.com/")) {
-      url = spotifyUrl;
-      const trackMatch = /\/track\/([A-Za-z0-9]{10,30})/.exec(spotifyUrl);
-      if (trackMatch?.[1]) externalId = `spotify-${trackMatch[1]}`;
-    } else if (spotifyId) {
-      const clean = spotifyId.replace(/^spotify-/, "");
-      if (!/^[A-Za-z0-9]{10,30}$/.test(clean)) {
-        return NextResponse.json({ error: "Gecersiz Spotify kimligi." }, { status: 400 });
-      }
-      url = `https://open.spotify.com/track/${clean}`;
-      externalId = `spotify-${clean}`;
+    const trackMatch = spotifyUrl ? /(?:track[/:])([A-Za-z0-9]{10,30})(?:[/?&#]|$)/.exec(spotifyUrl) : null;
+    const cleanId = trackMatch?.[1] ?? (spotifyId ? spotifyId.replace(/^spotify-/, "") : "");
+    if (cleanId && /^[A-Za-z0-9]{10,30}$/.test(cleanId)) {
+      url = `https://open.spotify.com/track/${cleanId}`;
+      externalId = `spotify-${cleanId}`;
+    } else {
+      return NextResponse.json({ error: "Gecersiz Spotify kimligi." }, { status: 400 });
     }
   } else if (query) {
     if (query.length < 2 || query.length > 200) {
@@ -305,7 +383,10 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Indirilecek kaynak belirtilmedi." }, { status: 400 });
   }
 
-  // Lock rejects double-click duplicate.
+  // A fast double request for one track (double click / double request)
+  // rejects the second before it starts downloading. Without the lock both
+  // requests pass the dupe check below at once, both download and spawn a
+  // "(2)" copy.
   const downloadLockKey =
     externalId ?? (url ? `url:${source}:${url.trim().toLowerCase()}` : null);
   if (downloadLockKey) {
@@ -321,6 +402,8 @@ export async function POST(request: NextRequest) {
     if (downloadLockKey) activeDownloads.delete(downloadLockKey);
   };
 
+  // A registered id in the folder means no second download: even when the
+  // button sticks on an old bundle, the server creates no duplicate file.
   if (externalId) {
     try {
       const meta = await readTrackMeta();
@@ -337,10 +420,12 @@ export async function POST(request: NextRequest) {
             );
           }
         } catch {
+          // No audio file, dead record; clean up and keep downloading.
         }
         await removeTrackMetaEntry(dupeName);
       }
     } catch {
+      // Unreadable info means keep downloading, never keep the user waiting.
     }
   }
 
@@ -370,33 +455,42 @@ export async function POST(request: NextRequest) {
   const displayBase = sanitizeForFile([decodedTitle || query || spotifyId || videoId, decodedArtist].filter(Boolean).join(" - ") || "parca");
 
   try {
-    await fs.promises.mkdir(workDir, { recursive: true });
-  } catch {
-    releaseServerSlot?.();
-    releaseDownloadLock();
-    clearProgressState();
-    return NextResponse.json({ error: "Gecici klasor olusturulamadi." }, { status: 500 });
-  }
+    try {
+      await fs.promises.mkdir(workDir, { recursive: true });
+    } catch {
+      return NextResponse.json({ error: "Gecici klasor olusturulamadi." }, { status: 500 });
+    }
 
-  let result: { code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean } | null = null;
-  const abortError = () => NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
-
-  try {
+    let result: { code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean } | null = null;
+    const abortError = () => NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
+    // spotDL prints no download percent; the Spotify match first resolves to
+    // an audio address via `spotdl url`, bytes come down with yt-dlp so the bar fills for real.
     let downloadUrl: string | null = url;
     if (!useYtDlp && url) {
       onPhase("matching");
-      downloadUrl = await Promise.race([
-        resolveSpotifyMediaUrl(
-          url,
-          decodedTitle || title,
-          decodedArtist || artist,
-          expectedDuration,
-        ),
-        new Promise<null>((resolve) => {
-          if (jobController.signal.aborted) resolve(null);
-          else jobController.signal.addEventListener("abort", () => resolve(null), { once: true });
-        }),
-      ]);
+      let cleanupMatchingAbort: (() => void) | undefined;
+      const abortPromise = new Promise<null>((resolve) => {
+        if (jobController.signal.aborted) {
+          resolve(null);
+          return;
+        }
+        const onAbort = () => resolve(null);
+        jobController.signal.addEventListener("abort", onAbort, { once: true });
+        cleanupMatchingAbort = () => jobController.signal.removeEventListener("abort", onAbort);
+      });
+      try {
+        downloadUrl = await Promise.race([
+          resolveSpotifyMediaUrl(
+            url,
+            decodedTitle || title,
+            decodedArtist || artist,
+            expectedDuration,
+          ),
+          abortPromise,
+        ]);
+      } finally {
+        cleanupMatchingAbort?.();
+      }
       if (jobController.signal.aborted) {
         console.info(`[download] cancelled (matching): ${displayBase}`);
         return abortError();
@@ -409,7 +503,27 @@ export async function POST(request: NextRequest) {
     if (!downloadUrl) {
       return NextResponse.json({ error: "Indirilecek kaynak belirtilmedi." }, { status: 400 });
     }
-    const runYtDlp = async (downloadUrl: string, fallback = false): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }> => {
+    // Video podcasts: the preferred container follows the audio codec so the
+    // audio stream is copied, never re-encoded (webm for opus, mp4 for aac).
+    // The alternate container is the retry road when the video ships only one.
+    const videoOptions = videoMode
+      ? {
+          primary: {
+            selector: getYtDlpVideoSelector(videoHeight, audioFormat),
+            merge: getVideoMergeContainer(audioFormat),
+          },
+          alternate: {
+            selector: getYtDlpVideoSelector(videoHeight, audioFormat === "opus" ? "aac" : "opus"),
+            merge: getVideoMergeContainer(audioFormat === "opus" ? "aac" : "opus"),
+          },
+        }
+      : null;
+
+    const runYtDlp = async (
+      downloadUrl: string,
+      fallback = false,
+      override?: { selector: string; merge: "webm" | "mp4" },
+    ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }> => {
       const outTemplate = path.join(workDir, `${displayBase}.%(ext)s`);
       const denoPath = path.join(os.homedir(), ".spotdl", "deno.exe");
       const ffPath = path.join(os.homedir(), ".spotdl", "ffmpeg.exe");
@@ -420,11 +534,12 @@ export async function POST(request: NextRequest) {
         "--newline",
         "--progress",
         "-f",
-        getYtDlpSelector(audioFormat),
+        override?.selector ?? getYtDlpSelector(audioFormat),
         "--embed-metadata",
         "-o",
         outTemplate,
       ];
+      if (override) ytArgs.push("--merge-output-format", override.merge);
       pushCookies(ytArgs);
       if (fallback) {
         pushFallbackClients(ytArgs);
@@ -436,6 +551,7 @@ export async function POST(request: NextRequest) {
             ytArgs.push("--js-runtimes", `deno:${denoPath}`);
           }
         } catch {
+          // ignore
         }
       }
       try {
@@ -443,16 +559,19 @@ export async function POST(request: NextRequest) {
           ytArgs.push("--ffmpeg-location", ffDir);
         }
       } catch {
+        // ignore
       }
-      ytArgs.push(downloadUrl);
+      ytArgs.push("--", downloadUrl);
       return await runCommand("python", ytArgs, {
-        timeoutMs: 120_000,
+        // A video is tens of times larger than a song; 1080p does not fit in
+        // the 120 s an audio download gets. A cancel still lands instantly.
+        timeoutMs: videoMode ? 300_000 : 120_000,
         onProgress,
         signal: jobController.signal,
       });
     };
 
-    result = await runYtDlp(downloadUrl);
+    result = await runYtDlp(downloadUrl, false, videoOptions?.primary);
 
     // YouTube's sign-in wall, the same one playback meets: the embedded
     // player answers it, and a download is far too expensive to give up on
@@ -463,7 +582,7 @@ export async function POST(request: NextRequest) {
       isSignInRequired(`${result.stdout}\n${result.stderr}`)
     ) {
       console.info(`[download] retrying through the embedded player: ${displayBase}`);
-      result = await runYtDlp(downloadUrl, true);
+      result = await runYtDlp(downloadUrl, true, videoOptions?.primary);
     }
 
     // The age gate is answered by nothing but a session, so the next road is
@@ -485,13 +604,16 @@ export async function POST(request: NextRequest) {
         const alternateId = firstVideoId(probe.stdout);
         if (alternateId) {
           console.info(`[download] trying the next upload: ${displayBase}`);
-          result = await runYtDlp(`https://www.youtube.com/watch?v=${alternateId}`);
+          // A video download keeps its selector here too, or the alternate
+          // upload lands audio-only and the video search finds no file.
+          result = await runYtDlp(`https://www.youtube.com/watch?v=${alternateId}`, false, videoOptions?.primary);
         }
       }
     }
 
     if (
       result.code !== 0 &&
+      !videoMode &&
       isRequestedAudioFormatUnavailable(
         audioFormat,
         `${result.stdout}\n${result.stderr}`,
@@ -506,6 +628,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Video: the preferred container may not exist for this video (no webm
+    // video, or no opus audio). Retry the other container before giving up.
+    if (
+      videoMode &&
+      videoOptions &&
+      result.code !== 0 &&
+      !result.aborted &&
+      !result.timedOut
+    ) {
+      const hasMedia = await findFirstMedia(workDir, true);
+      if (!hasMedia) {
+        console.info(`[download] retrying video as ${videoOptions.alternate.merge}: ${displayBase}`);
+        result = await runYtDlp(downloadUrl, false, videoOptions.alternate);
+      }
+    }
+
     if (result.code !== 0 && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
       serverDownloadQueue.pauseFor(60_000);
       return NextResponse.json(
@@ -514,8 +652,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // The match (spotdl) may point at a wrong or unusable video (like an age
+    // gate). When the download blows up before starting, a title+artist
+    // alternate is found and tried once more; only when no file came down.
     if (result.code !== 0 && !result.timedOut && !result.aborted) {
-      const hasAudio = await findFirstAudio(workDir);
+      const hasAudio = await findFirstMedia(workDir, videoMode);
       // Only a Spotify match falls back: a YouTube row names one exact
       // video, and quietly saving a different upload under its id was a
       // substitute the user never chose.
@@ -529,7 +670,9 @@ export async function POST(request: NextRequest) {
           const fallbackUrl = `https://www.youtube.com/watch?v=${fallbackId}`;
           if (fallbackUrl !== downloadUrl) {
             console.info(`[download] retrying (${fallbackId}): ${displayBase}`);
-            result = await runYtDlp(fallbackUrl);
+            // Same road for video: the retry must ask for the video flavour,
+            // never quietly drop to an audio-only download.
+            result = await runYtDlp(fallbackUrl, false, videoOptions?.primary);
           }
         }
       }
@@ -554,7 +697,7 @@ export async function POST(request: NextRequest) {
     }
     if (result.code !== 0) {
       const fullOutput = `${result.stdout}\n${result.stderr}`.trim();
-      if (isRequestedAudioFormatUnavailable(audioFormat, fullOutput)) {
+      if (!videoMode && isRequestedAudioFormatUnavailable(audioFormat, fullOutput)) {
         return NextResponse.json(
           {
             code: "OPUS_UNAVAILABLE",
@@ -569,16 +712,18 @@ export async function POST(request: NextRequest) {
       if (wall) return NextResponse.json({ error: wall }, { status: 502 });
       const combined = fullOutput.slice(-1200);
       const hint = combined.toLowerCase().includes("ffmpeg") ? " FFmpeg bulunamadi." : "";
+      // The real cause sits at the log tail (ERROR line); the head is usually
+      // harmless progress output, hence the tail shows.
       return NextResponse.json({ error: `Indirme basarisiz oldu.${hint} ${combined.slice(-600)}`.trim() }, { status: 502 });
     }
 
-    let audioPath = await findFirstAudio(workDir);
+    let audioPath = await findFirstMedia(workDir, videoMode);
     if (!audioPath) {
       const combined = `${result.stdout}\n${result.stderr}`.trim().slice(0, 800);
       return NextResponse.json({ error: `Dosya bulunamadi. ${combined}`.trim() }, { status: 502 });
     }
     const coverAsset = cover ? await fetchCoverAsset(cover) : undefined;
-    if (audioFormat === "aac" && coverAsset) {
+    if (!videoMode && audioFormat === "aac" && coverAsset) {
       const temporaryCover = path.join(workDir, `cover${coverAsset.extension}`);
       try {
         await fs.promises.writeFile(temporaryCover, coverAsset.data);
@@ -591,19 +736,24 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    try {
-      const inspected = await inspectAudioFile(audioPath);
-      if (!matchesAudioFormat(audioFormat, inspected.codec, inspected.ext)) {
+    // Audio downloads must carry the chosen codec. A video download is not
+    // checked against it: the container follows the audio codec, but the
+    // merge may legitimately land on the other lossless stream.
+    if (!videoMode) {
+      try {
+        const inspected = await inspectAudioFile(audioPath);
+        if (!matchesAudioFormat(audioFormat, inspected.codec, inspected.ext)) {
+          return NextResponse.json(
+            { error: "İndirilen dosya seçilen ses formatıyla eşleşmedi." },
+            { status: 502 },
+          );
+        }
+      } catch {
         return NextResponse.json(
-          { error: "İndirilen dosya seçilen ses formatıyla eşleşmedi." },
+          { error: "İndirilen ses dosyası doğrulanamadı." },
           { status: 502 },
         );
       }
-    } catch {
-      return NextResponse.json(
-        { error: "İndirilen ses dosyası doğrulanamadı." },
-        { status: 502 },
-      );
     }
 
     // Size is judged before the move: a rejected file must never reach the
@@ -612,18 +762,26 @@ export async function POST(request: NextRequest) {
     if (downloadedSize < 1024) {
       return NextResponse.json({ error: "Indirilen dosya cok kucuk, bozuk olabilir." }, { status: 502 });
     }
-    if (downloadedSize > 80 * 1024 * 1024) {
+    // Video podcasts run far larger than a song; the cap only stops runaway files.
+    const sizeLimit = videoMode ? 4096 * 1024 * 1024 : 80 * 1024 * 1024;
+    if (downloadedSize > sizeLimit) {
       return NextResponse.json({ error: "Dosya cok buyuk." }, { status: 413 });
     }
 
+    // Every downloaded track lands permanently in the Musics folder at the project root.
     let storedPath = audioPath;
     let storedName = path.basename(audioPath);
     let savedToMusics = false;
     try {
       await fs.promises.mkdir(MUSICS_DIR, { recursive: true });
+      // The extension comes from the real file found, never hardcoded.
       const foundExt = path.extname(audioPath) || ".m4a";
       storedName = await moveClaimingName(audioPath, MUSICS_DIR, `${displayBase}${foundExt}`);
       storedPath = path.join(MUSICS_DIR, storedName);
+      const stat = await fs.promises.stat(storedPath);
+      if (stat.size <= 0) {
+        throw new Error("Müzik klasörüne taşınan dosya 0 byte");
+      }
       savedToMusics = true;
     } catch (err) {
       console.error("Could not write into the Musics folder", err);
@@ -633,9 +791,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const data = await fs.promises.readFile(storedPath);
-
-    // Track info stored in folder info file.
+    // Track info goes into the folder's info file: later list reads take
+    // title/artist/album/source and cover from here. When the folder write
+    // fails (temp file), no record is kept, nothing dangles.
     const libraryId = savedToMusics ? randomUUID() : undefined;
     if (savedToMusics) {
       const origin = source === "spotify" || source === "youtube" ? source : undefined;
@@ -657,13 +815,18 @@ export async function POST(request: NextRequest) {
         ...(coverFile ? { coverFile } : {}),
         ...(externalId ? { externalId } : {}),
         ...(libraryId ? { libraryId } : {}),
+        ...(isPodcast ? { podcast: true as const } : {}),
+        ...(videoMode ? { videoHeight } : {}),
         updatedAt: Date.now(),
       });
     }
 
     const headers = new Headers();    headers.set("Content-Type", contentTypeForExt(path.extname(storedName)));
-    headers.set("Content-Length", String(data.byteLength));
-    // RFC 5987 disposition for UTF-8 names.
+    // The real file size, so the client never has to read a huge video body
+    // just to learn it; the audio road keeps Content-Length too.
+    headers.set("X-File-Size", String(downloadedSize));
+    // File names may hold UTF-8 (’, s, g); the plain carrier blows up on
+    // non-Latin-1 characters, hence the RFC 5987 double carrier.
     headers.set("Content-Disposition", buildContentDisposition(storedName));
     headers.set("X-Saved-File", encodeURIComponent(storedName));
     if (libraryId) headers.set("X-Library-Id", libraryId);
@@ -672,6 +835,14 @@ export async function POST(request: NextRequest) {
     if (album) headers.set("X-Track-Album", encodeURIComponent(wellFormedHeader(album)));
     if (cover) headers.set("X-Track-Cover", encodeURIComponent(wellFormedHeader(cover)));
 
+    // A video is already on disk; the client only reads the headers, so never
+    // pull a multi-gigabyte file into memory to have it discarded.
+    if (videoMode) {
+      return NextResponse.json({ ok: true }, { status: 200, headers });
+    }
+
+    const data = await fs.promises.readFile(storedPath);
+    headers.set("Content-Length", String(data.byteLength));
     return new NextResponse(data, { status: 200, headers });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -680,7 +851,8 @@ export async function POST(request: NextRequest) {
     releaseServerSlot?.();
     releaseDownloadLock();
     clearProgressState();
-    void fs.promises.rm(workDir, { recursive: true, force: true }).catch(() => {
+    await removeDirWithRetry(workDir).catch(() => {
+      // ignore
     });
   }
 }

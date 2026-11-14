@@ -15,7 +15,11 @@ export function playlistIdFromHistoryKey(key: string): string | null {
   return id ? id : null;
 }
 
-/** Starting a song writes `count: 0` right away; only a 30s listen counts for Most Listened. */
+/**
+ * Starting a song writes a `count: 0` record right away (`lastPlayed` feeds
+ * smart shuffle). Most Listened must not read those: a song opened and
+ * skipped is not a listen. Only a 30s listen counts.
+ */
 function isListened(record: ListeningEntry | undefined): record is ListeningEntry {
   return record !== undefined && record.count > 0;
 }
@@ -30,7 +34,10 @@ export type FeaturedItem<T, P> =
   | { kind: "track"; track: T }
   | { kind: "playlist"; playlist: P };
 
-/** Most-listened mixes tracks and playlists on one scale (count first, then last played). */
+/**
+ * Most-listened mixes tracks and playlists on one scale (count first, then
+ * last played). A heavy playlist jumps ahead, unless a song outlistens it.
+ */
 export function rankFeaturedItems<T extends { id: string }, P extends { id: string }>(
   tracks: T[],
   playlists: P[],
@@ -41,7 +48,8 @@ export function rankFeaturedItems<T extends { id: string }, P extends { id: stri
   const seen = new Set<string>();
   for (const track of tracks) {
     const record = history[track.id];
-    // The same id can reach here twice (catalog + disk row); the first wins.
+    // The same id can reach here twice (catalog + disk row); the first wins,
+    // so no song is listed twice and React never sees a duplicate key.
     if (!isListened(record) || seen.has(track.id)) continue;
     seen.add(track.id);
     candidates.push({ entry: { kind: "track", track } as FeaturedItem<T, P>, count: record.count, lastPlayed: record.lastPlayed });
@@ -59,7 +67,12 @@ export function rankFeaturedItems<T extends { id: string }, P extends { id: stri
     .map((candidate) => candidate.entry);
 }
 
-/** Carries listening counts across an id rename, so a renamed song keeps its place; null when nothing moved. */
+/**
+ * Carries listening counts across an id rename (`disk-<file>` ->
+ * `download-<id>`), so a renamed song keeps its place in Most Listened
+ * instead of quietly dropping out. Records meeting under the new id add up.
+ * Null when nothing moved.
+ */
 export function remapListeningHistoryKeys(
   history: ListeningHistory,
   mapping: Record<string, string>,

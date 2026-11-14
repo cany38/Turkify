@@ -12,7 +12,10 @@ export interface StoredAudioTrack {
   duration: number;
   cover: string;
   fileName?: string;
-  /** Whether the file was written to the `Musics` folder; missing on old records. */
+  /**
+   * Whether the file was written to the `Musics` folder. Missing on old
+   * records; synced and flagged once at startup.
+   */
   savedToDisk?: boolean;
   /** Service it was downloaded from; missing on old records, so no badge shows. */
   origin?: "spotify" | "youtube";

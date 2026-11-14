@@ -1,6 +1,8 @@
 import { spawn } from "child_process";
 import path from "path";
 import { resolveScriptsDir } from "./data-dir";
+import { pythonBin } from "./python-bin";
+import { registerChild, killChildTree } from "./child-processes";
 import type { ImportedPlaylistTrack } from "./types";
 import type { FetchedPlaylist, FetchedPlaylistTrack } from "./spotify-playlist-source";
 
@@ -64,10 +66,15 @@ function isFetchedYoutubeTrack(value: unknown): value is FetchedPlaylistTrack {
   );
 }
 
-/** Converts script output into the track the UI uses; falls back to the playlist cover. */
+/**
+ * Converts script output into the track the UI uses; a pure function.
+ * A missing cover falls to the playlist cover (or the default when that is
+ * missing too).
+ */
 export function mapFetchedYoutubeTracks(
   tracks: FetchedPlaylistTrack[],
   playlistCover: string,
+  podcast = false,
 ): ImportedPlaylistTrack[] {
   const fallbackCover = playlistCover || "/covers/demo-01.svg";
   const mapped: ImportedPlaylistTrack[] = [];
@@ -83,6 +90,8 @@ export function mapFetchedYoutubeTracks(
       album: track.album || "YouTube",
       duration: Math.round(track.duration),
       cover: track.cover || fallbackCover,
+      // A podcast list keeps its videos out of the music lists.
+      ...(podcast ? { podcast: true } : {}),
     });
   }
   return mapped;
@@ -92,13 +101,14 @@ export function mapFetchedYoutubeTracks(
 export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylist> {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(resolveScriptsDir(), "youtube-playlist.py");
-    const child = spawn("python", [scriptPath, playlistId], { windowsHide: true });
+    const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
+    const unregister = registerChild(child, "playlist");
     let stdout = "";
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
       try {
-        child.kill();
+        killChildTree(child);
       } catch {
         // ignore
       }
@@ -109,17 +119,19 @@ export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylis
       // Oversized output must not bloat memory; finish early past the limit.
       if (stdout.length > 20_000_000) {
         try {
-          child.kill();
+          killChildTree(child);
         } catch {
           // ignore
         }
       }
     });
     child.on("error", () => {
+      unregister();
       clearTimeout(timer);
       reject(new Error("Liste okunamadı: python veya yt-dlp çalıştırılamadı."));
     });
     child.on("close", (code) => {
+      unregister();
       clearTimeout(timer);
       if (timedOut) {
         reject(new Error("Liste okunamadı: işlem zaman aşımına uğradı."));

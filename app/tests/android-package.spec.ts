@@ -2,6 +2,23 @@ import { expect, test } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 
+/** Uygulamadan yukari yuruyup kardes platformlari barindiran calisma alani kokunu bulur. */
+function findRepoRoot(start: string): string {
+  let dir = path.resolve(start);
+  for (let i = 0; i < 8; i++) {
+    if (
+      fs.existsSync(path.join(dir, "turkify android")) ||
+      fs.existsSync(path.join(dir, "Turkify windows"))
+    ) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error(`workspace root not found above ${start}`);
+}
+
 /**
  * Guards the Termux build path from a sibling package, because the Android
  * package has no test runner of its own.
@@ -13,7 +30,7 @@ import path from "node:path";
  * it has none of the Turbopack entry points - so a Turbopack build cannot
  * work there and the build script must ask for webpack explicitly.
  */
-const ANDROID_APP = path.resolve(__dirname, "../../../turkify android/app");
+const ANDROID_APP = path.join(findRepoRoot(__dirname), "turkify android", "app");
 
 function androidPackageJson(): {
   scripts: Record<string, string>;
@@ -44,7 +61,7 @@ test("every active package ships the local fonts its layout imports", () => {
   // did not exist anywhere; Linux and Android had no font files at all.
   const packages = ["Turkify windows", "turkify mac", "turkify linux", "turkify android"];
   for (const name of packages) {
-    const appDir = path.resolve(__dirname, "../../..", name, "app");
+    const appDir = path.join(findRepoRoot(__dirname), name, "app");
     const layout = fs.readFileSync(path.join(appDir, "src/app/layout.tsx"), "utf8");
     const sources = [...layout.matchAll(/src:\s*"([^"]+)"/g)].map((m) => m[1]);
     expect(sources.length, `${name}: layout should declare local fonts`).toBeGreaterThan(0);

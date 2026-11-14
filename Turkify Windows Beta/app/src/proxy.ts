@@ -1,11 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { resolveAccessMode } from "./lib/access-mode";
-import { HOST_COOKIE, LAN_COOKIE } from "./lib/host-access";
+import { LAN_COOKIE } from "./lib/host-access";
 
 const PAIR_PATH = "/api/server/pair";
 
-// LAN gate: token mode requires pairing cookie; Host header untrusted.
+/**
+ * LAN gate.
+ *
+ * Without a LAN token the server binds loopback only, so nothing outside the
+ * machine can reach it and no check is needed.
+ *
+ * With LAN mode on, every request must carry the pairing cookie - including
+ * one that claims to come from localhost. A `Host` header is written by the
+ * client, so trusting it let any device on the network walk straight in by
+ * sending `Host: localhost:<port>`. The launcher pairs the browser it opens
+ * on this machine, so the owner is unaffected.
+ */
 export function proxy(request: NextRequest) {
   const token = process.env.TURKIFY_LAN_TOKEN;
   // Loopback-only binding keeps other machines out, but not other websites:
@@ -24,16 +35,40 @@ export function proxy(request: NextRequest) {
       return new NextResponse("LAN pairing required", { status: 403 });
     }
   }
+  // Kendi sayfamizin paylasim anahtari tarayicidan gelir ve Origin tasir:
+  // fetch her zaman Origin basligi koyar, eski proxy bunu reddederdi.
+  // Guvenlik host-only kontrolunde (`lan-guard`), burada degil: bu kapida
+  // sadece "Origin, Host ile ayni mi" bakilir.
   const host = request.headers.get("host") ?? "";
   const origin = request.headers.get("origin");
   const unsafe = !["GET", "HEAD", "OPTIONS"].includes(request.method);
-  if ((origin && origin !== `http://${host}` && origin !== `https://${host}`) || (unsafe && !origin)) {
+  if (origin && origin !== `http://${host}` && origin !== `https://${host}`) {
     return new NextResponse("Same-origin request required", { status: 403 });
+  }
+  if (unsafe && !origin) {
+    const referer = request.headers.get("referer");
+    let validReferer = false;
+    if (referer) {
+      try {
+        const refUrl = new URL(referer);
+        validReferer = refUrl.host === host;
+      } catch {
+        validReferer = false;
+      }
+    }
+    const secFetchSite = request.headers.get("sec-fetch-site");
+    if (!validReferer && secFetchSite !== "same-origin" && secFetchSite !== "same-site") {
+      return new NextResponse("Same-origin request required", { status: 403 });
+    }
   }
   return NextResponse.next();
 }
 
-// Gate everything except build assets and favicon.
+/**
+ * Everything except Next's own build assets and the favicon. `/_next/static`
+ * is left out because those chunks carry no user data and gating them adds a
+ * cookie check to every asset request.
+ */
 export const config = {
   matcher: "/((?!_next/static|_next/image|favicon.ico).*)",
 };

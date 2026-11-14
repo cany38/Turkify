@@ -27,6 +27,8 @@ const FALLBACK_COVER = "/covers/demo-01.svg";
 /** InnerTube answers about twenty rows a page; a longer video is not a song. */
 const MAX_PAGE_TRACKS = 20;
 const MAX_TRACK_SECONDS = 3600;
+/** Podcast episodes run long; the podcast road accepts up to six hours. */
+const MAX_PODCAST_SECONDS = 6 * 3600;
 
 export class YoutubeWebError extends Error {}
 
@@ -60,7 +62,13 @@ async function postJson(path: string, body: unknown, signal?: AbortSignal): Prom
       signal: abort,
     });
     if (!res.ok) throw new YoutubeWebError(`YouTube ${res.status} döndürdü.`);
-    return (await res.json()) as unknown;
+    const text = await res.text();
+    if (!text || !text.trim()) return null;
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return null;
+    }
   } catch (err) {
     if (err instanceof YoutubeWebError) throw err;
     const reason = controller.signal.aborted
@@ -110,20 +118,34 @@ function durationOf(node: unknown): number {
 }
 
 /**
- * "141.228.493 görüntüleme" or "1.2M views" to a number; 0 when unreadable.
- * Without a k/m/b suffix the dots and commas are thousand separators, so every
- * non-digit goes; with one, the number before it may hold a decimal point.
+ * Extracts video duration across evolving YouTube DOM representations:
+ * 1. video.lengthText
+ * 2. thumbnailOverlays -> thumbnailOverlayTimeStatusRenderer.text
+ * 3. video.lengthSeconds
  */
-function countOf(node: unknown): number {
-  const text = textOf(node);
-  if (!text) return 0;
-  const token = text.split(/\s+/)[0]?.toLowerCase() ?? "";
-  const suffix = token.slice(-1);
-  const multiplier = suffix === "b" ? 1e9 : suffix === "m" ? 1e6 : suffix === "k" ? 1e3 : 1;
-  const digits = multiplier > 1 ? token.slice(0, -1) : token;
-  const cleaned = multiplier > 1 ? digits.replace(/[^\d.]/g, "") : digits.replace(/\D/g, "");
-  const value = Number.parseFloat(cleaned);
-  return Number.isFinite(value) ? Math.round(value * multiplier) : 0;
+function extractVideoDuration(video: Json): number {
+  // 1. Direct lengthText
+  let dur = durationOf(video.lengthText);
+  if (dur > 0) return dur;
+
+  // 2. thumbnailOverlays
+  const overlays = asArray(video.thumbnailOverlays);
+  for (const overlay of overlays) {
+    const o = asObject(overlay);
+    const timeStatus = asObject(o?.thumbnailOverlayTimeStatusRenderer);
+    if (timeStatus) {
+      dur = durationOf(timeStatus.text);
+      if (dur > 0) return dur;
+    }
+  }
+
+  // 3. lengthSeconds field
+  if (video.lengthSeconds !== undefined) {
+    const sec = Number.parseInt(String(video.lengthSeconds), 10);
+    if (Number.isFinite(sec) && sec > 0) return sec;
+  }
+
+  return 0;
 }
 
 /** Every `videoRenderer` in the tree, in document order. */
@@ -171,13 +193,16 @@ function thumbnailsOf(node: unknown): string[] {
 }
 
 /** A `videoRenderer` to the search-result shape; null for anything unusable. */
-function mapVideo(video: Json): YoutubeTrack | null {
+function mapVideo(video: Json, podcast: boolean): YoutubeTrack | null {
   const videoId = typeof video.videoId === "string" ? video.videoId : "";
   const title = textOf(video.title);
   if (!videoId || !title) return null;
 
-  const duration = durationOf(video.lengthText);
-  if (duration <= 0 || duration > MAX_TRACK_SECONDS) return null;
+  const duration = extractVideoDuration(video);
+  // The music road skips long uploads; the podcast road keeps them.
+  // Tracks with duration 0 are not dropped, only excessively long tracks are skipped.
+  const maxSeconds = podcast ? MAX_PODCAST_SECONDS : MAX_TRACK_SECONDS;
+  if (duration > 0 && duration > maxSeconds) return null;
 
   const artist = textOf(video.ownerText) || textOf(video.longBylineText) || "YouTube";
   const covers = thumbnailsOf(video.thumbnail);
@@ -192,6 +217,7 @@ function mapVideo(video: Json): YoutubeTrack | null {
     source: "youtube",
     videoId,
     externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    ...(podcast ? { podcast: true } : {}),
   };
 }
 
@@ -212,30 +238,41 @@ export async function searchYoutube(
   query: string,
   continuation?: string,
   signal?: AbortSignal,
+  options?: { podcast?: boolean },
 ): Promise<YoutubeSearchPage> {
   const term = query.trim();
   if (!term && !continuation) return { tracks: [] };
+  const podcast = options?.podcast === true;
 
-  const payload = await postJson(
-    "search",
-    continuation ? { context: clientContext(), continuation } : { context: clientContext(), query: term },
-    signal,
-  );
+  try {
+    const payload = await postJson(
+      "search",
+      continuation ? { context: clientContext(), continuation } : { context: clientContext(), query: term },
+      signal,
+    );
 
-  const videos: Json[] = [];
-  collectVideos(payload, videos);
+    if (!payload || typeof payload !== "object") {
+      return { tracks: [] };
+    }
 
-  const tracks: YoutubeTrack[] = [];
-  const seen = new Set<string>();
-  for (const video of videos) {
-    const track = mapVideo(video);
-    if (!track || seen.has(track.id)) continue;
-    seen.add(track.id);
-    tracks.push(track);
-    if (tracks.length >= MAX_PAGE_TRACKS) break;
+    const videos: Json[] = [];
+    collectVideos(payload, videos);
+
+    const tracks: YoutubeTrack[] = [];
+    const seen = new Set<string>();
+    for (const video of videos) {
+      const track = mapVideo(video, podcast);
+      if (!track || seen.has(track.id)) continue;
+      seen.add(track.id);
+      tracks.push(track);
+      if (tracks.length >= MAX_PAGE_TRACKS) break;
+    }
+
+    return { tracks, nextToken: tracks.length > 0 ? firstContinuation(payload) : undefined };
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return { tracks: [] };
   }
-
-  return { tracks, nextToken: tracks.length > 0 ? firstContinuation(payload) : undefined };
 }
 
 /** One video's metadata through the player endpoint; null when unplayable. */
@@ -246,36 +283,42 @@ export async function lookupYoutubeVideo(
   const id = videoId.trim();
   if (!id) return null;
 
-  const payload = await postJson(
-    "player",
-    { context: clientContext(), videoId: id, contentCheckOk: true, racyCheckOk: true },
-    signal,
-  );
-  const root = asObject(payload);
-  // The player endpoint reports UNPLAYABLE for many videos that still carry
-  // full metadata: it wants a signature and a PO token for the stream itself,
-  // which yt-dlp supplies at playback time. Only a missing videoDetails means
-  // "no such video", so playabilityStatus is not a reason to drop the row.
-  const details = asObject(root?.videoDetails);
-  if (!details) return null;
+  try {
+    const payload = await postJson(
+      "player",
+      { context: clientContext(), videoId: id, contentCheckOk: true, racyCheckOk: true },
+      signal,
+    );
+    if (!payload || typeof payload !== "object") return null;
+    const root = asObject(payload);
+    // The player endpoint reports UNPLAYABLE for many videos that still carry
+    // full metadata: it wants a signature and a PO token for the stream itself,
+    // which yt-dlp supplies at playback time. Only a missing videoDetails means
+    // "no such video", so playabilityStatus is not a reason to drop the row.
+    const details = asObject(root?.videoDetails);
+    if (!details) return null;
 
-  const title = typeof details.title === "string" ? details.title.trim() : "";
-  if (!title) return null;
+    const title = typeof details.title === "string" ? details.title.trim() : "";
+    if (!title) return null;
 
-  const artist = typeof details.author === "string" && details.author.trim() ? details.author.trim() : "YouTube";
-  const seconds = Number.parseInt(String(details.lengthSeconds ?? "0"), 10);
-  const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
-  const covers = thumbnailsOf(details.thumbnail);
+    const artist = typeof details.author === "string" && details.author.trim() ? details.author.trim() : "YouTube";
+    const seconds = Number.parseInt(String(details.lengthSeconds ?? "0"), 10);
+    const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+    const covers = thumbnailsOf(details.thumbnail);
 
-  return {
-    id: `youtube-${id}`,
-    title,
-    artist,
-    album: "YouTube",
-    duration,
-    cover: covers.at(-1) ?? FALLBACK_COVER,
-    source: "youtube",
-    videoId: id,
-    externalUrl: `https://www.youtube.com/watch?v=${id}`,
-  };
+    return {
+      id: `youtube-${id}`,
+      title,
+      artist,
+      album: "YouTube",
+      duration,
+      cover: covers.at(-1) ?? FALLBACK_COVER,
+      source: "youtube",
+      videoId: id,
+      externalUrl: `https://www.youtube.com/watch?v=${id}`,
+    };
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return null;
+  }
 }

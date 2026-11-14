@@ -3,7 +3,10 @@ import type { ExternalTrack } from "./types";
 const SEARCH_RECENTS_KEY = "turkify:search-recents:v1";
 const MAX_SEARCH_RECENTS = 10;
 
-/** Loose validation: enough fields for the recents row to render and replay. */
+/**
+ * Loose validation: enough fields for the recents row to render and replay.
+ * The stored object is the raw search hit, so unknown extra fields ride along.
+ */
 function isSearchRecent(value: unknown): value is ExternalTrack {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;

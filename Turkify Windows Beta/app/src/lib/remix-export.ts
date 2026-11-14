@@ -5,14 +5,31 @@ import {
   sanitizeRemix,
 } from "./audio-effects";
 import type { RemixSettings } from "./audio-effects";
-import { encodeWav } from "./wav";
+import { encodeWav, wavByteLength, MAX_WAV_DATA_BYTES, WAV_HEADER_BYTES } from "./wav";
 
-/** The layer that pours a remix into a file: the same chain as playback, rendered inside an `OfflineAudioContext`. */
+/**
+ * The layer that pours a remix into a file.
+ *
+ * While playing, effects apply in realtime; here the same chain is built
+ * inside an `OfflineAudioContext`, so the downloaded file is exactly what
+ * the user heard. Not a second effect pass.
+ *
+ * Speed applies via resampling just like during playback: the player uses
+ * `preservesPitch = false`, and `playbackRate` shifts pitch the same way.
+ * So slowed/sped up results match one to one.
+ */
 
 /** Extra render time (s) so the reverb tail is not cut mid-air. */
 export const REVERB_TAIL_SECONDS = 2;
 
-/** Upload chunk size (bytes): the save endpoint cuts a single body at ~10 MiB, so larger blobs go up in chunks. */
+/**
+ * Upload chunk size (bytes) for large remix files.
+ *
+ * The save endpoint silently cuts a single request body at ~10 MiB, so a
+ * full-length WAV (tens of megabytes) arrived as a ~50 second stub. Blobs
+ * above `REMIX_SINGLE_SHOT_MAX_BYTES` go up in sequential 4 MiB chunks that
+ * the server appends; small files keep the old single request.
+ */
 export const REMIX_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
 
 /** Blobs at or below this size upload in one request. */
@@ -24,7 +41,13 @@ export interface RemixUploadChunk {
   end: number;
 }
 
-/** Splits a byte range into sequential contiguous chunks; empty for empty/invalid input. */
+/**
+ * Splits a byte range into sequential upload chunks.
+ *
+ * Pure function: chunks are contiguous, cover `[0, total)` exactly once,
+ * and every chunk except possibly the last is exactly `chunkBytes` long.
+ * Empty for empty/invalid input, so callers never send a zero-length part.
+ */
 export function chunkPlan(
   totalBytes: number,
   chunkBytes: number = REMIX_UPLOAD_CHUNK_BYTES,
@@ -47,7 +70,8 @@ export function chunkPlan(
   return out;
 }
 
-/** Fixed labels used in file names; not translated, they match the presets in `player.tsx` one to one. */
+/** Fixed labels used in file names; not translated so names survive a language
+ * switch. Values match the presets in `player.tsx` one to one. */
 const PRESET_LABELS: { value: RemixSettings; label: string }[] = [
   { value: { speed: 0.8, reverb: 0.2, bass: 0.1 }, label: "Slowed + Reverb" },
   { value: { speed: 1.15, reverb: 0.1, bass: 0 }, label: "Sped Up" },
@@ -57,7 +81,12 @@ function sameSettings(a: RemixSettings, b: RemixSettings): boolean {
   return a.speed === b.speed && a.reverb === b.reverb && a.bass === b.bass;
 }
 
-/** Human-readable label for the settings; two different remixes never share a file name. */
+/**
+ * Human-readable label for the settings.
+ *
+ * A preset gets its name; otherwise the changed parameters are written out,
+ * so two different remixes never land on the same file name.
+ */
 export function remixLabel(settings: RemixSettings): string {
   const config = sanitizeRemix(settings);
   if (isDefaultRemix(config)) return "Normal";
@@ -72,7 +101,10 @@ export function remixLabel(settings: RemixSettings): string {
   return parts.length > 0 ? parts.join(" ") : "Remix";
 }
 
-/** Suggested file name; the server does its own cleanup too. */
+/**
+ * Suggested file name. The server does its own cleanup too; the trimming
+ * here only keeps obvious characters like path separators out.
+ */
 export function buildRemixFileName(
   title: string,
   artist: string,
@@ -95,7 +127,10 @@ export function remixExtension(format: RemixExportFormat): ".wav" | ".mp3" | ".m
   return ".wav";
 }
 
-/** Suggested file name in the chosen container; same stem, only the extension changes. */
+/**
+ * Suggested file name in the chosen container. Same stem as the WAV name,
+ * only the extension changes, so both formats sort next to each other.
+ */
 export function remixFileName(
   title: string,
   artist: string,
@@ -109,20 +144,30 @@ export function remixFileName(
   return wav;
 }
 
-/** Frame count to render; the tail margin lets the reverb fit instead of cutting off. */
+/**
+ * Frame count to render.
+ *
+ * Speed shortens or stretches the source; with reverb on, a fixed tail
+ * margin lets the tail fit, or the last chord cuts off abruptly.
+ */
 export function remixFrameCount(
   sourceFrames: number,
   speed: number,
   sampleRate: number,
   reverb: number,
 ): number {
-  const rate = speed > 0 && Number.isFinite(speed) ? speed : 1;
-  const base = Math.ceil(sourceFrames / rate);
-  const tail = reverb > 0 ? Math.ceil(REVERB_TAIL_SECONDS * sampleRate) : 0;
+  const safeSource = Number.isFinite(sourceFrames) && sourceFrames > 0 ? Math.floor(sourceFrames) : 0;
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? Math.floor(sampleRate) : 44100;
+  const rate = Number.isFinite(speed) && speed > 0 ? speed : 1;
+  const base = Math.ceil(safeSource / rate);
+  const tail = Number.isFinite(reverb) && reverb > 0 ? Math.ceil(REVERB_TAIL_SECONDS * safeRate) : 0;
   return Math.max(1, base + tail);
 }
 
-/** Renders audio bytes into a WAV with the remix settings; browser only. */
+/**
+ * Renders audio bytes into a WAV with the remix settings. Browser only;
+ * needs an `OfflineAudioContext`.
+ */
 export async function renderRemix(
   audioData: ArrayBuffer,
   settings: RemixSettings,
@@ -134,7 +179,9 @@ export async function renderRemix(
     throw new Error("Bu tarayici ses islemeyi desteklemiyor.");
   }
 
-  // Decode at the playback context's sample rate so the file matches what the player produced.
+  // Decoding runs at the same sample rate as the playback context, so what
+  // lands in the file never passes through a different resampling than what
+  // the player produced.
   const decodeCtx = new AudioCtor();
   let decoded: AudioBuffer;
   try {
@@ -149,6 +196,12 @@ export async function renderRemix(
     decoded.sampleRate,
     config.reverb,
   );
+
+  const estimatedBytes = wavByteLength(frames, decoded.numberOfChannels);
+  if (estimatedBytes > MAX_WAV_DATA_BYTES + WAV_HEADER_BYTES) {
+    throw new Error("Remix suresi 4GB WAV boyut limitini asiyor.");
+  }
+
   const offline = new OfflineCtor(decoded.numberOfChannels, frames, decoded.sampleRate);
   const source = offline.createBufferSource();
   source.buffer = decoded;

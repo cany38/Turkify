@@ -117,7 +117,8 @@ async function durationsOf(ids: string[], apiKey: string, signal?: AbortSignal):
     } catch {
       return durations;
     }
-    for (const item of data.items ?? []) {
+    const items = Array.isArray(data?.items) ? data.items : [];
+    for (const item of items) {
       if (item.id && item.contentDetails?.duration) {
         durations.set(item.id, parseIsoDuration(item.contentDetails.duration));
       }
@@ -223,7 +224,7 @@ export async function searchYoutubeWithKey(
     throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
   }
 
-  const items = data.items ?? [];
+  const items = Array.isArray(data?.items) ? data.items : [];
   const ids = items.map((item) => item.id?.videoId).filter((id): id is string => Boolean(id));
   const durations = await durationsOf(ids, apiKey, signal);
 
@@ -300,7 +301,7 @@ export async function lookupYoutubeVideoWithKey(
     throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
   }
 
-  const item = data.items?.[0];
+  const item = Array.isArray(data?.items) ? data.items[0] : undefined;
   const title = decodeHtmlEntities(item?.snippet?.title ?? "").trim();
   if (!item?.id || !title) return null;
 

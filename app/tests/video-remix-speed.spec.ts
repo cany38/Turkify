@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import {
@@ -9,14 +11,34 @@ import {
 } from "../src/lib/podcast";
 import { DEFAULT_REMIX, sanitizeRemix } from "../src/lib/audio-effects";
 
+/** Uygulamadan yukari yuruyup kardes platformlari barindiran calisma alani kokunu bulur. */
+function findRepoRoot(start: string): string {
+  let dir = path.resolve(start);
+  for (let i = 0; i < 8; i++) {
+    if (
+      fs.existsSync(path.join(dir, "turkify android")) ||
+      fs.existsSync(path.join(dir, "Turkify windows"))
+    ) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error(`workspace root not found above ${start}`);
+}
+
 test("a video track is recognised by its own flags, never by its file name", () => {
   // The `.webm` an audio download lands as and the `.webm` a video podcast
   // lands as are the same name, so only the record can tell them apart.
   expect(isVideoTrack({ id: "youtube-x", source: "youtube", podcast: true })).toBe(true);
   expect(isVideoTrack({ id: "disk-y", source: "local", hasVideo: true })).toBe(true);
   expect(isVideoTrack({ id: "disk-z", source: "local", videoHeight: 720 })).toBe(true);
-  // A plain song, an audio-only podcast download, and nothing at all.
+  expect(isVideoTrack({ id: "disk-mp4", source: "local", fileName: "clip.mp4" })).toBe(true);
+  expect(isVideoTrack({ id: "disk-mkv", source: "local", fileName: "movie.mkv" })).toBe(true);
+  // A plain song, an audio-only .webm download, and nothing at all.
   expect(isVideoTrack({ id: "disk-w", source: "local" })).toBe(false);
+  expect(isVideoTrack({ id: "disk-webm-audio", source: "local", fileName: "song.webm" })).toBe(false);
   expect(isVideoTrack({ id: "disk-v", source: "local", podcast: undefined, hasVideo: undefined })).toBe(false);
   expect(isVideoTrack(null)).toBe(false);
   expect(isVideoTrack(undefined)).toBe(false);
@@ -50,4 +72,29 @@ test("a video quality is anything above audio", () => {
   expect(isVideoQuality("audio")).toBe(false);
   expect(isVideoQuality("144")).toBe(true);
   expect(isVideoQuality("1080")).toBe(true);
+});
+
+test("all 6 platform players preserve pitch dynamically for video tracks and disable AAC fallback on video downloads", () => {
+  const repoRoot = findRepoRoot(process.cwd());
+  const platforms = [
+    path.join(repoRoot, "Turkify windows", "app"),
+    path.join(repoRoot, "Turkify windows", "Turkify Windows Beta", "app"),
+    path.join(repoRoot, "turkify android", "app"),
+    path.join(repoRoot, "turkify ios", "app"),
+    path.join(repoRoot, "turkify linux", "app"),
+    path.join(repoRoot, "turkify mac", "app"),
+  ];
+
+  for (const appDir of platforms) {
+    const playerSource = fs.readFileSync(path.join(appDir, "src", "hooks", "use-audio-player.ts"), "utf8");
+    expect(playerSource).not.toContain("target.preservesPitch = false;");
+    expect(playerSource).toContain("target.preservesPitch = preservePitch;");
+    expect(playerSource).toContain("ensureAudioGraph(isVideoTrack(track))");
+
+    const dlPath = path.join(appDir, "src", "hooks", "use-download.ts");
+    if (!appDir.includes("Turkify Windows Beta")) {
+      const dlSource = fs.readFileSync(dlPath, "utf8");
+      expect(dlSource).toContain('const allowAacFallback = !videoMode && requestedFormat === "opus";');
+    }
+  }
 });

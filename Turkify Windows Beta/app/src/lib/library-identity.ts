@@ -42,7 +42,11 @@ function isExternalRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** A stored copy of an undownloaded search hit; broken records are dropped. */
+/**
+ * A stored copy of an undownloaded search hit; broken records are dropped,
+ * non-arrays count as empty (old records). The client backup and the server
+ * file share it.
+ */
 export function cleanExternalTracks(value: unknown): ExternalTrack[] {
   if (!Array.isArray(value)) return [];
   const out: ExternalTrack[] = [];
@@ -66,6 +70,7 @@ export function cleanExternalTracks(value: unknown): ExternalTrack[] {
         source: "youtube",
         videoId: item.videoId,
         externalUrl: typeof item.externalUrl === "string" ? item.externalUrl : `https://www.youtube.com/watch?v=${item.videoId}`,
+        ...(item.podcast === true ? { podcast: true } : {}),
       });
     } else {
       out.push({

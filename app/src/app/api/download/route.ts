@@ -93,7 +93,7 @@ function runCommand(
       resolve({ code: null, stdout: "", stderr: "", timedOut: false, aborted: true });
       return;
     }
-    const child = spawn(command, args, { windowsHide: true });
+    const child = spawn(command, args, { windowsHide: true, detached: process.platform !== "win32" });
     const unregister = registerChild(child, "download");
     let stdout = "";
     let stderr = "";

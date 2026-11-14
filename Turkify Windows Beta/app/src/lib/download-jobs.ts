@@ -1,4 +1,10 @@
-/** Cancel registry for ongoing download jobs: progressId -> kill. Lives on globalThis so HMR does not reset it. */
+/**
+ * Cancel registry for ongoing download jobs: progressId -> kill.
+ *
+ * Lives in a separate module because route files may only export route
+ * functions; the shared registry lives here and both routes use it. Kept on
+ * globalThis so HMR does not reset it.
+ */
 
 const holder = globalThis as typeof globalThis & {
   __turkifyDownloadKills?: Map<string, () => void>;

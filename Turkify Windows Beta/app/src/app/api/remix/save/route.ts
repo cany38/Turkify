@@ -12,17 +12,27 @@ import { runCommand } from "../../../../lib/external-audio";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
+/** A remix WAV: ~11 MB per minute at 16-bit stereo 48 kHz. Even a half-hour
+ *  track stays under this cap. */
+class BodyTooLargeError extends Error {}
+
 const MAX_BYTES = 600 * 1024 * 1024;
 
+/** One request body may not exceed this: the platform cuts a single body at
+ *  ~10 MiB, so large remixes arrive in 4 MiB chunks well below that cut. */
 const CHUNK_BODY_MAX_BYTES = 8 * 1024 * 1024;
 
+/** Client-generated upload handle; `crypto.randomUUID()` fits. */
 const UPLOAD_ID_RE = /^[A-Za-z0-9-]{8,80}$/;
 
+/** Incomplete multipart uploads older than this are swept with their file. */
 const UPLOAD_TTL_MS = 30 * 60 * 1000;
 
 interface MultipartUpload {
+  /** Working file on disk (always the WAV assembly). */
   name: string;
   dir: string;
+  /** Sanitized stem the client asked for; later chunks must echo it. */
   stem: string;
   total: number;
   count: number;
@@ -36,6 +46,7 @@ const uploadGlobal = globalThis as typeof globalThis & {
 const multipartUploads =
   uploadGlobal.__turkifyRemixUploads ??= new Map<string, MultipartUpload>();
 
+/** Drops stale multipart state; their partial files go with them. */
 function sweepMultipartUploads(now: number): void {
   for (const [id, entry] of multipartUploads) {
     if (now - entry.updatedAt <= UPLOAD_TTL_MS) continue;
@@ -44,10 +55,13 @@ function sweepMultipartUploads(now: number): void {
   }
 }
 
+/** Download container the client asked for. */
 type RemixContainer = "wav" | "mp3" | "aac";
 
+/** Bitrate for compressed remixes: compact next to the WAV. */
 const CONVERT_BITRATE = "192k";
 
+/** Conversion budget: a half-hour WAV still converts well inside this. */
 const CONVERT_TIMEOUT_MS = 180_000;
 
 function parseContainer(params: URLSearchParams, ext: string): RemixContainer | null {
@@ -59,16 +73,23 @@ function parseContainer(params: URLSearchParams, ext: string): RemixContainer | 
   return raw;
 }
 
+/** ffmpeg binary: the bundled one first, PATH as fallback. */
 function ffmpegCommand(): string {
   try {
     const bundled = path.join(os.homedir(), ".spotdl", "ffmpeg.exe");
     if (fs.existsSync(bundled)) return bundled;
   } catch {
+    // Fall through to PATH.
   }
   return "ffmpeg";
 }
 
-// Converts assembled WAV in place; WAV removed on success.
+/**
+ * Converts an assembled WAV to a compressed container in place.
+ *
+ * Returns the converted file name. The WAV is removed on success; on
+ * failure nothing usable stays behind (the caller deletes the WAV too).
+ */
 async function convertWav(
   dir: string,
   wavName: string,
@@ -114,6 +135,7 @@ async function convertWav(
   return outName;
 }
 
+/** Transient lock codes worth waiting out instead of failing at once. */
 const RETRYABLE_CODES = new Set(["EPERM", "EBUSY", "EMFILE", "ENFILE"]);
 const OPEN_ATTEMPTS = 5;
 
@@ -121,6 +143,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Opens the stream exclusively; resolves on open, rejects on error. */
 function openExclusive(target: string): Promise<fs.WriteStream> {
   return new Promise((resolve, reject) => {
     const stream = fs.createWriteStream(target, { flags: "wx" });
@@ -132,6 +155,11 @@ function openExclusive(target: string): Promise<fs.WriteStream> {
   });
 }
 
+/**
+ * Opens a fresh exclusive handle, retrying transient OS locks with backoff.
+ * On a name race (EEXIST) a new unique name is picked; the used name rides
+ * along so the response and the cleanup remove the right file.
+ */
 async function openExclusiveWithRetry(
   dir: string,
   desired: string,
@@ -156,6 +184,7 @@ async function openExclusiveWithRetry(
   throw lastError;
 }
 
+/** Opens an existing file for appending; resolves on open, rejects on error. */
 function openAppend(target: string): Promise<fs.WriteStream> {
   return new Promise((resolve, reject) => {
     const stream = fs.createWriteStream(target, { flags: "a" });
@@ -167,6 +196,12 @@ function openAppend(target: string): Promise<fs.WriteStream> {
   });
 }
 
+/**
+ * Streams one request body into an open file handle.
+ *
+ * Returns the bytes this body carried. Rejects past `cap` so an oversized
+ * part fails the open write instead of filling the disk.
+ */
 async function streamBodyToFile(
   body: ReadableStream<Uint8Array>,
   stream: fs.WriteStream,
@@ -176,12 +211,13 @@ async function streamBodyToFile(
   const source = Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]);
   source.on("data", (chunk: Buffer) => {
     written += chunk.byteLength;
-    if (written > cap) source.destroy(new Error("Parça çok büyük."));
+    if (written > cap) source.destroy(new BodyTooLargeError("Parça çok büyük."));
   });
   await pipeline(source, stream);
   return written;
 }
 
+/** Turns a raw fs error into something the user can act on. */
 function describeWriteError(err: unknown, target: string): string {
   const code = (err as NodeJS.ErrnoException | null)?.code;
   const detail = err instanceof Error ? err.message : String(err);
@@ -199,7 +235,19 @@ function parseNonNegativeInt(value: string | null): number | null {
   return Number.isSafeInteger(parsed) ? parsed : null;
 }
 
-// Writes remix output to chosen folder; streams to disk.
+/**
+ * Writes the remix output into the user's chosen folder.
+ *
+ * Never into the `Musics` folder: this file belongs to the user's own disk,
+ * not the app archive. Content streams to disk, so a hundred-megabyte WAV
+ * never sits in memory.
+ *
+ * Two shapes: a plain single body (small files), or sequential chunks of one
+ * `uploadId` (`index`/`count`/`total` query). A single body is cut at ~10 MiB
+ * by the platform, which used to turn every full-length remix into a ~50
+ * second stub; chunks stay at 4 MiB and the server appends them, so the
+ * saved file is the whole song.
+ */
 export async function POST(request: NextRequest) {
   // Writes into this computer's download folder: host-only, like the other
   // writers (transfer-export, download-dir). A paired phone may not call it.
@@ -220,6 +268,8 @@ export async function POST(request: NextRequest) {
   }
 
   const stem = sanitizeMusicFileName(rawName.slice(0, rawName.length - 4));
+  // Assembly is always WAV (what the browser renders); MP3 converts at the
+  // end, so the client never uploads twice for two containers.
   const desiredWav = `${stem}.wav`;
 
   const { dir } = await readDownloadDir();
@@ -242,6 +292,7 @@ export async function POST(request: NextRequest) {
   return saveChunk(dir, desiredWav, stem, format, uploadId, params, body);
 }
 
+/** Plain single-body upload (small files); unchanged legacy path. */
 async function saveSingleBody(
   dir: string,
   desiredWav: string,
@@ -254,12 +305,20 @@ async function saveSingleBody(
   let written = 0;
 
   try {
+    // The file handle opens before the body streams: a transient OS lock
+    // (antivirus scan, indexer, another open handle) fails the open, not
+    // mid-write, so a short wait and retry usually succeeds. The request
+    // body can only be consumed once, hence the open retries first.
     const opened = await openExclusiveWithRetry(dir, desiredWav);
     name = opened.name;
     target = path.join(dir, name);
     written = await streamBodyToFile(body, opened.stream, MAX_BYTES);
   } catch (err) {
+    // No half file may linger on disk; the user must not find a broken WAV.
     await fs.promises.rm(target, { force: true }).catch(() => undefined);
+    if (err instanceof BodyTooLargeError) {
+      return NextResponse.json({ error: err.message }, { status: 413 });
+    }
     return NextResponse.json({ error: describeWriteError(err, target) }, { status: 500 });
   }
 
@@ -282,6 +341,7 @@ async function saveSingleBody(
   }
 }
 
+/** One chunk (`index` of `count`) of a multipart upload. */
 async function saveChunk(
   dir: string,
   desiredWav: string,
@@ -308,11 +368,16 @@ async function saveChunk(
   }
 
   const fail = async (target: string, message: string, status: number): Promise<NextResponse> => {
+    // A failed upload leaves nothing behind: the client starts over with a
+    // fresh id, never by resuming a half file.
     multipartUploads.delete(uploadId);
     await fs.promises.rm(target, { force: true }).catch(() => undefined);
     return NextResponse.json({ error: message }, { status });
   };
 
+  // First chunk claims the file name exclusively; later chunks must echo the
+  // same stem/container and ride the registered upload, so no request can
+  // append to a file it did not start.
   if (index === 0) {
     let name = desiredWav;
     let target = path.join(dir, name);
@@ -330,11 +395,14 @@ async function saveChunk(
       multipartUploads.set(uploadId, { name, dir, stem, total, count, format, updatedAt: Date.now() });
       return NextResponse.json({ saved: false, name, dir, bytes: chunkBytes, index });
     } catch (err) {
+      if (err instanceof BodyTooLargeError) return fail(target, err.message, 413);
       return fail(target, describeWriteError(err, target), 500);
     }
   }
 
   const entry = multipartUploads.get(uploadId);
+  // The client echoes the working name after the first chunk; the stem and
+  // container must still match the registered upload.
   if (!entry || entry.dir !== dir || entry.stem !== stem || entry.count !== count || entry.total !== total || entry.format !== format) {
     return NextResponse.json({ error: "Yükleme bulunamadı, baştan başla." }, { status: 404 });
   }
@@ -363,6 +431,10 @@ async function saveChunk(
   }
 }
 
+/**
+ * Final chunk: the bytes on disk must equal the declared total. MP3 converts
+ * here, so the WAV never outlives the request it was assembled in.
+ */
 async function finishMultipart(
   uploadId: string,
   dir: string,
@@ -395,6 +467,10 @@ async function finishMultipart(
   }
 }
 
+/**
+ * Aborts a multipart upload: removes its partial file so no stub lingers.
+ * Idempotent; unknown ids still answer ok.
+ */
 export async function DELETE(request: NextRequest) {
   const deleteRejected = hostOnlyRejection(request);
   if (deleteRejected) return deleteRejected;

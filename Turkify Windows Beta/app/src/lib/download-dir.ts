@@ -4,7 +4,15 @@ import path from "path";
 import { randomUUID } from "crypto";
 import { resolveDataDir } from "./data-dir";
 
-/** Folder where remix downloads are written; `Musics` is the app's own archive and stays untouched. Server side only. */
+/**
+ * Folder where remix downloads are written.
+ *
+ * `Musics` is the app's own archive and stays untouched. Remix output is
+ * the user's own file: they pick where it lands, the choice is stored here
+ * and never asked again.
+ *
+ * Server side only: uses `fs`/`os`, must not enter the client bundle.
+ */
 const CONFIG_FILE = path.join(resolveDataDir(), ".turkify-download-dir.json");
 
 /** Used when nothing is chosen: the OS downloads folder. */
@@ -12,11 +20,21 @@ export function defaultDownloadDir(): string {
   return path.join(os.homedir(), "Downloads");
 }
 
-/** Brings the user-typed path into acceptable shape; non-absolute paths and null bytes are rejected. */
+/**
+ * Brings the user-typed path into acceptable shape.
+ *
+ * Non-absolute paths are rejected: a relative path resolves against the
+ * server working directory and misses where the user expects. Null bytes
+ * are undefined behavior in Windows/POSIX file APIs, also rejected.
+ */
 export function normalizeDownloadDirInput(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().replace(/^"(.*)"$/, "$1").trim();
   if (!trimmed || trimmed.includes("\0")) return null;
+  // A UNC path (\\server\share) opens an SMB connection to a host the user
+  // typed; an attacker can point it at their own machine and harvest the
+  // NetNTLMv2 hash. The download folder must be a local path.
+  if (/^[\\/]{2}/.test(trimmed)) return null;
   if (!path.isAbsolute(trimmed)) return null;
   return path.normalize(trimmed);
 }
@@ -59,7 +77,15 @@ export async function checkDownloadDir(dir: string): Promise<string | null> {
     return null;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return "Klasör bulunamadı.";
+    if (code === "ENOENT") {
+      // The folder may simply not exist yet; accept it when it can be made.
+      try {
+        await fs.promises.mkdir(dir, { recursive: true });
+        return null;
+      } catch {
+        return "Klasör bulunamadı.";
+      }
+    }
     if (code === "EACCES" || code === "EPERM") return "Bu klasöre yazma izni yok.";
     return "Klasöre erişilemedi.";
   }

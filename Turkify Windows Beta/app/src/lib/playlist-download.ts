@@ -15,6 +15,7 @@ export function importedTrackToExternalTrack(
       album: track.album,
       duration: track.duration,
       cover: track.cover,
+      ...(track.podcast ? { podcast: true } : {}),
     };
   }
   return {

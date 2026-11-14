@@ -1,6 +1,9 @@
 import path from "path";
 
-/** Uses `TURKIFY_DATA_DIR` when it is absolute, otherwise the project root above the server working directory. Server side only. */
+/**
+ * Uses `TURKIFY_DATA_DIR` when it points to an absolute path, otherwise the
+ * project root above the server working directory. Server side only.
+ */
 export function resolveDataDir(cwd = process.cwd()): string {
   const override = process.env.TURKIFY_DATA_DIR;
   if (

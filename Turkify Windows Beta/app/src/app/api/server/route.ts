@@ -4,8 +4,13 @@ import { isHostRequest } from "../../../lib/host-access";
 
 export const dynamic = "force-dynamic";
 
+/** The moment the server loaded; stays fixed while the dev server stands. */
 const STARTED_AT = Date.now();
 
+/**
+ * The Server section at the bottom of Settings reads from here: running or
+ * not, at which address, up for how long, which version.
+ */
 export async function GET(request: NextRequest) {
   return NextResponse.json(
     buildServerStatus({

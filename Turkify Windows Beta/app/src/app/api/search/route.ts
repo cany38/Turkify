@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { ExternalTrack, SearchApiResponse, SpotifyTrack, YoutubeTrack } from "../../../lib/types";
 import { searchSpotifyTracks } from "../../../lib/spotify-web";
 import { searchYoutube } from "../../../lib/youtube-web";
-import { searchYoutubeWithKey } from "../../../lib/youtube-data-api";
+import { isQuotaExceeded, searchYoutubeWithKey } from "../../../lib/youtube-data-api";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +42,7 @@ interface YoutubeFetchResult {
  * stored in Settings is a backup: it is only dialled when the keyless road
  * throws or comes back empty, which is what a silent shape change looks like
  * from here. Without a key the failure is reported as-is.
+ * If the key hits 403 / Quota Exceeded, it automatically falls back to InnerTube.
  */
 async function fetchYoutube(
   query: string,
@@ -49,12 +50,13 @@ async function fetchYoutube(
   apiKey: string,
   limit: number,
   signal: AbortSignal,
+  podcast: boolean,
 ): Promise<YoutubeFetchResult> {
   const key = apiKey.trim();
   let keylessFailure: string;
 
   try {
-    const page = await searchYoutube(query, pageToken || undefined, signal);
+    const page = await searchYoutube(query, pageToken || undefined, signal, { podcast });
     if (page.tracks.length > 0 || !key) {
       return { results: page.tracks, nextPageToken: page.nextToken };
     }
@@ -73,9 +75,21 @@ async function fetchYoutube(
 
   // The keyless road failed and a backup key is stored: take the second road.
   try {
-    const page = await searchYoutubeWithKey(query, key, pageToken || undefined, limit, signal);
-    return { results: page.tracks, nextPageToken: page.nextToken, usedBackupKey: true };
+    const page = await searchYoutubeWithKey(query, key, pageToken || undefined, limit, signal, { podcast });
+    return {
+      results: page.tracks,
+      nextPageToken: page.nextToken,
+      usedBackupKey: !page.fellBackToWeb,
+    };
   } catch (err) {
+    if (isQuotaExceeded(err)) {
+      try {
+        const fallbackPage = await searchYoutube(query, pageToken || undefined, signal, { podcast });
+        return { results: fallbackPage.tracks, nextPageToken: fallbackPage.nextToken };
+      } catch {
+        // Continue to error reporting below
+      }
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return {
       results: [],
@@ -99,7 +113,11 @@ function interleave(a: ExternalTrack[], b: ExternalTrack[]): ExternalTrack[] {
 export async function GET(request: NextRequest) {
   const sources = (request.nextUrl.searchParams.get("sources") ?? "spotify,youtube").split(",");
   const spotifySelected = sources.includes("spotify");
-  const youtubeSelected = sources.includes("youtube");
+  // Podcast search is a YouTube search that also keeps long videos; the
+  // Podcast box turns it on, and it stands in for the music road when both
+  // are ticked (a podcast search already returns short videos too).
+  const podcastSelected = sources.includes("podcast");
+  const youtubeSelected = sources.includes("youtube") || podcastSelected;
   const limit = spotifySelected && youtubeSelected ? 5 : 10;
   const query = request.nextUrl.searchParams.get("q")?.trim() ?? "";
   if (query.length < 2 || (!spotifySelected && !youtubeSelected)) {
@@ -129,19 +147,27 @@ export async function GET(request: NextRequest) {
       : Promise.resolve({ results: [] });
   const youtubePromise: Promise<YoutubeFetchResult> =
     youtubeSelected && (!isPaginationRequest || hasYoutubeParam)
-      ? fetchYoutube(query, youtubePageToken, youtubeApiKey, limit, request.signal)
+      ? fetchYoutube(query, youtubePageToken, youtubeApiKey, limit, request.signal, podcastSelected)
       : Promise.resolve({ results: [] });
   let spotify: Awaited<ReturnType<typeof fetchSpotify>>;
   let youtube: YoutubeFetchResult;
   try {
     [spotify, youtube] = await Promise.all([spotifyPromise, youtubePromise]);
   } catch (err) {
+    if (request.signal.aborted) {
+      return new NextResponse(null, { status: 499 });
+    }
     // Last net: a provider throwing past its own guards still answers JSON,
     // never an empty 500 that the client cannot parse.
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json(
-      { error: `Arama yarıda kesildi (${msg.slice(0, 120)}). Tekrar dene.` },
-      { status: 502 },
+      {
+        source: "mixed",
+        query,
+        results: [],
+        errors: [`Arama yarıda kesildi (${msg.slice(0, 120)}). Tekrar dene.`],
+      },
+      { status: 200 },
     );
   }
 

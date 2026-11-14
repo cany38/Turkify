@@ -1,6 +1,7 @@
 import { spawn } from "child_process";
 import path from "path";
 import { resolveScriptsDir } from "./data-dir";
+import { registerChild, killChildTree } from "./child-processes";
 import { pythonBin } from "./python-bin";
 import type { ImportedPlaylistTrack } from "./types";
 
@@ -35,18 +36,18 @@ export function parsePlaylistScriptOutput(stdout: string): FetchedPlaylist {
     // The script writes one JSON line; the trailing blank line is stripped.
     parsed = JSON.parse(stdout.trim().split("\n").filter(Boolean).pop() ?? "");
   } catch {
-    throw new Error("Liste okunamadÄ±: python veya spotDL Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±.");
+    throw new Error("Liste okunamadı: python veya spotDL çalıştırılamadı.");
   }
   if (typeof parsed !== "object" || parsed === null) {
-    throw new Error("Liste okunamadÄ±: python veya spotDL Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±.");
+    throw new Error("Liste okunamadı: python veya spotDL çalıştırılamadı.");
   }
   const record = parsed as { ok?: unknown; error?: unknown };
   if (record.ok !== true) {
     const detail =
       typeof record.error === "string" && record.error.trim()
         ? record.error.trim().slice(0, 200)
-        : "Spotify playlist okunamadÄ±.";
-    throw new Error(`Liste okunamadÄ±: ${detail}`);
+        : "Spotify playlist okunamadı.";
+    throw new Error(`Liste okunamadı: ${detail}`);
   }
   const body = record as {
     name?: unknown;
@@ -96,7 +97,7 @@ export function mapFetchedTracks(
       spotifyId: track.id,
       spotifyUrl: track.url || `https://open.spotify.com/track/${track.id}`,
       title: track.title,
-      artist: track.artist || "Bilinmeyen sanatÃ§Ä±",
+      artist: track.artist || "Bilinmeyen sanatçı",
       album: track.album || "Spotify",
       duration: Math.round(track.duration),
       cover: track.cover || fallbackCover,
@@ -109,14 +110,15 @@ export function mapFetchedTracks(
 export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylist> {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(resolveScriptsDir(), "spotify-playlist.py");
-    const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true });
+    const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
+    const unregister = registerChild(child, "playlist");
     let stdout = "";
     let timedOut = false;
     let tooLarge = false;
     const timer = setTimeout(() => {
       timedOut = true;
       try {
-        child.kill();
+        killChildTree(child);
       } catch {
         // ignore
       }
@@ -130,34 +132,36 @@ export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylis
       if (stdout.length > MAX_OUTPUT_BYTES) {
         tooLarge = true;
         try {
-          child.kill();
+          killChildTree(child);
         } catch {
           // ignore
         }
       }
     });
     child.on("error", () => {
+      unregister();
       clearTimeout(timer);
-      reject(new Error("Liste okunamadÄ±: python veya spotDL Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±."));
+      reject(new Error("Liste okunamadı: python veya spotDL çalıştırılamadı."));
     });
     child.on("close", (code) => {
+      unregister();
       clearTimeout(timer);
       if (timedOut) {
-        reject(new Error("Liste okunamadÄ±: iÅŸlem zaman aÅŸÄ±mÄ±na uÄŸradÄ±."));
+        reject(new Error("Liste okunamadı: işlem zaman aşımına uğradı."));
         return;
       }
       if (tooLarge) {
-        reject(new Error("Liste okunamadÄ±: Ã§Ä±ktÄ± Ã§ok bÃ¼yÃ¼k."));
+        reject(new Error("Liste okunamadı: çıktı çok büyük."));
         return;
       }
       if (code !== 0 && !stdout.trim()) {
-        reject(new Error("Liste okunamadÄ±: python veya spotDL Ã§alÄ±ÅŸtÄ±rÄ±lamadÄ±."));
+        reject(new Error("Liste okunamadı: python veya spotDL çalıştırılamadı."));
         return;
       }
       try {
         resolve(parsePlaylistScriptOutput(stdout));
       } catch (error) {
-        reject(error instanceof Error ? error : new Error("Liste okunamadÄ±."));
+        reject(error instanceof Error ? error : new Error("Liste okunamadı."));
       }
     });
   });

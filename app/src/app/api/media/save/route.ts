@@ -5,12 +5,26 @@ import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { MUSICS_DIR, claimExclusiveFile, sanitizeMusicFileName } from "../../../../lib/musics-dir";
 import { hostOnlyRejection } from "../../../../lib/lan-guard";
+import {
+  ALLOWED_MEDIA_EXTENSIONS,
+  MAX_MEDIA_UPLOAD_BYTES,
+  VIDEO_MEDIA_EXTENSIONS,
+} from "../../../../lib/media-formats";
+import { saveTrackMetaEntry } from "../../../../lib/track-meta";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
 
-const MAX_BYTES = 100 * 1024 * 1024;
-const ALLOWED_EXT = new Set([".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac"]);
+const MAX_BYTES = MAX_MEDIA_UPLOAD_BYTES;
+const ALLOWED_EXT = ALLOWED_MEDIA_EXTENSIONS;
+const MAX_UPLOAD_CHUNKS = 2048;
+
+const chunkStateStore = globalThis as typeof globalThis & {
+  __turkifyMediaChunkNext?: Map<string, number>;
+};
+const nextChunkByUpload =
+  chunkStateStore.__turkifyMediaChunkNext ??
+  (chunkStateStore.__turkifyMediaChunkNext = new Map<string, number>());
 
 /** Raised while the body streams past MAX_BYTES; the route answers 413. */
 class BodyTooLargeError extends Error {}
@@ -23,15 +37,63 @@ class BodyTooLargeError extends Error {}
 async function streamBodyToFile(
   body: ReadableStream<Uint8Array>,
   stream: fs.WriteStream,
+  initialBytes: number = 0,
 ): Promise<number> {
   let written = 0;
   const source = Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]);
   source.on("data", (chunk: Buffer) => {
     written += chunk.byteLength;
-    if (written > MAX_BYTES) source.destroy(new BodyTooLargeError("Dosya çok büyük."));
+    if (initialBytes + written > MAX_BYTES) source.destroy(new BodyTooLargeError("Dosya çok büyük."));
   });
   await pipeline(source, stream);
   return written;
+}
+
+async function cleanupStaleChunks(stagingDir: string) {
+  const entries = await fs.promises.readdir(stagingDir).catch(() => [] as string[]);
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  await Promise.all(
+    entries.map(async (entry) => {
+      const fullPath = path.join(stagingDir, entry);
+      const stat = await fs.promises.stat(fullPath).catch(() => null);
+      if (stat && stat.isFile() && stat.mtimeMs < cutoff) {
+        if (entry.endsWith(".part")) {
+          nextChunkByUpload.delete(entry.slice(0, -".part".length));
+        }
+        await fs.promises.rm(fullPath, { force: true }).catch(() => undefined);
+      }
+    }),
+  );
+}
+
+async function finalizeUploadedTarget(
+  desired: string,
+  ext: string,
+  target: string,
+  name: string,
+  written: number,
+  isVideoHint: boolean,
+) {
+  // Same name + same size means the track is already on disk; the fresh
+  // copy goes, the existing file stays untouched. A `name` equal to the
+  // wanted one is the file just written itself, never a skip.
+  if (name !== desired) {
+    const existing = await fs.promises.stat(path.join(MUSICS_DIR, desired)).catch(() => null);
+    if (existing?.isFile() && existing.size === written) {
+      await fs.promises.rm(target, { force: true }).catch(() => undefined);
+      return NextResponse.json({ saved: false, skipped: true, name: desired });
+    }
+  }
+  if (isVideoHint && !VIDEO_MEDIA_EXTENSIONS.has(ext)) {
+    await saveTrackMetaEntry(name, {
+      title: path.basename(name, ext),
+      artist: "",
+      album: "",
+      video: true,
+      updatedAt: Date.now(),
+    }).catch(() => undefined);
+  }
+  return NextResponse.json({ saved: true, skipped: false, name });
 }
 
 /**
@@ -66,8 +128,86 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Dosya içeriği okunamadı." }, { status: 400 });
   }
 
+  const isVideoHint = request.nextUrl.searchParams.get("video") === "1";
+  const uploadId = request.nextUrl.searchParams.get("uploadId")?.trim() ?? "";
+
   try {
     await fs.promises.mkdir(MUSICS_DIR, { recursive: true });
+
+    if (uploadId) {
+      if (!/^[a-zA-Z0-9_-]{4,64}$/.test(uploadId)) {
+        return NextResponse.json({ error: "Geçersiz yükleme kimliği." }, { status: 400 });
+      }
+      const chunkIndex = Number(request.nextUrl.searchParams.get("chunkIndex"));
+      const totalChunks = Number(request.nextUrl.searchParams.get("totalChunks"));
+      if (
+        !Number.isInteger(chunkIndex) ||
+        !Number.isInteger(totalChunks) ||
+        totalChunks < 1 ||
+        totalChunks > MAX_UPLOAD_CHUNKS ||
+        chunkIndex < 0 ||
+        chunkIndex >= totalChunks
+      ) {
+        return NextResponse.json({ error: "Geçersiz parça bilgisi." }, { status: 400 });
+      }
+
+      const stagingDir = path.join(MUSICS_DIR, ".upload-chunks");
+      await fs.promises.mkdir(stagingDir, { recursive: true });
+      const partPath = path.join(stagingDir, `${uploadId}.part`);
+      if (chunkIndex === 0) {
+        await cleanupStaleChunks(stagingDir);
+        await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
+        nextChunkByUpload.set(uploadId, 0);
+      }
+      if (nextChunkByUpload.get(uploadId) !== chunkIndex) {
+        return NextResponse.json({ error: "Parça sırası uyuşmuyor." }, { status: 409 });
+      }
+      const existingPart = await fs.promises.stat(partPath).catch(() => null);
+      const existingBytes = existingPart?.isFile() ? existingPart.size : 0;
+
+      const appendStream = fs.createWriteStream(partPath, {
+        flags: chunkIndex === 0 ? "w" : "a",
+      });
+      try {
+        await streamBodyToFile(body, appendStream, existingBytes);
+      } catch (err) {
+        nextChunkByUpload.delete(uploadId);
+        await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
+        if (err instanceof BodyTooLargeError) {
+          return NextResponse.json({ error: "Dosya çok büyük." }, { status: 413 });
+        }
+        throw err;
+      }
+
+      if (chunkIndex + 1 < totalChunks) {
+        nextChunkByUpload.set(uploadId, chunkIndex + 1);
+        return NextResponse.json({ saved: false, skipped: false, partial: true, chunkIndex });
+      }
+
+      nextChunkByUpload.delete(uploadId);
+      const finalStat = await fs.promises.stat(partPath).catch(() => null);
+      const totalWritten = finalStat?.isFile() ? finalStat.size : 0;
+      if (totalWritten < 1) {
+        await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
+        return NextResponse.json({ error: "Dosya boş olamaz." }, { status: 400 });
+      }
+
+      let name = desired;
+      let target = path.join(MUSICS_DIR, desired);
+      try {
+        const claimed = await claimExclusiveFile(MUSICS_DIR, desired);
+        name = claimed.name;
+        target = path.join(MUSICS_DIR, name);
+        await pipeline(fs.createReadStream(partPath), claimed.stream);
+      } catch (err) {
+        await fs.promises.rm(target, { force: true }).catch(() => undefined);
+        throw err;
+      } finally {
+        await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
+      }
+
+      return finalizeUploadedTarget(desired, ext, target, name, totalWritten, isVideoHint);
+    }
 
     // The name is claimed by the exclusive open itself: a parallel upload
     // holding the same name loses the claim and walks to the next suffix
@@ -92,22 +232,12 @@ export async function POST(request: NextRequest) {
       throw err;
     }
 
-    if (written < 1024) {
+    if (written < 1) {
       await fs.promises.rm(target, { force: true }).catch(() => undefined);
-      return NextResponse.json({ error: "Dosya çok küçük." }, { status: 400 });
+      return NextResponse.json({ error: "Dosya boş olamaz." }, { status: 400 });
     }
 
-    // Same name + same size means the track is already on disk; the fresh
-    // copy goes, the existing file stays untouched. A `name` equal to the
-    // wanted one is the file just written itself, never a skip.
-    if (name !== desired) {
-      const existing = await fs.promises.stat(path.join(MUSICS_DIR, desired)).catch(() => null);
-      if (existing?.isFile() && existing.size === written) {
-        await fs.promises.rm(target, { force: true }).catch(() => undefined);
-        return NextResponse.json({ saved: false, skipped: true, name: desired });
-      }
-    }
-    return NextResponse.json({ saved: true, skipped: false, name });
+    return finalizeUploadedTarget(desired, ext, target, name, written, isVideoHint);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: `Klasöre yazılamadı: ${msg.slice(0, 200)}` }, { status: 500 });

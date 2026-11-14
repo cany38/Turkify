@@ -2,24 +2,27 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { MUSICS_DIR } from "../../../../lib/musics-dir";
+import { ALLOWED_MEDIA_EXTENSIONS } from "../../../../lib/media-formats";
 import { readTrackMeta, removeTrackMetaEntry } from "../../../../lib/track-meta";
+import { hostOnlyRejection } from "../../../../lib/lan-guard";
 
 export const dynamic = "force-dynamic";
 
-const ALLOWED_EXT = new Set([
-  ".mp3",
-  ".m4a",
-  ".opus",
-  ".ogg",
-  ".oga",
-  ".webm",
-  ".wav",
-  ".flac",
-  ".aac",
-]);
-
-// Deletes one file from Musics folder.
+/**
+ * Deletes one file from the `Musics` folder.
+ *
+ * Body `{ fileName }`; plain file names only, no path traversal.
+ */
 export async function POST(request: NextRequest) {
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
+
+  const host = request.headers.get("host") ?? "";
+  const origin = request.headers.get("origin");
+  if (origin && origin !== `http://${host}` && origin !== `https://${host}`) {
+    return NextResponse.json({ error: "Yetkisiz CSRF isteği." }, { status: 403 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
@@ -40,7 +43,7 @@ export async function POST(request: NextRequest) {
   }
 
   const ext = path.extname(fileName).toLowerCase();
-  if (!ALLOWED_EXT.has(ext)) {
+  if (!ALLOWED_MEDIA_EXTENSIONS.has(ext)) {
     return NextResponse.json({ error: "Desteklenmeyen dosya türü." }, { status: 400 });
   }
 
@@ -59,6 +62,8 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: `Silinemedi: ${msg.slice(0, 200)}` }, { status: 500 });
   }
 
+  // The cover image and info record go with the audio file; no orphan files
+  // or dead records pile up in the folder. Both delete best-effort.
   try {
     const meta = await readTrackMeta();
     const coverFile = meta[fileName]?.coverFile;
@@ -73,6 +78,7 @@ export async function POST(request: NextRequest) {
       await fs.promises.unlink(path.join(MUSICS_DIR, coverFile)).catch(() => undefined);
     }
   } catch {
+    // ignore
   }
   await removeTrackMetaEntry(fileName);
 

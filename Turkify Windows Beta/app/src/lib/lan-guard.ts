@@ -2,7 +2,13 @@ import { NextResponse } from "next/server";
 
 import { isHostRequest, type CookieReader } from "./host-access";
 
-/** Guards the things that belong to the machine itself; hiding the buttons is not enough. */
+/**
+ * Guards the things that belong to the machine itself: starting a download,
+ * moving the download folder, stopping the server.
+ *
+ * Hiding the buttons is not enough - a paired phone can call the API by hand,
+ * and a stale Home Screen cache can still hold a page with the old UI in it.
+ */
 
 const MESSAGE = "Bu islem yalnizca bu bilgisayardan yapilabilir.";
 

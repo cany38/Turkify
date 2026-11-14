@@ -40,7 +40,11 @@ function collectBrowserSettings() {
   };
 }
 
-/** Settings → Devices → "Send to iPhone": the library travels as one file the Safari PWA can fetch. */
+/**
+ * Settings → Devices → "Send to iPhone". The iPhone app is a Safari PWA and
+ * cannot reach this computer over plain http, so the library travels as one
+ * file instead: songs, covers, likes, playlists, API keys, EQ and history.
+ */
 export function TransferExport() {
   const { t } = useI18n();
   const [summary, setSummary] = useState<TransferSummary | null>(null);
@@ -74,7 +78,8 @@ export function TransferExport() {
   }, [load]);
 
   const download = useCallback(() => {
-    // A form post, not fetch: the browser streams the archive to disk.
+    // A form post, not fetch: the browser streams the archive to disk instead
+    // of holding the whole library in page memory first.
     const form = document.createElement("form");
     form.method = "POST";
     form.action = "/api/transfer-export";

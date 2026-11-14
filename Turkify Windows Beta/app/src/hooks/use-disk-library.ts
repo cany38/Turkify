@@ -29,6 +29,9 @@ interface DiskListItem {
   coverFile?: string;
   externalId?: string;
   libraryId?: string;
+  podcast?: true;
+  videoHeight?: number;
+  video?: true;
   previousFileNames?: string[];
   previousLibraryIds?: string[];
   size: number;
@@ -39,6 +42,10 @@ interface UseDiskLibraryResult {
   tracks: LocalTrack[];
   /** Search ids from the info file; the row button greys out from here. */
   downloadedExternalIds: string[];
+  /** External ids downloaded as podcasts; search rows wear the yellow badge. */
+  podcastExternalIds: string[];
+  /** Video height per external id of a downloaded video podcast. */
+  videoHeightsByExternalId: Record<string, number>;
   /** File-name stems in the folder; for old downloads without a record. */
   downloadedStems: string[];
   /** Moves legacy file-name ids to extension-independent ids. */
@@ -50,14 +57,21 @@ interface UseDiskLibraryResult {
   reloadUntilVisible: (fileName: string) => Promise<boolean>;
 }
 
-/** Stem: extension and " (2)" copy suffixes dropped, lowercased. */
+/**
+ * The fallback cover derives from the file name, not the list order. Even
+ * when a fresh download reshuffles the order, everyone's cover stays put.
+ */
+/**
+ * Download pattern from the file name: extension and " (2)"-style copy
+ * suffixes dropped, lowercased. Passes through exactly the same transform
+ * as the search-row candidate, so old recordless downloads match too.
+ */
 function diskStem(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
   const base = dot > 0 ? fileName.slice(0, dot) : fileName;
   return base.replace(/ \(\d+\)$/, "").toLowerCase();
 }
 
-/** Fallback cover comes from the file name, not the list order. */
 function stableCoverFor(fileName: string): string {
   let hash = 5381;
   for (let i = 0; i < fileName.length; i++) {
@@ -67,7 +81,19 @@ function stableCoverFor(fileName: string): string {
   return LOCAL_COVERS[index] ?? "/covers/demo-01.svg";
 }
 
-/** Catalog file names are skipped here; their own records are better. */
+/**
+ * Single source is the `Musics` folder: `/api/media/list` is read and lined
+ * up as `LocalTrack`.
+ *
+ * The id derives from the file name (`disk-...`), keeping like/list records
+ * stable. Duration is unknown (0); `onLocalDuration` fills it while playing.
+ */
+/**
+ * File names of the catalog tracks. They sit in the `Musics` folder too;
+ * adding the disk-read list would show them twice next to the catalog. The
+ * catalog's own record is better (proper title, artist, duration), so disk
+ * scanning skips them.
+ */
 const CATALOG_FILE_NAMES = new Set(
   LIBRARY_TRACKS.map((track) => {
     const url = track.source === "library" ? track.url : "";
@@ -76,11 +102,12 @@ const CATALOG_FILE_NAMES = new Set(
   }).filter(Boolean),
 );
 
-/** The Musics folder is the single source, lined up as LocalTrack. */
 export function useDiskLibrary(): UseDiskLibraryResult {
   const { t } = useI18n();
   const [tracks, setTracks] = useState<LocalTrack[]>([]);
   const [downloadedExternalIds, setDownloadedExternalIds] = useState<string[]>([]);
+  const [podcastExternalIds, setPodcastExternalIds] = useState<string[]>([]);
+  const [videoHeightsByExternalId, setVideoHeightsByExternalId] = useState<Record<string, number>>({});
   const [downloadedStems, setDownloadedStems] = useState<string[]>([]);
   const [legacyIdMapping, setLegacyIdMapping] = useState<Record<string, string>>({});
   const [isLoading, setIsLoading] = useState(true);
@@ -105,7 +132,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
       const album = t.files.localAlbum;
       const fresh = data.filter((item) => !CATALOG_FILE_NAMES.has(item.fileName));
       const nextMapping: Record<string, string> = {};
-      // With an info record the metadata comes from there; else it derives from the file name.
+      // With an info record the real title/artist/album/source and cover come
+      // from there; without one they derive from the file name (hand-dropped files).
       const mapped: LocalTrack[] = fresh.map((item) => {
         const id = item.libraryId
           ? stableDownloadTrackId(item.libraryId)
@@ -137,6 +165,9 @@ export function useDiskLibrary(): UseDiskLibraryResult {
         fileSize: item.size,
         ...(item.origin ? { origin: item.origin } : {}),
         ...(item.externalId ? { externalId: item.externalId } : {}),
+        ...(item.podcast ? { podcast: true } : {}),
+        ...(item.videoHeight ? { videoHeight: item.videoHeight } : {}),
+        ...(item.video ? { hasVideo: true } : {}),
       };});
       if (requestIdRef.current !== requestId) return;
       setTracks(mapped);
@@ -145,9 +176,22 @@ export function useDiskLibrary(): UseDiskLibraryResult {
       setDownloadedExternalIds(
         data.map((item) => item.externalId).filter((id): id is string => !!id),
       );
+      setPodcastExternalIds(
+        data.filter((item) => item.podcast).map((item) => item.externalId).filter((id): id is string => !!id),
+      );
+      setVideoHeightsByExternalId(
+        Object.fromEntries(
+          data
+            .filter((item) => item.videoHeight && item.externalId)
+            .map((item) => [item.externalId as string, item.videoHeight as number]),
+        ),
+      );
       setDownloadedStems(data.map((item) => diskStem(item.fileName)));
     } catch (err) {
-      // A failed read must not erase the list on screen; only the error message changes.
+      // Only the message changes: a folder read that fails (or times out on a
+      // large library) must not erase the list already on screen. Wiping it
+      // collapsed Most Played onto the playlists for as long as the read took.
+      // A successful read of an empty folder still clears the list properly.
       // A stale read stays silent: a newer reload already owns the screen.
       if (requestIdRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : "Liste alınamadı.");
@@ -156,7 +200,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
     }
   }, [t]);
 
-  // The server write may lag; reread briefly so the user never has to refresh.
+  // One read after download/upload is not always enough (the server write may
+  // lag); watch briefly so the user never has to refresh. Bounded attempts.
   const reloadUntilVisible = useCallback(async (fileName: string): Promise<boolean> => {
     for (let attempt = 0; attempt < 4; attempt++) {
       if (unmountedRef.current) return false;
@@ -167,12 +212,17 @@ export function useDiskLibrary(): UseDiskLibraryResult {
     return tracksRef.current.some((track) => track.fileName === fileName);
   }, [reload]);
 
-  // Read at startup and on language change; the timer avoids React Compiler lint.
+  // Read once at startup and on language change. The call goes through a timer:
+  // direct setState in the effect body breaks the React Compiler lint.
   useEffect(() => {
     const timer = setTimeout(() => {
       void reload();
     }, 0);
-    // A device transfer writes files behind this list's back; reload on its events.
+    // A device transfer writes audio, covers and records straight into the
+    // folder, behind this list's back. The settings view announces each batch
+    // of finished songs while the copy runs and once more when it ends, so a
+    // long transfer fills the library as it goes instead of doing nothing
+    // visible until the very last file.
     const adopt = () => {
       void reload();
     };
@@ -186,6 +236,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
   return {
     tracks,
     downloadedExternalIds,
+    podcastExternalIds,
+    videoHeightsByExternalId,
     downloadedStems,
     legacyIdMapping,
     isLoading,

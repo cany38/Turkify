@@ -2,6 +2,23 @@ import { expect, test } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 
+/** Uygulamadan yukari yuruyup kardes platformlari barindiran calisma alani kokunu bulur. */
+function findRepoRoot(start: string): string {
+  let dir = path.resolve(start);
+  for (let i = 0; i < 8; i++) {
+    if (
+      fs.existsSync(path.join(dir, "turkify android")) ||
+      fs.existsSync(path.join(dir, "Turkify windows"))
+    ) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error(`workspace root not found above ${start}`);
+}
+
 /**
  * A LAN start binds 0.0.0.0, so Next's image optimizer fetches the source
  * image from the server with `Host: 0.0.0.0:<port>`. The pairing gate sees a
@@ -16,7 +33,7 @@ const PACKAGES = ["Turkify windows", "turkify mac", "turkify linux", "turkify an
 test("image optimization stays off, or the LAN pairing gate breaks every image", () => {
   for (const name of PACKAGES) {
     const config = fs.readFileSync(
-      path.resolve(__dirname, "../../..", name, "app/next.config.ts"),
+      path.join(findRepoRoot(__dirname), name, "app/next.config.ts"),
       "utf8",
     );
     expect(config, `${name}: images.unoptimized must stay true`).toMatch(

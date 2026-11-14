@@ -303,6 +303,10 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
 
     for (const [fileName, entry] of Object.entries(meta)) {
       if (!audioFileSet.has(fileName)) continue;
+      // A video podcast shares the `.webm` extension with an audio download,
+      // and its record is the only thing that tells them apart. Migrating one
+      // would replace the picture with an audio-only file, so it stays put.
+      if (entry.videoHeight) continue;
       if (!entry.libraryId || !entry.origin || !entry.externalId) continue;
       tracks.push({
         libraryId: entry.libraryId,
@@ -433,7 +437,8 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       return failTrack(job, track, "metadata_failed");
     }
 
-    // Once metadata commits, the replacement is the master copy.
+    // Once metadata commits, the replacement is the master copy. If a later
+    // state write blows up, restart recognizes this stage from metadata.
     track.state = "metadata_committed";
     return save(job);
   }
@@ -472,7 +477,11 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       track.libraryId,
     );
 
-    // Crash recovery: a previous attempt may have moved the replacement in but died before finishing.
+    // Crash recovery: a previous attempt may have moved the replacement into
+    // the main folder but died before `replacement_ready` was written. When
+    // the name is on the job, verify the file; continue without re-downloading
+    // when valid. An invalid or missing file is safely ignored (never deleted,
+    // it might be the user's) and a fresh download runs.
     if (track.replacementFileName) {
       const orphanPath = path.join(deps.musicsDir, track.replacementFileName);
       let recovered = false;
@@ -505,7 +514,8 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
 
     let downloadedPath: string;
     try {
-      // Start staging clean so a leftover file cannot mismatch the post-download search.
+      // Start staging clean: a leftover file from a half-done attempt must not
+      // mismatch the post-download search (findAudio).
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
       await fs.mkdir(stagingDir, { recursive: true });
       downloadedPath = await deps.download({
@@ -555,7 +565,9 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
         info.ext,
       );
       replacementPath = path.join(deps.musicsDir, replacementName);
-      // Intent hits disk first: on a crash between rename and `replacement_ready`, recovery claims the file.
+      // Intent hits disk first: on a crash between rename and
+      // `replacement_ready`, restart claims the file via this name on the job
+      // (recovery above). State deliberately stays `downloading` for now.
       track.replacementFileName = replacementName;
       job = await save(job);
       await fs.rename(downloadedPath, replacementPath);
@@ -563,7 +575,9 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       track.state = "replacement_ready";
       job = await save(job);
     } catch {
-      // Nothing leaked when rename never finished; when it did, the file stays for recovery.
+      // When rename never finished, no file leaked into the main folder; when
+      // rename finished but save blew up, the file stays deliberately untouched
+      // for recovery to find.
       if (!moved) track.replacementFileName = undefined;
       if (!moved && replacementPath) await fs.unlink(replacementPath).catch(() => undefined);
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
@@ -577,18 +591,13 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     return finishMetadataCommitted(job, track);
   }
 
-  async function run(id: string): Promise<CodecMigrationJob> {
+  async function finish(id?: string): Promise<CodecMigrationJob | null> {
     let job = await getStatus();
-    if (!job || job.id !== id) throw new InvalidMigrationStateError();
-
-    for (const track of job.tracks) {
-      if (isTerminal(track.state)) continue;
-      job = await processTrack(job, track);
-    }
+    if (!job) return null;
+    if (id && job.id !== id) return null;
     job.state = "completed";
     job.currentTitle = undefined;
     job = await save(job);
-    // Drop the finished job's staging leftovers; user files untouched.
     await fs
       .rm(path.join(deps.musicsDir, ".turkify-codec-staging", job.id), {
         recursive: true,
@@ -598,10 +607,32 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     return job;
   }
 
+  async function run(id: string): Promise<CodecMigrationJob> {
+    let job = await getStatus();
+    if (!job || job.id !== id) throw new InvalidMigrationStateError();
+
+    try {
+      for (const track of job.tracks) {
+        if (isTerminal(track.state)) continue;
+        try {
+          job = await processTrack(job, track);
+        } catch (trackError) {
+          console.error("Track migration failed", trackError);
+          job = await failTrack(job, track, "download_failed");
+        }
+      }
+    } finally {
+      job = (await finish(id)) ?? job;
+    }
+    return job;
+  }
+
   async function retry(id: string): Promise<CodecMigrationJob> {
     let job = await getStatus();
     if (!job || job.id !== id) throw new InvalidMigrationStateError();
-    // Retry on a running job is rejected so it never races the active run loop.
+    // Retry on a running job is rejected at service level so it never races
+    // the active run loop. The UI already blocks it; this is the second gate.
+    // A finished job (state completed) is always retryable.
     if (job.state === "running") throw new MigrationConflictError();
     for (const track of job.tracks) {
       if (track.state !== "failed") continue;
@@ -617,9 +648,11 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
   async function dismiss(id: string): Promise<null> {
     const job = await getStatus();
     if (!job || job.id !== id) throw new InvalidMigrationStateError();
-    // Dismiss is rejected so a running job never dangles.
+    // Dismiss is rejected so a running job never dangles; half-done files stay
+    // the active run loop's responsibility.
     if (job.state === "running") throw new MigrationConflictError();
-    // Only the job's own staging folder is cleaned; user files untouched.
+    // Closing a finished summary: only the job's own staging folder is
+    // cleaned, user files untouched.
     await fs
       .rm(path.join(deps.musicsDir, ".turkify-codec-staging", job.id), {
         recursive: true,
@@ -630,7 +663,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     return null;
   }
 
-  return { start, run, retry, dismiss, getStatus };
+  return { start, run, retry, dismiss, finish, getStatus };
 }
 
 /** A finished job record bridges the ids missing from old-version metadata. */

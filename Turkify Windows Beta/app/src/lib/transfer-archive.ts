@@ -11,22 +11,48 @@ import { ensureTrackLibraryIds } from "./track-meta";
 import type { LibraryState, Track, YoutubeKey } from "./types";
 import { isValidYoutubeKey } from "./youtube-key";
 
-/** The "Send to iPhone" file: one tar holding the whole `Musics` library plus browser-only settings, streamed with an exact Content-Length. Server side only. */
+/**
+ * The "Send to iPhone" file: one plain tar holding the whole `Musics` library
+ * plus the settings that live only in this browser.
+ *
+ * Why a file and not the paired-device pull: the iPhone app is a Safari PWA
+ * served over HTTPS, and Safari will not let an HTTPS page talk to this
+ * computer's plain-http LAN address. A file carried over AirDrop or Files has
+ * no such wall.
+ *
+ * Why tar: every size is known before the first byte goes out, so the archive
+ * streams straight from disk with an exact Content-Length, and the phone can
+ * index it by reading 512-byte headers without unpacking anything. No new
+ * dependency either, which matters for the offline packages.
+ *
+ * Layout: `turkify-transfer.json` (manifest) first, then `media/NNNNN.ext` and
+ * `covers/NNNNN.ext`. Entry names are ASCII on purpose; the real (often
+ * Turkish) file names ride inside the manifest, so the 100-byte tar name
+ * field never truncates anything.
+ *
+ * Server side only: uses `fs`/`path`, must not enter the client bundle.
+ */
 
 export const TRANSFER_ARCHIVE_FORMAT = "turkify-transfer";
 export const TRANSFER_ARCHIVE_VERSION = 1;
 export const TRANSFER_MANIFEST_ENTRY = "turkify-transfer.json";
 /** Same cap as the phone's IndexedDB store; a larger file would be refused there anyway. */
 export const TRANSFER_MAX_AUDIO_BYTES = 200 * 1024 * 1024;
+/** Video podcasts run far larger; the download route itself allows up to 4 GB. */
+export const TRANSFER_MAX_VIDEO_BYTES = 4096 * 1024 * 1024;
 
 const MAX_COVER_BYTES = 5 * 1024 * 1024;
 const MAX_SETTINGS_ENTRIES = 500;
 const MAX_ID_LENGTH = 200;
 const BLOCK = 512;
-const READ_CHUNK = 1024 * 1024;
+const READ_CHUNK = 256 * 1024;
 const DURATIONS_FILE = ".turkify-durations.json";
 
 const AUDIO_EXTENSIONS = new Set([".mp3", ".m4a", ".opus", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac"]);
+// A downloaded podcast is part of the library like any song is, so it rides
+// the same archive. Only the containers the app can actually play.
+const VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".webm", ".mkv", ".mov"]);
+const TRANSFERABLE_EXTENSIONS = new Set([...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]);
 const COVER_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 
 export interface TransferSettings {
@@ -119,7 +145,11 @@ function catalogByFileName(catalog: readonly Track[]): Map<string, { id: string;
   return out;
 }
 
-/** Decides what goes into the archive; mirrors `/api/media/list`, removed tracks stay behind. */
+/**
+ * Decides what goes into the archive. Mirrors `/api/media/list`: root-level
+ * audio only, cover from the info record or a same-named image. Tracks the
+ * user removed stay behind, like the paired-device pull does.
+ */
 export async function planTransferArchive(
   dir: string,
   catalog: readonly Track[] = LIBRARY_TRACKS,
@@ -141,7 +171,7 @@ export async function planTransferArchive(
   const audioNames = entries
     .filter((entry) => entry.isFile() && !entry.name.startsWith("."))
     .map((entry) => entry.name)
-    .filter((name) => AUDIO_EXTENSIONS.has(path.extname(name).toLowerCase()))
+    .filter((name) => TRANSFERABLE_EXTENSIONS.has(path.extname(name).toLowerCase()))
     .sort((a, b) => a.localeCompare(b));
 
   const tracks: TransferManifestTrack[] = [];
@@ -152,7 +182,8 @@ export async function planTransferArchive(
     const audioPath = path.join(dir, fileName);
     const stat = await statFile(audioPath);
     if (!stat || stat.size === 0) continue;
-    if (stat.size > TRANSFER_MAX_AUDIO_BYTES) {
+    const isVideo = VIDEO_EXTENSIONS.has(path.extname(fileName).toLowerCase());
+    if (stat.size > (isVideo ? TRANSFER_MAX_VIDEO_BYTES : TRANSFER_MAX_AUDIO_BYTES)) {
       skippedLarge += 1;
       continue;
     }
@@ -229,13 +260,18 @@ function cleanRemixValues(value: unknown): { speed: number; reverb: number; bass
   return sanitizeRemix({ speed, reverb, bass });
 }
 
-/** Settings come from the browser; every field is validated again, malformed ones are dropped. */
+/**
+ * Settings come from this computer's browser inside the export request. Every
+ * field is validated again here; anything malformed is dropped rather than
+ * failing the whole export.
+ */
 export function cleanTransferSettings(input: unknown): TransferSettings {
   if (!isRecord(input)) return {};
   const out: TransferSettings = {};
   const youtube = input.youtube;
   if (isValidYoutubeKey(youtube)) out.youtube = { apiKey: youtube.apiKey.trim() };
-  // Only a format this browser actually stored should travel.
+  // parseAudioFormat answers a missing value with the default; only a format
+  // this browser actually stored should travel.
   if (typeof input.audioFormat === "string") {
     const format = parseAudioFormat(input.audioFormat);
     if (format.ok) out.audioFormat = format.value;
@@ -292,7 +328,7 @@ export function tarHeader(name: string, size: number, mtimeSeconds: number): Uin
   writeOctal(header, 136, 12, mtimeSeconds);
   header.fill(0x20, 148, 156);
   header[156] = 0x30;
-  header.set(Buffer.from("ustar 00", "ascii"), 257);
+  header.set(Buffer.from("ustar 00", "ascii"), 257);
   let checksum = 0;
   for (const byte of header) checksum += byte;
   header.set(Buffer.from(`${checksum.toString(8).padStart(6, "0")}\0 `, "ascii"), 148);
@@ -325,11 +361,12 @@ async function* fileBytes(file: ArchiveFile): AsyncGenerator<Uint8Array> {
   }
   try {
     while (handle && remaining > 0) {
-      const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK, remaining));
+      const chunkSize = Math.min(READ_CHUNK, remaining);
+      const buffer = Buffer.alloc(chunkSize);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
       if (bytesRead === 0) break;
       remaining -= bytesRead;
-      yield buffer.subarray(0, bytesRead);
+      yield new Uint8Array(buffer.subarray(0, bytesRead));
     }
   } finally {
     await handle?.close().catch(() => undefined);
@@ -356,34 +393,74 @@ async function* archiveChunks(plan: TransferArchivePlan, manifest: Uint8Array, m
 /** Streams the archive from disk; `size` is exact, so the browser shows real progress. */
 export function createTransferArchiveStream(
   plan: TransferArchivePlan,
-  settings: TransferSettings,
+  settings: TransferSettings = {},
   createdAt: number = Date.now(),
 ): { stream: ReadableStream<Uint8Array>; size: number } {
-  const manifest = Buffer.from(JSON.stringify({
-    format: TRANSFER_ARCHIVE_FORMAT,
-    version: TRANSFER_ARCHIVE_VERSION,
-    createdAt,
-    tracks: plan.tracks,
-    library: plan.library,
-    settings,
-  }), "utf8");
-  const size = BLOCK + paddedSize(manifest.length)
-    + plan.files.reduce((total, file) => total + BLOCK + paddedSize(file.size), 0)
-    + BLOCK * 2;
-  const chunks = archiveChunks(plan, manifest, Math.floor(createdAt / 1000));
-  const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const next = await chunks.next();
-        if (next.done) controller.close();
-        else controller.enqueue(next.value);
-      } catch (error) {
-        controller.error(error);
+  // Strip huge embedded cover data urls from manifest to prevent V8 512MB string limit crash
+  const sanitizedLibrary = plan.library
+    ? {
+        ...plan.library,
+        playlists: plan.library.playlists?.map((p) => {
+          if (p.cover && p.cover.startsWith("data:") && p.cover.length > 200_000) {
+            const { cover: _cover, ...rest } = p;
+            return rest;
+          }
+          return p;
+        }),
       }
+    : null;
+
+  const manifest = Buffer.from(
+    JSON.stringify({
+      format: TRANSFER_ARCHIVE_FORMAT,
+      version: TRANSFER_ARCHIVE_VERSION,
+      createdAt,
+      tracks: plan.tracks,
+      library: sanitizedLibrary,
+      settings,
+    }),
+    "utf8",
+  );
+  const size =
+    BLOCK +
+    paddedSize(manifest.length) +
+    plan.files.reduce((total, file) => total + BLOCK + paddedSize(file.size), 0) +
+    BLOCK * 2;
+  const chunks = archiveChunks(plan, manifest, Math.floor(createdAt / 1000));
+  let isClosed = false;
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        if (isClosed) return;
+        // Backpressure control: if downstream consumer's buffer is saturated, do not pull more
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+          return;
+        }
+        try {
+          const next = await chunks.next();
+          if (next.done) {
+            isClosed = true;
+            controller.close();
+          } else {
+            controller.enqueue(next.value);
+          }
+        } catch (error) {
+          isClosed = true;
+          controller.error(error);
+        }
+      },
+      async cancel() {
+        isClosed = true;
+        await chunks.return(undefined);
+      },
     },
-    async cancel() {
-      await chunks.return(undefined);
+    {
+      // High water mark capped to prevent memory accumulation while backpressure resolves
+      highWaterMark: 2,
+      size() {
+        return 1;
+      },
     },
-  });
+  );
   return { stream, size };
 }

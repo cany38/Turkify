@@ -8,7 +8,25 @@ import type { ExternalTrack, LocalTrack, Track } from "./types";
 const SESSION_TTL_MS = 30 * 60 * 1000;
 /** An empty answer (artist unknown to Spotify) is asked again soon; errors are never kept. */
 const EMPTY_TTL_MS = 2 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 200;
 const sessionCache = new Map<string, { expires: number; tracks: ExternalTrack[] }>();
+
+function rememberSimilarSession(cacheKey: string, tracks: ExternalTrack[]): void {
+  const now = Date.now();
+  sessionCache.delete(cacheKey);
+  sessionCache.set(cacheKey, {
+    expires: now + (tracks.length > 0 ? SESSION_TTL_MS : EMPTY_TTL_MS),
+    tracks,
+  });
+  for (const [key, entry] of sessionCache) {
+    if (entry.expires <= now) sessionCache.delete(key);
+  }
+  while (sessionCache.size > CACHE_MAX_ENTRIES) {
+    const oldest = sessionCache.keys().next();
+    if (oldest.done) break;
+    sessionCache.delete(oldest.value);
+  }
+}
 
 /** Similar tracks, or the real reason none came. Aborted requests carry neither. */
 export interface SimilarResult {
@@ -43,15 +61,16 @@ export async function fetchSimilarTracks(
   limit: number,
   signal?: AbortSignal,
 ): Promise<SimilarResult> {
-  const seedArtist = artist.trim();
+  const seedArtist = ensureWellFormed(artist).trim();
+  const seedTitle = ensureWellFormed(title).trim();
   if (!seedArtist) return { tracks: [] };
-  const cacheKey = `${normalizeSimilarKey(seedArtist)}\n${normalizeSimilarKey(title)}`;
+  const cacheKey = `${normalizeSimilarKey(seedArtist)}\n${normalizeSimilarKey(seedTitle)}`;
   const cached = sessionCache.get(cacheKey);
   if (cached && cached.expires > Date.now()) return { tracks: cached.tracks.slice(0, limit) };
   try {
     const params = new URLSearchParams({
       artist: seedArtist,
-      title: title.trim(),
+      title: seedTitle,
       limit: String(limit),
     });
     const res = await fetch(`/api/spotify/similar?${params.toString()}`, { signal });
@@ -61,10 +80,7 @@ export async function fetchSimilarTracks(
       return { tracks: [], error: reason };
     }
     const tracks = Array.isArray(data.results) ? data.results.filter(isExternalTrack) : [];
-    sessionCache.set(cacheKey, {
-      expires: Date.now() + (tracks.length > 0 ? SESSION_TTL_MS : EMPTY_TTL_MS),
-      tracks,
-    });
+    rememberSimilarSession(cacheKey, tracks);
     return { tracks: tracks.slice(0, limit) };
   } catch (err) {
     if (signal?.aborted) return { tracks: [] };
@@ -72,10 +88,35 @@ export async function fetchSimilarTracks(
   }
 }
 
+/**
+ * Ensures a string has no lone surrogate code points, avoiding `URIError: URI malformed`
+ * when encoding or matching.
+ */
+export function ensureWellFormed(value: string): string {
+  if (typeof value !== "string") return "";
+  if (typeof (value as unknown as { toWellFormed?: () => string }).toWellFormed === "function") {
+    return value.toWellFormed();
+  }
+  return value.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    "\uFFFD",
+  );
+}
+
+export function safeEncodeURIComponent(value: string): string {
+  try {
+    return encodeURIComponent(ensureWellFormed(value));
+  } catch {
+    return encodeURIComponent(value.replace(/[\uD800-\uDFFF]/g, ""));
+  }
+}
+
 /** Stream address of a Spotify record; shared shape with the search flow. */
 export function spotifyStreamUrl(track: ExternalTrack, format: AudioFormat): string {
+  const title = ensureWellFormed(track.title);
+  const artist = ensureWellFormed(track.artist);
   const durationParam = track.duration > 0 ? `&duration=${Math.round(track.duration)}` : "";
-  return `/api/stream?q=${encodeURIComponent(`${track.title} ${track.artist}`)}&title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist)}&format=${format}${durationParam}`;
+  return `/api/stream?q=${safeEncodeURIComponent(`${title} ${artist}`)}&title=${safeEncodeURIComponent(title)}&artist=${safeEncodeURIComponent(artist)}&format=${format}${durationParam}`;
 }
 
 /** Turns a similar record into a playable session track without downloading. */
@@ -131,5 +172,6 @@ export function streamedTrackToExternal(track: Track | null | undefined): Extern
     source: "youtube",
     videoId,
     externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    ...(track.podcast ? { podcast: true } : {}),
   };
 }

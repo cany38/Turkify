@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 
 const cache = new Map<string, { values: string[]; expires: number }>();
 
-// Suggest body may be windows-1254; try UTF-8 first.
+/**
+ * The suggestion service mostly sends Turkish characters as windows-1254
+ * bytes; read as UTF-8, Turkish letters turn to replacement chars. Try strict UTF-8 first,
+ * fall back to windows-1254.
+ */
 export function decodeSuggestBody(bytes: ArrayBuffer): string {
   const view = new Uint8Array(bytes);
   try {

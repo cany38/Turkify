@@ -35,7 +35,10 @@ export interface DownloadQueueOptions {
 const defaultSleep = (milliseconds: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
-/** In-process media queue: serializes provider work, codec retries ahead of not-yet-started normal work. */
+/**
+ * In-process media queue. It serializes provider work without persisting any
+ * queue metadata, and gives codec retries priority over not-yet-started normal work.
+ */
 export class DownloadQueue {
   private readonly gapMs: number;
   private readonly now: () => number;

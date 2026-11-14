@@ -57,6 +57,9 @@ const SIMILAR_MAX_TRACKS = 30;
 export class SpotifyWebError extends Error {}
 
 let tokenCache: { token: string; expiresAt: number } | null = null;
+export function resetSpotifyTokenCache(): void {
+  tokenCache = null;
+}
 const hashCache = new Map<string, string>();
 let hashLookup: Promise<void> | null = null;
 
@@ -111,12 +114,19 @@ export function parseEmbedSession(html: string): { token: string; expiresAt: num
 }
 
 async function anonymousToken(fresh = false): Promise<string> {
+  if (fresh) tokenCache = null;
   // The token lives about ten minutes; renew a little before it runs out.
   if (!fresh && tokenCache && Date.now() < tokenCache.expiresAt - 30_000) return tokenCache.token;
   const { status, text } = await fetchText(TOKEN_EMBED_URL);
-  if (status !== 200) throw new SpotifyWebError(`Spotify oturumu açılamadı (embed ${status}).`);
+  if (status !== 200) {
+    tokenCache = null;
+    throw new SpotifyWebError(`Spotify oturumu açılamadı (embed ${status}).`);
+  }
   const session = parseEmbedSession(text);
-  if (!session) throw new SpotifyWebError("Spotify embed sayfasında oturum anahtarı yok.");
+  if (!session) {
+    tokenCache = null;
+    throw new SpotifyWebError("Spotify embed sayfasında oturum anahtarı yok.");
+  }
   tokenCache = { token: session.token, expiresAt: session.expiresAt ?? Date.now() + 5 * 60_000 };
   return session.token;
 }
@@ -199,10 +209,13 @@ async function pathfinder<T>(operation: string, variables: Record<string, unknow
         extensions: { persistedQuery: { version: 1, sha256Hash: hash } },
       }),
     });
-    if (status === 401 && !renewedToken) {
-      renewedToken = true;
-      token = await anonymousToken(true);
-      continue;
+    if (status === 401) {
+      tokenCache = null;
+      if (!renewedToken) {
+        renewedToken = true;
+        token = await anonymousToken(true);
+        continue;
+      }
     }
     if (status === 412 && !renewedHash) {
       renewedHash = true;
@@ -411,4 +424,101 @@ export async function spotifySimilarTracks(artist: string): Promise<SpotifyTrack
     if (merged.length >= SIMILAR_MAX_TRACKS) break;
   }
   return merged;
+}
+
+export interface SpotifyWebPlaylist {
+  name: string;
+  cover: string;
+  tracks: SpotifyTrack[];
+  totalCount: number;
+}
+
+/**
+ * Fetches a Spotify playlist with pagination for playlists longer than 100 tracks.
+ * Pages through the playlist using the web player's Pathfinder GraphQL query until all tracks are fetched.
+ */
+export async function fetchSpotifyPlaylistWeb(
+  playlistId: string,
+  limitPerPage = 100,
+): Promise<SpotifyWebPlaylist> {
+  const match = /(?:playlist[/:])([A-Za-z0-9]{10,40})(?:[/?&#]|$)/.exec(playlistId.trim());
+  const cleanId = match?.[1] ?? (
+    /^[A-Za-z0-9]{10,40}$/.test(playlistId.trim())
+      ? playlistId.trim()
+      : playlistId.replace(/^spotify:playlist:/, "").replace(/\?.*$/, "").trim()
+  );
+  const uri = `spotify:playlist:${cleanId}`;
+
+  let offset = 0;
+  let playlistName = "Spotify playlist";
+  let coverUrl = "";
+  let totalCount = 0;
+  const allTracks: SpotifyTrack[] = [];
+  const seenIds = new Set<string>();
+
+  while (true) {
+    const data = await pathfinder<{
+      playlistV2?: {
+        name?: unknown;
+        images?: { items?: Array<{ sources?: PathfinderImage[] } | null> };
+        content?: {
+          totalCount?: unknown;
+          pagingInfo?: { offset?: unknown; limit?: unknown };
+          items?: Array<{
+            itemV2?: {
+              __typename?: string;
+              data?: PathfinderTrack;
+            };
+            item?: { data?: PathfinderTrack };
+          } | null>;
+        };
+      };
+    }>("fetchPlaylist", { uri, offset, limit: limitPerPage });
+
+    const pl = data.playlistV2;
+    if (!pl) break;
+
+    if (offset === 0) {
+      if (typeof pl.name === "string" && pl.name.trim()) {
+        playlistName = pl.name.trim();
+      }
+      const firstImageSources = pl.images?.items?.[0]?.sources;
+      coverUrl = bestCover(firstImageSources);
+      if (typeof pl.content?.totalCount === "number") {
+        totalCount = pl.content.totalCount;
+      }
+    }
+
+    const items = pl.content?.items ?? [];
+    if (items.length === 0) break;
+
+    let addedAny = false;
+    for (const entry of items) {
+      const rawTrack = entry?.itemV2?.data ?? entry?.item?.data;
+      const track = mapPathfinderTrack(rawTrack);
+      if (track && !seenIds.has(track.id)) {
+        seenIds.add(track.id);
+        allTracks.push(track);
+        addedAny = true;
+      }
+    }
+
+    const reportedTotal =
+      typeof pl.content?.totalCount === "number" ? pl.content.totalCount : totalCount;
+    if (reportedTotal > totalCount) totalCount = reportedTotal;
+
+    offset += items.length;
+
+    // Terminate when all items are fetched, no new items were added, or end reached
+    if ((totalCount > 0 && offset >= totalCount) || !addedAny || items.length < limitPerPage) {
+      break;
+    }
+  }
+
+  return {
+    name: playlistName,
+    cover: coverUrl || FALLBACK_COVER,
+    tracks: allTracks,
+    totalCount: Math.max(totalCount, allTracks.length),
+  };
 }

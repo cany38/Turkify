@@ -3,11 +3,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { SmartNotice } from "../lib/smart-queue";
+import { SONG_SPEED_MAX, VIDEO_SPEED_MAX, isVideoTrack } from "../lib/podcast";
 
 /** How long a shuffle/repeat notice stays above the controls. */
 const NOTICE_MS = 2600;
 
-/** Short notices above the play controls, one per kind. */
+/**
+ * Short notices above the play controls. One per kind: pressing again renews
+ * it; two different notices stack (older on top) instead of overlapping.
+ */
 function useSmartNotices() {
   const [notices, setNotices] = useState<{ id: number; kind: SmartNotice }[]>([]);
   const seqRef = useRef(0);
@@ -58,6 +62,7 @@ import type { RemixExportFormat } from "../lib/remix-export";
 import { formatDuration, formatTotalDuration } from "../data/tracks";
 import {
   CheckIcon,
+  ChevronDownIcon,
   CloseIcon,
   DotsIcon,
   DownloadIcon,
@@ -72,14 +77,21 @@ import {
   RemixIcon,
   ShuffleIcon,
   TrashIcon,
+  VideoIcon,
   VolumeIcon,
 } from "./icons";
+import { PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
 import { useI18n } from "./locale-provider";
 import { YoutubeBlockHint } from "./youtube-block-hint";
 import { isYoutubeBlockError } from "../lib/youtube-block-hint";
 import { useRemixExport } from "../hooks/use-remix-export";
 
-/** Marquee title when it overflows. */
+/**
+ * Player-bar title with a gentle marquee when it does not fit: eases to the
+ * end, pauses and eases back. A fitting title stays still. The cycle scales
+ * with the distance (~35 px/s per direction) so long titles never scroll
+ * faster than short ones.
+ */
 function MarqueeText({ text }: { text: string }) {
   const containerRef = useRef<HTMLSpanElement | null>(null);
   const textRef = useRef<HTMLSpanElement | null>(null);
@@ -100,6 +112,7 @@ function MarqueeText({ text }: { text: string }) {
     return () => observer.disconnect();
   }, [text]);
 
+  // Forward run is 38% of the keyframe cycle; 9.5 ≈ 25 px/s × 0.38⁻¹.
   const durationSec = shift === null ? 0 : Math.max(16, Math.round(shift / 9.5));
 
   return (
@@ -157,7 +170,15 @@ interface PlayerProps {
   menuDownloaded: boolean;
   menuDownloading: boolean;
   menuDownloadError: string | null;
-  onDownloadCurrent: () => void;
+  /** The playing track is a podcast: the download opens a quality menu. */
+  menuPodcast: boolean;
+  menuPodcastQuality: PodcastQuality;
+  onPodcastQualityChange: (quality: PodcastQuality) => void;
+  onDownloadCurrent: (quality?: PodcastQuality) => void;
+  /** The current track has a video picture; the bar offers a show/hide toggle. */
+  hasVideo: boolean;
+  videoOpen: boolean;
+  onToggleVideo: () => void;
   onDismissError: () => void;
   remix: RemixSettings;
   onRemix: (next: RemixSettings) => void;
@@ -203,7 +224,13 @@ export function Player({
   menuDownloaded,
   menuDownloading,
   menuDownloadError,
+  menuPodcast,
+  menuPodcastQuality,
+  onPodcastQualityChange,
   onDownloadCurrent,
+  hasVideo,
+  videoOpen,
+  onToggleVideo,
   onDismissError,
   remix,
   onRemix,
@@ -230,6 +257,7 @@ export function Player({
   const [menuKeyAtOpen, setMenuKeyAtOpen] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
+  const [downloadQualityOpen, setDownloadQualityOpen] = useState(false);
   // The menu belongs to the page+track it opened on; a navigation or track
   // change closes it. The key mismatch hides it immediately, the render-time
   // reset below drops the open flag so returning never reopens it.
@@ -237,12 +265,14 @@ export function Player({
   const menuVisible = menuOpen && menuKeyAtOpen === menuKey;
   if (menuOpen && menuKeyAtOpen !== menuKey) {
     setMenuOpen(false);
+    setDownloadQualityOpen(false);
   }
   const toggleMenu = () => {
     if (!menuVisible) {
       setMenuKeyAtOpen(menuKey);
       setPickerOpen(false);
       setPickerMessage(null);
+      setDownloadQualityOpen(false);
       setMenuOpen(true);
       return;
     }
@@ -326,6 +356,7 @@ export function Player({
     const el = volumeWrapRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      // Wheel over the volume bar: volume changes, the page never scrolls.
       e.preventDefault();
       const step = e.deltaY < 0 ? 0.05 : -0.05;
       const base = muted ? 0 : volume;
@@ -345,6 +376,7 @@ export function Player({
       const target = e.target as HTMLElement | null;
       const input = target?.closest?.('input[type="range"]') as HTMLInputElement | null;
       if (!input || input.disabled) return;
+      // Same feel as the volume bar: the wheel scrolls, the page never does.
       e.preventDefault();
       const step = Number(input.step) > 0 ? Number(input.step) : 0.05;
       const min = Number(input.min);
@@ -462,7 +494,9 @@ export function Player({
                 id="remix-speed"
                 type="range"
                 min={0.5}
-                max={1.5}
+                // A video's picture follows the sound at any rate, so its
+                // ceiling is 2x; a song's slider stays where it always was.
+                max={isVideoTrack(currentTrack) ? VIDEO_SPEED_MAX : SONG_SPEED_MAX}
                 step={0.05}
                 value={remix.speed}
                 onChange={(e) =>
@@ -594,6 +628,9 @@ export function Player({
               {t.remix.levelerUnavailable}
             </p>
           )}
+          {/* Download only makes sense with a real remix; at default settings
+              the file would copy the original. LAN companions save locally
+              but never export through the host's folder. */}
           {remixActive && currentTrack && downloadsEnabled && (
             <div className="mt-3 space-y-2 border-t border-[#181818] pt-3">
               <div className="flex items-center gap-2" role="group" aria-label={t.remixExport.formatLabel}>
@@ -750,6 +787,8 @@ export function Player({
                   )}
                 </p>
                 <p className="truncate text-xs text-[#B3B3B3]">
+                  {/* Resolution can take 2-3 seconds; the state prints so the
+                      quiet wait never reads as "not playing". */}
                   {isResolving ? t.player.resolving : currentTrack.artist}
                 </p>
               </div>
@@ -787,6 +826,20 @@ export function Player({
             </div>
           )}
           <div className="flex items-center gap-1 sm:gap-2">
+            {hasVideo && (
+              <button
+                type="button"
+                onClick={onToggleVideo}
+                aria-pressed={videoOpen}
+                aria-label={videoOpen ? t.player.hideVideo : t.player.showVideo}
+                title={videoOpen ? t.player.hideVideo : t.player.showVideo}
+                className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
+                  videoOpen ? "text-[#F5C518]" : "text-[#B3B3B3] hover:text-white"
+                }`}
+              >
+                <VideoIcon className="h-5 w-5" />
+              </button>
+            )}
             <button
               ref={remixButtonRef}
               type="button"
@@ -920,6 +973,20 @@ export function Player({
                 <DotsIcon className="h-5 w-5" />
               </button>
               {menuVisible && currentTrack && (
+                /*
+                 * Anchored by its right edge, not centred on the button.
+                 *
+                 * The dots sit at the end of the control row, so a panel
+                 * centred on them (`left-1/2 -translate-x-1/2 w-max`) hung
+                 * half its width past the screen. On a phone the part that
+                 * got cut off held the playlist names, their in-list ticks
+                 * and the "removed from list" notice - which is why the
+                 * add/remove toggle looked like it was missing here, though
+                 * it has always been the same handler the rest of the app
+                 * uses. Growing leftwards from the button keeps every row on
+                 * screen, and the rows carry their labels like the
+                 * full-screen player's menu rather than being bare icons.
+                 */
                 <div
                   ref={menuPanelRef}
                   role="dialog"
@@ -927,24 +994,85 @@ export function Player({
                   className="plk-scroll absolute bottom-[calc(100%+0.5rem)] right-0 z-40 max-h-[calc(100dvh-9rem)] w-72 max-w-[calc(100vw-1.5rem)] overflow-y-auto rounded-lg border border-[#282828] bg-[#282828] p-1 shadow-xl"
                 >
                   {menuDownloadable && !menuDownloaded ? (
-                    <button
-                      type="button"
-                      disabled={menuDownloading}
-                      onClick={onDownloadCurrent}
-                      title={menuDownloading ? t.download.downloading : menuDownloadError ?? t.download.action}
-                      className={`flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
-                        menuDownloading
-                          ? "text-[#1DB954]"
-                          : menuDownloadError
-                            ? "text-[#FF6B6B]"
-                            : "text-white"
-                      }`}
-                    >
-                      <DownloadIcon className={`h-5 w-5 shrink-0 ${menuDownloading ? "animate-pulse" : ""}`} />
-                      <span className="truncate">
-                        {menuDownloading ? t.download.downloading : t.download.action}
-                      </span>
-                    </button>
+                    menuPodcast ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={menuDownloading}
+                          onClick={() => setDownloadQualityOpen((open) => !open)}
+                          aria-expanded={downloadQualityOpen}
+                          title={
+                            menuDownloading
+                              ? t.download.downloading
+                              : menuDownloadError ?? t.externalSearch.downloadQuality
+                          }
+                          className={`flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
+                            menuDownloading
+                              ? "text-[#1DB954]"
+                              : menuDownloadError
+                                ? "text-[#FF6B6B]"
+                                : "text-white"
+                          }`}
+                        >
+                          <DownloadIcon className={`h-5 w-5 shrink-0 ${menuDownloading ? "animate-pulse" : ""}`} />
+                          <span className="truncate">
+                            {menuDownloading ? t.download.downloading : t.download.action}
+                          </span>
+                          <ChevronDownIcon
+                            className={`ml-auto h-4 w-4 shrink-0 text-[#B3B3B3] transition-transform ${
+                              downloadQualityOpen ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                        {downloadQualityOpen && (
+                          <ul className="ml-2 flex flex-col gap-0.5 rounded-md bg-[#181818] p-1">
+                            {PODCAST_QUALITIES.map((q) => (
+                              <li key={q}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDownloadQualityOpen(false);
+                                    onPodcastQualityChange(q);
+                                    onDownloadCurrent(q);
+                                  }}
+                                  className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-md px-3 text-left text-sm text-white transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                                >
+                                  <span>
+                                    {q === "audio"
+                                      ? t.externalSearch.audioOnly
+                                      : t.externalSearch.videoQuality({ height: q })}
+                                  </span>
+                                  {q === menuPodcastQuality && (
+                                    <span className="shrink-0 text-[10px] font-bold text-[#1DB954]">
+                                      {t.externalSearch.defaultQualityTag}
+                                    </span>
+                                  )}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={menuDownloading}
+                        onClick={() => onDownloadCurrent()}
+                        title={menuDownloading ? t.download.downloading : menuDownloadError ?? t.download.action}
+                        className={`flex min-h-[44px] w-full items-center gap-3 rounded-md px-3 text-left text-sm transition-colors hover:bg-[#181818] focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
+                          menuDownloading
+                            ? "text-[#1DB954]"
+                            : menuDownloadError
+                              ? "text-[#FF6B6B]"
+                              : "text-white"
+                        }`}
+                      >
+                        <DownloadIcon className={`h-5 w-5 shrink-0 ${menuDownloading ? "animate-pulse" : ""}`} />
+                        <span className="truncate">
+                          {menuDownloading ? t.download.downloading : t.download.action}
+                        </span>
+                      </button>
+                    )
                   ) : menuDownloaded ? (
                     <div className="flex min-h-[44px] items-center gap-3 px-3 text-sm text-[#1DB954]">
                       <CheckIcon className="h-5 w-5 shrink-0" />
@@ -1107,6 +1235,7 @@ export function Player({
           />
         </div>
       </div>
+      {/* Mobile seek row */}
       <div className="mx-auto flex max-w-6xl items-center gap-2 pb-1 sm:hidden">
         <span className="w-10 shrink-0 text-right text-xs text-[#B3B3B3] tabular-nums">
           {formatDuration(heardSeconds(currentTime, remix.speed))}

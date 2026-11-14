@@ -21,6 +21,7 @@ interface UseMusicSearchResult {
   loadMore: () => void;
 }
 
+
 export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify,youtube"): UseMusicSearchResult {
   const [query, setQuery] = useState("");
   const [submission, setSubmission] = useState({ query: "", version: 0 });
@@ -40,7 +41,8 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
   const abortRef = useRef<AbortController | null>(null);
   const loadMoreAbortRef = useRef<AbortController | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Paging cursors; refs not state, only runSearch/loadMore touch them.
+  // Paging cursors pulling the rest of the pool; refs not state, since only
+  // runSearch/loadMore read and write them.
   const nextSpotifyOffsetRef = useRef<number | undefined>(undefined);
   const nextYoutubePageTokenRef = useRef<string | undefined>(undefined);
   const activeQueryRef = useRef("");
@@ -84,15 +86,16 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     setYoutubeQuotaExceeded(false);
 
     try {
+      // The backup key rides along when one is stored; the route only dials it
+      // if the keyless road fails, so sending it costs nothing.
       const headers: Record<string, string> = {};
-      if (youtubeKey?.apiKey) {
-        headers["x-youtube-api-key"] = youtubeKey.apiKey;
-      }
+      if (youtubeKey?.apiKey) headers["x-youtube-api-key"] = youtubeKey.apiKey;
       const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}&sources=${encodeURIComponent(sources)}`, {
         signal: controller.signal,
         headers,
       });
-      // An empty/cut body is not JSON; report it plainly.
+      // An empty/cut body (server restart, dropped connection) is not JSON;
+      // report it plainly instead of the raw "Unexpected end of JSON input".
       const raw = await res.text();
       let data: SearchApiResponse & { error?: string };
       try {
@@ -144,13 +147,13 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     const controller = new AbortController();
     loadMoreAbortRef.current = controller;
     try {
-      const headers: Record<string, string> = {};
-      if (youtubeKey?.apiKey) {
-        headers["x-youtube-api-key"] = youtubeKey.apiKey;
-      }
       const params = new URLSearchParams({ q: activeQuery, sources });
       if (nextOffset !== undefined) params.set("spotifyOffset", String(nextOffset));
       if (nextToken) params.set("youtubePageToken", nextToken);
+      // Same backup key as the first page: a page turn must not lose the road
+      // the first page fell back to.
+      const headers: Record<string, string> = {};
+      if (youtubeKey?.apiKey) headers["x-youtube-api-key"] = youtubeKey.apiKey;
       const res = await fetch(`/api/search?${params.toString()}`, {
         signal: controller.signal,
         headers,

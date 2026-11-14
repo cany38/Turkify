@@ -19,26 +19,44 @@ function pruneDownloads(downloads: number[], now: number): number[] {
 }
 
 function canOpenWarning(state: DownloadRateWarningState, now: number, count: number): boolean {
-  return count > DOWNLOAD_WARNING_THRESHOLD && state.activeWarning === null &&
-    (state.lastWarningAt === null || now - state.lastWarningAt >= DOWNLOAD_WINDOW_MS);
+  return (
+    count > DOWNLOAD_WARNING_THRESHOLD &&
+    state.activeWarning === null &&
+    (state.lastWarningAt === null || now - state.lastWarningAt >= DOWNLOAD_WINDOW_MS)
+  );
 }
 
 export function getDownloadCount(state: DownloadRateWarningState, now: number): number {
   return pruneDownloads(state.downloads, now).length;
 }
 
-export function refreshDownloadRateWarning(state: DownloadRateWarningState, now: number): DownloadRateWarningState {
+export function refreshDownloadRateWarning(
+  state: DownloadRateWarningState,
+  now: number,
+): DownloadRateWarningState {
   const downloads = pruneDownloads(state.downloads, now);
   const count = downloads.length;
   if (!canOpenWarning(state, now, count)) return { ...state, downloads };
-  return { downloads, lastWarningAt: now, activeWarning: { shownAt: now, count } };
+  return {
+    downloads,
+    lastWarningAt: now,
+    activeWarning: { shownAt: now, count },
+  };
 }
 
-export function recordSuccessfulDownload(state: DownloadRateWarningState, now: number): DownloadRateWarningState {
-  return refreshDownloadRateWarning({ ...state, downloads: [...state.downloads, now] }, now);
+export function recordSuccessfulDownload(
+  state: DownloadRateWarningState,
+  now: number,
+): DownloadRateWarningState {
+  return refreshDownloadRateWarning(
+    { ...state, downloads: [...state.downloads, now] },
+    now,
+  );
 }
 
-export function dismissDownloadRateWarning(state: DownloadRateWarningState): DownloadRateWarningState {
+export function dismissDownloadRateWarning(
+  state: DownloadRateWarningState,
+): DownloadRateWarningState {
   return { ...state, activeWarning: null };
 }
 
@@ -50,11 +68,15 @@ function parseState(value: unknown): DownloadRateWarningState {
     : [];
   const lastWarningAt = typeof record.lastWarningAt === "number" ? record.lastWarningAt : null;
   const rawActive = record.activeWarning;
-  const activeWarning = typeof rawActive === "object" && rawActive !== null &&
+  const activeWarning =
+    typeof rawActive === "object" && rawActive !== null &&
     typeof (rawActive as Record<string, unknown>).shownAt === "number" &&
     typeof (rawActive as Record<string, unknown>).count === "number"
-    ? { shownAt: (rawActive as Record<string, number>).shownAt, count: (rawActive as Record<string, number>).count }
-    : null;
+      ? {
+          shownAt: (rawActive as Record<string, number>).shownAt,
+          count: (rawActive as Record<string, number>).count,
+        }
+      : null;
   return { downloads, lastWarningAt, activeWarning };
 }
 

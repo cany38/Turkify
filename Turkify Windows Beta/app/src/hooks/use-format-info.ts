@@ -12,7 +12,13 @@ import { enqueueFormatProbes, readFormatQueueResult } from "../lib/format-queue"
 
 export type { FormatInfo } from "../lib/format-info-cache";
 
-/** Probes the real audio format of result-list tracks in the background. */
+/**
+ * Collects the real audio format of result-list tracks in the background.
+ *
+ * Search APIs give no codec info, so each row's source needs probing at
+ * ~2-3 seconds a row. Every probe goes to one module queue; a single fetch
+ * flies at a time, playback priority holds, and cancel happens at one point.
+ */
 export function useFormatInfo(
   tracks: ExternalTrack[],
   audioFormat: AudioFormat,
@@ -20,11 +26,29 @@ export function useFormatInfo(
   const [infoByKey, setInfoByKey] = useState<Record<string, FormatInfo | null>>(
     () => readStoredFormatInfo(),
   );
-  // Keys the badge already knows. Kept out of the effect deps on purpose:
-  // re-running the effect after every finished probe pushed one more waiter
-  // for every row still in flight, and the queue is module level, so those
-  // waiters piled up for the whole session. Delivered keys are added here.
   const [knownKeys] = useState(() => new Set(Object.keys(infoByKey)));
+
+  // Immediately sync latest stored cache whenever audioFormat changes or updates
+  useEffect(() => {
+    const stored = readStoredFormatInfo();
+    setInfoByKey((prev) => ({ ...stored, ...prev }));
+    for (const key of Object.keys(stored)) {
+      knownKeys.add(key);
+    }
+  }, [audioFormat, knownKeys]);
+
+  // Listen for background updates across components
+  useEffect(() => {
+    const handleUpdate = (event: Event) => {
+      const custom = event as CustomEvent<{ key: string; info: FormatInfo }>;
+      if (custom.detail?.key && custom.detail?.info) {
+        knownKeys.add(custom.detail.key);
+        setInfoByKey((prev) => ({ ...prev, [custom.detail.key]: custom.detail.info }));
+      }
+    };
+    window.addEventListener("turkify:format-info-updated", handleUpdate);
+    return () => window.removeEventListener("turkify:format-info-updated", handleUpdate);
+  }, [knownKeys]);
 
   useEffect(() => {
     const targets = tracks.map((track) => ({ track, key: buildFormatCacheKey(audioFormat, track) }));
@@ -38,7 +62,7 @@ export function useFormatInfo(
       audioFormat,
       (key, info) => {
         knownKeys.add(key);
-        setInfoByKey((prev) => (key in prev ? prev : { ...prev, [key]: info }));
+        setInfoByKey((prev) => ({ ...prev, [key]: info }));
       },
     );
   }, [tracks, audioFormat, knownKeys]);
@@ -53,7 +77,17 @@ export function useFormatInfo(
     // Answered while this row had no waiter (scrolled away, another list):
     // the queue keeps it, and nothing else would ever ask for it again.
     const remembered = readFormatQueueResult(key);
-    if (remembered !== undefined) current[track.id] = remembered;
+    if (remembered !== undefined) {
+      current[track.id] = remembered;
+      continue;
+    }
+    // Instant optimistic fallback while probe is running so badge never lags on format switch
+    current[track.id] = {
+      codec: audioFormat === "opus" ? "opus" : "aac",
+      bitrate: null,
+      ext: audioFormat === "opus" ? "opus" : "m4a",
+      sampleRate: null,
+    };
   }
   return current;
 }

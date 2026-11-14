@@ -1,6 +1,7 @@
 import type { ExternalTrack, LibraryState, Playlist } from "./types";
 import { cleanExternalTracks } from "./library-identity";
 import { getAllTracksFromDB } from "./audio-db";
+import { sanitizePlaylistName } from "./playlist-name";
 
 export const LIBRARY_STORAGE_KEY = "turkify:library:v1";
 export const LIBRARY_STORAGE_VERSION = 1;
@@ -44,7 +45,7 @@ function sanitize(input: LibraryState): StoredLibrary {
     .map((p) => ({
       ...p,
       createdAt: typeof p.createdAt === "number" && Number.isFinite(p.createdAt) ? p.createdAt : 0,
-      name: p.name.trim().slice(0, 60),
+      name: sanitizePlaylistName(p.name),
       trackIds: p.trackIds.filter(
         (id) => typeof id === "string" && isPersistableTrackId(id),
       ),
@@ -98,7 +99,16 @@ export function saveLibrary(state: LibraryState): boolean {
   }
 }
 
-/** One-time move of old IndexedDB ids to disk names, so likes and lists survive the identity change. */
+/**
+ * One-time move: converts old IndexedDB ids into disk names.
+ *
+ * Track identity changed from `local-<time>-<random>` to `disk-<filename>`.
+ * Likes and lists still carried the old ids, so without a mapping the
+ * user's likes and lists would have emptied. The mapping comes from the
+ * `fileName` field of the old records sitting in IndexedDB.
+ *
+ * `useLibrary` awaits this BEFORE the `loadLibrary()` call; order matters.
+ */
 export async function migrateLocalIdsToDisk(): Promise<void> {
   try {
     if (typeof window === "undefined" || !("localStorage" in window)) return;

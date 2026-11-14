@@ -1,4 +1,13 @@
-/** Turkify remix audio engine: speed / reverb / bass boost. No UI, only data + the Web Audio graph. */
+import { VIDEO_SPEED_MAX } from "./podcast";
+
+/**
+ * Turkify remix audio engine: speed / reverb / bass boost.
+ *
+ * No UI; this file only holds data + the Web Audio graph.
+ * - No re-encoding / resampling: everything runs in the realtime graph.
+ * - At default settings the remix path passes through a transparent gain bypass.
+ * - Speed is not applied in this graph but via HTMLAudioElement.playbackRate.
+ */
 
 export interface RemixSettings {
   speed: number;
@@ -40,14 +49,19 @@ export function writeTrackRemix(trackId: string, settings: RemixSettings): boole
   }
 }
 
-/** One song can appear twice: a stream record and the downloaded copy (`download-...` / `disk-...`); read/write covers both keys. */
+/**
+ * Ayni sarkinin iki gorunumu olabilir: stream kaydi (`spotify-...` /
+ * `youtube-...`) ve indirilen kopya (`download-...` / `disk-...`, orijinal
+ * id `externalId` alaninda). Remix iki listede de calissin diye okuma ve
+ * yazma iki anahtari da kapsar.
+ */
 export function trackRemixKeys(track: { id: string; externalId?: string }): string[] {
   const keys = [track.id];
   if (track.externalId && track.externalId !== track.id) keys.push(track.externalId);
   return keys;
 }
 
-/** Returns the first matching record; null when none of the keys hold one. */
+/** Ilk eslesen anahtarin kaydi doner; hicbiri yoksa null. */
 export function readTrackRemixForTrack(track: { id: string; externalId?: string }): RemixSettings | null {
   for (const key of trackRemixKeys(track)) {
     const found = readTrackRemix(key);
@@ -56,7 +70,7 @@ export function readTrackRemixForTrack(track: { id: string; externalId?: string 
   return null;
 }
 
-/** Writes to every appearance of the song; true when at least one write landed. */
+/** Ayni sarkinin tum gorunumlerine yazar; en az biri yazildiysa true. */
 export function writeTrackRemixForTrack(track: { id: string; externalId?: string }, settings: RemixSettings): boolean {
   let ok = false;
   for (const key of trackRemixKeys(track)) {
@@ -70,7 +84,10 @@ export const MAX_TRANSFER_TRACK_REMIX = 500;
 
 export type TrackRemixMap = Record<string, RemixSettings>;
 
-/** Validates a staged per-track remix map: bad and default entries drop out, the rest is capped. Never throws. */
+/**
+ * Validates a staged per-track remix map: bad keys and entries drop out,
+ * default-valued entries drop out, the rest is capped. Never throws.
+ */
 export function cleanTrackRemixMap(value: unknown, limit: number = MAX_TRANSFER_TRACK_REMIX): TrackRemixMap {
   const out: TrackRemixMap = {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return out;
@@ -161,7 +178,15 @@ export interface TrackRemixSyncResult {
   changed: string[];
 }
 
-/** Syncs per-track remix from the main device: its value wins unless this device re-tuned the song. Never throws. */
+/**
+ * Syncs per-track remix from the main device. Its value wins for every song
+ * this device has not re-tuned since the last sync (no local entry, or the
+ * local entry still equals the one adopted last time), so a remix changed on
+ * the main device updates here while one set on this device stays. Entries
+ * the main device dropped are removed under the same rule, but only when the
+ * incoming map is complete rather than cut at the transfer cap. `remap` turns
+ * main-device ids (e.g. `disk-<file>`) into this device's ids. Never throws.
+ */
 export function syncTrackRemixMap(
   value: unknown,
   previous: TrackRemixMap,
@@ -207,7 +232,11 @@ export function syncTrackRemixMap(
   return { adopted, changed };
 }
 
-/** Moves stored per-track remix records and their adopted baseline from old ids to new ones. */
+/**
+ * Moves stored per-track remix records and their adopted baseline from old
+ * ids to new ones (`disk-<file>` -> `download-<id>`); a record already under
+ * the new id wins. False when storage is unreadable.
+ */
 export function remapTrackRemixKeys(mapping: Record<string, string>): boolean {
   try {
     if (typeof window === "undefined" || !("localStorage" in window)) return false;
@@ -232,7 +261,12 @@ export function remapTrackRemixKeys(mapping: Record<string, string>): boolean {
 }
 
 const SPEED_MIN = 0.5;
-const SPEED_MAX = 1.5;
+/**
+ * Outer bound for a stored speed. The song slider tops out at
+ * `SONG_SPEED_MAX`; a video's 2x has to survive a save/read round trip, so
+ * the clamp itself sits above both and `isVideoTrack` decides per track.
+ */
+const SPEED_MAX = VIDEO_SPEED_MAX;
 const AMOUNT_MIN = 0;
 const AMOUNT_MAX = 1;
 /** Lowshelf gain at bass = 1; never exceeded. */
@@ -241,7 +275,9 @@ const BASS_MAX_DB = 9;
 const IR_SECONDS = 1.8;
 /** Delay between the dry sound and the reverb tail start (s). */
 const IR_PREDELAY_SECONDS = 0.024;
-/** Wet path trim: the IR is energy-normalized per channel, so this leaves the tail headroom. */
+/** Wet path trim (linear gain): the IR is energy-normalized per channel and
+ * `convolver.normalize = false`, so the wet path already matches the dry
+ * path level; this trim leaves the tail headroom on dense recordings. */
 const WET_MAKEUP = 0.72;
 /** Smoothing time (s) that keeps parameter moves click/pop-free. */
 const SMOOTHING_TIME = 0.02;
@@ -347,7 +383,18 @@ export function sanitizeEq(input: unknown): EqSettings {
   return EQ_FREQUENCIES.map((_, index) => clamp(toFiniteNumber(source[index]) ?? 0, -EQ_MAX_DB, EQ_MAX_DB));
 }
 
-/** Whether the Web Audio graph has to carry the sound at all; on iOS a routed element stops at screen lock. */
+/**
+ * Whether the Web Audio graph has to carry the sound at all.
+ *
+ * This matters far beyond CPU. Routing an <audio> element through
+ * `createMediaElementSource` is irreversible for that element, and on iOS the
+ * AudioContext is suspended as soon as the app goes to the background or the
+ * screen locks - so the music stops. A plain <audio> element keeps playing.
+ *
+ * Speed is deliberately not part of the test: it is applied through
+ * `playbackRate` on the element itself, so a sped-up track still plays on the
+ * native path. Only reverb, bass and the equalizer need the graph.
+ */
 export function needsAudioGraph(remix: RemixSettings, eq: EqSettings, leveler = false): boolean {
   if (leveler || remix.reverb !== 0 || remix.bass !== 0) return true;
   return !isDefaultEq(eq);
@@ -645,7 +692,9 @@ function buildImpulseResponse(ctx: BaseAudioContext): AudioBuffer {
     }
     energies.push(channelEnergy);
   }
-  // Per-channel energy normalization: each channel scales to unit energy, keeping convolution roughly RMS-preserving.
+  // Per-channel energy normalization: each channel scales to unit energy
+  // (1.0) by its own energy, keeping convolution roughly RMS-preserving for
+  // wideband signals. Channel energies are not summed.
   for (let ch = 0; ch < buffer.numberOfChannels; ch += 1) {
     const channelEnergy = energies[ch];
     if (channelEnergy > 0) {
@@ -659,6 +708,137 @@ function buildImpulseResponse(ctx: BaseAudioContext): AudioBuffer {
   return buffer;
 }
 
+/**
+ * Safe bounds for BiquadFilterNode parameters.
+ * Exceeding Nyquist or setting Q <= 0 or Q >> 50 causes filter instability / NaN bursts.
+ */
+export function clampFilterFrequency(freq: number, sampleRate = 44100): number {
+  if (!Number.isFinite(freq)) return 1000;
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+  const nyquist = safeRate / 2;
+  // Keep strictly within [10 Hz, Nyquist - 10 Hz]
+  return Math.max(10, Math.min(Math.max(10, nyquist - 10), freq));
+}
+
+export function clampFilterQ(q: number): number {
+  if (!Number.isFinite(q)) return 1;
+  // Keep Q in stable audible resonance range [0.001, 30]
+  return Math.max(0.001, Math.min(30, q));
+}
+
+export function clampFilterGain(gain: number): number {
+  if (!Number.isFinite(gain)) return 0;
+  return Math.max(-40, Math.min(40, gain));
+}
+
+export interface SafeStereoPanner {
+  input: AudioNode;
+  output: AudioNode;
+  pan: {
+    value: number;
+    setValueAtTime(value: number, startTime: number): void;
+    linearRampToValueAtTime(value: number, endTime: number): void;
+  };
+}
+
+/**
+ * Creates a StereoPannerNode or a ChannelSplitter/Merger-based fallback
+ * for environments where StereoPannerNode is not supported.
+ */
+export function createStereoPannerSafe(ctx: BaseAudioContext): SafeStereoPanner {
+  const anyCtx = ctx as unknown as { createStereoPanner?: () => StereoPannerNode };
+  if (typeof anyCtx.createStereoPanner === "function") {
+    const node = anyCtx.createStereoPanner();
+    return {
+      input: node,
+      output: node,
+      pan: {
+        get value() {
+          return node.pan.value;
+        },
+        set value(v: number) {
+          node.pan.value = Math.max(-1, Math.min(1, v));
+        },
+        setValueAtTime(v: number, t: number) {
+          node.pan.setValueAtTime(Math.max(-1, Math.min(1, v)), t);
+        },
+        linearRampToValueAtTime(v: number, t: number) {
+          node.pan.linearRampToValueAtTime(Math.max(-1, Math.min(1, v)), t);
+        },
+      },
+    };
+  }
+
+  // Fallback using ChannelSplitter and ChannelMerger
+  const splitter = ctx.createChannelSplitter(2);
+  const leftGain = ctx.createGain();
+  const rightGain = ctx.createGain();
+  const merger = ctx.createChannelMerger(2);
+
+  splitter.connect(leftGain, 0);
+  splitter.connect(rightGain, 1);
+  leftGain.connect(merger, 0, 0);
+  rightGain.connect(merger, 0, 1);
+
+  let currentPan = 0;
+  const updateGains = (panVal: number, atTime?: number, ramp = false) => {
+    const clamped = Math.max(-1, Math.min(1, panVal));
+    currentPan = clamped;
+    // Equal-power panning
+    const l = Math.cos(((clamped + 1) * Math.PI) / 4);
+    const r = Math.sin(((clamped + 1) * Math.PI) / 4);
+    if (atTime !== undefined) {
+      if (ramp) {
+        leftGain.gain.linearRampToValueAtTime(l, atTime);
+        rightGain.gain.linearRampToValueAtTime(r, atTime);
+      } else {
+        leftGain.gain.setValueAtTime(l, atTime);
+        rightGain.gain.setValueAtTime(r, atTime);
+      }
+    } else {
+      leftGain.gain.value = l;
+      rightGain.gain.value = r;
+    }
+  };
+
+  updateGains(0);
+
+  return {
+    input: splitter,
+    output: merger,
+    pan: {
+      get value() {
+        return currentPan;
+      },
+      set value(v: number) {
+        updateGains(v);
+      },
+      setValueAtTime(v: number, t: number) {
+        updateGains(v, t, false);
+      },
+      linearRampToValueAtTime(v: number, t: number) {
+        updateGains(v, t, true);
+      },
+    },
+  };
+}
+
+const impulseResponseCache = new Map<number, AudioBuffer>();
+
+/** Returns cached impulse response for the context's sample rate or builds and caches one. */
+export function getCachedImpulseResponse(ctx: BaseAudioContext): AudioBuffer {
+  const rate = ctx.sampleRate;
+  const cached = impulseResponseCache.get(rate);
+  if (cached) return cached;
+  const fresh = buildImpulseResponse(ctx);
+  impulseResponseCache.set(rate, fresh);
+  return fresh;
+}
+
+export function clearImpulseResponseCache(): void {
+  impulseResponseCache.clear();
+}
+
 export interface RemixChain {
   input: AudioNode;
   output: AudioNode;
@@ -669,26 +849,45 @@ export interface RemixChain {
   dispose(): void;
 }
 
-/** Builds the realtime effect chain; takes a `BaseAudioContext`, so it can also run offline. */
+/**
+ * Builds the realtime effect chain. Takes a `BaseAudioContext`, so it can
+ * also run on an `OfflineAudioContext` to measure clipping.
+ *
+ * Graph (effect mode):
+ * input -> bass filter -> dry path + (convolver -> wet filters) -> [leveler] -> limiter -> output
+ */
 export function createRemixChain(ctx: BaseAudioContext): RemixChain {
   const input = ctx.createGain();
   const output = ctx.createGain();
 
-  // Equalizer: wired in series, always active; transparent at 0 dB, so no bypass switch.
+  // Equalizer: wired in series between input and the rest of the chain,
+  // always active (EQ applies even in remix bypass). Practically transparent
+  // with all bands at 0 dB, so no separate bypass switch is needed.
   const eqFilters = EQ_FREQUENCIES.map((frequency, index) => {
     const filter = ctx.createBiquadFilter();
     if (index === 0) filter.type = "lowshelf";
     else if (index === EQ_FREQUENCIES.length - 1) filter.type = "highshelf";
     else filter.type = "peaking";
-    filter.frequency.value = frequency;
-    if (filter.type === "peaking") filter.Q.value = 1.1;
+    filter.frequency.value = clampFilterFrequency(frequency, ctx.sampleRate);
+    if (filter.type === "peaking") filter.Q.value = clampFilterQ(1.1);
     filter.gain.value = 0;
     return filter;
   });
-  // Junction node the EQ output feeds; the bypass/effect switch manages everything after it.
+  // Junction node: the single point the EQ output feeds; the bypass/effect
+  // switch manages everything after it.
   const preFx = ctx.createGain();
   const eqHead = eqFilters[0];
   const eqTail = eqFilters[eqFilters.length - 1];
+
+  // Limiter at the equalizer output: prevents bass boosts or stacked band gains
+  // from exceeding 0 dBFS and clipping / distorting at the output.
+  const eqLimiter = ctx.createDynamicsCompressor();
+  eqLimiter.threshold.value = -1;
+  eqLimiter.knee.value = 0;
+  eqLimiter.ratio.value = 20;
+  eqLimiter.attack.value = 0.003;
+  eqLimiter.release.value = 0.12;
+
   if (eqHead && eqTail) {
     input.connect(eqHead);
     for (let i = 0; i < eqFilters.length - 1; i += 1) {
@@ -696,14 +895,15 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       const next = eqFilters[i + 1];
       if (current && next) current.connect(next);
     }
-    eqTail.connect(preFx);
+    eqTail.connect(eqLimiter);
+    eqLimiter.connect(preFx);
   } else {
     input.connect(preFx);
   }
 
   const bassFilter = ctx.createBiquadFilter();
   bassFilter.type = "lowshelf";
-  bassFilter.frequency.value = 120;
+  bassFilter.frequency.value = clampFilterFrequency(120, ctx.sampleRate);
 
   const dryGain = ctx.createGain();
   const wetGain = ctx.createGain();
@@ -728,13 +928,13 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
 
   const convolver = ctx.createConvolver();
   convolver.normalize = false;
-  convolver.buffer = buildImpulseResponse(ctx);
+  convolver.buffer = getCachedImpulseResponse(ctx);
   wetHighPass.type = "highpass";
-  wetHighPass.frequency.value = 180;
-  wetHighPass.Q.value = 0.7;
+  wetHighPass.frequency.value = clampFilterFrequency(180, ctx.sampleRate);
+  wetHighPass.Q.value = clampFilterQ(0.7);
   wetLowPass.type = "lowpass";
-  wetLowPass.frequency.value = 7_600;
-  wetLowPass.Q.value = 0.7;
+  wetLowPass.frequency.value = clampFilterFrequency(7_600, ctx.sampleRate);
+  wetLowPass.Q.value = clampFilterQ(0.7);
 
   dryGain.gain.value = 1;
   wetGain.gain.value = 0;
@@ -747,7 +947,8 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
   limiter.attack.value = 0.003;
   limiter.release.value = 0.12;
   safetyClipper.curve = new Float32Array([-1, 1]);
-  // No oversampling: the limiter keeps peaks under the curve, 4x only cost CPU.
+  // No oversampling: the limiter already keeps peaks under the curve, and 4x
+  // oversampling cost the most CPU in the chain for audio that never clips.
   safetyClipper.oversample = "none";
   ceilingGain.gain.value = EFFECT_CEILING;
 
@@ -773,11 +974,16 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
   effectGain.connect(output);
   let firstApply = true;
 
-  // Idle branches are cut: the convolver and limiter are the expensive part. Link before fade-in, cut after fade-out.
+  // Idle branches are cut from the graph. Web Audio keeps computing a node
+  // whose output is merely multiplied by zero, and the convolver and limiter
+  // are the expensive part of this chain; on a busy phone that spare work is
+  // what turns into dropouts. A branch is linked before its gain fades in and
+  // cut only after it faded out, so neither step clicks.
   let effectLinked = true;
   let wetLinked = true;
   let unlinkTimer: ReturnType<typeof setTimeout> | undefined;
-  // An OfflineAudioContext renders faster than real time; only a realtime context unlinks later.
+  // An OfflineAudioContext renders faster than real time; timers cannot
+  // follow it, so only a realtime context unlinks later.
   const realtime = typeof (ctx as { close?: unknown }).close === "function";
 
   function linkEffect(on: boolean): void {
@@ -823,10 +1029,13 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     lastSettings = next;
     const now = ctx.currentTime;
     const bassDb = next.bass * BASS_MAX_DB;
-    // Equal-power dry/wet mix: the level must not swell with reverb.
+    // Equal-power dry/wet mix: total level must not swell with reverb. The IR
+    // is unit-energy normalized per channel so the wet path already matches
+    // the dry path; WET_MAKEUP leaves the wet tail headroom.
     const dry = Math.cos(next.reverb * (Math.PI / 2));
     const wet = Math.sin(next.reverb * (Math.PI / 2)) * WET_MAKEUP;
-    // Bass compensation: takes back two thirds of the shelf gain (dB).
+    // Bass compensation: takes back two thirds of the shelf gain (dB); a net
+    // +3 dB bass lift remains.
     const master = Math.pow(10, -bassDb / 30);
     // The leveler lives on the effect path, so it keeps that path in use.
     const leveling = levelerOn && levelerNode !== null;
@@ -846,7 +1055,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     if (wantWet) linkWet(true);
     if (wantLeveler) linkLeveler(true);
     if (firstApply) {
-      bassFilter.gain.setValueAtTime(bassDb, now);
+      bassFilter.gain.setValueAtTime(clampFilterGain(bassDb), now);
       dryGain.gain.setValueAtTime(dry, now);
       wetGain.gain.setValueAtTime(wet, now);
       masterGain.gain.setValueAtTime(master, now);
@@ -860,7 +1069,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       linkWet(wantWet);
       linkLeveler(wantLeveler);
     } else {
-      bassFilter.gain.setTargetAtTime(bassDb, now, SMOOTHING_TIME);
+      bassFilter.gain.setTargetAtTime(clampFilterGain(bassDb), now, SMOOTHING_TIME);
       dryGain.gain.setTargetAtTime(dry, now, SMOOTHING_TIME);
       wetGain.gain.setTargetAtTime(wet, now, SMOOTHING_TIME);
       masterGain.gain.setTargetAtTime(master, now, SMOOTHING_TIME);
@@ -886,7 +1095,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     const now = ctx.currentTime;
     for (let i = 0; i < eqFilters.length; i += 1) {
       const filter = eqFilters[i];
-      if (filter) filter.gain.setTargetAtTime(next[i] ?? 0, now, SMOOTHING_TIME);
+      if (filter) filter.gain.setTargetAtTime(clampFilterGain(next[i] ?? 0), now, SMOOTHING_TIME);
     }
   }
 
@@ -923,6 +1132,11 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       }
     }
     try {
+      eqLimiter.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
       preFx.disconnect();
     } catch {
       // ignore
@@ -944,6 +1158,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     }
     try {
       convolver.disconnect();
+      convolver.buffer = null;
     } catch {
       // ignore
     }
@@ -962,6 +1177,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       levelerDry.disconnect();
       levelerWet.disconnect();
       levelerNode?.disconnect();
+      levelerNode = null;
     } catch {
       // ignore
     }
@@ -970,6 +1186,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       effectGain.disconnect();
       limiter.disconnect();
       safetyClipper.disconnect();
+      safetyClipper.curve = null;
       ceilingGain.disconnect();
     } catch {
       // ignore

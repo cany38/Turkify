@@ -40,7 +40,13 @@ async function readError(response: Response): Promise<string> {
   return `Sunucu ${response.status} döndü.`;
 }
 
-/** The remix lands in the folder the user picked; here it is only read and shown. */
+/**
+ * Pours the remix into a file inside the user's chosen folder.
+ *
+ * The target folder lives on the server; here it is only read and shown,
+ * so the user never re-picks a location per download.
+ */
+
 interface SavedBlob {
   name: string;
   dir: string;
@@ -85,7 +91,8 @@ async function saveSingleBlob(
   if (!saved.ok) throw new Error(await readError(saved));
   const data: unknown = await saved.json();
   const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
-  // WAV answers carry the exact byte count; converted ones only need a plausible size.
+  // WAV answers carry the exact byte count; converted answers carry the
+  // converted size, which only has to be a plausible file.
   if (format === "wav") {
     if (record.bytes !== blob.size) {
       throw new Error(
@@ -98,7 +105,19 @@ async function saveSingleBlob(
   return readSavedRecord(data, name, fallbackDir);
 }
 
-/** Large files ride sequential chunks the server appends. */
+/**
+ * Large files ride sequential chunks the server appends.
+ *
+ * One request body is cut at ~10 MiB by the platform, which used to save
+ * every full-length remix as a ~50 second stub. Chunks stay at 4 MiB; the
+ * last answer carries the total, which must equal the blob or the save
+ * counts as failed. Any failure aborts the upload server side so no half
+ * file lingers.
+ *
+ * Every chunk echoes the original display name: the server matches its stem
+ * against the registered upload, while the working file on disk keeps the
+ * claimed (possibly uniquified) name.
+ */
 async function saveChunkedBlob(
   name: string,
   blob: Blob,

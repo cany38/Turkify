@@ -1,5 +1,6 @@
 import type { Playlist, RepeatMode, Track } from "./types";
 import { PLAYLIST_HISTORY_PREFIX, type ListeningHistory } from "./listening-history";
+import { ensureWellFormed } from "./spotify-similar";
 
 /** The shuffle button cycles three states: off, in-list, smart. */
 export type ShuffleMode = "off" | "on" | "smart";
@@ -9,7 +10,11 @@ export const REPEAT_KEY = "turkify:repeat-mode:v1";
 
 /** Two list songs play, then one suggestion. */
 export const SMART_EVERY = 2;
-/** Similar tracks fetched per playing song (the server caps at 30). */
+/**
+ * Similar tracks fetched per playing song (the server caps at 30). Suggestions
+ * keep coming 2+1 until the playlist ends; each song change refreshes the
+ * next suggestion so it follows the song that is playing.
+ */
 export const SMART_MAX = 30;
 
 /** Candidates kept for one playlist: the playing song's first, earlier ones as a reserve. */
@@ -28,6 +33,7 @@ export function loadShuffleMode(): ShuffleMode {
 export function saveShuffleMode(mode: ShuffleMode): void {
   try { localStorage.setItem(SHUFFLE_KEY, mode); } catch { /* Keep session mode if storage is unavailable. */ }
 }
+
 export function loadRepeatMode(): RepeatMode {
   try {
     const value = localStorage.getItem(REPEAT_KEY);
@@ -35,16 +41,27 @@ export function loadRepeatMode(): RepeatMode {
     return "off";
   } catch { return "off"; }
 }
+
 export function saveRepeatMode(mode: RepeatMode): void {
   try { localStorage.setItem(REPEAT_KEY, mode); } catch { /* Keep session mode if storage is unavailable. */ }
 }
 
-/** Smart shuffle works only inside a playlist; every other context never gets suggestions. */
+/**
+ * Smart shuffle works only inside a playlist. All songs, Liked songs, local
+ * files, featured, Search and streams (search:, stream:, fallback, default,
+ * ...) never receive suggestions.
+ */
 export function isListContextKey(contextKey: string): boolean {
   return contextKey.startsWith(PLAYLIST_HISTORY_PREFIX);
 }
 
-/** Queue a restored session continues with; inside a list, the list's own tracks are rebuilt in order. */
+/**
+ * Queue a restored session continues with. A session stored only the playing
+ * track, so inside a list the queue came back one track long: the track ended,
+ * the queue was empty, and playback dropped out of the list into the library
+ * fallback. Rebuilding the list's own tracks in order keeps the restored
+ * session inside the list. Anywhere else the single track, as before.
+ */
 export function restoreQueueForContext(
   track: Track,
   storedContextKey: string,
@@ -56,7 +73,8 @@ export function restoreQueueForContext(
   const playlist = playlists.find((entry) => entry.id === playlistId);
   if (!playlist) return [track];
   const byId = new Map(pool.map((entry) => [entry.id, entry]));
-  // The restored track wins over the pool copy: it carries the resolved source.
+  // The restored track wins over the pool copy: it carries the resolved
+  // source the session was actually playing.
   const tracks = playlist.trackIds
     .map((id) => (id === track.id ? track : byId.get(id)))
     .filter((entry): entry is Track => entry !== undefined);
@@ -66,7 +84,11 @@ export function restoreQueueForContext(
 /** Short notices the player bar shows above the shuffle/repeat buttons. */
 export type SmartNotice = "list-only" | "repeat-one";
 
-/** Why a purple shuffle brings no suggestions right now; both notices can apply at once. */
+/**
+ * Why a selected purple shuffle brings no suggestions right now. Purple may
+ * stay selected anywhere; outside a playlist it plays as plain shuffle, and
+ * repeat-one keeps replaying the same song. Both notices can apply at once.
+ */
 export function smartShuffleNotices(
   mode: ShuffleMode,
   contextKey: string,
@@ -80,7 +102,11 @@ export function smartShuffleNotices(
   return notices;
 }
 
-/** Effective shuffle mode: purple outside a playlist plays as plain shuffle; the selection is kept. */
+/**
+ * Effective shuffle mode for the context: a purple selection outside a
+ * playlist plays as plain green shuffle, without suggestions. The selection
+ * itself is kept, so starting a playlist turns suggestions back on.
+ */
 export function effectiveShuffleForContext(
   mode: ShuffleMode,
   contextKey: string,
@@ -116,7 +142,7 @@ const DESCRIPTOR_WORDS = new Set([
 const SEGMENT_SPLIT = /\s+[-–—|:~]\s+/;
 
 function foldTitle(value: string): string {
-  return value
+  return ensureWellFormed(value)
     .toLowerCase()
     .normalize("NFKD")
     .replace(/[̀-ͯ]/g, "")
@@ -264,7 +290,10 @@ export function excludeLibrarySongs<T extends SongLike>(similar: T[], known: Son
   return kept;
 }
 
-/** Candidate pool for one playlist: the fresh answer first, earlier ones as a reserve, capped. */
+/**
+ * Candidate pool for one playlist: the playing song's fresh answer goes first,
+ * earlier answers stay behind it as a reserve (no duplicate ids), capped.
+ */
 export function mergeSimilarPools(fresh: Track[], previous: Track[], cap = SMART_POOL_CAP): Track[] {
   const seen = new Set<string>();
   const merged: Track[] = [];
@@ -277,7 +306,11 @@ export function mergeSimilarPools(fresh: Track[], previous: Track[], cap = SMART
   return merged;
 }
 
-/** Other artists to borrow suggestions from when the current artist has nothing new left. */
+/**
+ * Other artists to borrow suggestions from when the playing song's artist has
+ * nothing new left: distinct artists of the upcoming list songs, in play order
+ * from the current position (wrapping), skipping the current artist.
+ */
 export function upcomingOtherArtists(
   context: Track[],
   currentId: string,
@@ -299,7 +332,11 @@ export function upcomingOtherArtists(
   return artists;
 }
 
-/** First rhythm slot at or after `from`; -1 when the tail cannot take a suggestion. */
+/**
+ * First rhythm slot at or after `from`: an index whose two predecessors are
+ * normal tracks and which holds no suggestion yet. Returns -1 when even the
+ * tail cannot take a suggestion without breaking the 2+1 rhythm.
+ */
 export function findRhythmSlot(queue: Track[], smartIds: Set<string>, from: number): number {
   for (let j = Math.max(from, 2); j <= queue.length; j += 1) {
     const prev = queue[j - 1];
@@ -357,7 +394,11 @@ export function withoutSuggestions(queue: Track[], smartIds: Set<string>): Track
   return queue.filter((track) => !smartIds.has(track.id));
 }
 
-/** First picks from server-side similar tracks; queued ids and in-list duplicates are skipped. */
+/**
+ * First picks from server-side similar tracks (Spotify genre/artist based).
+ * Already queued ids and duplicates inside the similar list are skipped, so
+ * late arrivals can merge into a playing queue without repeats.
+ */
 export function takeFreshSimilar(
   similar: Track[],
   excludeIds: Set<string>,
@@ -375,7 +416,12 @@ export function takeFreshSimilar(
   return picked;
 }
 
-/** Blends suggestions into the context: two list songs, then one suggestion. */
+/**
+ * Blends suggestions into the context: two list songs, then one suggestion.
+ * The returned smartIds mark which tracks are suggestions. Overflow
+ * suggestions are dropped, never appended: trailing suggestions would play
+ * back-to-back and break the 2+1 rhythm.
+ */
 export function interleaveSuggestions(
   context: Track[],
   suggestions: Track[],
@@ -399,7 +445,10 @@ export function interleaveSuggestions(
   return { queue, smartIds };
 }
 
-/** A song started outside a list stays first, then the library continues without replaying duplicates. */
+/**
+ * A song started outside a list stays first, then continues through the
+ * library without replaying duplicate ids from the fallback pool.
+ */
 export function buildStandaloneContext(current: Track, pool: Track[]): Track[] {
   const seen = new Set([current.id]);
   const context = [current];
@@ -430,7 +479,12 @@ function shuffleInPlace(ids: string[], rand: () => number): void {
   }
 }
 
-/** Green shuffle order: the start is fixed, the rest via Fisher-Yates, freshest of a few samples wins. */
+/**
+ * Green shuffle order: the starting track is fixed, the rest shuffles via
+ * Fisher-Yates. Local take on Spotify's "fewer repeats" idea: a few random
+ * orders are generated, ones fronting recently played tracks are dropped,
+ * the freshest order wins.
+ */
 export function buildShuffleOrder(
   ids: string[],
   startId: string,

@@ -5,8 +5,27 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "./locale-provider";
 import { lanServerBlocker, parseLanServerStatus, type LanServerStatus } from "../lib/lan-server";
 
-/** Phone sharing switch; renders only where supported. */
-export function ShareServerSettings() {
+interface ShareServerSettingsProps {
+  /** Stages this device's keys, audio settings and listening history again, now. */
+  onOpen?: () => Promise<unknown>;
+  /** Why staging them last failed; shown while sharing is open. */
+  settingsError?: string | null;
+}
+
+/**
+ * Aktarimin verme yarisi: Android'de telefondaki anahtar, burada
+ * bilgisayardaki anahtar.
+ *
+ * Onceki durumda bilgisayar "calisiyorsa kaynaktir"di ama pratikte kaynagin
+ * acik olmasi icin Lan.bat ile ayri baslatma gerekirdi. Artik `/api/lan-server`
+ * rotasi bu bilgisayarda da var: acildiginda 0.0.0.0:3401 uzerinde yalnizca
+ * okuma sunan ayri bir gecit dinler, kapatildiginda soket kapanir. Cekme
+ * tarafinda hicbir sey degismez.
+ *
+ * Rota yoksa (eski paket) ilk okuma parse edilemez ve bolum hic
+ * gosterilmez; calismayan anahtar gosterilmez.
+ */
+export function ShareServerSettings({ onOpen, settingsError = null }: ShareServerSettingsProps) {
   const { t } = useI18n();
   const [status, setStatus] = useState<LanServerStatus | null>(null);
   const [supported, setSupported] = useState<boolean | null>(null);
@@ -14,6 +33,8 @@ export function ShareServerSettings() {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const liveRef = useRef(true);
+  // A platform without the route is decided once. Kept in a ref as well as
+  // state so the poll can stop on the spot rather than waiting a render.
   const supportedRef = useRef<boolean | null>(null);
 
   const load = useCallback(async () => {
@@ -32,6 +53,8 @@ export function ShareServerSettings() {
       settle(parsed !== null);
       if (parsed && liveRef.current) setStatus(parsed);
     } catch {
+      // A desktop build has no such route; treat it as "not this platform"
+      // rather than an error the user is asked to do something about.
       settle(false);
     }
   }, []);
@@ -39,6 +62,10 @@ export function ShareServerSettings() {
   useEffect(() => {
     liveRef.current = true;
     const first = setTimeout(() => void load(), 0);
+    // Slower than the device list: this only changes when the user flips the
+    // switch or the phone moves between networks. `load` returns at once once
+    // the platform is known not to have the route, so a desktop build polls
+    // exactly nothing after its first read.
     const id = setInterval(() => void load(), 10_000);
     return () => {
       liveRef.current = false;
@@ -64,6 +91,9 @@ export function ShareServerSettings() {
         if (!liveRef.current) return;
         if (parsed) {
           setStatus(parsed);
+          // Opening sharing stages the keys, audio settings and listening
+          // history again, so what goes out is what is on this screen now.
+          if (enabled && parsed.enabled) void onOpen?.();
           return;
         }
         const message =
@@ -77,7 +107,7 @@ export function ShareServerSettings() {
         if (liveRef.current) setBusy(false);
       }
     },
-    [busy, t],
+    [busy, onOpen, t],
   );
 
   const copy = useCallback(async (value: string) => {
@@ -85,6 +115,8 @@ export function ShareServerSettings() {
       await navigator.clipboard.writeText(value);
       setCopied(true);
     } catch {
+      // A WebView without clipboard access still leaves the address on
+      // screen in a field the user can select by hand.
       setCopied(false);
     }
   }, []);
@@ -93,14 +125,15 @@ export function ShareServerSettings() {
 
   const enabled = status?.enabled ?? false;
   const blocker = lanServerBlocker(status);
+  const noAddress = blocker === "offline";
   const pairingUrl = status?.pairingUrl ?? null;
 
   return (
     <section aria-labelledby="share-server-title" className="mt-8">
       <h2 id="share-server-title" className="text-xl font-bold sm:text-2xl">
-        {t.settings.shareServerTitle}
+        {t.settings.shareServerDesktopTitle}
       </h2>
-      <p className="mt-1 text-sm text-[#B3B3B3]">{t.settings.shareServerDescription}</p>
+      <p className="mt-1 text-sm text-[#B3B3B3]">{t.settings.shareServerDesktopDescription}</p>
 
       <div className="mt-4 flex flex-wrap items-center gap-3 rounded-lg bg-[#181818] px-4 py-3">
         <span
@@ -116,7 +149,7 @@ export function ShareServerSettings() {
         </span>
         <button
           type="button"
-          disabled={busy || (!enabled && blocker === "offline")}
+          disabled={busy}
           onClick={() => void toggle(!enabled)}
           className={`min-h-[40px] rounded-full px-4 text-sm font-bold transition-transform focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-50 ${
             enabled
@@ -128,8 +161,14 @@ export function ShareServerSettings() {
         </button>
       </div>
 
-      {!enabled && blocker === "offline" && (
-        <p className="mt-2 text-xs text-[#B3B3B3]">{t.settings.shareServerOfflineHint}</p>
+      {noAddress && (
+        <p className="mt-2 text-xs text-[#8A8A8A]">{t.settings.shareServerOfflineHint}</p>
+      )}
+
+      {enabled && settingsError && (
+        <p role="alert" className="mt-2 text-sm text-[#FFB4BC]">
+          {t.settings.shareServerSettingsFailed({ error: settingsError })}
+        </p>
       )}
 
       {enabled && pairingUrl && (
@@ -156,7 +195,7 @@ export function ShareServerSettings() {
             </span>
           </label>
           <p className="mt-2 text-xs text-[#B3B3B3]">{t.settings.shareServerHint}</p>
-          <p className="mt-1 text-xs text-[#8A8A8A]">{t.settings.shareServerBatteryHint}</p>
+          <p className="mt-1 text-xs text-[#8A8A8A]">{t.settings.shareServerFirewallHint}</p>
         </div>
       )}
 

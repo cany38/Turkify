@@ -53,11 +53,12 @@ export function registerChild(child: ChildProcess, purpose: ChildPurpose): () =>
 /**
  * Kills the process together with whatever it spawned.
  *
- * Why `/T` is not optional: `child.kill()` only signals the direct child.
- * A helper started through a `cmd.exe` shim survives the shim, and
- * measurement showed the counter still holding a stray process after a
- * plain kill. `taskkill /T /F` walks the whole tree, which is what the
- * launcher's own `Durdur` path already does.
+ * Why the whole tree: `child.kill()` only signals the direct child. A helper
+ * started through a `cmd.exe` shim survives the shim, and measurement showed
+ * the counter still holding a stray process after a plain kill. On Windows
+ * `taskkill /T /F` walks the tree, which is what the launcher's own `Durdur`
+ * path already does; on POSIX the child is spawned `detached` and
+ * `kill(-pid)` reaches yt-dlp's ffmpeg children as well.
  */
 export function killChildTree(child: ChildProcess): void {
   if (child.exitCode !== null || child.signalCode !== null) return;
@@ -76,6 +77,15 @@ export function killChildTree(child: ChildProcess): void {
       return;
     } catch {
       // taskkill missing or denied: fall through to the plain signal.
+    }
+  } else {
+    try {
+      // The child is spawned `detached`, so it leads its own process group:
+      // the negative pid reaches yt-dlp's ffmpeg children too.
+      process.kill(-pid, "SIGKILL");
+      return;
+    } catch {
+      // ESRCH: the group is already gone, or the child led no group.
     }
   }
   try {
