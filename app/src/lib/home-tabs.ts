@@ -7,12 +7,14 @@ export type HomeTab = "liked" | "all";
  *
  * `likedTracks` is already resolved from both local and external records;
  * choosing it here keeps downloaded and stream-only likes visible together.
+ *
+ * The all tab lists songs only: podcasts and videos live on the Podcasts page.
  */
 export function selectHomeTracks(
   allTracks: Track[],
   likedTracks: Track[],
   tab: HomeTab,
 ): Track[] {
-  if (tab === "all") return allTracks;
+  if (tab === "all") return allTracks.filter((track) => !track.podcast);
   return likedTracks;
 }

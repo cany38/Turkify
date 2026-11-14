@@ -14,6 +14,8 @@ export const maxDuration = 300;
 
 /** A remix WAV: ~11 MB per minute at 16-bit stereo 48 kHz. Even a half-hour
  *  track stays under this cap. */
+class BodyTooLargeError extends Error {}
+
 const MAX_BYTES = 600 * 1024 * 1024;
 
 /** One request body may not exceed this: the platform cuts a single body at
@@ -211,7 +213,7 @@ async function streamBodyToFile(
   const source = Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]);
   source.on("data", (chunk: Buffer) => {
     written += chunk.byteLength;
-    if (written > cap) source.destroy(new Error("Parça çok büyük."));
+    if (written > cap) source.destroy(new BodyTooLargeError("Parça çok büyük."));
   });
   await pipeline(source, stream);
   return written;
@@ -316,6 +318,9 @@ async function saveSingleBody(
   } catch (err) {
     // No half file may linger on disk; the user must not find a broken WAV.
     await fs.promises.rm(target, { force: true }).catch(() => undefined);
+    if (err instanceof BodyTooLargeError) {
+      return NextResponse.json({ error: err.message }, { status: 413 });
+    }
     return NextResponse.json({ error: describeWriteError(err, target) }, { status: 500 });
   }
 
@@ -392,6 +397,7 @@ async function saveChunk(
       multipartUploads.set(uploadId, { name, dir, stem, total, count, format, updatedAt: Date.now() });
       return NextResponse.json({ saved: false, name, dir, bytes: chunkBytes, index });
     } catch (err) {
+      if (err instanceof BodyTooLargeError) return fail(target, err.message, 413);
       return fail(target, describeWriteError(err, target), 500);
     }
   }

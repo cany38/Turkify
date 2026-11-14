@@ -2,22 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { MUSICS_DIR } from "../../../../lib/musics-dir";
+import { ALLOWED_MEDIA_EXTENSIONS } from "../../../../lib/media-formats";
 import { readTrackMeta, removeTrackMetaEntry } from "../../../../lib/track-meta";
 import { hostOnlyRejection } from "../../../../lib/lan-guard";
 
 export const dynamic = "force-dynamic";
-
-const ALLOWED_EXT = new Set([
-  ".mp3",
-  ".m4a",
-  ".opus",
-  ".ogg",
-  ".oga",
-  ".webm",
-  ".wav",
-  ".flac",
-  ".aac",
-]);
 
 /**
  * Deletes one file from the `Musics` folder.
@@ -49,7 +38,7 @@ export async function POST(request: NextRequest) {
   }
 
   const ext = path.extname(fileName).toLowerCase();
-  if (!ALLOWED_EXT.has(ext)) {
+  if (!ALLOWED_MEDIA_EXTENSIONS.has(ext)) {
     return NextResponse.json({ error: "Desteklenmeyen dosya türü." }, { status: 400 });
   }
 

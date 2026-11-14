@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { AudioFormat } from "../lib/audio-format";
+import { PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
 import { useCodecMigration } from "../hooks/use-codec-migration";
 import { useI18n } from "./locale-provider";
 
@@ -11,6 +12,8 @@ interface CodecSettingsProps {
   hydrated: boolean;
   setAudioFormat: (format: AudioFormat) => boolean;
   onLibraryChanged: () => void | Promise<void>;
+  podcastQuality?: PodcastQuality;
+  onPodcastQualityChange?: (quality: PodcastQuality) => void;
 }
 
 export function CodecSettings({
@@ -18,6 +21,8 @@ export function CodecSettings({
   hydrated,
   setAudioFormat,
   onLibraryChanged,
+  podcastQuality,
+  onPodcastQualityChange,
 }: CodecSettingsProps) {
   const { t } = useI18n();
   const migration = useCodecMigration();
@@ -90,9 +95,6 @@ export function CodecSettings({
       <h2 id="settings-codec-title" className="text-xl font-bold sm:text-2xl">
         {t.settings.codecTitle}
       </h2>
-      <p className="mt-2 text-[15px] leading-6 text-[#B3B3B3]">
-        {t.settings.codecDescription}
-      </p>
 
       <div role="radiogroup" aria-label={t.settings.codecTitle} className="mt-4 grid gap-3 sm:grid-cols-2">
         {options.map((option) => {
@@ -128,6 +130,38 @@ export function CodecSettings({
           );
         })}
       </div>
+
+      {onPodcastQualityChange && podcastQuality ? (
+        <div className="mt-5 rounded-xl bg-[#181818] p-4">
+          <h3 className="text-base font-bold text-white">{t.settings.videoQualityTitle}</h3>
+          <div role="radiogroup" aria-label={t.settings.videoQualityTitle} className="mt-3 flex flex-wrap gap-2">
+            {PODCAST_QUALITIES.map((q) => {
+              const selected = q === podcastQuality;
+              const label =
+                q === "audio"
+                  ? t.externalSearch.audioOnly
+                  : t.externalSearch.videoQuality({ height: q });
+              return (
+                <button
+                  key={q}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={!hydrated}
+                  onClick={() => onPodcastQualityChange(q)}
+                  className={`min-h-[38px] rounded-full px-3.5 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5C518] disabled:cursor-not-allowed disabled:opacity-60 ${
+                    selected
+                      ? "bg-[#F5C518] text-black"
+                      : "bg-[#282828] text-white hover:bg-[#383838]"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
 
       {migration.error ? (
         <p role="alert" className="mt-4 rounded-lg bg-[#3A171B] px-4 py-3 text-sm text-[#FFB4BC]">

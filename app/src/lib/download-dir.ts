@@ -1,6 +1,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { randomUUID } from "crypto";
 import { resolveDataDir } from "./data-dir";
 
 /**
@@ -30,6 +31,10 @@ export function normalizeDownloadDirInput(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().replace(/^"(.*)"$/, "$1").trim();
   if (!trimmed || trimmed.includes("\0")) return null;
+  // A UNC path (\\server\share) opens an SMB connection to a host the user
+  // typed; an attacker can point it at their own machine and harvest the
+  // NetNTLMv2 hash. The download folder must be a local path.
+  if (/^[\\/]{2}/.test(trimmed)) return null;
   if (!path.isAbsolute(trimmed)) return null;
   return path.normalize(trimmed);
 }
@@ -61,10 +66,26 @@ export async function checkDownloadDir(dir: string): Promise<string | null> {
     const stat = await fs.promises.stat(dir);
     if (!stat.isDirectory()) return "Bu yol bir klasör değil.";
     await fs.promises.access(dir, fs.constants.W_OK);
+    // W_OK only checks the read-only flag on Windows and passes protected
+    // folders (the Windows and Program Files folders), so prove it with a real write.
+    const probe = path.join(dir, `.turkify-write-test-${process.pid}-${randomUUID()}.tmp`);
+    try {
+      await fs.promises.writeFile(probe, "", { flag: "wx" });
+    } finally {
+      await fs.promises.unlink(probe).catch(() => undefined);
+    }
     return null;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return "Klasör bulunamadı.";
+    if (code === "ENOENT") {
+      // The folder may simply not exist yet; accept it when it can be made.
+      try {
+        await fs.promises.mkdir(dir, { recursive: true });
+        return null;
+      } catch {
+        return "Klasör bulunamadı.";
+      }
+    }
     if (code === "EACCES" || code === "EPERM") return "Bu klasöre yazma izni yok.";
     return "Klasöre erişilemedi.";
   }

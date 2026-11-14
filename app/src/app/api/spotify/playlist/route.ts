@@ -8,7 +8,7 @@ import {
 export const dynamic = "force-dynamic";
 
 export function extractPlaylistId(value: string): string | null {
-  const match = value.trim().match(/(?:playlist[/:])([A-Za-z0-9]+)(?:[?&#]|$)/);
+  const match = value.trim().match(/(?:playlist[/:])([A-Za-z0-9]+)(?:[/?&#]|$)/);
   return match?.[1] ?? null;
 }
 
