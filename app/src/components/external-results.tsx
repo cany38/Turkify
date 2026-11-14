@@ -143,14 +143,15 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
   const downloadedStemSet = useMemo(() => new Set(downloadedStems ?? []), [downloadedStems]);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [prevQuery, setPrevQuery] = useState(query);
+  const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   // A new query resets the counter; fix during render instead of an effect
   // (no setState in the effect body, fits the current lint pattern).
   if (prevQuery !== query) {
     setPrevQuery(query);
     setVisibleCount(PAGE_SIZE);
+    setVisibleFormatIds([]);
   }
   const visibleTracks = useMemo(() => tracks.slice(0, visibleCount), [tracks, visibleCount]);
-  const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
   // Speed win: never start a yt-dlp probe for invisible rows.
   useEffect(() => {

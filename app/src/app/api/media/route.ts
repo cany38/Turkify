@@ -5,23 +5,12 @@ import { Readable } from "stream";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
 import { TRACK_META_FILE, readTrackMeta } from "../../../lib/track-meta";
 
+import { MEDIA_CONTENT_TYPES } from "../../../lib/media-formats";
+
 export const dynamic = "force-dynamic";
 
 const CONTENT_TYPES: Record<string, string> = {
-  ".mp3": "audio/mpeg",
-  ".m4a": "audio/mp4",
-  ".opus": "audio/opus",
-  ".ogg": "audio/ogg",
-  ".oga": "audio/ogg",
-  ".webm": "audio/webm",
-  ".wav": "audio/wav",
-  ".flac": "audio/flac",
-  ".aac": "audio/aac",
-  // Video podcasts: the player reads the audio track, a future player the video.
-  ".mp4": "video/mp4",
-  ".m4v": "video/x-m4v",
-  ".mkv": "video/x-matroska",
-  ".mov": "video/quicktime",
+  ...MEDIA_CONTENT_TYPES,
   // Downloaded tracks' cover images sit in this folder too, same endpoint serves them.
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -51,7 +40,7 @@ async function isRecordedVideoName(fileName: string): Promise<boolean> {
       const meta = await readTrackMeta(MUSICS_DIR);
       const names = new Set<string>();
       for (const [name, entry] of Object.entries(meta)) {
-        if (entry.videoHeight) names.add(name);
+        if (entry.videoHeight || entry.video) names.add(name);
       }
       recordedVideoNames = { mtimeMs: stat.mtimeMs, names };
     }

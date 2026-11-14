@@ -958,6 +958,7 @@ def resolve_stream(
     if selector is None:
         raise ValueError("Unsupported stream format")
     default_search = None
+    query = ""
     if source == "youtube":
         target = f"https://www.youtube.com/watch?v={value}"
         if not _is_youtube_url(target):

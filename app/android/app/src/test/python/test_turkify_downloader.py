@@ -333,7 +333,7 @@ class DownloaderTest(unittest.TestCase):
             self.assertEqual(1 + turkify_downloader.STREAM_REFUSED_RETRIES, FakeAlwaysRefusedYoutubeDL.calls)
             self.assertIn("erişimi reddetti", str(raised.exception))
 
-    def test_bot_check_is_not_retried(self):
+    def test_bot_check_falls_back_once_to_embedded_client(self):
         class FakeBotOnlyYoutubeDL(FakeYoutubeDL):
             calls = 0
 
@@ -346,7 +346,7 @@ class DownloaderTest(unittest.TestCase):
                 turkify_downloader.download_audio(
                     "https://www.youtube.com/watch?v=video-1", "My Song", directory, ydl_factory=FakeBotOnlyYoutubeDL
                 )
-            self.assertEqual(1, FakeBotOnlyYoutubeDL.calls)
+            self.assertEqual(2, FakeBotOnlyYoutubeDL.calls)
 
     def test_bot_check_is_reported_as_network_block(self):
         class FakeBotBlockYoutubeDL(FakeYoutubeDL):
@@ -364,13 +364,13 @@ class DownloaderTest(unittest.TestCase):
                     directory,
                     ydl_factory=FakeBotBlockYoutubeDL,
                 )
-            self.assertIn("bloklad", str(raised.exception))
+            self.assertIn("engelledi", str(raised.exception))
 
         with self.assertRaises(ValueError) as raised:
             turkify_downloader.resolve_stream(
                 "youtube", "-yntg8d8diA", "aac", ydl_factory=FakeBotBlockYoutubeDL
             )
-        self.assertIn("bloklad", str(raised.exception))
+        self.assertIn("engelledi", str(raised.exception))
 
     def test_yt_dlp_leaves_client_choice_to_yt_dlp(self):
         with tempfile.TemporaryDirectory() as directory:

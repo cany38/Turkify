@@ -6,7 +6,9 @@ import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.media.MediaMetadataRetriever;
 import android.os.Build;
+import android.util.Base64;
 import androidx.core.content.ContextCompat;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
@@ -317,6 +319,8 @@ public class TurkifyPlugin extends Plugin {
                 resolveJson(call, 200, storage.writeLibrary(body));
             } else if (route.equals("/api/media/list") && method.equals("GET")) {
                 resolve(call, 200, storage.listTracks().toString(), null);
+            } else if (route.equals("/api/media/save") && method.equals("POST")) {
+                saveMedia(call, requestUrl, body, headers);
             } else if (route.equals("/api/media/delete") && method.equals("POST")) {
                 deleteTrack(call, body);
             } else if (route.equals("/api/download") && method.equals("GET")) {
@@ -467,6 +471,182 @@ public class TurkifyPlugin extends Plugin {
             return;
         }
         resolveJson(call, 200, new JSONObject().put("deleted", true));
+    }
+
+    private static final long MAX_MEDIA_UPLOAD_BYTES = 1024L * 1024L * 1024L;
+    private static final int MAX_UPLOAD_CHUNKS = 2048;
+    private static final ConcurrentHashMap<String, Integer> UPLOAD_NEXT_CHUNK = new ConcurrentHashMap<>();
+
+    private void saveMedia(PluginCall call, String requestUrl, String body, JSObject headers) throws Exception {
+        String rawName = queryValue(requestUrl, "name");
+        String safeName = BridgeRequestValidator.sanitizeUploadFileName(rawName);
+        if (safeName == null) {
+            resolveJson(call, 400, jsonError("Desteklenmeyen dosya türü veya dosya adı."));
+            return;
+        }
+
+        byte[] bytes = decodeRequestBytes(body, headers);
+        if (bytes == null || bytes.length == 0) {
+            resolveJson(call, 400, jsonError("Boş medya dosyası yüklenemez."));
+            return;
+        }
+        if (bytes.length > MAX_MEDIA_UPLOAD_BYTES) {
+            resolveJson(call, 413, jsonError("Dosya boyutu sınırı aşıldı."));
+            return;
+        }
+
+        boolean videoHint = "1".equals(queryValue(requestUrl, "video"))
+                || BridgeRequestValidator.isVideoByExtension(safeName);
+
+        String uploadId = queryValue(requestUrl, "uploadId");
+        File stagedFile = null;
+        try {
+            if (!uploadId.isBlank()) {
+                if (!uploadId.matches("[a-zA-Z0-9_-]{4,64}")) {
+                    resolveJson(call, 400, jsonError("Geçersiz yükleme kimliği."));
+                    return;
+                }
+                int chunkIndex;
+                int totalChunks;
+                try {
+                    chunkIndex = Integer.parseInt(queryValue(requestUrl, "chunkIndex"));
+                    totalChunks = Integer.parseInt(queryValue(requestUrl, "totalChunks"));
+                } catch (NumberFormatException error) {
+                    resolveJson(call, 400, jsonError("Geçersiz parça bilgisi."));
+                    return;
+                }
+                if (totalChunks < 1 || totalChunks > MAX_UPLOAD_CHUNKS || chunkIndex < 0 || chunkIndex >= totalChunks) {
+                    resolveJson(call, 400, jsonError("Geçersiz parça sırası."));
+                    return;
+                }
+
+                File stagingDir = new File(storage.musicDirectory(), ".upload-chunks");
+                if (!stagingDir.exists() && !stagingDir.mkdirs()) {
+                    resolveJson(call, 500, jsonError("Yükleme alanı oluşturulamadı."));
+                    return;
+                }
+                cleanupStaleUploadChunks(stagingDir);
+                File partFile = new File(stagingDir, uploadId + ".part");
+                if (chunkIndex == 0) {
+                    if (partFile.exists()) partFile.delete();
+                    UPLOAD_NEXT_CHUNK.put(uploadId, 0);
+                }
+                Integer expected = UPLOAD_NEXT_CHUNK.get(uploadId);
+                if (expected == null || expected != chunkIndex) {
+                    resolveJson(call, 409, jsonError("Parça sırası uyuşmuyor."));
+                    return;
+                }
+                long currentLength = partFile.exists() ? partFile.length() : 0L;
+                if (currentLength + bytes.length > MAX_MEDIA_UPLOAD_BYTES) {
+                    partFile.delete();
+                    UPLOAD_NEXT_CHUNK.remove(uploadId);
+                    resolveJson(call, 413, jsonError("Dosya boyutu sınırı aşıldı."));
+                    return;
+                }
+                try (FileOutputStream out = new FileOutputStream(partFile, chunkIndex > 0)) {
+                    out.write(bytes);
+                }
+                if (chunkIndex + 1 < totalChunks) {
+                    UPLOAD_NEXT_CHUNK.put(uploadId, chunkIndex + 1);
+                    resolveJson(call, 200, new JSONObject()
+                            .put("saved", false)
+                            .put("skipped", false)
+                            .put("partial", true)
+                            .put("chunkIndex", chunkIndex));
+                    return;
+                }
+                UPLOAD_NEXT_CHUNK.remove(uploadId);
+                stagedFile = partFile;
+            } else {
+                File tmp = new File(storage.musicDirectory(), ".upload-" + UUID.randomUUID() + ".tmp");
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    out.write(bytes);
+                }
+                stagedFile = tmp;
+            }
+
+            long size = stagedFile.length();
+            boolean hasVideo = videoHint;
+            double durationSeconds = 0;
+            MediaMetadataRetriever retriever = null;
+            try {
+                retriever = new MediaMetadataRetriever();
+                retriever.setDataSource(stagedFile.getAbsolutePath());
+                String durationText = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                if (durationText != null && !durationText.isBlank()) {
+                    long ms = Long.parseLong(durationText.trim());
+                    if (ms > 0) durationSeconds = ms / 1000.0;
+                }
+                String videoFlag = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO);
+                String heightFlag = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
+                if ("yes".equalsIgnoreCase(videoFlag) || (heightFlag != null && Integer.parseInt(heightFlag.trim()) > 0)) {
+                    hasVideo = true;
+                }
+            } catch (Throwable ignored) {
+                // Best-effort probe only; unsupported containers still save and play.
+            } finally {
+                if (retriever != null) {
+                    try {
+                        retriever.release();
+                    } catch (Throwable ignored) {}
+                }
+            }
+
+            TurkifyStorage.UploadSaveResult savedResult =
+                    storage.saveUploadedMedia(safeName, stagedFile, hasVideo, durationSeconds);
+            stagedFile = null;
+            JSONObject response = new JSONObject()
+                    .put("saved", !savedResult.skipped)
+                    .put("skipped", savedResult.skipped)
+                    .put("name", savedResult.name)
+                    .put("size", size);
+            if (hasVideo) response.put("video", true);
+            resolveJson(call, 200, response);
+        } finally {
+            if (stagedFile != null && stagedFile.exists()) {
+                stagedFile.delete();
+            }
+        }
+    }
+
+    private static byte[] decodeRequestBytes(String body, JSObject headers) {
+        if (body == null) return new byte[0];
+        String encoding = headerIgnoreCase(headers, "x-turkify-body-encoding");
+        if ("base64".equalsIgnoreCase(encoding)) {
+            try {
+                return Base64.decode(body, Base64.DEFAULT);
+            } catch (IllegalArgumentException error) {
+                return null;
+            }
+        }
+        return body.getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    private static String headerIgnoreCase(JSObject headers, String target) {
+        if (headers == null || target == null) return "";
+        java.util.Iterator<String> keys = headers.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (target.equalsIgnoreCase(key)) {
+                return headers.getString(key, "");
+            }
+        }
+        return "";
+    }
+
+    private static void cleanupStaleUploadChunks(File stagingDir) {
+        File[] files = stagingDir.listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - 30L * 60L * 1000L;
+        for (File file : files) {
+            if (file.isFile() && file.lastModified() < cutoff) {
+                String name = file.getName();
+                if (name.endsWith(".part")) {
+                    UPLOAD_NEXT_CHUNK.remove(name.substring(0, name.length() - ".part".length()));
+                }
+                file.delete();
+            }
+        }
     }
 
     /**

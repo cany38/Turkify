@@ -170,7 +170,11 @@ export function TrackList({
         const isDownloading = downloadState?.stage === "downloading";
         const isDownloadError = downloadState?.stage === "error";
         const needsAacConfirmation = downloadState?.stage === "needs-aac-confirmation";
-        const canRetryAsAac = needsAacConfirmation || Boolean(isDownloadError && downloadState?.aacRetryAvailable);
+        const isVideoDownload =
+          isPodcastDownload && (downloadTools?.podcastQuality ?? DEFAULT_PODCAST_QUALITY) !== "audio";
+        const canRetryAsAac =
+          !isVideoDownload &&
+          (needsAacConfirmation || Boolean(isDownloadError && downloadState?.aacRetryAvailable));
         const isDownloaded = Boolean(
           downloadTrack &&
             (downloadedIds.has(downloadTrack.id) || downloadState?.stage === "done"),
@@ -180,10 +184,11 @@ export function TrackList({
         const isPodcast = Boolean(track.podcast);
         const isPodcastVideo = Boolean(diskFile?.podcast && diskFile?.videoHeight);
         // A video the user added: it carries a picture but no quality record.
-        const isLocalVideo = Boolean(diskFile?.hasVideo && !diskFile?.podcast);
+        const isLocalVideo = Boolean((diskFile?.hasVideo || (track.source === "local" && track.hasVideo)) && !diskFile?.podcast);
         const showVideoChip = isPodcastVideo || isLocalVideo;
-        const inferred = diskFile?.fileName
-          ? inferDownloadedFormatInfo(diskFile.fileName, diskFile.fileSize, diskFile.duration, Boolean(diskFile.videoHeight))
+        const localFileName = diskFile?.fileName ?? (track.source === "local" ? track.fileName : undefined);
+        const inferred = localFileName
+          ? inferDownloadedFormatInfo(localFileName, diskFile?.fileSize, diskFile?.duration ?? track.duration, Boolean(diskFile?.videoHeight || isLocalVideo))
           : undefined;
         const showCodecChip = !isPodcast && !isLocalVideo && Boolean(downloadTrack || inferred);
         const format = downloadTrack
@@ -257,7 +262,11 @@ export function TrackList({
                         <CodecBadge codec={format.codec} bitrate={format.bitrate} title={codecTitle} />
                       ) : null}
                       {showVideoChip ? (
-                        <VideoQualityBadge height={diskFile?.videoHeight} />
+                        <VideoQualityBadge
+                      height={diskFile?.videoHeight}
+                      label={isLocalVideo ? inferred?.ext : undefined}
+                      title={isLocalVideo ? codecTitle : undefined}
+                    />
                       ) : null}
                       {track.source === "local" && track.origin && (
                         <span
@@ -284,7 +293,11 @@ export function TrackList({
                     <CodecBadge codec={format.codec} bitrate={format.bitrate} title={codecTitle} />
                   ) : null}
                   {showVideoChip ? (
-                    <VideoQualityBadge height={diskFile?.videoHeight} />
+                    <VideoQualityBadge
+                      height={diskFile?.videoHeight}
+                      label={isLocalVideo ? inferred?.ext : undefined}
+                      title={isLocalVideo ? codecTitle : undefined}
+                    />
                   ) : null}
                 </span>
               )}
@@ -304,7 +317,7 @@ export function TrackList({
                     <button
                       type="button"
                       onClick={() => {
-                        void downloadTools.download(downloadTrack, downloadTools.onDownloaded, "aac");
+                        void downloadTools.download(downloadTrack, downloadTools.onDownloaded, "aac", isPodcastDownload ? { quality: downloadTools.podcastQuality ?? DEFAULT_PODCAST_QUALITY, podcast: true } : undefined);
                       }}
                       className="min-h-[32px] shrink-0 rounded-full bg-[#1DB954] px-3 text-[11px] font-bold text-black hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
                     >

@@ -4,7 +4,7 @@ import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { registerChild, type ChildPurpose } from "./child-processes";
+import { registerChild, killChildTree, type ChildPurpose } from "./child-processes";
 import { pushJsRuntimeArgs } from "./js-runtime";
 
 import {
@@ -51,7 +51,7 @@ export function runCommand(
     });
   }
   return new Promise((resolve) => {
-    const child = spawn(command, args, { windowsHide: true });
+    const child = spawn(command, args, { windowsHide: true, detached: process.platform !== "win32" });
     const unregister = registerChild(child, purpose);
     let stdout = "";
     let stderr = "";
@@ -71,16 +71,15 @@ export function runCommand(
     const handleAbort = () => {
       if (settled || aborted) return;
       aborted = true;
-      try {
-        child.kill();
-      } catch {
-        // close/error or the short fallback promise below completes it
-      }
+      // The whole tree, not just the shim: a helper spawned through a
+      // wrapper survives the wrapper. A failure is not fatal here, the short
+      // fallback promise below completes the request either way.
+      killChildTree(child);
       abortFallback = setTimeout(() => finish(null), 750);
     };
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      killChildTree(child);
     }, timeoutMs);
     signal?.addEventListener("abort", handleAbort, { once: true });
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -202,6 +201,7 @@ export async function downloadTrackedAudio(input: {
   title: string;
   format: AudioFormat;
   outputDir: string;
+  signal?: AbortSignal;
 }): Promise<string> {
   await fs.mkdir(input.outputDir, { recursive: true });
   const url = sourceUrl(input.origin, input.externalId);
@@ -223,10 +223,11 @@ export async function downloadTrackedAudio(input: {
     const ffmpegPath = path.join(toolsDir, "ffmpeg");
     if (fsSync.existsSync(ffmpegPath)) args.push("--ffmpeg-location", toolsDir);
     args.push(url);
-    result = await runCommand("python", args, 120_000);
+    result = await runCommand("python", args, 120_000, input.signal);
     // The same sign-in wall playback meets: the embedded player answers it,
     // and a replacement download is far too expensive to give up on first try.
     if (
+      !input.signal?.aborted &&
       (result.timedOut || result.code !== 0) &&
       isSignInRequired(`${result.stdout}\n${result.stderr}`)
     ) {
@@ -236,11 +237,12 @@ export async function downloadTrackedAudio(input: {
       // client hands back addresses that answer 403 (measured 2026-11-08),
       // while the embedded player cannot solve YouTube's challenge without it.
       pushJsRuntimeArgs(retryArgs);
-      result = await runCommand("python", retryArgs, 120_000);
+      result = await runCommand("python", retryArgs, 120_000, input.signal);
     }
     // The age gate is answered by nothing but a session, so the next road is
     // the next upload of the same song.
     if (
+      !input.signal?.aborted &&
       (result.timedOut || result.code !== 0) &&
       isAgeRestricted(`${result.stdout}\n${result.stderr}`)
     ) {
@@ -250,13 +252,15 @@ export async function downloadTrackedAudio(input: {
           "python",
           ["-m", "yt_dlp", "-f", getYtDlpSelector(input.format), ...alternateArgs],
           60_000,
+          input.signal,
         );
         const alternateId = firstVideoId(probe.stdout);
-        if (alternateId) {
+        if (alternateId && !input.signal?.aborted) {
           result = await runCommand(
             "python",
             [...args.slice(0, -1), `https://www.youtube.com/watch?v=${alternateId}`],
             120_000,
+            input.signal,
           );
         }
       }
@@ -278,6 +282,7 @@ export async function downloadTrackedAudio(input: {
         url,
       ],
       120_000,
+      input.signal,
     );
   }
 

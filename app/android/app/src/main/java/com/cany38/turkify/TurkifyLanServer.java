@@ -485,14 +485,49 @@ final class TurkifyLanServer {
         if (dot <= 0) return null;
         switch (lowered.substring(dot)) {
             case ".mp3": return "audio/mpeg";
+            case ".mp2": return "audio/mpeg";
             case ".m4a": return "audio/mp4";
             case ".opus": return "audio/opus";
             case ".ogg":
-            case ".oga": return "audio/ogg";
+            case ".oga":
+            case ".spx": return "audio/ogg";
             case ".webm": return "audio/webm";
             case ".wav": return "audio/wav";
             case ".flac": return "audio/flac";
             case ".aac": return "audio/aac";
+            case ".wma": return "audio/x-ms-wma";
+            case ".aiff":
+            case ".aif": return "audio/aiff";
+            case ".alac": return "audio/mp4";
+            case ".amr": return "audio/amr";
+            case ".awb": return "audio/amr-wb";
+            case ".mka": return "audio/x-matroska";
+            case ".caf": return "audio/x-caf";
+            case ".ac3": return "audio/ac3";
+            case ".dts": return "audio/vnd.dts";
+            case ".wv": return "audio/x-wavpack";
+            case ".ape": return "audio/x-ape";
+            case ".mpc": return "audio/x-musepack";
+            case ".3ga": return "audio/3gpp";
+            case ".mp4":
+            case ".m4v": return "video/mp4";
+            case ".mkv": return "video/x-matroska";
+            case ".mov": return "video/quicktime";
+            case ".3gp": return "video/3gpp";
+            case ".3g2": return "video/3gpp2";
+            case ".ogv": return "video/ogg";
+            case ".avi": return "video/x-msvideo";
+            case ".wmv": return "video/x-ms-wmv";
+            case ".flv":
+            case ".f4v": return "video/x-flv";
+            case ".ts":
+            case ".mts":
+            case ".m2ts": return "video/mp2t";
+            case ".mpg":
+            case ".mpeg":
+            case ".m2v": return "video/mpeg";
+            case ".vob": return "video/dvd";
+            case ".divx": return "video/divx";
             case ".jpg":
             case ".jpeg": return "image/jpeg";
             case ".png": return "image/png";

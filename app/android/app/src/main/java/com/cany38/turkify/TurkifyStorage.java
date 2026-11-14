@@ -108,12 +108,7 @@ final class TurkifyStorage {
     private static boolean isAudioFile(String lowerName) {
         int dot = lowerName.lastIndexOf('.');
         if (dot <= 0) return false;
-        String ext = lowerName.substring(dot);
-        return ext.equals(".m4a") || ext.equals(".opus") || ext.equals(".mp3") || ext.equals(".ogg")
-                || ext.equals(".oga") || ext.equals(".webm") || ext.equals(".wav")
-                || ext.equals(".flac") || ext.equals(".aac")
-                || ext.equals(".mp4") || ext.equals(".m4v") || ext.equals(".mkv")
-                || ext.equals(".mov") || ext.equals(".3gp");
+        return BridgeRequestValidator.isAudioExtension(lowerName.substring(dot));
     }
 
     /**
@@ -176,6 +171,11 @@ final class TurkifyStorage {
                 item.put("size", file.length());
                 item.put("modifiedAt", file.lastModified());
                 item.put("nativePath", file.getAbsolutePath());
+                boolean isVideo = BridgeRequestValidator.isVideoByExtension(fileName)
+                        || (meta != null && (meta.optBoolean("video", false) || meta.optInt("videoHeight", 0) > 0));
+                if (isVideo) {
+                    item.put("video", true);
+                }
                 if (meta != null) {
                     copyOptional(meta, item, "origin");
                     copyOptional(meta, item, "externalId");
@@ -401,6 +401,76 @@ final class TurkifyStorage {
         return true;
     }
 
+    static final class UploadSaveResult {
+        final String name;
+        final boolean skipped;
+
+        UploadSaveResult(String name, boolean skipped) {
+            this.name = name;
+            this.skipped = skipped;
+        }
+    }
+
+    /**
+     * Persists a locally uploaded audio or video file into the app's Musics
+     * directory without overwriting a different file of the same name.
+     */
+    synchronized UploadSaveResult saveUploadedMedia(String requestedName, File stagedFile, boolean videoHint, double durationSeconds)
+            throws IOException, JSONException {
+        File existing = new File(musicDirectory, requestedName);
+        long incomingSize = stagedFile.length();
+        if (existing.isFile() && existing.length() == incomingSize) {
+            stagedFile.delete();
+            if (videoHint || durationSeconds > 0) {
+                recordUploadMetaIfNeeded(requestedName, videoHint, durationSeconds);
+            }
+            return new UploadSaveResult(requestedName, true);
+        }
+
+        String finalName = uniqueUploadName(requestedName);
+        File target = new File(musicDirectory, finalName);
+        try {
+            Files.move(stagedFile.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException fallback) {
+            Files.move(stagedFile.toPath(), target.toPath());
+        }
+        if (videoHint || durationSeconds > 0) {
+            recordUploadMetaIfNeeded(finalName, videoHint, durationSeconds);
+        }
+        return new UploadSaveResult(finalName, false);
+    }
+
+    private void recordUploadMetaIfNeeded(String fileName, boolean videoHint, double durationSeconds)
+            throws IOException, JSONException {
+        JSONObject metadata = readMetaForWrite();
+        JSONObject existing = metadata.optJSONObject(fileName);
+        JSONObject entry = existing == null ? new JSONObject() : new JSONObject(existing.toString());
+        if (!entry.has("title")) {
+            int dot = fileName.lastIndexOf('.');
+            entry.put("title", dot > 0 ? fileName.substring(0, dot) : fileName);
+        }
+        if (videoHint) entry.put("video", true);
+        if (durationSeconds > 0 && entry.optDouble("duration", 0) <= 0) {
+            entry.put("duration", durationSeconds);
+        }
+        entry.put("updatedAt", System.currentTimeMillis());
+        metadata.put(fileName, entry);
+        writeAtomically(new File(musicDirectory, META_FILE), metadata.toString());
+    }
+
+    private String uniqueUploadName(String requestedName) {
+        File candidate = new File(musicDirectory, requestedName);
+        if (!candidate.exists()) return requestedName;
+        int dot = requestedName.lastIndexOf('.');
+        String stem = dot > 0 ? requestedName.substring(0, dot) : requestedName;
+        String ext = dot > 0 ? requestedName.substring(dot) : "";
+        for (int index = 2; index < 10_000; index++) {
+            String nextName = stem + " (" + index + ")" + ext;
+            if (!new File(musicDirectory, nextName).exists()) return nextName;
+        }
+        return stem + " (" + System.currentTimeMillis() + ")" + ext;
+    }
+
     private static boolean coverSharedWithOther(JSONObject metadata, String fileName, String coverFile) {
         if (coverFile == null || coverFile.isEmpty()) return false;
         java.util.Iterator<String> keys = metadata.keys();
@@ -526,11 +596,15 @@ final class TurkifyStorage {
 
     private static void writeAtomically(File target, String content) throws IOException {
         File temporary = new File(target.getParentFile(), target.getName() + "." + UUID.randomUUID() + ".tmp");
-        Files.write(temporary.toPath(), content.getBytes(StandardCharsets.UTF_8));
         try {
-            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException atomicMoveError) {
-            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            Files.write(temporary.toPath(), content.getBytes(StandardCharsets.UTF_8));
+            try {
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException atomicMoveError) {
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary.toPath());
         }
     }
 }

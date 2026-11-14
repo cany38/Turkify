@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { touchVideoBox } from "../src/components/podcast-video-touch";
+import { touchVideoBox } from "../src/lib/video-box";
 
 const PHONE = { w: 412, h: 892, barTop: 686 };
 

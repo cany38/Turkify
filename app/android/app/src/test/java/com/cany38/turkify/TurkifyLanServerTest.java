@@ -37,6 +37,14 @@ public class TurkifyLanServerTest {
     @Test
     public void servesOnlyTrackAndCoverTypes() {
         assertEquals("audio/mpeg", TurkifyLanServer.contentTypeFor("Sezen Aksu - Firuze.mp3"));
+        assertEquals("audio/wav", TurkifyLanServer.contentTypeFor("sample.wav"));
+        assertEquals("audio/aac", TurkifyLanServer.contentTypeFor("sample.aac"));
+        assertEquals("audio/flac", TurkifyLanServer.contentTypeFor("sample.flac"));
+        assertEquals("audio/x-ms-wma", TurkifyLanServer.contentTypeFor("sample.wma"));
+        assertEquals("video/mp4", TurkifyLanServer.contentTypeFor("video.mp4"));
+        assertEquals("video/x-matroska", TurkifyLanServer.contentTypeFor("video.mkv"));
+        assertEquals("video/quicktime", TurkifyLanServer.contentTypeFor("video.mov"));
+        assertEquals("video/x-msvideo", TurkifyLanServer.contentTypeFor("video.avi"));
         assertEquals("audio/webm", TurkifyLanServer.contentTypeFor("ACIDO 2 - Super Slowed.WEBM"));
         assertEquals("image/jpeg", TurkifyLanServer.contentTypeFor("cover-1.jpg"));
         // The bookkeeping files in the same folder are not for sharing.

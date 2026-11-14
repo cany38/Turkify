@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { YoutubeKey } from "../lib/types";
 import { isValidYoutubeApiKey } from "../lib/youtube-key";
 import {
@@ -89,6 +89,18 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
   const [isVerifying, setIsVerifying] = useState(false);
   const [saved, setSaved] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
+  const saveTimerRef = useRef<number | undefined>(undefined);
+  const verifyAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      window.clearTimeout(saveTimerRef.current);
+      verifyAbortRef.current?.abort();
+    };
+  }, []);
 
   const stepLabels: Record<YtVerifyStepId, string> = {
     format: t.youtubeKey.stepFormat,
@@ -119,11 +131,15 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
     setStatuses({ format: "ok", key: "pending" });
 
     // 2) The server step streams as NDJSON; tick each line as it lands.
+    verifyAbortRef.current?.abort();
+    const controller = new AbortController();
+    verifyAbortRef.current = controller;
     try {
       const res = await fetch("/api/youtube/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(key),
+        signal: controller.signal,
       });
       if (!res.ok || !res.body) {
         throw new Error(t.youtubeKey.verifyRequestFailed({ status: res.status }));
@@ -135,28 +151,34 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
       let buffer = "";
       let failure: string | null = null;
 
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(line);
-          } catch {
-            continue;
-          }
-          if (!isYtVerifyEvent(parsed)) continue;
-          seen[parsed.step] = parsed.status;
-          setStatuses({ ...seen });
-          if (parsed.status === "fail") {
-            failure = parsed.message ?? t.youtubeKey.keyFailed;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done || !mountedRef.current || controller.signal.aborted) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(line);
+            } catch {
+              continue;
+            }
+            if (!isYtVerifyEvent(parsed)) continue;
+            seen[parsed.step] = parsed.status;
+            if (mountedRef.current) setStatuses({ ...seen });
+            if (parsed.status === "fail") {
+              failure = parsed.message ?? t.youtubeKey.keyFailed;
+            }
           }
         }
+      } finally {
+        void reader.cancel().catch(() => undefined);
       }
+
+      if (!mountedRef.current || controller.signal.aborted) return;
 
       if (failure || seen.key !== "ok") {
         setError(failure ?? t.youtubeKey.keyFailed);
@@ -166,14 +188,20 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
 
       setSaved(true);
       setIsVerifying(false);
-      setTimeout(() => onSave(key), SAVE_DELAY_MS);
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) onSave(key);
+      }, SAVE_DELAY_MS);
     } catch (err) {
+      if (!mountedRef.current || controller.signal.aborted) return;
       setStatuses((current) => ({
         format: current.format,
         key: current.key === "running" ? "fail" : current.key,
       }));
       setError(err instanceof Error ? err.message : t.youtubeKey.keyFailed);
       setIsVerifying(false);
+    } finally {
+      if (verifyAbortRef.current === controller) verifyAbortRef.current = null;
     }
   }
 

@@ -31,7 +31,29 @@ public class BridgeRequestValidatorTest {
         assertNull(safeAudioFileName.invoke(null, "../track.m4a"));
         assertNull(safeAudioFileName.invoke(null, "folder/track.m4a"));
         assertEquals("track.mp3", safeAudioFileName.invoke(null, "track.mp3"));
+        assertEquals("track.wav", safeAudioFileName.invoke(null, "track.wav"));
+        assertEquals("track.aac", safeAudioFileName.invoke(null, "track.aac"));
+        assertEquals("track.flac", safeAudioFileName.invoke(null, "track.flac"));
+        assertEquals("track.wma", safeAudioFileName.invoke(null, "track.wma"));
+        assertEquals("track.aiff", safeAudioFileName.invoke(null, "track.aiff"));
+        assertEquals("clip.mp4", safeAudioFileName.invoke(null, "clip.mp4"));
+        assertEquals("clip.mkv", safeAudioFileName.invoke(null, "clip.mkv"));
+        assertEquals("clip.mov", safeAudioFileName.invoke(null, "clip.mov"));
+        assertEquals("clip.3gp", safeAudioFileName.invoke(null, "clip.3gp"));
+        assertEquals("clip.avi", safeAudioFileName.invoke(null, "clip.avi"));
         assertNull(safeAudioFileName.invoke(null, "track.exe"));
+    }
+
+    @Test
+    public void recognizesVideoAndSanitizesUploadFileNames() {
+        assertTrue(BridgeRequestValidator.isVideoByExtension("clip.mp4"));
+        assertTrue(BridgeRequestValidator.isVideoByExtension("clip.MKV"));
+        assertTrue(BridgeRequestValidator.isVideoByExtension("clip.3gp"));
+        assertFalse(BridgeRequestValidator.isVideoByExtension("track.wav"));
+        assertFalse(BridgeRequestValidator.isVideoByExtension("track.mp3"));
+        assertEquals("Artist Song.wav", BridgeRequestValidator.sanitizeUploadFileName("Artist:Song.wav"));
+        assertEquals("a b.mp4", BridgeRequestValidator.sanitizeUploadFileName("dir/a?b.mp4"));
+        assertNull(BridgeRequestValidator.sanitizeUploadFileName("bad.exe"));
     }
 
     /**

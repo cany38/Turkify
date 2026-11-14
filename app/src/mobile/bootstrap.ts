@@ -34,12 +34,40 @@ function requestHeaders(input: RequestInfo | URL, init?: RequestInit): Headers {
   return new Headers();
 }
 
-function requestBody(input: RequestInfo | URL, init?: RequestInit): string | null {
-  const body = init?.body;
-  if (body === undefined || body === null) return null;
-  if (typeof body === "string") return body;
-  if (body instanceof URLSearchParams) return body.toString();
-  throw new TypeError("Native Turkify requests require a text body.");
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const chunk = bytes.subarray(offset, offset + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+async function encodeNativeBody(
+  body: RequestInit["body"],
+): Promise<{ body: string | null; isBase64: boolean }> {
+  if (body === undefined || body === null) {
+    return { body: null, isBase64: false };
+  }
+  if (typeof body === "string") {
+    return { body, isBase64: false };
+  }
+  if (body instanceof URLSearchParams) {
+    return { body: body.toString(), isBase64: false };
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    const buffer = await body.arrayBuffer();
+    return { body: bytesToBase64(new Uint8Array(buffer)), isBase64: true };
+  }
+  if (body instanceof ArrayBuffer) {
+    return { body: bytesToBase64(new Uint8Array(body)), isBase64: true };
+  }
+  if (ArrayBuffer.isView(body)) {
+    const view = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+    return { body: bytesToBase64(view), isBase64: true };
+  }
+  throw new TypeError("Native Turkify requests require a text or binary body.");
 }
 
 export function createRuntimeFetch(
@@ -54,6 +82,10 @@ export function createRuntimeFetch(
     }
 
     const headers = Object.fromEntries(requestHeaders(input, init).entries());
+    const encoded = await encodeNativeBody(init?.body);
+    if (encoded.isBase64) {
+      headers["x-turkify-body-encoding"] = "base64";
+    }
     const method = init?.method?.toUpperCase() ??
       (typeof Request !== "undefined" && input instanceof Request
         ? input.method.toUpperCase()
@@ -62,7 +94,7 @@ export function createRuntimeFetch(
       url,
       method,
       headers,
-      body: requestBody(input, init),
+      body: encoded.body,
     });
     // The native call cannot be taken back, but the page must not wait on it:
     // an aborted fetch rejects at once, as it does in a browser. Without this

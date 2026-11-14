@@ -12,17 +12,55 @@ public final class BridgeRequestValidator {
     // The phone's own downloader writes tidy lowercase names; this gate
     // stays for that path. Video podcasts land here too (muxed mp4/webm).
     private static final Pattern AUDIO_FILE_NAME = Pattern.compile(
-            "[a-z0-9][a-z0-9._-]{0,126}\\.(m4a|opus|mp3|ogg|oga|webm|wav|flac|aac|mp4|m4v|mkv|mov|3gp)");
+            "[a-z0-9][a-z0-9._-]{0,126}\\.(m4a|opus|mp3|mp2|ogg|oga|spx|webm|wav|flac|aac|wma|aiff|aif|alac|amr|awb|mka|caf|ac3|dts|wv|ape|mpc|3ga|mp4|m4v|mkv|mov|3gp|3g2|ogv|avi|wmv|flv|f4v|ts|mts|m2ts|mpg|mpeg|m2v|vob|divx)");
 
     private static final Set<String> AUDIO_EXTENSIONS = new HashSet<>(Arrays.asList(
-            ".m4a", ".opus", ".mp3", ".ogg", ".oga", ".webm", ".wav", ".flac", ".aac",
-            ".mp4", ".m4v", ".mkv", ".mov", ".3gp"));
+            ".m4a", ".opus", ".mp3", ".mp2", ".ogg", ".oga", ".spx", ".webm", ".wav", ".flac", ".aac",
+            ".wma", ".aiff", ".aif", ".alac", ".amr", ".awb", ".mka", ".caf", ".ac3", ".dts", ".wv",
+            ".ape", ".mpc", ".3ga",
+            ".mp4", ".m4v", ".mkv", ".mov", ".3gp", ".3g2", ".ogv", ".avi", ".wmv", ".flv", ".f4v",
+            ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".m2v", ".vob", ".divx"));
+
+    private static final Set<String> VIDEO_BY_EXTENSIONS = new HashSet<>(Arrays.asList(
+            ".mp4", ".m4v", ".mkv", ".mov", ".3gp", ".3g2", ".ogv", ".avi", ".wmv", ".flv", ".f4v",
+            ".ts", ".mts", ".m2ts", ".mpg", ".mpeg", ".m2v", ".vob", ".divx"));
 
     private BridgeRequestValidator() {}
 
-    /** Lowercased extension (with dot) the transfer treats as audio. */
+    /** Lowercased extension (with dot) the transfer treats as audio or video. */
     public static boolean isAudioExtension(String ext) {
         return ext != null && AUDIO_EXTENSIONS.contains(ext.toLowerCase(Locale.ROOT));
+    }
+
+    /** True for extensions that always carry a video container (not .webm audio). */
+    public static boolean isVideoByExtension(String fileNameOrExt) {
+        if (fileNameOrExt == null) return false;
+        String lowered = fileNameOrExt.toLowerCase(Locale.ROOT).trim();
+        int dot = lowered.lastIndexOf('.');
+        String ext = dot >= 0 ? lowered.substring(dot) : "." + lowered;
+        return VIDEO_BY_EXTENSIONS.contains(ext);
+    }
+
+    /** Sanitizes an arbitrary local upload filename while preserving Unicode/spaces cleanly. */
+    public static String sanitizeUploadFileName(String raw) {
+        if (raw == null) return null;
+        int slash = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
+        String base = (slash >= 0 ? raw.substring(slash + 1) : raw).trim();
+        String cleaned = base
+                .replaceAll("[\\x00-\\x1f\\x7f<>:\"/\\\\|?*]", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        while (cleaned.startsWith(".")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        if (cleaned.isEmpty()) return null;
+        if (cleaned.length() > 160) {
+            int dot = cleaned.lastIndexOf('.');
+            String ext = dot > 0 ? cleaned.substring(dot) : "";
+            int keep = Math.max(1, 160 - ext.length());
+            cleaned = cleaned.substring(0, Math.min(cleaned.length(), keep)).trim() + ext;
+        }
+        return safePulledAudioFileName(cleaned);
     }
 
     public static String routeFor(String value) {

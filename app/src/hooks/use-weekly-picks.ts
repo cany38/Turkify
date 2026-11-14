@@ -92,7 +92,7 @@ export function useWeeklyPicks({ ready, tracks, history }: Options): {
       inFlightRef.current = null;
       const errors = answers.flatMap((answer) => (answer.error ? [answer.error] : []));
       // One seed failing leaves the others; only a full failure is an error.
-      if (errors.length === answers.length) {
+      if (answers.length > 0 && errors.length === answers.length && errors[0]) {
         setFailure({ week, error: errors[0] });
         return;
       }

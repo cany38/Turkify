@@ -28,7 +28,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/139.0 Mobile Safari/537.36"
 )
 
-SPOTIFY_ID_RE = re.compile(r"(?:playlist[/:])([A-Za-z0-9]+)(?:[?&#]|$)")
+SPOTIFY_ID_RE = re.compile(r"(?:playlist[/:])([A-Za-z0-9]+)(?:[/?&#]|$)")
 YOUTUBE_LIST_RE = re.compile(r"[?&]list=([A-Za-z0-9_-]+)")
 YOUTUBE_BARE_ID_RE = re.compile(r"(?:PL|RD|OL|UU|LL|FL)[A-Za-z0-9_-]{8,}")
 NEXT_DATA_RE = re.compile(r'<script id="__NEXT_DATA__" type="application/json">(.+?)</script>', re.S)
@@ -67,13 +67,20 @@ def _short(error: Exception) -> str:
     return (text[0] if text else error.__class__.__name__)[:200]
 
 
+def _dim(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _best_image(images: Any) -> str:
     if not isinstance(images, list):
         return ""
     candidates = [image for image in images if isinstance(image, dict) and image.get("url")]
     if not candidates:
         return ""
-    best = max(candidates, key=lambda image: (image.get("width") or 0) * (image.get("height") or 0))
+    best = max(candidates, key=lambda image: _dim(image.get("width")) * _dim(image.get("height")))
     return str(best["url"])
 
 
@@ -194,9 +201,11 @@ def spotify_playlist(url: str, fetch: Fetch | None = None) -> dict[str, Any]:
         first = _playlist_page(fetch, token, playlist_id, 0)
         content = first.get("content") or {}
         items = list(content.get("items") or [])
-        total = content.get("totalCount")
-        total = total if isinstance(total, int) else len(items)
-        while len(items) < total:
+        raw_total = content.get("totalCount")
+        total = raw_total if isinstance(raw_total, int) and raw_total >= 0 else None
+        while (total is None and len(items) > 0 and len(items) % SPOTIFY_PAGE_SIZE == 0) or (total is not None and len(items) < total):
+            if len(items) >= 20_000:
+                break
             page = (_playlist_page(fetch, token, playlist_id, len(items)).get("content") or {}).get("items") or []
             if not page:
                 break
@@ -206,7 +215,7 @@ def spotify_playlist(url: str, fetch: Fetch | None = None) -> dict[str, Any]:
     except Exception as error:
         return _error(502, f"Liste okunamadı: {_short(error)}")
 
-    if len(items) < total:
+    if total is not None and len(items) < total:
         return _error(502, f"Liste okunamadı: {total} şarkıdan yalnızca {len(items)} tanesi geldi.")
     image_items = (first.get("images") or {}).get("items") or []
     cover = _best_image(image_items[0].get("sources")) if image_items and isinstance(image_items[0], dict) else ""
@@ -304,18 +313,18 @@ def youtube_playlist(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | No
             # Entries arrive lazily, one page request per hundred videos.
             if isinstance(info, dict) and info.get("entries") is not None:
                 info["entries"] = list(info["entries"])
+        info = info if isinstance(info, dict) else {}
+        entries = info.get("entries")
+        entries = list(entries) if entries is not None else []
+        print(f"[turkify-playlist] {len(entries)} entries in {time.monotonic() - started:.1f} s")
+        cover = _best_image(info.get("thumbnails"))
+        tracks = [track for track in (map_youtube_entry(entry, cover, podcast) for entry in entries) if track]
     except Exception as error:
         message = _short(error)
         if YOUTUBE_NOT_FOUND_RE.search(message):
             return _error(404, YOUTUBE_NOT_FOUND)
         return _error(502, f"Liste okunamadı: {message}")
 
-    info = info if isinstance(info, dict) else {}
-    entries = info.get("entries")
-    entries = list(entries) if entries is not None else []
-    print(f"[turkify-playlist] {len(entries)} entries in {time.monotonic() - started:.1f} s")
-    cover = _best_image(info.get("thumbnails"))
-    tracks = [track for track in (map_youtube_entry(entry, cover, podcast) for entry in entries) if track]
     name = info.get("title")
     body: dict[str, Any] = {
         "id": playlist_id,

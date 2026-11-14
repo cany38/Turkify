@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Capacitor } from "@capacitor/core";
 import type { ExternalTrack, LocalTrack } from "../lib/types";
 import { stableDownloadTrackId } from "../lib/library-identity";
@@ -79,6 +79,18 @@ export function useDownload(audioFormat: AudioFormat) {
   const controllersRef = useRef(new Map<string, AbortController>());
   const cancelledRef = useRef(new Set<string>());
   const queueIdsRef = useRef(new Map<string, string>());
+  const doneTimersRef = useRef(new Map<string, number>());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const timers = doneTimersRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
+    };
+  }, []);
 
   const clearStateEntry = useCallback((id: string) => {
     setStates((prev) => {
@@ -100,6 +112,7 @@ export function useDownload(audioFormat: AudioFormat) {
       const id = track.id;
       const requestedFormat = formatOverride ?? audioFormat;
       const videoMode = podcastOptions !== undefined && podcastOptions.quality !== "audio";
+      const allowAacFallback = !videoMode && requestedFormat === "opus";
       const videoHeight = videoMode ? Number.parseInt(podcastOptions!.quality, 10) : 0;
       const progressId = createProgressId();
       const controller = new AbortController();
@@ -169,7 +182,7 @@ export function useDownload(audioFormat: AudioFormat) {
               youtubeBlocked = true;
               mediaDownloadQueue.pauseFor(60_000);
             }
-            if (data.code === "OPUS_UNAVAILABLE" && requestedFormat === "opus") {
+            if (data.code === "OPUS_UNAVAILABLE" && allowAacFallback) {
               setStates((prev) => ({
                 ...prev,
                 [id]: {
@@ -191,7 +204,7 @@ export function useDownload(audioFormat: AudioFormat) {
               stage: "error",
               youtubeBlocked,
               message: msg,
-              ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}),
+              ...(allowAacFallback ? { aacRetryAvailable: true } : {}),
             },
           }));
           onFailure?.(msg);
@@ -208,7 +221,7 @@ export function useDownload(audioFormat: AudioFormat) {
               trackId: id,
               stage: "error",
               message: msg,
-              ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}),
+              ...(allowAacFallback ? { aacRetryAvailable: true } : {}),
             },
           }));
           onFailure?.(msg);
@@ -299,8 +312,13 @@ export function useDownload(audioFormat: AudioFormat) {
 
         onSaved(local);
 
+        if (!mountedRef.current) return true;
         setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "done" } }));
-        window.setTimeout(() => {
+        const prevDoneTimer = doneTimersRef.current.get(id);
+        if (prevDoneTimer !== undefined) window.clearTimeout(prevDoneTimer);
+        const doneTimer = window.setTimeout(() => {
+          doneTimersRef.current.delete(id);
+          if (!mountedRef.current) return;
           setStates((prev) => {
             const next = { ...prev };
             const cur = next[id];
@@ -308,6 +326,7 @@ export function useDownload(audioFormat: AudioFormat) {
             return next;
           });
         }, 4000);
+        doneTimersRef.current.set(id, doneTimer);
         return true;
       } catch {
         // Cancelling is not an error: the row goes idle, stays out of the queue count.
@@ -323,7 +342,7 @@ export function useDownload(audioFormat: AudioFormat) {
             trackId: id,
             stage: "error",
             message: msg,
-            ...(requestedFormat === "opus" ? { aacRetryAvailable: true } : {}),
+            ...(allowAacFallback ? { aacRetryAvailable: true } : {}),
           },
         }));
         onFailure?.(msg);

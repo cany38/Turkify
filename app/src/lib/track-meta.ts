@@ -42,6 +42,8 @@ export interface TrackMetaEntry {
   podcast?: true;
   /** Video height in pixels of a downloaded video podcast; absent for audio-only. */
   videoHeight?: number;
+  /** True for user-uploaded video files (needed to tell .webm video from audio). */
+  video?: true;
   updatedAt: number;
 }
 
@@ -103,6 +105,7 @@ export function isMetaEntry(value: unknown): value is TrackMetaEntry {
     }
   }
   if (value.podcast !== undefined && value.podcast !== true) return false;
+  if (value.video !== undefined && value.video !== true) return false;
   if (value.videoHeight !== undefined) {
     if (
       typeof value.videoHeight !== "number" ||

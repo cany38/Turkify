@@ -158,7 +158,6 @@ export interface Messages {
   settings: {
     title: string;
     languageTitle: string;
-    languageDescription: string;
     codecTitle: string;
     codecDescription: string;
     opusLabel: string;
@@ -168,6 +167,7 @@ export interface Messages {
     aacDescription: string;
     aacBadge: string;
     codecSelected: string;
+    videoQualityTitle: string;
     codecChangeTitle: (p: { codec: string }) => string;
     codecChangeMessage: string;
     manualUploadDialogNote: string;
@@ -668,7 +668,7 @@ const TR: Messages = {
   library: {
     title: "Kitaplığım",
     description:
-      "Kendi ses ve video dosyalarını bu cihaza ekle. Dosyalar dışarı gönderilmez; sayfayı yenileyince listeden kalkar, tekrar seçmen gerekir. İndirilenler ise kalıcıdır ve yerlerinde kalır.",
+      "Kendi ses ve video dosyalarını bu cihaza ekle.",
     chooseFile: "Dosya seç",
     multiHint: "Ses veya video; birden fazla dosya seçebilirsin.",
     deviceTitle: (p) => `Cihazımdaki dosyalar (${p.count})`,
@@ -698,20 +698,19 @@ const TR: Messages = {
   settings: {
     title: "Ayarlar",
     languageTitle: "Dil",
-    languageDescription:
-      "Uygulama dilini buradan seç. Seçimin bu cihazda saklanır.",
     codecTitle: "Ses formatı",
     codecDescription:
-      "Dinleme ve bundan sonra indireceğin şarkılar seçtiğin codec ile gelir.",
-    opusLabel: "Opus",
+      "Dinleme ve şarkı indirmeleri seçtiğin ses kodeğini (Opus veya AAC) kullanır. Videolar seçili kaliteye göre indirilir ve kapsayıcı seçtiğin kodeğe uyar: Opus ile WebM, AAC ile MP4 (H.264 + AAC). \"Yalnızca ses\" seçilirse video yerine seçtiğin ses formatı kullanılır.",
+    opusLabel: "Opus → WebM",
     opusDescription:
-      "Aynı dosya boyutunda genellikle daha yüksek ses kalitesi sunar.",
+      "Şarkılar ve desteklenen masaüstü videoları için aynı dosya boyutunda genellikle daha yüksek ses kalitesi sunar.",
     opusBadge: "Daha yüksek kalite",
-    aacLabel: "AAC",
+    aacLabel: "AAC → MP4",
     aacDescription:
-      "iPhone, iPad ve diğer Apple cihazları için en uyumlu seçimdir.",
-    aacBadge: "Apple için en uygun",
+      "Apple cihazları için en geniş uyumluluk.",
+    aacBadge: "En geniş uyumluluk",
     codecSelected: "Seçili",
+    videoQualityTitle: "Varsayılan video indirme kalitesi",
     codecChangeTitle: (p) => `Ses formatı ${p.codec} olarak değişsin mi?`,
     codecChangeMessage:
       "Yeni seçim bundan sonraki dinleme ve indirmelerde hemen kullanılır. Mevcut indirilmiş şarkıları da yeniden indirebilirsin.",
@@ -1229,7 +1228,7 @@ const EN: Messages = {
   library: {
     title: "Your Library",
     description:
-      "Add your own audio and video files on this device. Files are never uploaded, they are stored securely in your browser and stay saved across sessions.",
+      "Add your own audio and video files to this device.",
     chooseFile: "Choose files",
     multiHint: "Audio or video; you can select multiple files.",
     deviceTitle: (p) => `Files on this device (${p.count})`,
@@ -1265,20 +1264,19 @@ const EN: Messages = {
   settings: {
     title: "Settings",
     languageTitle: "Language",
-    languageDescription:
-      "Choose the app language here. Your choice is stored on this device.",
     codecTitle: "Audio format",
     codecDescription:
-      "Playback and future downloads use the codec you select here.",
-    opusLabel: "Opus",
+      "Playback and song downloads use the audio codec (Opus or AAC) you choose here. Videos download at the quality selected below, in the container that matches your codec: WebM for Opus, MP4 (H.264 + AAC) for AAC. Choosing audio only uses your selected audio format.",
+    opusLabel: "Opus → WebM",
     opusDescription:
-      "Usually provides higher audio quality at the same file size.",
+      "Usually provides higher audio quality at the same file size for songs and supported desktop videos.",
     opusBadge: "Higher quality",
-    aacLabel: "AAC",
+    aacLabel: "AAC → MP4",
     aacDescription:
-      "The most compatible choice for iPhone, iPad, and other Apple devices.",
-    aacBadge: "Best for Apple",
+      "Broadest compatibility for Apple devices.",
+    aacBadge: "Broadest compatibility",
     codecSelected: "Selected",
+    videoQualityTitle: "Default video download quality",
     codecChangeTitle: (p) => `Switch the audio format to ${p.codec}?`,
     codecChangeMessage:
       "The new choice is used immediately for playback and future downloads. You can also download existing songs again in the new format.",
@@ -1797,7 +1795,7 @@ const AZ: Messages = {
   library: {
     title: "Kitabxanam",
     description:
-      "Öz audio və video fayllarınızı bu cihaza əlavə edin. Fayllar heç yerə göndərilmir; səhifəni yenilədikdə siyahıdan silinir və onları yenidən seçmək lazım gəlir. Endirilənlər isə daimi saxlanılır.",
+      "Öz audio və video fayllarınızı bu cihaza əlavə edin.",
     chooseFile: "Fayl seçin",
     multiHint: "Audio və ya video; birdən çox fayl seçə bilərsiniz.",
     deviceTitle: (p) => `Cihazımdakı fayllar (${p.count})`,
@@ -1826,16 +1824,16 @@ const AZ: Messages = {
   settings: {
     title: "Parametrlər",
     languageTitle: "Dil",
-    languageDescription: "Tətbiqin dilini buradan seçin. Seçiminiz bu cihazda saxlanılır.",
     codecTitle: "Audio format",
-    codecDescription: "Dinləmə zamanı və bundan sonra endirəcəyiniz mahnılar üçün seçdiyiniz kodekdən istifadə olunur.",
-    opusLabel: "Opus",
-    opusDescription: "Eyni fayl ölçüsündə adətən daha yüksək səs keyfiyyəti verir.",
+    codecDescription: "Dinləmə və mahnı endirmələri burada seçdiyiniz audio kodekdən (Opus və ya AAC) istifadə edir. Videolar seçilmiş keyfiyyətdə, kodekinizə uyğun konteynerdə endirilir: Opus üçün WebM, AAC üçün MP4 (H.264 + AAC). Yalnız səs seçildikdə seçdiyiniz audio format tətbiq olunur.",
+    opusLabel: "Opus → WebM",
+    opusDescription: "Mahnılar və dəstəklənən masaüstü videoları üçün eyni fayl ölçüsündə adətən daha yüksək səs keyfiyyəti verir.",
     opusBadge: "Daha yüksək keyfiyyət",
-    aacLabel: "AAC",
-    aacDescription: "iPhone, iPad və digər Apple cihazları üçün ən uyğun seçimdir.",
-    aacBadge: "Apple üçün ən uyğun",
+    aacLabel: "AAC → MP4",
+    aacDescription: "Apple cihazları üçün ən geniş uyğunluq.",
+    aacBadge: "Ən geniş uyğunluq",
     codecSelected: "Seçilib",
+    videoQualityTitle: "Susmaya görə video endirmə keyfiyyəti",
     codecChangeTitle: (p) => `Audio format ${p.codec} olaraq dəyişdirilsin?`,
     codecChangeMessage:
       "Yeni seçim dinləmə və gələcək endirmələr üçün dərhal tətbiq olunur. Mövcud mahnıları da yeni formatda yenidən endirə bilərsiniz.",

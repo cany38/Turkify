@@ -93,8 +93,10 @@ final class TurkifyDeviceStore {
         }
 
         List<Device> incoming = sanitizeList(body.optJSONArray("devices"));
-        Set<String> knownUrls = new HashSet<>();
-        for (Device device : readForWrite()) knownUrls.add(device.url);
+        java.util.Map<String, String> existingTokens = new java.util.HashMap<>();
+        for (Device device : readForWrite()) {
+            if (device.hasToken()) existingTokens.put(device.url, device.token);
+        }
 
         JSONArray array = new JSONArray();
         for (Device device : incoming) {
@@ -103,7 +105,7 @@ final class TurkifyDeviceStore {
             entry.put("name", device.name);
             entry.put("url", device.url);
             // A fresh token wins; otherwise hold on to the one already here.
-            String token = device.hasToken() ? device.token : tokenFor(knownUrls, device.url);
+            String token = device.hasToken() ? device.token : existingTokens.get(device.url);
             if (token != null) entry.put("token", token);
             array.put(entry);
         }
@@ -120,14 +122,6 @@ final class TurkifyDeviceStore {
         payload.put("mainUrl", mainUrl);
         writeAtomically(payload);
         return incoming;
-    }
-
-    private String tokenFor(Set<String> knownUrls, String url) throws JSONException, IOException {
-        if (!knownUrls.contains(url)) return null;
-        for (Device existing : readForWrite()) {
-            if (existing.url.equals(url)) return existing.token;
-        }
-        return null;
     }
 
     /** Rejects the whole record rather than silently dropping a device. */

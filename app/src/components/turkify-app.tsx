@@ -64,6 +64,7 @@ import {
   importedTrackToExternalTrack,
   pendingPlaylistDownloads,
 } from "../lib/playlist-download";
+import { MEDIA_EXT_PATTERN, MEDIA_FILE_ACCEPT } from "../lib/media-formats";
 import { inferDownloadedFormatInfo, type FormatInfo } from "../lib/format-info-cache";
 import { DEFAULT_PODCAST_QUALITY, DEFAULT_STREAM_VIDEO_HEIGHT, PODCAST_QUALITIES, isVideoFileName, readStoredPodcastQuality, writeStoredPodcastQuality, type PodcastQuality } from "../lib/podcast";
 import { DEFAULT_SEARCH_MODE, DEFAULT_SEARCH_SOURCES, readStoredSearchMode, readStoredSearchSources, writeStoredSearchMode, writeStoredSearchSources, type SearchMode, type SearchSources } from "../lib/search-mode";
@@ -92,7 +93,7 @@ const LOCAL_COVERS = [
   "/covers/demo-10.svg",
 ];
 
-const MEDIA_EXT = /\.(mp3|wav|ogg|oga|m4a|aac|flac|webm|opus|mp4|m4v|mkv|mov|avi|wmv|flv|f4v|ts|mts|m2ts|mpg|mpeg|m2v|3gp|3g2|ogv|vob|divx)$/i;
+const MEDIA_EXT = MEDIA_EXT_PATTERN;
 
 /**
  * Library tracks carry a root-relative `url` (`/audio/...`). The player hook
@@ -796,12 +797,11 @@ export function TurkifyApp() {
     const rejected: string[] = [];
     const base = Date.now();
     Array.from(files).forEach((file, i) => {
-      const isVideo = file.type
-        ? file.type.startsWith("video/")
-        : isVideoFileName(file.name);
-      const typeOk = file.type
-        ? file.type.startsWith("audio/") || file.type.startsWith("video/")
-        : MEDIA_EXT.test(file.name);
+      const isVideo = file.type.startsWith("video/") || isVideoFileName(file.name);
+      const typeOk =
+        file.type.startsWith("audio/") ||
+        file.type.startsWith("video/") ||
+        MEDIA_EXT.test(file.name);
       if (!typeOk) {
         rejected.push(file.name);
         return;
@@ -830,6 +830,7 @@ export function TurkifyApp() {
             item.track.id,
             item.track.fileName ?? item.track.title,
             item.blob,
+            item.track.hasVideo,
           ),
         ),
       ).then(async (results) => {
@@ -854,11 +855,13 @@ export function TurkifyApp() {
   }, [t, reloadDisk, localTracks.length]);
 
   const handleRemoveLocal = useCallback(
-    async (trackId: string) => {
+    async (trackId: string, explicitFileName?: string) => {
       setRemoveError(null);
       // Single source folder: dropping a track from the list must delete the file too.
-      const removed = localTracks.find((t) => t.id === trackId);
-      const fileName = removed?.fileName;
+      const removed =
+        localTracks.find((t) => t.id === trackId) ?? downloadedLocalByExternalId.get(trackId);
+      const resolvedLocalId = removed?.id ?? trackId;
+      const fileName = removed?.fileName ?? explicitFileName;
       if (fileName) {
         try {
           const response = await fetch("/api/media/delete", {
@@ -869,13 +872,17 @@ export function TurkifyApp() {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           player.removeTrack(trackId);
           library.detachTrackEverywhere(trackId);
+          if (resolvedLocalId !== trackId) {
+            player.removeTrack(resolvedLocalId);
+            library.detachTrackEverywhere(resolvedLocalId);
+          }
           // The freshly downloaded copy is remembered separately so it shows
           // without a reload; the file is gone now, so that memory goes too,
           // or the next play would point at a deleted file and read as corrupt.
           setRecentDownloadedTracks((previous) => {
             const next = { ...previous };
             for (const [key, value] of Object.entries(next)) {
-              if (value.fileName === fileName || value.id === trackId) delete next[key];
+              if (value.fileName === fileName || value.id === trackId || value.id === resolvedLocalId) delete next[key];
             }
             return next;
           });
@@ -891,18 +898,18 @@ export function TurkifyApp() {
           if (externalId && !keptAsStream) library.detachTrackEverywhere(externalId);
           await reloadDisk();
         } catch {
-          const title = localTracks.find((track) => track.id === trackId)?.title ?? fileName;
+          const title = removed?.title ?? fileName;
           setRemoveError(t.files.removeFailed({ title }));
         }
       }
     },
-    [library, player, localTracks, reloadDisk, t],
+    [downloadedLocalByExternalId, library, player, localTracks, reloadDisk, t],
   );
 
   const handleRemoveTrack = useCallback(
     (track: Track) => {
       if (track.source === "local") {
-        handleRemoveLocal(track.id);
+        void handleRemoveLocal(track.id, track.fileName);
         return;
       }
       player.removeTrack(track.id);
@@ -1290,6 +1297,10 @@ export function TurkifyApp() {
   const likedSongTracks = useMemo(
     () => likedTracks.filter((track) => !track.podcast),
     [likedTracks],
+  );
+  const songTracks = useMemo(
+    () => allTracks.filter((track) => !track.podcast),
+    [allTracks],
   );
   const likedPodcastTracks = useMemo(
     () => likedTracks.filter((track) => track.podcast),
@@ -1893,7 +1904,7 @@ export function TurkifyApp() {
                   <div role="tablist" aria-label={t.home.allTracks} className="flex min-w-0 flex-nowrap items-center gap-1">
                     {([
                       { key: "liked" as const, label: t.liked.title, Icon: HeartIcon, count: likedSongTracks.length },
-                      { key: "all" as const, label: t.home.allTracks, Icon: LibraryIcon, count: allTracks.length },
+                      { key: "all" as const, label: t.home.allTracks, Icon: LibraryIcon, count: songTracks.length },
                     ]).map((tab) => {
                       const active = homeTab === tab.key;
                       return (
@@ -2450,7 +2461,7 @@ export function TurkifyApp() {
                       ref={fileInputRef}
                       id="local-files"
                       type="file"
-                      accept="audio/*,video/*"
+                      accept={MEDIA_FILE_ACCEPT}
                       multiple
                       onChange={(e) => handleFiles(e.target.files)}
                       className="sr-only"
@@ -2963,9 +2974,6 @@ export function TurkifyApp() {
                 <h2 className="mt-6 text-xl font-bold sm:text-2xl">
                   {t.settings.languageTitle}
                 </h2>
-                <p className="mt-2 text-[15px] text-[#B3B3B3]">
-                  {t.settings.languageDescription}
-                </p>
                 <div className="mt-4">
                   <LocaleSwitcher />
                 </div>
@@ -2976,6 +2984,8 @@ export function TurkifyApp() {
                 hydrated={codecPreference.hydrated}
                 setAudioFormat={codecPreference.setAudioFormat}
                 onLibraryChanged={reloadDisk}
+                podcastQuality={podcastQuality}
+                onPodcastQualityChange={handlePodcastQualityChange}
               />
 
               <EqSettingsPanel eq={player.eq} onEq={player.setEq} />

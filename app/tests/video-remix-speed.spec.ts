@@ -15,8 +15,11 @@ test("a video track is recognised by its own flags, never by its file name", () 
   expect(isVideoTrack({ id: "youtube-x", source: "youtube", podcast: true })).toBe(true);
   expect(isVideoTrack({ id: "disk-y", source: "local", hasVideo: true })).toBe(true);
   expect(isVideoTrack({ id: "disk-z", source: "local", videoHeight: 720 })).toBe(true);
-  // A plain song, an audio-only podcast download, and nothing at all.
+  expect(isVideoTrack({ id: "disk-mp4", source: "local", fileName: "clip.mp4" })).toBe(true);
+  expect(isVideoTrack({ id: "disk-mkv", source: "local", fileName: "movie.mkv" })).toBe(true);
+  // A plain song, an audio-only .webm download, and nothing at all.
   expect(isVideoTrack({ id: "disk-w", source: "local" })).toBe(false);
+  expect(isVideoTrack({ id: "disk-webm-audio", source: "local", fileName: "song.webm" })).toBe(false);
   expect(isVideoTrack({ id: "disk-v", source: "local", podcast: undefined, hasVideo: undefined })).toBe(false);
   expect(isVideoTrack(null)).toBe(false);
   expect(isVideoTrack(undefined)).toBe(false);

@@ -92,7 +92,7 @@ function runCommand(
       resolve({ code: null, stdout: "", stderr: "", timedOut: false, aborted: true });
       return;
     }
-    const child = spawn(command, args, { windowsHide: true });
+    const child = spawn(command, args, { windowsHide: true, detached: process.platform !== "win32" });
     // Registered: the shutdown path kills everything still running, and a
     // helper left unregistered survives the server that started it.
     const unregister = registerChild(child, "download");

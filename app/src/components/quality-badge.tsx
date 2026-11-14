@@ -32,14 +32,23 @@ export function CodecBadge({
   );
 }
 
-export function VideoQualityBadge({ height, title }: { height?: number; title?: string }) {
+export function VideoQualityBadge({
+  height,
+  label,
+  title,
+}: {
+  height?: number;
+  label?: string;
+  title?: string;
+}) {
+  const badgeText = height ? `${height}p` : label ? label.toUpperCase() : null;
   return (
     <span
       title={title}
       className="inline-flex items-center gap-1 rounded-full bg-[#242424] px-2.5 py-1 text-[11px] font-semibold tracking-wide text-[#C4C4C4] ring-1 ring-inset ring-white/[0.06]"
     >
       <VideoIcon className="h-3.5 w-3.5 text-[#7E7E7E]" />
-      {height ? <span>{height}p</span> : null}
+      {badgeText ? <span>{badgeText}</span> : null}
     </span>
   );
 }

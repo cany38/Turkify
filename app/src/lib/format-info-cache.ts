@@ -6,19 +6,55 @@ export interface FormatInfo {
 }
 
 const DOWNLOADED_CODEC_BY_EXTENSION: Record<string, string> = {
+  "3ga": "aac",
   aac: "aac",
+  ac3: "ac3",
+  aif: "aiff",
+  aiff: "aiff",
+  alac: "alac",
+  amr: "amr",
+  ape: "ape",
+  awb: "amr-wb",
+  caf: "caf",
+  dts: "dts",
   flac: "flac",
   m4a: "aac",
+  mka: "mka",
+  mp2: "mp2",
   mp3: "mp3",
+  mpc: "mpc",
   oga: "opus",
   ogg: "opus",
   opus: "opus",
-  wav: "pcm",
+  spx: "speex",
+  wav: "wav",
   webm: "opus",
+  wma: "wma",
+  wv: "wavpack",
 };
 
 /** Containers that only ever hold video; their size never estimates audio. */
-const VIDEO_ONLY_EXTS = new Set(["mp4", "m4v", "mov", "mkv"]);
+const VIDEO_ONLY_EXTS = new Set([
+  "mp4",
+  "m4v",
+  "mov",
+  "mkv",
+  "3gp",
+  "3g2",
+  "ogv",
+  "avi",
+  "wmv",
+  "flv",
+  "f4v",
+  "ts",
+  "mts",
+  "m2ts",
+  "mpg",
+  "mpeg",
+  "m2v",
+  "vob",
+  "divx",
+]);
 
 /**
  * In a file the app downloaded, the codec is known from the extension.
@@ -58,6 +94,21 @@ const VIDEO_CONTAINER_AUDIO_CODEC: Record<string, string> = {
   mov: "aac",
   webm: "opus",
   mkv: "aac",
+  "3gp": "aac",
+  "3g2": "aac",
+  ogv: "vorbis",
+  avi: "mp3",
+  wmv: "wma",
+  flv: "aac",
+  f4v: "aac",
+  ts: "aac",
+  mts: "aac",
+  m2ts: "aac",
+  mpg: "mp2",
+  mpeg: "mp2",
+  m2v: "mp2",
+  vob: "ac3",
+  divx: "mp3",
 };
 
 export function inferVideoAudioCodec(fileName: string): string | null {

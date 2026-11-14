@@ -278,6 +278,14 @@ export function PodcastVideoDock({
     const el = videoRef.current;
     if (!el) return;
     try {
+      const pitchTarget = el as unknown as {
+        preservesPitch?: boolean;
+        webkitPreservesPitch?: boolean;
+        mozPreservesPitch?: boolean;
+      };
+      pitchTarget.preservesPitch = true;
+      pitchTarget.webkitPreservesPitch = true;
+      pitchTarget.mozPreservesPitch = true;
       el.playbackRate = playbackRate;
     } catch {
       // ignore
