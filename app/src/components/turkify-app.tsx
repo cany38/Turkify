@@ -316,6 +316,7 @@ export function TurkifyApp() {
   // beğen, listeye ekle. Diğer listelerle aynı TrackActionMenu.
   const recentsMenu = useTrackActionMenu<ExternalTrack>();
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage is browser-only; hydrate after the initial render to keep SSR markup stable.
     setSearchRecents(readSearchRecents());
   }, []);
   // The remembered podcast quality is read once on the client.
@@ -406,6 +407,7 @@ export function TurkifyApp() {
   useEffect(() => {
     const loaded = loadDownloadRateWarningState();
     downloadRateWarningRef.current = loaded;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage is browser-only; hydrate after the initial render to keep SSR markup stable.
     setDownloadRateWarning(loaded);
     saveDownloadRateWarningState(loaded);
   }, []);
@@ -777,10 +779,13 @@ export function TurkifyApp() {
     return `/api/stream?v=${encodeURIComponent(videoId)}&video=${DEFAULT_STREAM_VIDEO_HEIGHT}`;
   }, [player.currentTrack, downloadedLocalByExternalId]);
 
-  // A new track opens its video window again, even after a PiP close.
-  useEffect(() => {
+  // A new track opens its video window again, even after a PiP close. Derived
+  // during render instead of an effect, so the dock never flashes closed.
+  const [videoDockTrackId, setVideoDockTrackId] = useState(player.currentTrackId);
+  if (videoDockTrackId !== player.currentTrackId) {
+    setVideoDockTrackId(player.currentTrackId);
     setVideoDockOpen(true);
-  }, [player.currentTrackId]);
+  }
   // Most listened, mixed: a heavy list jumps ahead, unless a song outlistens it.
   //
   // The ranking needs both halves of `allTracks`. Lists hydrate from
@@ -1893,7 +1898,9 @@ export function TurkifyApp() {
           {removeError && <p role="alert" className="mb-4 text-sm text-[#FFB4BC]">{removeError}</p>}
           <LibrarySaveNotice
             message={library.librarySaveError}
+            notice={library.librarySaveNotice}
             onDismiss={library.clearLibrarySaveError}
+            onDismissNotice={library.clearLibrarySaveNotice}
           />
           {view === "home" && (
             <div className="flex flex-col gap-8">
@@ -2341,7 +2348,7 @@ export function TurkifyApp() {
                       {searchRecents.map((track) => {
                         const likeState = resolveTrackLikeState(likedIdsWithAliases, track);
                         const recentsDownloadState = searchDownloader.states[track.id];
-                        const isRecentsDownloading = recentsDownloadState?.stage === "downloading";
+                        const isRecentsDownloading = recentsDownloadState?.stage === "downloading" || recentsDownloadState?.stage === "queued";
                         const isRecentsDownloaded =
                           diskLibrary.downloadedExternalIds.includes(track.id) ||
                           recentsDownloadState?.stage === "done";
@@ -3301,7 +3308,7 @@ export function TurkifyApp() {
         onRemoveCurrent={() => setPendingCurrentRemoval(player.currentTrack ?? null)}
         menuDownloadable={downloadsEnabled && menuSnapshot !== undefined}
         menuDownloaded={menuDownloaded}
-        menuDownloading={menuDownloadState?.stage === "downloading"}
+        menuDownloading={menuDownloadState?.stage === "downloading" || menuDownloadState?.stage === "queued"}
         menuDownloadError={
           menuDownloadState?.stage === "error" ? (menuDownloadState.message ?? null) : null
         }
