@@ -84,6 +84,8 @@ const GRAPH_SUSPEND_DELAY_MS = 1500;
 const PAUSE_FADE_MS = 80;
 /** Fade back in when playback resumes after a faded pause. */
 const RESUME_FADE_MS = 30;
+/** Recent history packages remembered, so an alternating pair is never re-applied. */
+const APPLIED_MERGE_MEMORY = 20;
 
 interface PendingPause {
   el: HTMLAudioElement;
@@ -309,8 +311,13 @@ export function useAudioPlayer(options: Options = {}) {
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
   }, []);
 
-  /** The last history package folded in, so the same one is never re-applied. */
-  const appliedMergeRef = useRef("");
+  /**
+   * Recent history packages already folded in, most recent last. Remembering
+   * only the last one let an alternating pair (`p1,p2,p1,p2`) re-apply both
+   * over and over: the cap below then treated the rows it had dropped as new
+   * and the set grew on every round.
+   */
+  const appliedMergeRef = useRef<{ order: string[]; seen: Set<string> }>({ order: [], seen: new Set() });
 
   /**
    * Folds another device's play counts into this one's.
@@ -331,8 +338,14 @@ export function useAudioPlayer(options: Options = {}) {
       })
       .sort()
       .join("\n");
-    if (signature === appliedMergeRef.current) return;
-    appliedMergeRef.current = signature;
+    const applied = appliedMergeRef.current;
+    if (applied.seen.has(signature)) return;
+    applied.seen.add(signature);
+    applied.order.push(signature);
+    if (applied.order.length > APPLIED_MERGE_MEMORY) {
+      const oldest = applied.order.shift();
+      if (oldest !== undefined) applied.seen.delete(oldest);
+    }
     const merged: ListeningHistory = { ...listeningHistoryRef.current };
     for (const [id, raw] of Object.entries(incoming)) {
       if (!id || id.length > 200 || id.startsWith("blob:")) continue;
@@ -1219,13 +1232,26 @@ export function useAudioPlayer(options: Options = {}) {
     applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
     audioRef.current = el;
 
+    // Background time is measured across the whole interval instead of reading
+    // `document.hidden` only at tick time: a tab hidden for 30s that becomes
+    // visible just before the tick used to count only 1.5s of it (iOS in
+    // particular). `hiddenSince` marks when the page went hidden and is cleared
+    // by the first tick that finds it visible again, so the interval covering
+    // the hidden stretch keeps the 60s cap.
     let lastTick = performance.now();
+    let hiddenSince: number | null = document.hidden ? lastTick : null;
+    const handleVisibilityChange = () => {
+      if (document.hidden) hiddenSince = performance.now();
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     const listeningTimer = window.setInterval(() => {
       const now = performance.now();
       // A hidden tab throttles timers to about once a minute; the short cap
       // that trims seek/pause jumps would then count a whole minute as 1.5s.
-      const elapsed = Math.min((now - lastTick) / 1000, document.hidden ? 60 : 1.5);
+      const wasHidden = document.hidden || hiddenSince !== null;
+      const elapsed = Math.min((now - lastTick) / 1000, wasHidden ? 60 : 1.5);
       lastTick = now;
+      hiddenSince = document.hidden ? now : null;
       const track = currentRef.current;
       if (!track || el.paused || el.ended || el.seeking || el.readyState < 3) return;
       const session = listeningSessionRef.current;
@@ -1475,6 +1501,7 @@ export function useAudioPlayer(options: Options = {}) {
 
     return () => {
       window.clearInterval(listeningTimer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       el.pause();
       el.removeEventListener("timeupdate", handleTimeUpdate);
       el.removeEventListener("loadedmetadata", handleLoadedMetadata);

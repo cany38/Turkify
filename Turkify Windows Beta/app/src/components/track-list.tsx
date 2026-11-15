@@ -140,6 +140,21 @@ export function TrackList({
   // Long press (phones) or right click (computers) opens the song's menu.
   const queue = useTrackQueue();
   const trackMenu = useTrackActionMenu<Track>();
+  const { menu: trackMenuAnchor, close: closeTrackMenu } = trackMenu;
+
+  // Same scroll-preserving removal as the row button, but kept as a stable
+  // handler: the menu is rendered inside an inline IIFE, and calling a
+  // ref-reading callback from there looks like a render-time ref read.
+  const handleMenuRemove = useCallback(() => {
+    const item = trackMenuAnchor?.item;
+    if (!item) return;
+    closeTrackMenu();
+    if (showRemove && onRemoveFromPlaylist) {
+      preserveScrollAndExecute(() => onRemoveFromPlaylist(showRemove.playlistId, item.id));
+    } else {
+      preserveScrollAndExecute(() => setPendingRemove(item));
+    }
+  }, [trackMenuAnchor, closeTrackMenu, showRemove, onRemoveFromPlaylist, preserveScrollAndExecute]);
   const { t } = useI18n();
   const downloadTracks = useMemo(
     () => downloadTools?.tracks ?? [],
@@ -378,7 +393,10 @@ export function TrackList({
               </span>
               </span>
               {(showCodecChip || showVideoChip) && (
-                <span className="pointer-events-none relative z-10 hidden min-w-[72px] shrink-0 items-center justify-end gap-1 sm:flex">
+                <span
+                  className="pointer-events-auto relative z-10 hidden min-w-[72px] shrink-0 items-center justify-end gap-1 sm:flex"
+                  onClick={() => onPlay(track)}
+                >
                   {format === undefined && !showVideoChip ? (
                     <span className="text-xs text-[#8A8A8A]">…</span>
                   ) : showCodecChip && format ? (
@@ -480,14 +498,18 @@ export function TrackList({
                       ? `${t.download.done}: ${track.title}`
                       : isDownloading
                         ? `${t.download.downloading}: ${track.title}`
-                      : `${t.download.action} ${track.title}`
+                      : isDownloadError
+                        ? `${t.download.failedPrefix} ${track.title}`
+                        : `${t.download.action} ${track.title}`
                   }
                   title={
                     isDownloaded
                       ? t.download.done
                       : isDownloading
                         ? t.download.downloading
-                        : t.download.action
+                        : isDownloadError
+                          ? t.download.failedPrefix
+                          : t.download.action
                   }
                   className={`flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
                     isDownloaded
@@ -664,14 +686,7 @@ export function TrackList({
               setPickerFor(track.id);
               setPickerMessage(null);
             }}
-            onRemove={() => {
-              trackMenu.close();
-              if (showRemove && onRemoveFromPlaylist) {
-                preserveScrollAndExecute(() => onRemoveFromPlaylist(showRemove.playlistId, track.id));
-              } else {
-                preserveScrollAndExecute(() => setPendingRemove(track));
-              }
-            }}
+            onRemove={handleMenuRemove}
           />
         );
       })()}

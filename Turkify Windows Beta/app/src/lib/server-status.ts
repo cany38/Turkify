@@ -6,7 +6,7 @@
 
 import { downloadsAllowed, type AccessMode } from "./access-mode";
 
-export const SERVER_PORT = 3400;
+export const SERVER_PORT = 3401;
 
 export function serverUrl(port: number = SERVER_PORT): string {
   return `http://localhost:${port}`;

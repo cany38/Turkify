@@ -182,6 +182,19 @@ function stripArtistPrefix(title: string, names: string[]): string {
 }
 
 /**
+ * A tireless "Artist Song" upload: the artist's name opens the title. Only a
+ * multi-word name is trusted as a prefix, because a single word ("Queen",
+ * "Live") is easily the song's own opening word: "Umur Doma Gel" loses "Umur
+ * Doma", while "Queen Of My Heart" by Queen keeps its title. The dashed
+ * "Artist - Song" form is already handled by `stripArtistPrefix`; this is the
+ * fallback for uploads that lack the dash.
+ */
+function stripLeadingArtistName(title: string, artist: string): string {
+  if (!artist.includes(" ") || !title.startsWith(`${artist} `)) return title;
+  return title.slice(artist.length + 1);
+}
+
+/**
  * One song's identity across services: its cleaned title and lead artist. A
  * YouTube upload's "Artist - Song" prefix is dropped when the channel already
  * names the artist, so the Spotify and YouTube copies of one song fold to the
@@ -193,8 +206,7 @@ export function songIdentity(track: { title: string; artist: string }): string |
   // A placeholder artist cannot tell two songs apart: keep the track rather
   // than folding every unknown artist's "Intro" onto one key.
   if (!artist) return null;
-  let title = normalizeTitle(stripArtistPrefix(track.title, names));
-  if (title.startsWith(`${artist} `)) title = title.slice(artist.length + 1);
+  const title = stripLeadingArtistName(normalizeTitle(stripArtistPrefix(track.title, names)), artist);
   if (!title) return null;
   return `${title}::${artist}`;
 }

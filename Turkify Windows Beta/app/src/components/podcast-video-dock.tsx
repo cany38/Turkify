@@ -114,9 +114,13 @@ export function PodcastVideoDock({
   const timeRef = useRef(currentTime);
   const playingRef = useRef(isPlaying);
   const rateRef = useRef(playbackRate);
-  timeRef.current = currentTime;
-  playingRef.current = isPlaying;
-  rateRef.current = playbackRate;
+  // The picture reads these from its own events, so they only need to be
+  // current by the time those fire - never during render.
+  useEffect(() => {
+    timeRef.current = currentTime;
+    playingRef.current = isPlaying;
+    rateRef.current = playbackRate;
+  }, [currentTime, isPlaying, playbackRate]);
 
   const [expanded, setExpanded] = useState(false);
   const [active, setActive] = useState(false);
@@ -136,8 +140,10 @@ export function PodcastVideoDock({
   const platform = nativePlatform();
   const isAndroidShell = platform === "android";
   const onPipDismissedRef = useRef(onPipDismissed);
-  onPipDismissedRef.current = onPipDismissed;
-  scrubbingRef.current = scrubbing;
+  useEffect(() => {
+    onPipDismissedRef.current = onPipDismissed;
+    scrubbingRef.current = scrubbing;
+  }, [onPipDismissed, scrubbing]);
 
   const trackId = track?.id ?? null;
 
@@ -145,6 +151,7 @@ export function PodcastVideoDock({
   useEffect(() => {
     const update = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
     update();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the mount flag gates the opening morph, which must not play on the very first paint.
     setMounted(true);
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
@@ -152,12 +159,14 @@ export function PodcastVideoDock({
 
   // A new podcast opens small again.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the reset follows the track source changing; it is not data the render can derive.
     setExpanded(false);
     setPreview(null);
   }, [trackId]);
 
   // A fresh address gets a fresh chance; a failed stream hides the window.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a new stream address clears the previous failure; the reset follows the source changing.
     setVideoFailed(false);
   }, [url]);
 
@@ -175,7 +184,9 @@ export function PodcastVideoDock({
       setPreview(null);
     }, CONTROLS_HIDE_MS);
   }, []);
-  bumpRef.current = bump;
+  useEffect(() => {
+    bumpRef.current = bump;
+  }, [bump]);
 
   useEffect(
     () => () => {

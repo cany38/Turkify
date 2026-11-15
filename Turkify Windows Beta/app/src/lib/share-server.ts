@@ -17,7 +17,7 @@ import { resolveDataDir } from "./data-dir";
  * Server-side only: `fs`/`os` kullanir, client bundle'a girmemelidir.
  */
 
-export const LAN_SHARE_PORT = 3401;
+export const LAN_SHARE_PORT = 3402;
 const LAN_TOKEN_FILE = "lan-token";
 const LAN_SHARE_STATE_FILE = "lan-share.json";
 

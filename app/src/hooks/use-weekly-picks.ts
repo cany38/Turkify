@@ -54,6 +54,7 @@ export function useWeeklyPicks({ ready, tracks, history }: Options): {
 
   // Hydrate after mount to prevent SSR / client mismatch warnings
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- localStorage is browser-only; hydrate after the initial render to keep SSR markup stable.
     setHydrated(true);
     setWeek(weekKey(new Date()));
     setStored(loadWeeklyPicks());

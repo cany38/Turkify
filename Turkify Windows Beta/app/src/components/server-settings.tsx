@@ -44,9 +44,14 @@ export function ServerSettings() {
   }, []);
 
   useEffect(() => {
-    void refresh();
+    // The first read is deferred out of the effect body so it does not set
+    // state synchronously during the mount commit; the poll stays at 15 s.
+    const first = window.setTimeout(() => void refresh(), 0);
     const id = setInterval(() => void refresh(), 15000);
-    return () => clearInterval(id);
+    return () => {
+      window.clearTimeout(first);
+      clearInterval(id);
+    };
   }, [refresh]);
 
   const handleStop = useCallback(async () => {

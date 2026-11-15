@@ -17,11 +17,7 @@ export function useSearchViewport(
   const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   useEffect(() => {
-    if (!isOpen) {
-      setMaxHeight(undefined);
-      setKeyboardOpen(false);
-      return;
-    }
+    if (!isOpen) return;
 
     const update = () => {
       const el = containerRef.current;
@@ -70,5 +66,10 @@ export function useSearchViewport(
     };
   }, [isOpen, containerRef]);
 
-  return { maxHeight, keyboardOpen };
+  // Closed means nothing is measured: report the reset values as derived state
+  // instead of writing them back through an effect.
+  return {
+    maxHeight: isOpen ? maxHeight : undefined,
+    keyboardOpen: isOpen ? keyboardOpen : false,
+  };
 }

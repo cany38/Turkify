@@ -768,7 +768,7 @@ const TR: Messages = {
     shareServerSettingsFailed: ({ error }) => `Anahtar ve ayarlar paylaşılamadı: ${error}`,
     shareServerDesktopTitle: "Bu bilgisayardan veri ver",
     shareServerDesktopDescription: "Açtığında bu bilgisayar, aynı Wi-Fi'daki başka bir Turkify cihazının müziklerini, beğenilerini ve çalma listelerini çekebileceği bir kaynak olur. YouTube anahtarın, ses ayarların ve dinleme geçmişin de gider; karşı cihaz yalnız kendinde boş olanları doldurur.",
-    shareServerFirewallHint: "Windows güvenlik duvarı sorarsa özel ağlar için izin ver.",
+    shareServerFirewallHint: "Windows güvenlik duvarı sorarsa 3401 portuna özel ağlar için izin ver.",
     transferExportTitle: "iPhone'a aktar",
     transferExportDescription:
       "Şarkıları, kapakları, beğenileri, listeleri, API anahtarlarını, EQ ayarını ve dinleme geçmişini tek dosyada toplar. iPhone'daki Turkify bu dosyayı içe aktarır.",
@@ -1308,7 +1308,7 @@ const EN: Messages = {
     shareServerSettingsFailed: ({ error }) => `Your key and settings could not be shared: ${error}`,
     shareServerDesktopTitle: "Share from this computer",
     shareServerDesktopDescription: "Turn this on and the computer becomes a source: another Turkify device on the same Wi-Fi can pull its music, likes and playlists. Your YouTube key, audio settings and listening history go along; the other device only fills in what it is missing.",
-    shareServerFirewallHint: "If Windows Firewall asks, allow it for private networks.",
+    shareServerFirewallHint: "If Windows Firewall asks, allow port 3401 for private networks.",
     transferExportTitle: "Send to iPhone",
     transferExportDescription:
       "Packs songs, covers, likes, playlists, API keys, EQ and listening history into one file. Turkify on the iPhone imports it.",
@@ -1836,7 +1836,7 @@ const AZ: Messages = {
     shareServerSettingsFailed: ({ error }) => `Açar və ayarlar paylaşıla bilmədi: ${error}`,
     shareServerDesktopTitle: "Bu kompüterdən ver",
     shareServerDesktopDescription: "Açdığında bu kompüter mənbəyə çevrilir: eyni Wi-Fi-dakı başqa bir Turkify cihazı onun musiqisini, bəyəndiklərini və pleylistlərini çəkə bilər. YouTube açarın, səs ayarların və dinləmə tarixçən də gedir; digər cihaz yalnız özündə boş olanları doldurur.",
-    shareServerFirewallHint: "Windows təhlükəsizlik divarı soruşsa, özəl şəbəkələr üçün icazə ver.",
+    shareServerFirewallHint: "Windows təhlükəsizlik divarı soruşsa, 3401 portuna özəl şəbəkələr üçün icazə ver.",
     transferExportTitle: "iPhone-a köçür",
     transferExportDescription:
       "Mahnıları, qapaqları, bəyənmələri, siyahıları, API açarlarını, EQ ayarını və dinləmə tarixçəsini bir faylda toplayır. iPhone-dakı Turkify bu faylı idxal edir.",
