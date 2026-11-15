@@ -13,4 +13,5 @@ __pycache__/
 .smoke-*/
 app/test-results/
 app/playwright-report/
+app/.pw-out/
 vendor/

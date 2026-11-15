@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 
-const MAX_CONCURRENT_COVERS = 2;
+const MAX_CONCURRENT_COVERS = 5;
 const COVER_TIMEOUT_MS = 2_000;
 const MAX_RESOLVED_COVERS = 500;
 
@@ -17,6 +17,25 @@ interface CoverJob {
 const pendingJobs: CoverJob[] = [];
 const resolvedCovers = new Map<string, string>();
 let activeJobs = 0;
+
+// One observer for every cover on the page, like the result lists use.
+const visibilityCallbacks = new WeakMap<Element, () => void>();
+let sharedObserver: IntersectionObserver | null = null;
+
+function getSharedObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === "undefined") return null;
+  sharedObserver ??= new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const callback = visibilityCallbacks.get(entry.target);
+        if (callback) callback();
+      }
+    },
+    { rootMargin: "160px 0px" },
+  );
+  return sharedObserver;
+}
 
 function rememberCover(key: string, url: string): void {
   resolvedCovers.delete(key);
@@ -43,7 +62,9 @@ function preloadCover(url: string): Promise<boolean> {
     };
     const timer = window.setTimeout(() => finish(false), COVER_TIMEOUT_MS);
     image.decoding = "async";
-    image.fetchPriority = "low";
+    // Visible covers are what the eye sees first, so they are not pushed to
+    // the back of the connection queue behind the audio stream.
+    image.fetchPriority = "high";
     image.onload = () => finish(true);
     image.onerror = () => finish(false);
     image.src = url;
@@ -89,6 +110,10 @@ function enqueueCover(
   pumpCoverQueue();
   return () => {
     job.cancelled = true;
+    // Drop it from the queue too: a cancelled job left in the array piles up
+    // behind the newer ones a fast scroll keeps adding.
+    const index = pendingJobs.indexOf(job);
+    if (index >= 0) pendingJobs.splice(index, 1);
   };
 }
 
@@ -109,20 +134,22 @@ export function TrackCover({ src, fallbackSrc, className }: TrackCoverProps) {
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    if (typeof IntersectionObserver === "undefined") {
+    const observer = getSharedObserver();
+    if (!observer) {
       const timer = window.setTimeout(() => setVisible(true), 0);
       return () => window.clearTimeout(timer);
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        setVisible(true);
-        observer.disconnect();
-      },
-      { rootMargin: "160px 0px" },
-    );
+    const onVisible = () => {
+      visibilityCallbacks.delete(host);
+      observer.unobserve(host);
+      setVisible(true);
+    };
+    visibilityCallbacks.set(host, onVisible);
     observer.observe(host);
-    return () => observer.disconnect();
+    return () => {
+      visibilityCallbacks.delete(host);
+      observer.unobserve(host);
+    };
   }, []);
 
   useEffect(() => {
@@ -139,7 +166,7 @@ export function TrackCover({ src, fallbackSrc, className }: TrackCoverProps) {
           aria-hidden="true"
           width={48}
           height={48}
-          fetchPriority="low"
+          loading="eager"
           unoptimized
           onError={() => {
             if (fallbackSrc && readySrc !== fallbackSrc) {

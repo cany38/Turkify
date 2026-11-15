@@ -114,6 +114,20 @@ function cancelPendingPause(pending: { current: PendingPause | null }): void {
 }
 
 /**
+ * A watch is only recorded for a play that really shows a picture, mirroring
+ * the video dock. A podcast flag alone is not a picture: an audio-only
+ * download wears it too, while a streamed podcast still opens one.
+ */
+function isWatchedVideo(track: Track): boolean {
+  if (track.source !== "local" || !isVideoTrack(track)) return false;
+  if (track.podcast !== true) return true;
+  if (track.hasVideo === true) return true;
+  if (typeof track.videoHeight === "number" && track.videoHeight > 0) return true;
+  const url = track.objectUrl ?? "";
+  return url.startsWith("/api/stream") && new URLSearchParams(url.slice(url.indexOf("?") + 1)).has("v");
+}
+
+/**
  * Pauses after a short fade instead of a hard cut. Through the effect graph
  * the ramp runs on the audio thread and the fade gain stays at zero until the
  * next play ramps it back; on the direct path the element volume steps down
@@ -293,6 +307,9 @@ export function useAudioPlayer(options: Options = {}) {
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
   }, []);
 
+  /** The last history package folded in, so the same one is never re-applied. */
+  const appliedMergeRef = useRef("");
+
   /**
    * Folds another device's play counts into this one's.
    *
@@ -301,6 +318,19 @@ export function useAudioPlayer(options: Options = {}) {
    * transfer brought the songs and left Most Played empty on the new device.
    */
   const mergeListeningHistory = useCallback((incoming: Record<string, unknown>) => {
+    // The cap below adds only the top arrivals; re-applying the same package
+    // would treat the rows it dropped as new and grow the set every time.
+    const signature = Object.entries(incoming)
+      .map(([id, raw]) => {
+        const record = raw as { count?: unknown; lastPlayed?: unknown } | null;
+        const count = typeof record?.count === "number" ? record.count : "";
+        const lastPlayed = typeof record?.lastPlayed === "number" ? record.lastPlayed : "";
+        return `${id}:${count}:${lastPlayed}`;
+      })
+      .sort()
+      .join("\n");
+    if (signature === appliedMergeRef.current) return;
+    appliedMergeRef.current = signature;
     const merged: ListeningHistory = { ...listeningHistoryRef.current };
     for (const [id, raw] of Object.entries(incoming)) {
       if (!id || id.length > 200 || id.startsWith("blob:")) continue;
@@ -1087,7 +1117,9 @@ export function useAudioPlayer(options: Options = {}) {
     let lastTick = performance.now();
     const listeningTimer = window.setInterval(() => {
       const now = performance.now();
-      const elapsed = Math.min((now - lastTick) / 1000, 1.5);
+      // A hidden tab throttles timers to about once a minute; the short cap
+      // that trims seek/pause jumps would then count a whole minute as 1.5s.
+      const elapsed = Math.min((now - lastTick) / 1000, document.hidden ? 60 : 1.5);
       lastTick = now;
       const track = currentRef.current;
       if (!track || el.paused || el.ended || el.seeking || el.readyState < 3) return;
@@ -1096,13 +1128,15 @@ export function useAudioPlayer(options: Options = {}) {
         session.started = true;
         recordListening(track.id, false);
         recordPlaylistFromContext(false);
-        if (isVideoTrack(track) || (track.source === "local" && track.origin === "youtube")) recordVideoWatch(track);
       }
       session.seconds += elapsed;
       if (!session.counted && session.seconds >= 30) {
         session.counted = true;
         recordListening(track.id, true);
         recordPlaylistFromContext(true);
+        // Only a real picture counts as a watch, and only after the same
+        // threshold that marks a full listen.
+        if (isWatchedVideo(track)) recordVideoWatch(track);
       }
     }, 1000);
 
@@ -2315,12 +2349,18 @@ export function useAudioPlayer(options: Options = {}) {
       const order = orderIdsRef.current;
       const removedAt = order.indexOf(trackId);
       const nextOrder = order.filter((id) => id !== trackId);
-      // Positions after the deleted song move up by one.
-      const playingAt = nextOrder.indexOf(currentRef.current?.id ?? "");
-      const shifted = removedAt >= 0 && removedAt < orderPosRef.current
-        ? orderPosRef.current - 1
-        : orderPosRef.current;
-      applyOrder(nextOrder, playingAt >= 0 ? playingAt : Math.min(Math.max(0, shifted), Math.max(0, nextOrder.length - 1)));
+      if (nextOrder.length <= 0) {
+        // Nothing left to shuffle: closing the order lets next/prev fall
+        // back to the natural queue instead of a dead empty one.
+        applyOrder(null, 0);
+      } else {
+        // Positions after the deleted song move up by one.
+        const playingAt = nextOrder.indexOf(currentRef.current?.id ?? "");
+        const shifted = removedAt >= 0 && removedAt < orderPosRef.current
+          ? orderPosRef.current - 1
+          : orderPosRef.current;
+        applyOrder(nextOrder, playingAt >= 0 ? playingAt : Math.min(Math.max(0, shifted), Math.max(0, nextOrder.length - 1)));
+      }
     }
     const nextFallback = fallbackQueueRef.current.filter((t) => t.id !== trackId);
     fallbackQueueRef.current = nextFallback;
@@ -2371,7 +2411,11 @@ export function useAudioPlayer(options: Options = {}) {
       applySmartIds(smartIdsRef.current.filter((id) => id !== trackId));
       if (orderIdsRef.current) {
         const nextOrder = orderIdsRef.current.filter((id) => id !== trackId);
-        applyOrder(nextOrder, Math.min(orderPosRef.current, Math.max(0, nextOrder.length - 1)));
+        if (nextOrder.length <= 0) {
+          applyOrder(null, 0);
+        } else {
+          applyOrder(nextOrder, Math.min(orderPosRef.current, Math.max(0, nextOrder.length - 1)));
+        }
       }
     },
     [applyOrder, applySmartIds, applyPlayQueue],
