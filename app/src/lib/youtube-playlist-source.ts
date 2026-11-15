@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import path from "path";
+import { StringDecoder } from "string_decoder";
 import { resolveScriptsDir } from "./data-dir";
 import { pythonBin } from "./python-bin";
 import type { ImportedPlaylistTrack } from "./types";
@@ -7,6 +8,8 @@ import type { FetchedPlaylist, FetchedPlaylistTrack } from "./spotify-playlist-s
 
 // Kept generous for a 1000-track list; yt-dlp pages in one call.
 const FETCH_TIMEOUT_MS = 90_000;
+/** Oversized output must not bloat memory; finish early past the limit. */
+const MAX_OUTPUT_BYTES = 20_000_000;
 
 /** Pulls the YouTube playlist id from a full URL or a bare id. */
 export function extractYoutubePlaylistId(value: string): string | null {
@@ -101,8 +104,12 @@ export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylis
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(resolveScriptsDir(), "youtube-playlist.py");
     const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
+    // A chunk boundary can split a multi-byte character; the decoder holds the
+    // partial bytes back so Turkish characters never become U+FFFD.
+    const decoder = new StringDecoder("utf8");
     let stdout = "";
     let timedOut = false;
+    let tooLarge = false;
     const timer = setTimeout(() => {
       timedOut = true;
       try {
@@ -112,10 +119,14 @@ export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylis
       }
     }, FETCH_TIMEOUT_MS);
 
+    // yt-dlp logs warnings to stderr; an unread pipe fills at 64 KB and
+    // deadlocks the child until the timeout fires.
+    child.stderr?.resume();
     child.stdout?.on("data", (d: Buffer) => {
-      stdout += d.toString("utf8");
+      stdout += decoder.write(d);
       // Oversized output must not bloat memory; finish early past the limit.
-      if (stdout.length > 20_000_000) {
+      if (stdout.length > MAX_OUTPUT_BYTES) {
+        tooLarge = true;
         try {
           child.kill();
         } catch {
@@ -129,8 +140,13 @@ export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylis
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      stdout += decoder.end();
       if (timedOut) {
         reject(new Error("Liste okunamadı: işlem zaman aşımına uğradı."));
+        return;
+      }
+      if (tooLarge) {
+        reject(new Error("Liste okunamadı: çıktı çok büyük."));
         return;
       }
       if (code !== 0 && !stdout.trim()) {

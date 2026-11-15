@@ -6,12 +6,13 @@ import { HOST_COOKIE, LAN_COOKIE } from "./lib/host-access";
 const PAIR_PATH = "/api/server/pair";
 
 /**
- * GET endpoints that cost real work or change state: yt-dlp/spotDL spawns,
- * orphan pruning, device probes, LAN share key reads. A cross-site
- * `<img>`/`<script>` GET carries no Origin, so the Origin check alone never
- * sees it; these paths are refused when the browser marks the request
- * cross-site or the Referer points at another host. Plain reads and static
- * assets are not listed.
+ * GET endpoints that cost real work, change state, or hand back data a foreign
+ * page must not read: yt-dlp/spotDL spawns, orphan pruning, device probes, the
+ * staged YouTube API key and listening history, transfer and migration status.
+ * A cross-site `<img>`/`<script>` GET carries no Origin, so the Origin check
+ * alone never sees it; these paths are refused when the browser marks the
+ * request cross-site or the Referer points at another host. Static assets stay
+ * open.
  */
 const SAME_ORIGIN_GET_PATHS = [
   "/api/stream",
@@ -25,10 +26,22 @@ const SAME_ORIGIN_GET_PATHS = [
   "/api/suggest",
   "/api/youtube",
   "/api/spotify",
+  "/api/device-keys",
+  "/api/download-dir",
+  "/api/transfer",
+  "/api/transfer-export",
+  "/api/codec-migration",
+  "/api/server",
 ];
 
+/**
+ * The pairing navigation is exempt: the launcher and a phone's Home Screen open
+ * it as a top-level document, and it carries its own one-time token, so the
+ * cross-site check would only risk breaking pairing.
+ */
 function needsSameOriginGate(pathname: string): boolean {
   const path = pathname.toLowerCase();
+  if (path === PAIR_PATH) return false;
   return SAME_ORIGIN_GET_PATHS.some(
     (base) => path === base || path.startsWith(`${base}/`),
   );

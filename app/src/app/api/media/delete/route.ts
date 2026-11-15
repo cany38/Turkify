@@ -59,6 +59,19 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Dosya bulunamadı." }, { status: 404 });
   }
 
+  // Read the record before the audio goes: a concurrent list read drops the
+  // record the moment the file disappears, and the cover name would be lost
+  // with it, leaving the image orphaned on disk.
+  const meta = await readTrackMeta();
+  const coverFile = meta[fileName]?.coverFile;
+  // A transfer can hand two songs the same picture; it goes with the last one.
+  const sharedCover = coverFile
+    ? Object.entries(meta).some(
+        ([name, entry]) =>
+          name !== fileName && entry.coverFile?.toLowerCase() === coverFile.toLowerCase(),
+      )
+    : false;
+
   try {
     await fs.promises.unlink(target);
   } catch (err) {
@@ -68,21 +81,8 @@ export async function POST(request: NextRequest) {
 
   // The cover image and info record go with the audio file; no orphan files
   // or dead records pile up in the folder. Both delete best-effort.
-  try {
-    const meta = await readTrackMeta();
-    const coverFile = meta[fileName]?.coverFile;
-    // A transfer can hand two songs the same picture; it goes with the last one.
-    const sharedCover = coverFile
-      ? Object.entries(meta).some(
-          ([name, entry]) =>
-            name !== fileName && entry.coverFile?.toLowerCase() === coverFile.toLowerCase(),
-        )
-      : false;
-    if (coverFile && !sharedCover) {
-      await fs.promises.unlink(path.join(MUSICS_DIR, coverFile)).catch(() => undefined);
-    }
-  } catch {
-    // ignore
+  if (coverFile && !sharedCover) {
+    await fs.promises.unlink(path.join(MUSICS_DIR, coverFile)).catch(() => undefined);
   }
   await removeTrackMetaEntry(fileName);
 

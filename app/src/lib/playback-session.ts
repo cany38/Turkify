@@ -11,6 +11,10 @@ interface StoredStreamTrack {
   cover: string;
   origin: "spotify" | "youtube";
   url: string;
+  /** A streamed video podcast: keeps its badge and video window across a reload. */
+  podcast?: boolean;
+  /** Video height in pixels of a streamed video podcast; absent for audio-only. */
+  videoHeight?: number;
 }
 
 export interface PlaybackSession {
@@ -42,6 +46,12 @@ function safeNumber(value: unknown, max = MAX_POSITION): number | null {
     : null;
 }
 
+function safeVideoHeight(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 4320
+    ? value
+    : undefined;
+}
+
 function isSafeStreamUrl(value: unknown): value is string {
   return typeof value === "string" &&
     value.length <= 2_000 &&
@@ -62,7 +72,18 @@ function parseStream(value: unknown): StoredStreamTrack | undefined {
   if (!title || artist === null || album === null || cover === null || duration === null || !origin || !isSafeStreamUrl(item.url)) {
     return undefined;
   }
-  return { title, artist, album, duration, cover, origin, url: item.url };
+  const videoHeight = safeVideoHeight(item.videoHeight);
+  return {
+    title,
+    artist,
+    album,
+    duration,
+    cover,
+    origin,
+    url: item.url,
+    ...(item.podcast === true ? { podcast: true } : {}),
+    ...(videoHeight ? { videoHeight } : {}),
+  };
 }
 
 export function buildPlaybackSession(
@@ -93,6 +114,8 @@ export function buildPlaybackSession(
         cover: track.cover,
         origin: track.origin,
         url: track.objectUrl,
+        podcast: track.podcast,
+        videoHeight: track.videoHeight,
       })
     : undefined;
 
@@ -175,6 +198,8 @@ export function resolvePlaybackTrack(session: PlaybackSession, pool: Track[]): T
     source: "local",
     objectUrl: stream.url,
     origin: stream.origin,
+    ...(stream.podcast ? { podcast: true } : {}),
+    ...(stream.videoHeight ? { videoHeight: stream.videoHeight } : {}),
   };
   return restored;
 }
