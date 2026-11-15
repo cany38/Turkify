@@ -1,5 +1,6 @@
 import { spawn } from "child_process";
 import path from "path";
+import { StringDecoder } from "string_decoder";
 import { resolveScriptsDir } from "./data-dir";
 import { registerChild, killChildTree } from "./child-processes";
 import { pythonBin } from "./python-bin";
@@ -112,6 +113,9 @@ export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylis
     const scriptPath = path.join(resolveScriptsDir(), "spotify-playlist.py");
     const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
     const unregister = registerChild(child, "playlist");
+    // A chunk boundary can split a multi-byte character; the decoder holds the
+    // partial bytes back so Turkish characters never become U+FFFD.
+    const decoder = new StringDecoder("utf8");
     let stdout = "";
     let timedOut = false;
     let tooLarge = false;
@@ -124,8 +128,11 @@ export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylis
       }
     }, FETCH_TIMEOUT_MS);
 
+    // spotDL logs warnings to stderr; an unread pipe fills at 64 KB and
+    // deadlocks the child until the timeout fires.
+    child.stderr?.resume();
     child.stdout?.on("data", (d: Buffer) => {
-      stdout += d.toString();
+      stdout += decoder.write(d);
       // The YouTube side caps its output; this one did not, so a playlist
       // dumped in a shape the parser never expected could grow the heap
       // without end before the timeout fired.
@@ -146,6 +153,7 @@ export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylis
     child.on("close", (code) => {
       unregister();
       clearTimeout(timer);
+      stdout += decoder.end();
       if (timedOut) {
         reject(new Error("Liste okunamadı: işlem zaman aşımına uğradı."));
         return;

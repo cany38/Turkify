@@ -35,6 +35,10 @@ export function normalizeDownloadDirInput(value: unknown): string | null {
   // typed; an attacker can point it at their own machine and harvest the
   // NetNTLMv2 hash. The download folder must be a local path.
   if (/^[\\/]{2}/.test(trimmed)) return null;
+  // On Windows `\folder` and `/folder` are drive-relative: `path.isAbsolute`
+  // accepts them, but they resolve against whatever drive the server runs on,
+  // not the one the user meant. Require an explicit drive letter there.
+  if (process.platform === "win32" && !/^[a-zA-Z]:[\\/]/.test(trimmed)) return null;
   if (!path.isAbsolute(trimmed)) return null;
   return path.normalize(trimmed);
 }
@@ -92,5 +96,13 @@ export async function checkDownloadDir(dir: string): Promise<string | null> {
 }
 
 export async function writeDownloadDir(dir: string): Promise<void> {
-  await fs.promises.writeFile(CONFIG_FILE, JSON.stringify({ dir }, null, 2), "utf8");
+  // Write-then-rename: a reader never sees a half-written file, and a crash
+  // mid-write leaves the previous choice intact.
+  const temporary = `${CONFIG_FILE}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    await fs.promises.writeFile(temporary, JSON.stringify({ dir }, null, 2), "utf8");
+    await fs.promises.rename(temporary, CONFIG_FILE);
+  } finally {
+    await fs.promises.unlink(temporary).catch(() => undefined);
+  }
 }

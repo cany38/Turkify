@@ -53,6 +53,11 @@ public final class TurkifyPlaybackService extends Service {
     private static final int NOTIFICATION_ID = 41;
     /** Notification and lock-screen art is downsampled to at most this size. */
     private static final int MAX_ART_DIMENSION = 512;
+    /**
+     * Upper bound on a single wake-lock hold. Playback is re-armed by the next
+     * transport command, so a missed release cannot pin the CPU forever.
+     */
+    private static final long WAKE_LOCK_TIMEOUT_MS = 3 * 60 * 60 * 1000L;
 
     private PowerManager.WakeLock wakeLock;
     private MediaSession mediaSession;
@@ -590,7 +595,7 @@ public final class TurkifyPlaybackService extends Service {
 
     private void acquireLock() {
         if (wakeLock == null || wakeLock.isHeld()) return;
-        try { wakeLock.acquire(); } catch (SecurityException ignored) { /* foreground still helps */ }
+        try { wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS); } catch (SecurityException ignored) { /* foreground still helps */ }
     }
 
     private void releaseLock() {
@@ -655,6 +660,18 @@ public final class TurkifyPlaybackService extends Service {
         channel.setShowBadge(false);
         channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         manager.createNotificationChannel(channel);
+    }
+
+    /**
+     * The task was swiped away. The WebView that decodes the audio dies with
+     * it, so a service left behind would only keep a notification for silence
+     * and hold the wake lock; end playback and let the service go.
+     */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        shutdownPlayback();
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override

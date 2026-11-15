@@ -161,17 +161,26 @@ def main():
         )
         client = SpotifyClient()
         meta = client.playlist(playlist_id)
-        # SpotipyFree'in formatter'i album ve kapagi bosalttigi icin ham
-        # SpotAPI sayfalari kullanilir. SpotifyClient.init yukarida ayni
-        # anonim istemcinin gerekli oturumunu hazirlar.
+    except Exception as exc:
+        fail(str(exc) or "Spotify playlist okunamadi.")
+
+    # SpotipyFree'in formatter'i album ve kapagi bosalttigi icin ham SpotAPI
+    # sayfalari tercih edilir. SpotAPI coker ya da bos donerse resmi
+    # istemcinin ilk sayfasiyla yetinilir; butun liste kaybedilmez.
+    items = []
+    try:
         import spotapi
 
-        items = []
         for chunk in spotapi.PublicPlaylist(playlist_id).paginate_playlist():
             if isinstance(chunk, dict) and isinstance(chunk.get("items"), list):
                 items.extend(chunk["items"])
-    except Exception as exc:
-        fail(str(exc) or "Spotify playlist okunamadi.")
+    except Exception:
+        items = []
+
+    if not items:
+        meta_tracks = meta.get("tracks") if isinstance(meta, dict) else None
+        if isinstance(meta_tracks, dict) and isinstance(meta_tracks.get("items"), list):
+            items = meta_tracks["items"]
 
     try:
         meta = meta if isinstance(meta, dict) else {}

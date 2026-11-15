@@ -26,6 +26,50 @@ const nextChunkByUpload =
   chunkStateStore.__turkifyMediaChunkNext ??
   (chunkStateStore.__turkifyMediaChunkNext = new Map<string, number>());
 
+/**
+ * Derives title/artist/album from a file name when no info record exists.
+ * Handles "Artist - Title", "Artist - Album - Title", "01 - Artist - Title",
+ * percent-encoded names and underscores. The Windows build keeps this in
+ * track-meta; the upload route needs the same fallback so a video upload's
+ * record carries the real artist and title instead of a bare stem.
+ */
+function parseFilenameMetadataFallback(fileName: string): {
+  title: string;
+  artist: string;
+  album: string;
+} {
+  const ext = path.extname(fileName);
+  let stem = fileName.slice(0, fileName.length - ext.length);
+
+  try {
+    if (stem.includes("%")) stem = decodeURIComponent(stem);
+  } catch {
+    // ignore decode error
+  }
+
+  stem = stem.replace(/_/g, " ").replace(/\s+/g, " ").trim();
+
+  // Strip leading track numbers like "01 - ", "01. ", "1 - "
+  const trackNumMatch = /^(\d{1,3}[\s._-]+)(.+)$/.exec(stem);
+  if (trackNumMatch && trackNumMatch[2]) {
+    stem = trackNumMatch[2].trim();
+  }
+
+  const parts = stem.split(/\s+-\s+/);
+  if (parts.length >= 3) {
+    return {
+      artist: parts[0].trim(),
+      album: parts[1].trim(),
+      title: parts.slice(2).join(" - ").trim() || stem,
+    };
+  }
+  if (parts.length === 2) {
+    return { artist: parts[0].trim(), album: "", title: parts[1].trim() || stem };
+  }
+
+  return { title: stem || "Bilinmeyen Parça", artist: "", album: "" };
+}
+
 /** Raised while the body streams past MAX_BYTES; the route answers 413. */
 class BodyTooLargeError extends Error {}
 
@@ -49,21 +93,29 @@ async function streamBodyToFile(
   return written;
 }
 
-async function cleanupStaleChunks(stagingDir: string) {
+async function cleanupStaleChunks(stagingDir: string, keepUploadId?: string) {
   const entries = await fs.promises.readdir(stagingDir).catch(() => [] as string[]);
   const cutoff = Date.now() - 30 * 60 * 1000;
+  const liveUploadIds = new Set<string>();
   await Promise.all(
     entries.map(async (entry) => {
       const fullPath = path.join(stagingDir, entry);
       const stat = await fs.promises.stat(fullPath).catch(() => null);
-      if (stat && stat.isFile() && stat.mtimeMs < cutoff) {
-        if (entry.endsWith(".part")) {
-          nextChunkByUpload.delete(entry.slice(0, -".part".length));
-        }
+      if (!stat || !stat.isFile()) return;
+      const uploadId = entry.endsWith(".part") ? entry.slice(0, -".part".length) : null;
+      if (stat.mtimeMs < cutoff) {
+        if (uploadId) nextChunkByUpload.delete(uploadId);
         await fs.promises.rm(fullPath, { force: true }).catch(() => undefined);
+        return;
       }
+      if (uploadId) liveUploadIds.add(uploadId);
     }),
   );
+  // The order map mirrors the staging folder: an upload whose part file is
+  // gone has no pending order to remember, so its entry goes with it.
+  for (const id of nextChunkByUpload.keys()) {
+    if (id !== keepUploadId && !liveUploadIds.has(id)) nextChunkByUpload.delete(id);
+  }
 }
 
 async function finalizeUploadedTarget(
@@ -85,10 +137,14 @@ async function finalizeUploadedTarget(
     }
   }
   if (isVideoHint && !VIDEO_MEDIA_EXTENSIONS.has(ext)) {
+    // The extension alone does not mark this as a video (`.webm` is either),
+    // so the record carries the flag. The name still holds the artist and
+    // title, so it is parsed rather than thrown away.
+    const parsed = parseFilenameMetadataFallback(name);
     await saveTrackMetaEntry(name, {
-      title: path.basename(name, ext),
-      artist: "",
-      album: "",
+      title: parsed.title || path.basename(name, ext),
+      artist: parsed.artist ?? "",
+      album: parsed.album ?? "",
       video: true,
       updatedAt: Date.now(),
     }).catch(() => undefined);
@@ -163,8 +219,11 @@ export async function POST(request: NextRequest) {
       const stagingDir = path.join(MUSICS_DIR, ".upload-chunks");
       await fs.promises.mkdir(stagingDir, { recursive: true });
       const partPath = path.join(stagingDir, `${uploadId}.part`);
+      // The order map is kept in step with the staging folder on every chunk,
+      // so an upload abandoned after its part file was removed leaves no
+      // entry behind.
+      await cleanupStaleChunks(stagingDir, uploadId);
       if (chunkIndex === 0) {
-        await cleanupStaleChunks(stagingDir);
         await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
         nextChunkByUpload.set(uploadId, 0);
       }
@@ -199,6 +258,14 @@ export async function POST(request: NextRequest) {
       if (totalWritten < 1) {
         await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
         return NextResponse.json({ error: "Dosya boş olamaz." }, { status: 400 });
+      }
+
+      // Same name and size already on disk: the staged copy is redundant, so
+      // the check runs before the full copy, not after it.
+      const existingTarget = await fs.promises.stat(path.join(MUSICS_DIR, desired)).catch(() => null);
+      if (existingTarget?.isFile() && existingTarget.size === totalWritten) {
+        await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
+        return NextResponse.json({ saved: false, skipped: true, name: desired });
       }
 
       let name = desired;

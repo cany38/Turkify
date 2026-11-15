@@ -457,6 +457,24 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
         : job;
     }
 
+    // The track list was captured when the migration started; the user may
+    // have removed a song from the library since, and its record goes with the
+    // file. Committing would refuse the rename anyway, but only after a full
+    // download. Checking the record up front skips a removed song instead of
+    // re-downloading it. An unreadable info file is not evidence of removal,
+    // so the track is left to the normal path.
+    const { ok: libraryReadable, record: currentMeta } = await readTrackMetaRaw(deps.musicsDir);
+    if (libraryReadable) {
+      const currentRaw: unknown = currentMeta[track.oldFileName];
+      const currentEntry = isMetaEntry(currentRaw) ? currentRaw : undefined;
+      if (!currentEntry || currentEntry.libraryId !== track.libraryId) {
+        track.state = "skipped";
+        track.error = undefined;
+        job.currentTitle = undefined;
+        return save(job);
+      }
+    }
+
     const oldPath = path.join(deps.musicsDir, track.oldFileName);
     try {
       const oldInfo = await deps.inspect(oldPath);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ImportedPlaylistTrack } from "../lib/types";
 import { useI18n } from "./locale-provider";
 
@@ -21,9 +21,19 @@ export function SpotifyPlaylistImport({ onImport }: Props) {
   const [message, setMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
   const [truncated, setTruncated] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Closing the modal unmounts this panel; cancel the in-flight import so the
+  // server stops working and no callback fires into a closed view.
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
 
   async function importPlaylist() {
     if (!url.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setBusy(true);
     setMessage(null);
     setTruncated(false);
@@ -32,6 +42,7 @@ export function SpotifyPlaylistImport({ onImport }: Props) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url }),
+        signal: controller.signal,
       });
       const data = await response.json();
       // The phone has no fallback source: the real reason is shown as is.
@@ -41,10 +52,14 @@ export function SpotifyPlaylistImport({ onImport }: Props) {
       setMessage(strings.imported({ count: data.tracks.length, skipped: data.skipped ?? 0 }));
       setTruncated(data.truncated === true);
     } catch (error) {
+      if (controller.signal.aborted) return;
       setIsError(true);
       setMessage(error instanceof Error && error.message ? error.message : strings.importError);
     } finally {
-      setBusy(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
   }
 
