@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Image from "next/image";
 import type { ExternalTrack, LocalTrack, MainView, Playlist, Track, YoutubeKey } from "../lib/types";
 import type { AudioFormat } from "../lib/audio-format";
@@ -193,6 +193,19 @@ function uniqueTracksById<T extends { id: string }>(tracks: T[]): T[] {
   });
 }
 
+/**
+ * A handler whose identity never changes, always calling the latest one. The
+ * player redraws the app four times a second while a song plays, so this keeps
+ * a memoized child's props steady and lets it skip those redraws.
+ */
+function useStableHandler<A extends unknown[]>(handler: (...args: A) => void): (...args: A) => void {
+  const ref = useRef(handler);
+  useEffect(() => {
+    ref.current = handler;
+  });
+  return useCallback((...args: A) => ref.current(...args), []);
+}
+
 function subscribeGreetingHour(onStoreChange: () => void): () => void {
   const handleVisibility = () => {
     if (document.visibilityState === "visible") {
@@ -212,6 +225,13 @@ function getGreetingHourSnapshot(): number {
 function getGreetingHourServerSnapshot(): null {
   return null;
 }
+
+/**
+ * The Discover feed is a heavy subtree, and the player redraws the app four
+ * times a second while a song plays. Memoizing it here (its props are held
+ * steady where it is used) keeps it out of those redraws.
+ */
+const MemoDiscover = memo(Discover);
 
 export function TurkifyApp() {
   const { locale, t } = useI18n();
@@ -274,6 +294,9 @@ export function TurkifyApp() {
     const timer = window.setTimeout(() => setPodcastQuality(readStoredPodcastQuality()), 0);
     return () => window.clearTimeout(timer);
   }, []);
+  // The search tab's two options: the search box, or Discover. The choice is
+  // remembered, so reopening the app lands on the same pane.
+  const [searchTab, setSearchTab] = useState<SearchTab>(DEFAULT_SEARCH_TAB);
   // The remembered search mode is read once on the client.
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -310,9 +333,6 @@ export function TurkifyApp() {
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [activeSuggestion, setActiveSuggestion] = useState(-1);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
-  // The search tab's two options: the search box, or Discover. The choice is
-  // remembered, so reopening the app lands on the same pane.
-  const [searchTab, setSearchTab] = useState<SearchTab>(DEFAULT_SEARCH_TAB);
   const selectSearchTab = useCallback((tab: SearchTab) => {
     setSearchTab(tab);
     writeStoredSearchTab(tab);
@@ -1191,16 +1211,32 @@ export function TurkifyApp() {
     [player, codecPreference.audioFormat, downloadedLocalByExternalId, allTracks, rememberSearchTap],
   );
 
+  // The catalog id of the song in the player. The Discover feed lists catalog
+  // ids; a copy played from the library carries its file id instead, so the two
+  // are matched through the id aliases, as the hearts already are.
+  const currentCatalogId = useMemo(() => {
+    const id = player.currentTrackId;
+    if (id === null) return null;
+    if (downloadedLocalByExternalId.has(id)) return id;
+    return likeAliasesById.get(id)?.find((alias) => downloadedLocalByExternalId.has(alias)) ?? id;
+  }, [player.currentTrackId, downloadedLocalByExternalId, likeAliasesById]);
+
   // Tapping the card that is already playing pauses it instead of starting over.
   const handleDiscoverPlay = useCallback(
     (track: ExternalTrack) => {
-      if (track.id === player.currentTrackId) {
+      const currentId = player.currentTrackId;
+      const isCurrent =
+        currentId !== null &&
+        (currentId === track.id ||
+          (likeAliasesById.get(track.id)?.includes(currentId) ?? false) ||
+          (likeAliasesById.get(currentId)?.includes(track.id) ?? false));
+      if (isCurrent) {
         player.toggle();
         return;
       }
       handlePlayExternal(track);
     },
-    [player, handlePlayExternal],
+    [player, handlePlayExternal, likeAliasesById],
   );
 
   // Everything already in hand, matched by name: files on disk (and ones
@@ -1218,10 +1254,18 @@ export function TurkifyApp() {
   const weekly = useWeeklyPicks({ ready: featuredReady, tracks: ownedSongs, history: player.listeningHistory });
   // Discover's feed starts from the artists listened to lately; with too
   // little history the library's own artists still make a feed.
+  // `pickDiscoverSeeds` weighs plays by how recently they happened, so it wants
+  // a clock reading. Reading the clock in render is impure, so it is taken once
+  // on the client instead.
+  const [discoverClock, setDiscoverClock] = useState(0);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDiscoverClock(Date.now()), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const discoverSeeds = useMemo(() => {
-    const listened = pickDiscoverSeeds(ownedSongs, player.listeningHistory, Date.now());
+    const listened = pickDiscoverSeeds(ownedSongs, player.listeningHistory, discoverClock);
     return listened.length > 0 ? listened : libraryArtistSeeds(ownedSongs);
-  }, [ownedSongs, player.listeningHistory]);
+  }, [ownedSongs, player.listeningHistory, discoverClock]);
   const discover = useDiscover({
     ready: featuredReady,
     active: view === "search" && searchTab === "discover",
@@ -1229,6 +1273,21 @@ export function TurkifyApp() {
     sources: { youtube: searchSources.youtube, spotify: searchSources.spotify },
     youtubeKey,
   });
+  // The Discover feed's props, held steady: the player redraws the app four
+  // times a second while a song plays, and a stable prop set lets the memoized
+  // feed skip those redraws.
+  const discoverOnRetry = useStableHandler(discover.retry);
+  const discoverOnPlay = useStableHandler(handleDiscoverPlay);
+  const discoverOnToggleLike = useStableHandler(handleToggleExternalLike);
+  const discoverDownload = useStableHandler((track: ExternalTrack, quality?: PodcastQuality) => {
+    // A track whose Opus stream is missing asks for AAC on the second tap.
+    const needsAac = searchDownloader.states[track.id]?.stage === "needs-aac-confirmation";
+    void searchDownloader.download(track, handleDownloaded, needsAac ? "aac" : undefined, quality ? { quality, podcast: true } : undefined);
+  });
+  const discoverMore = useMemo(
+    () => ({ videos: discover.more.videos, songs: discover.more.songs }),
+    [discover.more.videos, discover.more.songs],
+  );
   const weeklyTracks = useMemo(
     () => (weekly.state.status === "ready" ? weekly.state.tracks : []),
     [weekly.state],
@@ -1975,10 +2034,12 @@ export function TurkifyApp() {
                 <h1 id="search-title" className="sr-only">
                   {t.search.title}
                 </h1>
-                <div role="tablist" className="flex flex-wrap items-center gap-3">
+                <div role="tablist" aria-label={t.search.title} className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     role="tab"
+                    id="search-tab"
+                    aria-controls="search-tabpanel"
                     aria-selected={searchTab === "search"}
                     onClick={() => selectSearchTab("search")}
                     className={`inline-flex items-center rounded-full border-2 px-4 py-1 text-3xl font-bold tracking-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "search" ? "border-[#6A6A6A] shadow-[0_0_0_1px_#6A6A6A] text-white" : "border-[#3A3A3A] shadow-[0_0_0_1px_#3A3A3A] text-[#8A8A8A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
@@ -1988,6 +2049,8 @@ export function TurkifyApp() {
                   <button
                     type="button"
                     role="tab"
+                    id="discover-tab"
+                    aria-controls="discover-tabpanel"
                     aria-selected={searchTab === "discover"}
                     onClick={() => selectSearchTab("discover")}
                     className={`inline-flex items-center rounded-full border-2 px-4 py-1 text-3xl font-bold tracking-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "discover" ? "border-[#6A6A6A] shadow-[0_0_0_1px_#6A6A6A] text-white" : "border-[#3A3A3A] shadow-[0_0_0_1px_#3A3A3A] text-[#8A8A8A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
@@ -1999,6 +2062,9 @@ export function TurkifyApp() {
                   <>
                   <div
                     ref={searchContainerRef}
+                    role="tabpanel"
+                    id="search-tabpanel"
+                    aria-labelledby="search-tab"
                     className="relative max-w-xl"
                     onBlur={(event) => {
                       const nextTarget = event.relatedTarget as Node | null;
@@ -2212,24 +2278,27 @@ export function TurkifyApp() {
                 )}
               </section>
               {searchTab === "discover" && (
-                <Discover
+                <div role="tabpanel" id="discover-tabpanel" aria-labelledby="discover-tab">
+                <MemoDiscover
                   state={discover.state}
-                  onRetry={discover.retry}
-                  onPlay={handleDiscoverPlay}
-                  playingId={player.currentTrackId}
+                  onRetry={discoverOnRetry}
+                  onPlay={discoverOnPlay}
+                  playingId={currentCatalogId}
                   isPlaying={player.isPlaying}
                   audioFormat={codecPreference.audioFormat}
                   likedIds={likedIdsWithAliases}
-                  onToggleLike={handleToggleExternalLike}
+                  onToggleLike={discoverOnToggleLike}
                   downloadedIds={diskLibrary.downloadedExternalIds}
                   downloadStates={searchDownloader.states}
                   downloadsEnabled={downloadsEnabled}
-                  onDownload={(track) => void searchDownloader.download(track, handleDownloaded)}
-                  more={discover.more}
+                  podcastQuality={podcastQuality}
+                  onDownload={discoverDownload}
+                  more={discoverMore}
                   loadingMore={discover.loadingMore}
                   moreError={discover.moreError}
                   onLoadMore={discover.loadMore}
                 />
+                </div>
               )}
               {searchTab === "search" && (searchSources.local || searchResults === null) && <section aria-labelledby="search-results-title">
                 <h2 id="search-results-title" className="text-xl font-bold sm:text-2xl">

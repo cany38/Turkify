@@ -121,13 +121,16 @@ export function useDownload(audioFormat: AudioFormat) {
       activeProgressIds.set(id, progressId);
       let stopped = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const poll = async () => {
+      // One poll chain per attempt: a retry bumps the generation so the old
+      // chain stops rescheduling instead of doubling the progress requests.
+      let pollGeneration = 0;
+      const poll = async (generation: number) => {
         try {
           const response = await fetch(`/api/download?id=${progressId}`, { cache: "no-store" });
           const data = await response.json();
-          if (!stopped && typeof data.percent === "number") setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading", percent: data.percent, ...(data.phase === "matching" ? { phase: "matching" as const } : {}) } }));
+          if (!stopped && generation === pollGeneration && typeof data.percent === "number") setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading", percent: data.percent, ...(data.phase === "matching" ? { phase: "matching" as const } : {}) } }));
         } catch { /* The download request determines success or failure. */ }
-        if (!stopped) timer = setTimeout(poll, 700);
+        if (!stopped && generation === pollGeneration) timer = setTimeout(() => poll(generation), 700);
       };
 
       setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
@@ -187,7 +190,10 @@ export function useDownload(audioFormat: AudioFormat) {
           }
 
           try {
-            timer = setTimeout(poll, 700);
+            pollGeneration += 1;
+            const generation = pollGeneration;
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => poll(generation), 700);
             const res = await fetch("/api/download", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -230,13 +236,15 @@ export function useDownload(audioFormat: AudioFormat) {
               return false;
             }
 
-            stopped = true;
             const declaredSize = Number(res.headers.get("X-File-Size") ?? res.headers.get("Content-Length"));
             if (Number.isFinite(declaredSize) && declaredSize > 0 && declaredSize < 1024) {
+              void res.body?.cancel().catch(() => undefined);
               if (attempt < MAX_RETRIES) continue;
+              stopped = true;
               setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", message: "Dosya cok kucuk veya bos.", ...(allowAacFallback ? { aacRetryAvailable: true } : {}) } }));
               return false;
             }
+            stopped = true;
             void res.body?.cancel().catch(() => undefined);
 
             const disposition = res.headers.get("Content-Disposition") ?? "";
@@ -438,18 +446,11 @@ export function useDownload(audioFormat: AudioFormat) {
   }, [clearStateEntry]);
 
   const stopBatch = useCallback((batchId: string) => {
+    // Stop halts the queue; the download already running finishes first, as
+    // the UI promises (and as the other platforms behave). Use cancelDownload
+    // to kill the in-flight request instead.
     mediaDownloadQueue.stopBatch(batchId);
-    for (const [trackId, controller] of controllersRef.current.entries()) {
-      cancelledRef.current.add(trackId);
-      const progressId = activeProgressIds.get(trackId);
-      controller.abort();
-      if (progressId) {
-        activeProgressIds.delete(trackId);
-        sendCancel([progressId]);
-      }
-      clearStateEntry(trackId);
-    }
-  }, [clearStateEntry]);
+  }, []);
 
   /** Read once so a bulk queue never mistakes a cancelled track for failed. */
   const isCancelled = useCallback((trackId: string) => {

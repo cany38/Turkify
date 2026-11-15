@@ -1,4 +1,4 @@
-import type { LibraryState, Playlist } from "./types";
+import type { ExternalTrack, LibraryState, Playlist } from "./types";
 
 /**
  * Folds this page's edits into a library state someone else saved meanwhile.
@@ -40,7 +40,7 @@ export function sameLibraryState(a: LibraryState, b: LibraryState): boolean {
   return (
     sameIds(a.likedIds, b.likedIds) &&
     sameIds(a.removedTrackIds, b.removedTrackIds) &&
-    sameIds((a.externalTracks ?? []).map((t) => t.id), (b.externalTracks ?? []).map((t) => t.id)) &&
+    sameExternalTracks(a.externalTracks ?? [], b.externalTracks ?? []) &&
     a.playlists.length === b.playlists.length &&
     a.playlists.every((playlist, index) => samePlaylist(playlist, b.playlists[index]))
   );
@@ -50,6 +50,30 @@ const EMPTY_LIBRARY: LibraryState = { likedIds: [], playlists: [], removedTrackI
 
 function sameIds(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id, index) => id === b[index]);
+}
+
+/**
+ * Compares stream copies by their metadata, not only their ids: a title,
+ * cover or artist corrected on one side must read as a change, or the
+ * server copy silently overwrites the correction.
+ */
+function sameExternalTracks(a: readonly ExternalTrack[], b: readonly ExternalTrack[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((track, index) => {
+      const other = b[index];
+      return (
+        other !== undefined &&
+        track.id === other.id &&
+        track.source === other.source &&
+        track.title === other.title &&
+        track.artist === other.artist &&
+        track.album === other.album &&
+        track.duration === other.duration &&
+        track.cover === other.cover
+      );
+    })
+  );
 }
 
 function samePlaylist(a: Playlist, b: Playlist | undefined): boolean {
@@ -66,10 +90,25 @@ function samePlaylist(a: Playlist, b: Playlist | undefined): boolean {
   );
 }
 
-/** The other side's order, minus what this side removed, plus what it added. */
+/**
+ * The other side's order, minus what this side removed, plus what it added.
+ * When this side reordered the ids both sides already shared, its order wins,
+ * so a reorder is not silently reverted the next time the two sides merge.
+ */
 function mergeIds(base: readonly string[], mine: readonly string[], theirs: readonly string[]): string[] {
   const before = new Set(base);
   const now = new Set(mine);
+  if (reorderedShared(before, now, base, mine)) {
+    const out = [...mine];
+    const seen = new Set(out);
+    for (const id of theirs) {
+      if (seen.has(id)) continue;
+      if (before.has(id) && !now.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    return out;
+  }
   const out = theirs.filter((id) => !before.has(id) || now.has(id));
   const seen = new Set(out);
   for (const id of mine) {
@@ -78,6 +117,18 @@ function mergeIds(base: readonly string[], mine: readonly string[], theirs: read
     out.push(id);
   }
   return out;
+}
+
+/** Whether this side changed the relative order of the ids it shares with the base. */
+function reorderedShared(
+  before: ReadonlySet<string>,
+  now: ReadonlySet<string>,
+  base: readonly string[],
+  mine: readonly string[],
+): boolean {
+  const baseShared = base.filter((id) => now.has(id));
+  const mineShared = mine.filter((id) => before.has(id));
+  return baseShared.some((id, index) => id !== mineShared[index]);
 }
 
 function mergeById<T extends { id: string }>(base: readonly T[], mine: readonly T[], theirs: readonly T[]): T[] {

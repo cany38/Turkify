@@ -21,18 +21,6 @@ import { randomUUID } from "node:crypto";
 
 export const dynamic = "force-dynamic";
 
-const AUDIO_EXT = new Set([
-  ".mp3",
-  ".m4a",
-  ".opus",
-  ".ogg",
-  ".oga",
-  ".webm",
-  ".wav",
-  ".flac",
-  ".aac",
-]);
-
 // Video podcasts land in the same folder; the player reads their audio track
 // and the rows wear a video-quality badge. The list carries the wide video
 // set so a hand-added video shows up too.

@@ -165,7 +165,10 @@ export function runWithServerDownloadSlot<T>(
 
 export function isYoutubeEnforcementSignal(output: string): boolean {
   const lower = output.toLowerCase();
-  return /\b429\b/.test(lower) ||
+  // A bare "429" also shows up in progress lines ("429.0KiB/s", "429 bytes",
+  // "duration: 429"); only an HTTP/status/error context is a real rate-limit
+  // signal, the same bound the bot check uses in youtube-cooldown.
+  return /(?:http(?:\s+error)?|status(?:\s+code)?|code|error|returned)\s*:?\s*429\b/.test(lower) ||
     /http\s+error\s+403/.test(lower) ||
     /sign in to confirm|not a bot|too many requests|rate limit/.test(lower);
 }

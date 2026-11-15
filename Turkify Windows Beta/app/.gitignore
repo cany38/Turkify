@@ -1,0 +1,10 @@
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.env*
+dist-mobile/
+.signing/
+.toolchains/
+test-results/
+playwright-report/

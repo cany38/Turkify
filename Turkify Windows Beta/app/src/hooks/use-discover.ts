@@ -22,12 +22,16 @@ const TRENDING_EVERY = 5;
 const SONG_ANSWER_SIZE = 30;
 /** YouTube searches in flight at once; a burst of a dozen invites a bot check. */
 const YOUTUBE_CONCURRENCY = 3;
+/** Spotify lookups in flight at once; the opening build asks for several. */
+const SPOTIFY_CONCURRENCY = 3;
 /** New artists searched each time a side asks for more. */
 const NEW_SEEDS_PER_LOAD = 3;
 /** Of those, how many the song side also asks Spotify about. */
 const SPOTIFY_SEEDS_PER_LOAD = 2;
 /** Asking for more this many times in a row with nothing new ends that side. */
 const MAX_EMPTY_LOADS = 3;
+/** A side stops growing here, so a long session cannot grow the feed without bound. */
+const MAX_FEED_ITEMS = 240;
 
 /** Each YouTube seed's next page, by side: where the feed carries on from. */
 export interface DiscoverPages {
@@ -44,7 +48,8 @@ const NO_PAGES: DiscoverPages = { videos: {}, songs: {} };
  * coming back keeps it as it was, closing the app drops it.
  */
 interface SessionFeed {
-  sources: string;
+  /** Sources, key state and seeds the feed was built from; a change rebuilds it. */
+  key: string;
   videos: ExternalTrack[];
   songs: ExternalTrack[];
   warnings: string[];
@@ -103,23 +108,25 @@ function interleave(first: ExternalTrack[], second: ExternalTrack[]): ExternalTr
 
 /**
  * Personal picks with a trending item dropped in every `every` rows, so the
- * feed keeps a fresh edge instead of echoing only what is already known. Left
- * over trending (a short personal list) simply follows at the end.
+ * feed keeps a fresh edge instead of echoing only what is already known. The
+ * trend list is capped to the personal list's length, and a leftover (a short
+ * personal list) lands in the middle rather than piling up at the end.
  */
 function sprinkle(personal: ExternalTrack[], trending: ExternalTrack[], every: number): ExternalTrack[] {
   if (trending.length === 0) return personal;
+  if (personal.length === 0) return trending;
+  const picks = trending.slice(0, Math.max(1, Math.ceil(personal.length / every)));
   const out: ExternalTrack[] = [];
   let next = 0;
   for (let index = 0; index < personal.length; index += 1) {
     out.push(personal[index]);
-    if ((index + 1) % every === 0 && next < trending.length) {
-      out.push(trending[next]);
+    if ((index + 1) % every === 0 && next < picks.length) {
+      out.push(picks[next]);
       next += 1;
     }
   }
-  while (next < trending.length) {
-    out.push(trending[next]);
-    next += 1;
+  if (next < picks.length) {
+    out.splice(Math.floor(out.length / 2), 0, ...picks.slice(next));
   }
   return out;
 }
@@ -128,9 +135,18 @@ function flatten(answers: PromiseSettledResult<ExternalTrack[]>[]): ExternalTrac
   return answers.flatMap((answer) => (answer.status === "fulfilled" ? answer.value : []));
 }
 
+/**
+ * A short, non-technical note for the user; the raw reason only goes to the
+ * console, so an HTTP status or a server's own wording never reaches the screen.
+ */
+function simplifyReason(raw: string): string {
+  if (raw) console.warn("[discover]", raw);
+  return "network";
+}
+
 function reasonOf(answer: PromiseRejectedResult): string {
   const reason: unknown = answer.reason;
-  return reason instanceof Error ? reason.message : String(reason);
+  return simplifyReason(reason instanceof Error ? reason.message : String(reason));
 }
 
 /** Runs at most `limit` of the jobs at a time, in order. */
@@ -184,6 +200,14 @@ function pagesOf(seeds: string[], answers: PromiseSettledResult<YoutubePage>[]):
 
 function flattenPages(answers: PromiseSettledResult<YoutubePage>[]): ExternalTrack[] {
   return answers.flatMap((answer) => (answer.status === "fulfilled" ? answer.value.tracks : []));
+}
+
+/**
+ * A seed's comparable form, folded the same way `leadArtist` folds a track's
+ * artist, so a channel is not searched again under a slightly different name.
+ */
+function seedToken(value: string): string {
+  return leadArtist({ artist: value }) ?? seedKey(value);
 }
 
 /**
@@ -258,6 +282,9 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
   const seededRef = useRef<{ videos: Set<string>; songs: Set<string> }>({ videos: new Set(), songs: new Set() });
   const emptyLoadsRef = useRef({ videos: 0, songs: 0 });
   const moreAbortRef = useRef<AbortController | null>(null);
+  /** The build in flight, kept so a hidden pane's work is not thrown away. */
+  const buildRef = useRef<{ key: string; controller: AbortController } | null>(null);
+  const buildingRef = useRef(false);
   const seedsRef = useRef(musicSeeds);
   seedsRef.current = musicSeeds;
   const keyRef = useRef("");
@@ -266,21 +293,27 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
   const forceRef = useRef(false);
 
   const sourceKey = `${sources.spotify ? "s" : ""}${sources.youtube ? "y" : ""}`;
+  const apiKey = youtubeKey?.apiKey ?? "";
+  // The feed is keyed by the sources, whether a key is present, and the seed
+  // artists: a feed built before the key or the library arrived must not stay
+  // on screen. Sorted, so a mere reorder of the seeds does not rebuild it.
+  const seedSignature = [...new Set(musicSeeds.map((seed) => seed.artist.trim().toLowerCase()))].sort().join("|");
+  const feedKey = `${sourceKey}|${apiKey ? "k" : "n"}|${seedSignature}`;
 
   useEffect(() => {
+    // A pane nobody is looking at still cancels the page it was fetching.
+    moreAbortRef.current?.abort();
+    moreAbortRef.current = null;
+    setLoadingMore(false);
+    setMoreError(null);
     if (!ready || !active) return;
     const wantSongs = sources.spotify || sources.youtube;
     const wantVideos = sources.youtube;
     dropOldStoredFeed();
 
-    moreAbortRef.current?.abort();
-    moreAbortRef.current = null;
-    setLoadingMore(false);
-    setMoreError(null);
-
     const force = forceRef.current;
     forceRef.current = false;
-    const kept = !force && session?.sources === sourceKey ? session : null;
+    const kept = !force && session?.key === feedKey ? session : null;
     if (kept) {
       pagesRef.current = kept.pages;
       seededRef.current = { videos: new Set(kept.seeded.videos), songs: new Set(kept.seeded.songs) };
@@ -289,6 +322,14 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
       setState({ status: "ready", videos: kept.videos, songs: kept.songs, warnings: kept.warnings, builtAt: kept.builtAt });
       return;
     }
+
+    // A build for this same feed is already running (the pane was hidden and
+    // came back): let it finish instead of asking for everything again.
+    const running = buildRef.current;
+    if (!force && running && running.key === feedKey && !running.controller.signal.aborted) return;
+    running?.controller.abort();
+    buildRef.current = null;
+    buildingRef.current = false;
 
     session = null;
     pagesRef.current = NO_PAGES;
@@ -302,61 +343,126 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
 
     const music = seedsRef.current.slice(0, SEED_LIMIT);
     const videoSeeds = pickVideoSeeds(loadVideoHistory(), music, SEED_LIMIT);
+    // No library and nothing watched: there is no taste to build a feed from,
+    // so say so rather than showing an empty or trend-only page.
+    if (music.length === 0 && videoSeeds.length === 0) {
+      setState({ status: "few-listens" });
+      return;
+    }
+
     const wantSpotifySongs = wantSongs && sources.spotify && music.length > 0;
     const wantYoutubeSongs = wantSongs && sources.youtube && music.length > 0;
     const wantPersonalVideos = wantVideos && videoSeeds.length > 0;
 
     const controller = new AbortController();
     const { signal } = controller;
-    const apiKey = keyRef.current;
+    const key = keyRef.current;
+    const builtAt = Date.now();
     const youtubeTurn = limiter(YOUTUBE_CONCURRENCY);
+    const spotifyTurn = limiter(SPOTIFY_CONCURRENCY);
+    buildRef.current = { key: feedKey, controller };
+    buildingRef.current = true;
     setState({ status: "loading" });
     void (async () => {
-      const spotifyJobs = wantSpotifySongs ? music.map((seed) => fetchSpotifySongs(seed, signal)) : [];
+      const spotifyJobs = wantSpotifySongs ? music.map((seed) => spotifyTurn(() => fetchSpotifySongs(seed, signal))) : [];
       const youtubeSongSeeds = wantYoutubeSongs ? music.map((seed) => seed.artist) : [];
-      const youtubeSongJobs = youtubeSongSeeds.map((seed) => youtubeTurn(() => fetchYoutube(seed, apiKey, signal)));
+      const youtubeSongJobs = youtubeSongSeeds.map((seed) => youtubeTurn(() => fetchYoutube(seed, key, signal)));
       const videoSeedList = wantPersonalVideos ? videoSeeds : [];
-      const videoJobs = videoSeedList.map((seed) => youtubeTurn(() => fetchYoutube(seed, apiKey, signal)));
-      const trendingSongJobs = wantSongs ? [youtubeTurn(() => fetchTrending("music", apiKey, signal))] : [];
-      const trendingVideoJobs = wantVideos ? [youtubeTurn(() => fetchTrending("general", apiKey, signal))] : [];
+      const videoJobs = videoSeedList.map((seed) => youtubeTurn(() => fetchYoutube(seed, key, signal)));
+      // Trending is YouTube's chart: with YouTube switched off it is not fetched,
+      // so a closed source never shows up in the feed.
+      const trendingSongJobs = wantSongs && sources.youtube ? [youtubeTurn(() => fetchTrending("music", key, signal))] : [];
+      const trendingVideoJobs = wantVideos ? [youtubeTurn(() => fetchTrending("general", key, signal))] : [];
 
-      const [spotifyAnswers, youtubeSongAnswers, videoAnswers, trendingSongAnswers, trendingVideoAnswers] =
-        await Promise.all([
-          Promise.allSettled(spotifyJobs),
-          Promise.allSettled(youtubeSongJobs),
-          Promise.allSettled(videoJobs),
-          Promise.allSettled(trendingSongJobs),
-          Promise.allSettled(trendingVideoJobs),
-        ]);
+      let spotifyAnswers: PromiseSettledResult<ExternalTrack[]>[] = [];
+      let youtubeSongAnswers: PromiseSettledResult<YoutubePage>[] = [];
+      let videoAnswers: PromiseSettledResult<YoutubePage>[] = [];
+      let trendingSongAnswers: PromiseSettledResult<ExternalTrack[]>[] = [];
+      let trendingVideoAnswers: PromiseSettledResult<ExternalTrack[]>[] = [];
+
+      const build = (): { videos: ExternalTrack[]; songs: ExternalTrack[]; warnings: string[] } => {
+        const spotifySongs = dedupe(flatten(spotifyAnswers));
+        const youtubeSongs = dedupe(flattenPages(youtubeSongAnswers)).filter((track) => !track.podcast);
+        const trendingSongs = dedupe(flatten(trendingSongAnswers));
+        // Personal picks are deduped before the trend is sprinkled in, so the
+        // cadence is not thinned out by copies the trend repeats.
+        const personalSongs = dedupeBySong(interleave(spotifySongs, youtubeSongs));
+        const personalSongKeys = new Set(
+          personalSongs.map((track) => songIdentity(track)).filter((value): value is string => value !== null),
+        );
+        const freshTrendSongs = trendingSongs.filter((track) => {
+          const song = songIdentity(track);
+          return song === null || !personalSongKeys.has(song);
+        });
+        // One song, one row: a song already offered by Spotify is not repeated
+        // from YouTube, and vice versa.
+        const songs = dedupeBySong(sprinkle(personalSongs, freshTrendSongs, TRENDING_EVERY));
+
+        const songKeys = new Set(
+          songs.map((track) => songIdentity(track)).filter((value): value is string => value !== null),
+        );
+        const personalVideos = dedupeBySong(flattenPages(videoAnswers));
+        const personalVideoKeys = new Set(
+          personalVideos.map((track) => songIdentity(track)).filter((value): value is string => value !== null),
+        );
+        const freshTrendVideos = dedupe(flatten(trendingVideoAnswers)).filter((track) => {
+          const song = songIdentity(track);
+          return song === null || !personalVideoKeys.has(song);
+        });
+        const videos = dedupeBySong(sprinkle(personalVideos, freshTrendVideos, TRENDING_EVERY)).filter((track) => {
+          const song = songIdentity(track);
+          return song === null || !songKeys.has(song);
+        });
+
+        const rejected = [
+          ...(spotifyAnswers as PromiseSettledResult<unknown>[]),
+          ...youtubeSongAnswers,
+          ...videoAnswers,
+          ...trendingSongAnswers,
+          ...trendingVideoAnswers,
+        ].filter((answer): answer is PromiseRejectedResult => answer.status === "rejected");
+        // Every failure is named on screen: with nothing to show it is the whole
+        // answer, otherwise a line above the feed.
+        const warnings = [...new Set(rejected.map(reasonOf).filter(Boolean))];
+        return { videos, songs, warnings };
+      };
+
+      // Show what has arrived as soon as anything has: a slow request no longer
+      // holds the whole page on the skeleton.
+      let published = false;
+      const publishPartial = (): void => {
+        if (signal.aborted || published) return;
+        const { videos, songs, warnings } = build();
+        if (videos.length === 0 && songs.length === 0) return;
+        published = true;
+        setState({ status: "ready", videos, songs, warnings, builtAt });
+      };
+
+      await Promise.all([
+        Promise.allSettled(spotifyJobs).then((value) => {
+          spotifyAnswers = value;
+          publishPartial();
+        }),
+        Promise.allSettled(youtubeSongJobs).then((value) => {
+          youtubeSongAnswers = value;
+          publishPartial();
+        }),
+        Promise.allSettled(videoJobs).then((value) => {
+          videoAnswers = value;
+          publishPartial();
+        }),
+        Promise.allSettled(trendingSongJobs).then((value) => {
+          trendingSongAnswers = value;
+          publishPartial();
+        }),
+        Promise.allSettled(trendingVideoJobs).then((value) => {
+          trendingVideoAnswers = value;
+          publishPartial();
+        }),
+      ]);
       if (signal.aborted) return;
 
-      const spotifySongs = dedupe(flatten(spotifyAnswers));
-      const youtubeSongs = dedupe(flattenPages(youtubeSongAnswers)).filter((track) => !track.podcast);
-      const trendingSongs = dedupe(flatten(trendingSongAnswers));
-      // One song, one row: a song already offered by Spotify is not repeated
-      // from YouTube, and vice versa.
-      const songs = dedupeBySong(sprinkle(interleave(spotifySongs, youtubeSongs), trendingSongs, TRENDING_EVERY));
-
-      const songKeys = new Set(
-        songs.map((track) => songIdentity(track)).filter((key): key is string => key !== null),
-      );
-      const videos = dedupeBySong(
-        sprinkle(flattenPages(videoAnswers), dedupe(flatten(trendingVideoAnswers)), TRENDING_EVERY),
-      ).filter((track) => {
-        const key = songIdentity(track);
-        return key === null || !songKeys.has(key);
-      });
-
-      const rejected = [
-        ...(spotifyAnswers as PromiseSettledResult<unknown>[]),
-        ...youtubeSongAnswers,
-        ...videoAnswers,
-        ...trendingSongAnswers,
-        ...trendingVideoAnswers,
-      ].filter((answer): answer is PromiseRejectedResult => answer.status === "rejected");
-      // Every failure is named on screen: with nothing to show it is the whole
-      // answer, otherwise a line above the feed.
-      const warnings = [...new Set(rejected.map(reasonOf).filter(Boolean))];
+      const { videos, songs, warnings } = build();
       if (videos.length === 0 && songs.length === 0 && warnings.length > 0) {
         setState({ status: "error", error: warnings.join(" · ") });
         return;
@@ -367,27 +473,32 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
         songs: pagesOf(youtubeSongSeeds, youtubeSongAnswers),
       };
       seededRef.current = {
-        videos: new Set(videoSeedList.map(seedKey)),
-        songs: new Set([...youtubeSongSeeds, ...music.map((seed) => seed.artist)].map(seedKey)),
+        videos: new Set(videoSeedList.map(seedToken)),
+        songs: new Set([...youtubeSongSeeds, ...music.map((seed) => seed.artist)].map(seedToken)),
       };
-      const built: DiscoverState = { status: "ready", videos, songs, warnings, builtAt: Date.now() };
       session = {
-        sources: sourceKey,
+        key: feedKey,
         videos,
         songs,
         warnings,
-        builtAt: built.builtAt,
+        builtAt,
         pages: pagesRef.current,
         seeded: { videos: [...seededRef.current.videos], songs: [...seededRef.current.songs] },
         exhausted: { videos: !wantVideos, songs: !wantSongs },
       };
-      setState(built);
-    })().catch((err: unknown) => {
-      if (signal.aborted) return;
-      setState({ status: "error", error: err instanceof Error ? err.message : String(err) });
-    });
-    return () => controller.abort();
-  }, [ready, active, sourceKey, sources.spotify, sources.youtube, attempt]);
+      setState({ status: "ready", videos, songs, warnings, builtAt });
+    })()
+      .catch((err: unknown) => {
+        if (signal.aborted) return;
+        setState({ status: "error", error: simplifyReason(err instanceof Error ? err.message : String(err)) });
+      })
+      .finally(() => {
+        if (buildRef.current?.controller === controller) {
+          buildRef.current = null;
+          buildingRef.current = false;
+        }
+      });
+  }, [ready, active, feedKey, sources.spotify, sources.youtube, attempt]);
 
   /**
    * More for one side, added to the feed when the end of the page comes near
@@ -398,7 +509,13 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
    */
   const loadMore = useCallback((side: DiscoverSide) => {
     const current = stateRef.current;
-    if (current.status !== "ready" || moreAbortRef.current) return;
+    if (current.status !== "ready" || moreAbortRef.current || buildingRef.current) return;
+    const sideItems = side === "videos" ? current.videos : current.songs;
+    if (sideItems.length >= MAX_FEED_ITEMS) {
+      setExhausted((previous) => ({ ...previous, [side]: true }));
+      if (session) session.exhausted = { ...session.exhausted, [side]: true };
+      return;
+    }
     const wanted = sourcesRef.current;
     const seeded = seededRef.current[side];
     const pool = side === "videos" ? [...current.videos, ...current.songs] : [...current.songs, ...current.videos];
@@ -423,6 +540,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
     moreAbortRef.current = controller;
     const apiKey = keyRef.current;
     const turn = limiter(YOUTUBE_CONCURRENCY);
+    const spotifyTurn = limiter(SPOTIFY_CONCURRENCY);
     setLoadingMore(true);
     setMoreError(null);
     void Promise.all([
@@ -430,7 +548,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
         youtubeEntries.map(([seed, token]) => turn(() => fetchYoutube(seed, apiKey, controller.signal, token || undefined))),
       ),
       Promise.allSettled(
-        spotifySeeds.map((artist) => fetchSpotifySongs({ artist, title: "" }, controller.signal)),
+        spotifySeeds.map((artist) => spotifyTurn(() => fetchSpotifySongs({ artist, title: "" }, controller.signal))),
       ),
     ])
       .then(([youtubeAnswers, spotifyAnswers]) => {
@@ -491,7 +609,13 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
       });
   }, []);
 
-  useEffect(() => () => moreAbortRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      moreAbortRef.current?.abort();
+      buildRef.current?.controller.abort();
+    },
+    [],
+  );
 
   return {
     state,

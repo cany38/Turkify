@@ -263,6 +263,23 @@ export function enqueueFormatProbes(
   };
 }
 
+/** Bumped whenever the queue is drained, so hooks can re-ask for their rows. */
+let cancelRevision = 0;
+const cancelListeners = new Set<() => void>();
+
+/** Registers a listener called after `cancelAllFormatWork` drains the queue. */
+export function subscribeFormatQueueCancel(listener: () => void): () => void {
+  cancelListeners.add(listener);
+  return () => {
+    cancelListeners.delete(listener);
+  };
+}
+
+/** Monotonic count of queue drains; a change means rows must be re-enqueued. */
+export function formatQueueCancelRevision(): number {
+  return cancelRevision;
+}
+
 /** Cancels the ongoing probe and drains the queue. */
 export function cancelAllFormatWork(): void {
   state.controller?.abort();
@@ -272,6 +289,16 @@ export function cancelAllFormatWork(): void {
     forgetSubscribers(item.key);
   }
   state.items = [];
+  // Waiting rows were never answered, so their lists must ask again: bump
+  // the revision and let them re-enqueue their visible rows.
+  cancelRevision += 1;
+  for (const listener of cancelListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 /**

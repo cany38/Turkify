@@ -6,6 +6,11 @@
 app/test-results/
 app/artifacts/
 app/.playwright/
+app/.pw-out/
+
+# yerel gelistirme gunlukleri (uretilen, repoya girmez)
+*.log
+dev.err
 
 # ses dosyalari (her yerde yakala, kapak svg/png'leri etkilemez)
 *.mp3
@@ -28,3 +33,12 @@ app/.playwright/
 # LAN pairing token (secret)
 .runtime/
 .turkify-devices.json
+
+# yerel cihaz kayit yedekleri
+.turkify-devices.json.bak*
+
+# Windows Beta derleme/yerel ciktilari (takip edilmez)
+Turkify Windows Beta/app/node_modules/
+Turkify Windows Beta/app/.next/
+Turkify Windows Beta/app/next-env.d.ts
+Turkify Windows Beta/app/tsconfig.tsbuildinfo

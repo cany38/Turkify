@@ -1,6 +1,6 @@
 import type { YoutubeTrack } from "./types";
 import { decodeHtmlEntities } from "./html-entities";
-import { searchYoutube, lookupYoutubeVideo } from "./youtube-web";
+import { searchYoutube, lookupYoutubeVideo, trendingYoutube } from "./youtube-web";
 
 /**
  * YouTube through the official Data API v3: the backup road.
@@ -36,11 +36,13 @@ export class YoutubeQuotaExceededError extends YoutubeDataApiError {
 export function isQuotaExceeded(err: unknown): boolean {
   if (err instanceof YoutubeQuotaExceededError) return true;
   const msg = err instanceof Error ? err.message : String(err);
+  // Only a quota marker counts. A bare "403" is not enough: it can be a video
+  // id, a URL or an unrelated refusal, and mistaking it for quota would hide
+  // the real error behind a keyless retry.
   return (
     /quota\s*exceeded|exceeded.*quota|dailyLimitExceeded|rateLimitExceeded/i.test(msg) ||
     /403.*quota/i.test(msg) ||
-    /quota.*403/i.test(msg) ||
-    /\b403\b/.test(msg)
+    /quota.*403/i.test(msg)
   );
 }
 
@@ -133,6 +135,8 @@ export interface YoutubeKeySearchPage {
   tracks: YoutubeTrack[];
   nextToken?: string;
   fellBackToWeb?: boolean;
+  /** True when the key's quota was the reason the keyless road answered. */
+  quotaExceeded?: boolean;
 }
 
 /**
@@ -173,7 +177,7 @@ export async function searchYoutubeWithKey(
     // Quota exceeded: seamlessly fallback to InnerTube
     console.warn("YouTube Data API v3 403 Quota Exceeded. Falling back to InnerTube.");
     const webPage = await searchYoutube(query, pageToken, signal, options);
-    return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
+    return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
   }
 
   if (!res.ok) {
@@ -181,7 +185,7 @@ export async function searchYoutubeWithKey(
     if (isQuotaExceeded(text)) {
       console.warn("YouTube Data API v3 quota exceeded. Falling back to InnerTube.");
       const webPage = await searchYoutube(query, pageToken, signal, options);
-      return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
+      return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
     }
     try {
       const webPage = await searchYoutube(query, pageToken, signal, options);
@@ -219,7 +223,7 @@ export async function searchYoutubeWithKey(
     if (data.error.message?.includes("quota") || reasons.includes("quotaExceeded")) {
       console.warn("YouTube Data API quotaExceeded in payload. Falling back to InnerTube.");
       const webPage = await searchYoutube(query, pageToken, signal, options);
-      return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
+      return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
     }
     throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
   }
@@ -320,8 +324,11 @@ export async function lookupYoutubeVideoWithKey(
 
 /**
  * Turkey's most-popular chart, music category optional: the trending items
- * Discover sprinkles through its feed. One unit of quota a call. Throws with
- * the real reason, so a refused key is shown rather than hidden.
+ * Discover sprinkles through its feed. One unit of quota a call.
+ *
+ * A refused key is shown rather than hidden, except for quota: a 403/quota
+ * answer falls back to the keyless InnerTube trending road, so a spent key
+ * never blanks the feed.
  */
 export async function trendingYoutubeWithKey(
   apiKey: string,
@@ -336,15 +343,49 @@ export async function trendingYoutubeWithKey(
   if (music) url.searchParams.set("videoCategoryId", "10");
   url.searchParams.set("key", apiKey);
 
-  const res = await fetch(url.toString(), { cache: "no-store", signal: timeoutSignal(signal) });
-  if (!res.ok) throw new Error(`YouTube trend listesi reddedildi (${res.status}).`);
-  const data = (await res.json()) as {
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), { cache: "no-store", signal: timeoutSignal(signal) });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new YoutubeDataApiError(`YouTube trend listesine ulaşılamadı (${reason.slice(0, 120)}).`);
+  }
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    if (res.status === 403 || isQuotaExceeded(body)) {
+      // Quota exceeded: the chart needs a key, so fall back to the keyless
+      // trending road rather than failing the feed.
+      console.warn("YouTube Data API v3 trend quota exceeded. Falling back to InnerTube.");
+      return await trendingYoutube(music, signal);
+    }
+    throw new YoutubeDataApiError(`YouTube trend listesi reddedildi (${res.status}).`);
+  }
+
+  const text = await res.text().catch(() => "");
+  if (!text || !text.trim()) return [];
+
+  let data: {
     items?: {
       id?: string;
       snippet?: { title?: string; channelTitle?: string; thumbnails?: YoutubeThumbnails };
       contentDetails?: { duration?: string };
     }[];
+    error?: { message?: string; errors?: Array<{ reason?: string }> };
   };
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  if (data.error) {
+    const reasons = (data.error.errors ?? []).map((e) => e.reason).join(" ");
+    if (data.error.message?.includes("quota") || reasons.includes("quotaExceeded")) {
+      console.warn("YouTube Data API trend quotaExceeded in payload. Falling back to InnerTube.");
+      return await trendingYoutube(music, signal);
+    }
+    throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
+  }
 
   const items = Array.isArray(data?.items) ? data.items : [];
   const tracks: YoutubeTrack[] = [];

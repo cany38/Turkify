@@ -140,9 +140,24 @@ function isFormatInfo(value: unknown): value is FormatInfo {
   );
 }
 
+/**
+ * Parsed cache kept in memory. Writing the whole key on every probe meant a
+ * full parse, sort and stringify per badge; reads now come from here and the
+ * storage write is batched.
+ */
+let cachedEntries: Record<string, StoredFormatInfo> | null = null;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+const FLUSH_DELAY_MS = 250;
+
 function readEntries(now: number): Record<string, StoredFormatInfo> {
+  if (cachedEntries) return cachedEntries;
+  if (typeof window === "undefined" || !("localStorage" in window)) return {};
+  cachedEntries = readEntriesFromStorage(now);
+  return cachedEntries;
+}
+
+function readEntriesFromStorage(now: number): Record<string, StoredFormatInfo> {
   try {
-    if (typeof window === "undefined" || !("localStorage" in window)) return {};
     const parsed = JSON.parse(window.localStorage.getItem(FORMAT_INFO_STORAGE_KEY) ?? "{}");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
     const valid: Record<string, StoredFormatInfo> = {};
@@ -163,6 +178,29 @@ function readEntries(now: number): Record<string, StoredFormatInfo> {
   }
 }
 
+/** One storage write per burst, trimmed to the newest entries. */
+function flushEntries(): void {
+  flushTimer = null;
+  if (!cachedEntries) return;
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return;
+    const limited = Object.fromEntries(
+      Object.entries(cachedEntries)
+        .sort(([, a], [, b]) => b.savedAt - a.savedAt)
+        .slice(0, MAX_FORMAT_INFO_ENTRIES),
+    );
+    cachedEntries = limited;
+    window.localStorage.setItem(FORMAT_INFO_STORAGE_KEY, JSON.stringify(limited));
+  } catch {
+    // Quota full / access blocked: the in-memory cache still answers.
+  }
+}
+
+function scheduleFlush(): void {
+  if (flushTimer !== null) return;
+  flushTimer = setTimeout(flushEntries, FLUSH_DELAY_MS);
+}
+
 export function readStoredFormatInfo(now = Date.now()): Record<string, FormatInfo> {
   return Object.fromEntries(
     Object.entries(readEntries(now)).map(([key, entry]) => [key, entry.info]),
@@ -174,13 +212,10 @@ export function storeFormatInfo(key: string, info: FormatInfo, now = Date.now())
     if (typeof window === "undefined" || !("localStorage" in window) || !isFormatInfo(info)) return false;
     const entries = readEntries(now);
     entries[key] = { info, savedAt: now };
-    const limited = Object.fromEntries(
-      Object.entries(entries)
-        .sort(([, a], [, b]) => b.savedAt - a.savedAt)
-        .slice(0, MAX_FORMAT_INFO_ENTRIES),
-    );
-    window.localStorage.setItem(FORMAT_INFO_STORAGE_KEY, JSON.stringify(limited));
-    window.dispatchEvent(new CustomEvent("turkify:format-info-updated", { detail: { key, info } }));
+    // Batched: one write per burst instead of a full parse/sort/stringify per
+    // probe. The queue's per-key subscribers already carry the result, so no
+    // global event is broadcast here.
+    scheduleFlush();
     return true;
   } catch {
     return false;

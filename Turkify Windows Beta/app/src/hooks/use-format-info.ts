@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ExternalTrack } from "../lib/types";
 import { buildFormatCacheKey } from "../lib/audio-format";
 import type { AudioFormat } from "../lib/audio-format";
@@ -8,9 +8,31 @@ import {
   readStoredFormatInfo,
   type FormatInfo,
 } from "../lib/format-info-cache";
-import { enqueueFormatProbes, readFormatQueueResult } from "../lib/format-queue";
+import {
+  enqueueFormatProbes,
+  formatQueueCancelRevision,
+  readFormatQueueResult,
+  subscribeFormatQueueCancel,
+} from "../lib/format-queue";
 
 export type { FormatInfo } from "../lib/format-info-cache";
+
+/**
+ * Rows probed in one pass. The list arrives in visible order, so the first
+ * rows are the ones on screen; the rest wait until the list grows. Without
+ * this the first paint queued every drawn row and the badges took minutes.
+ */
+const PROBE_BATCH = 12;
+
+/** The badge shown before the probe answers, and kept when it answers null. */
+function optimisticFormat(audioFormat: AudioFormat): FormatInfo {
+  return {
+    codec: audioFormat === "opus" ? "opus" : "aac",
+    bitrate: null,
+    ext: audioFormat === "opus" ? "opus" : "m4a",
+    sampleRate: null,
+  };
+}
 
 /**
  * Collects the real audio format of result-list tracks in the background.
@@ -26,9 +48,19 @@ export function useFormatInfo(
   const [infoByKey, setInfoByKey] = useState<Record<string, FormatInfo | null>>(
     () => readStoredFormatInfo(),
   );
+  // Keys the badge already knows. Kept out of the effect deps on purpose:
+  // re-running the effect after every finished probe pushed one more waiter
+  // for every row still in flight, and the queue is module level, so those
+  // waiters piled up for the whole session. Delivered keys are added here.
   const [knownKeys] = useState(() => new Set(Object.keys(infoByKey)));
+  // A playback start drains the queue; this changes so the effect re-asks.
+  const cancelRevision = useSyncExternalStore(
+    subscribeFormatQueueCancel,
+    formatQueueCancelRevision,
+    () => 0,
+  );
 
-  // Immediately sync latest stored cache whenever audioFormat changes or updates
+  // Immediately sync the latest stored cache whenever the format changes.
   useEffect(() => {
     const stored = readStoredFormatInfo();
     setInfoByKey((prev) => ({ ...stored, ...prev }));
@@ -36,19 +68,6 @@ export function useFormatInfo(
       knownKeys.add(key);
     }
   }, [audioFormat, knownKeys]);
-
-  // Listen for background updates across components
-  useEffect(() => {
-    const handleUpdate = (event: Event) => {
-      const custom = event as CustomEvent<{ key: string; info: FormatInfo }>;
-      if (custom.detail?.key && custom.detail?.info) {
-        knownKeys.add(custom.detail.key);
-        setInfoByKey((prev) => ({ ...prev, [custom.detail.key]: custom.detail.info }));
-      }
-    };
-    window.addEventListener("turkify:format-info-updated", handleUpdate);
-    return () => window.removeEventListener("turkify:format-info-updated", handleUpdate);
-  }, [knownKeys]);
 
   useEffect(() => {
     const targets = tracks.map((track) => ({ track, key: buildFormatCacheKey(audioFormat, track) }));
@@ -58,36 +77,32 @@ export function useFormatInfo(
     // The returned cleanup drops this round's waiters: a list that scrolled
     // out or unmounted must not keep a state setter alive in the queue.
     return enqueueFormatProbes(
-      pending.map(({ track }) => track),
+      pending.slice(0, PROBE_BATCH).map(({ track }) => track),
       audioFormat,
       (key, info) => {
         knownKeys.add(key);
-        setInfoByKey((prev) => ({ ...prev, [key]: info }));
+        setInfoByKey((prev) => (key in prev ? prev : { ...prev, [key]: info }));
       },
     );
-  }, [tracks, audioFormat, knownKeys]);
+  }, [tracks, audioFormat, knownKeys, cancelRevision]);
 
   const current: Record<string, FormatInfo | null> = {};
   for (const track of tracks) {
     const key = buildFormatCacheKey(audioFormat, track);
     if (key in infoByKey) {
-      current[track.id] = infoByKey[key] ?? null;
+      current[track.id] = infoByKey[key] ?? optimisticFormat(audioFormat);
       continue;
     }
     // Answered while this row had no waiter (scrolled away, another list):
     // the queue keeps it, and nothing else would ever ask for it again.
     const remembered = readFormatQueueResult(key);
     if (remembered !== undefined) {
-      current[track.id] = remembered;
+      current[track.id] = remembered ?? optimisticFormat(audioFormat);
       continue;
     }
-    // Instant optimistic fallback while probe is running so badge never lags on format switch
-    current[track.id] = {
-      codec: audioFormat === "opus" ? "opus" : "aac",
-      bitrate: null,
-      ext: audioFormat === "opus" ? "opus" : "m4a",
-      sampleRate: null,
-    };
+    // While the probe runs the badge shows the chosen format instead of
+    // blinking away, and a null answer keeps that value rather than erasing it.
+    current[track.id] = optimisticFormat(audioFormat);
   }
   return current;
 }

@@ -8,11 +8,14 @@ import type { DownloadState } from "../hooks/use-download";
 import type { DiscoverSide, DiscoverState } from "../hooks/use-discover";
 import type { AudioFormat } from "../lib/audio-format";
 import { buildDiscoverBlocks, type DiscoverBlock } from "../lib/discover";
+import type { FormatInfo } from "../lib/format-info-cache";
 import { decodeHtmlEntities } from "../lib/html-entities";
+import { DEFAULT_PODCAST_QUALITY, PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
 import type { ExternalTrack } from "../lib/types";
 import { CheckIcon, DownloadIcon, HeartIcon, PauseIcon, PlayIcon, SpotifyLogo, YoutubeLogo } from "./icons";
 import { useI18n } from "./locale-provider";
 import { TrackCover } from "./track-cover";
+import { YoutubeBlockHint } from "./youtube-block-hint";
 
 /** The row sizes the layout is defined at: phones are half as wide. */
 const WIDE_QUERY = "(min-width: 768px)";
@@ -33,8 +36,11 @@ function wideServerSnapshot(): boolean {
  * drawing the whole feed at once (a few hundred cards) stuttered on the way in.
  */
 const BLOCKS_PER_STEP = 4;
-/** How far down each feed was drawn, so coming back to Discover lands on the same feed. */
-const shownByFeed = new Map<number, number>();
+/**
+ * Where the last feed was left, so coming back to Discover lands on the same
+ * feed. Only the newest feed is held: the map this replaced grew forever.
+ */
+let shownByFeed: { builtAt: number; shown: number } | null = null;
 
 interface DiscoverProps {
   state: DiscoverState;
@@ -53,7 +59,12 @@ interface DiscoverProps {
   downloadStates?: Record<string, DownloadState>;
   /** Access mode may switch downloads off entirely. */
   downloadsEnabled?: boolean;
-  onDownload?: (track: ExternalTrack) => void;
+  /** The default video quality; a video card's menu marks it as selected. */
+  podcastQuality?: PodcastQuality;
+  /** A video card passes the picked quality; a song card passes none. */
+  onDownload?: (track: ExternalTrack, quality?: PodcastQuality) => void;
+  /** Clears a failed row's message; the dismiss button shows when given. */
+  onClearDownloadError?: (trackId: string) => void;
   /** Which sides can still carry on with another page. */
   more?: { videos: boolean; songs: boolean };
   loadingMore?: boolean;
@@ -63,7 +74,8 @@ interface DiscoverProps {
 }
 
 /** The little chip a card wears on its cover: the service's mark, and for a
- *  song the codec it streams at. A video carries the mark alone. */
+ *  song the codec it streams at. A video carries the mark alone. Decorative:
+ *  aria-hidden keeps it out of the card button's accessible name. */
 function SourceBadge({
   source,
   children,
@@ -72,7 +84,7 @@ function SourceBadge({
   children?: ReactNode;
 }) {
   return (
-    <span className="pointer-events-none absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-black/80 px-1.5 py-0.5 text-[10px] font-bold text-white">
+    <span aria-hidden="true" className="pointer-events-none absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-black/80 px-1.5 py-0.5 text-[10px] font-bold text-white">
       {source === "youtube" ? <YoutubeLogo className="h-3 w-3" /> : <SpotifyLogo className="h-3 w-3" />}
       {children}
     </span>
@@ -89,9 +101,12 @@ const HOVER_REVEAL = "opacity-0 group-hover:opacity-100 group-focus-within:opaci
 interface CardProps {
   track: ExternalTrack;
   kind: "video" | "song";
+  /** The playing song's card: its overlay stays lit even while paused. */
+  current: boolean;
+  /** The song is playing right now (Pause icon); false shows Play. */
   playing: boolean;
-  /** The probed codec, e.g. "OPUS 128k"; absent while it is still unknown. */
-  codec: string | null;
+  /** The probed codec; null while it is still unknown. */
+  format: FormatInfo | null;
   liked: boolean;
   downloaded: boolean;
   downloadState?: DownloadState;
@@ -99,11 +114,13 @@ interface CardProps {
   canDownload: boolean;
   onPlay: (track: ExternalTrack) => void;
   onToggleLike: (track: ExternalTrack) => void;
-  onDownload: (track: ExternalTrack) => void;
-  likeLabel: string;
-  unlikeLabel: string;
-  downloadLabel: string;
-  downloadDoneLabel: string;
+  onDownload: (track: ExternalTrack, quality?: PodcastQuality) => void;
+  onClearDownloadError?: (trackId: string) => void;
+  /** The quality menu is open on this card; only one card's menu is open at a time. */
+  qualityMenuOpen: boolean;
+  onToggleQualityMenu: (trackId: string) => void;
+  /** The default quality the menu marks as selected. */
+  podcastQuality: PodcastQuality;
 }
 
 /**
@@ -113,8 +130,9 @@ interface CardProps {
 const DiscoverCard = memo(function DiscoverCard({
   track,
   kind,
+  current,
   playing,
-  codec,
+  format,
   liked,
   downloaded,
   downloadState,
@@ -123,39 +141,69 @@ const DiscoverCard = memo(function DiscoverCard({
   onPlay,
   onToggleLike,
   onDownload,
-  likeLabel,
-  unlikeLabel,
-  downloadLabel,
-  downloadDoneLabel,
+  onClearDownloadError,
+  qualityMenuOpen,
+  onToggleQualityMenu,
+  podcastQuality,
 }: CardProps) {
+  const { t } = useI18n();
   const video = kind === "video";
   const title = decodeHtmlEntities(track.title) || "—";
   const artist = decodeHtmlEntities(track.artist);
   const done = downloaded || downloadState?.stage === "done";
   const downloading = downloadState?.stage === "downloading";
   const failed = downloadState?.stage === "error";
+  // Opus is missing: the button offers the AAC retry instead of a plain download.
+  // The click goes back through onDownload; the caller sees this state and asks for AAC.
+  const needsAac = downloadState?.stage === "needs-aac-confirmation";
+  // The iOS download hook carries no YouTube-block flag; read it structurally.
+  const youtubeBlocked =
+    downloadState !== undefined && "youtubeBlocked" in downloadState && Boolean(downloadState.youtubeBlocked);
+  const showError = failed && !done && Boolean(downloadState?.message || youtubeBlocked);
+  const codecText = codecLabel(format);
+  const codecTitle =
+    format && codecText
+      ? t.externalSearch.codecTitle({
+          codec: format.codec,
+          ext: format.ext || "-",
+          rate: format.sampleRate ? `${Math.round(format.sampleRate / 1000)} kHz` : "-",
+        })
+      : undefined;
   const shape = video ? "aspect-video" : "aspect-square";
+  const downloadLabel = done
+    ? `${t.download.done}: ${title}`
+    : downloading
+      ? `${t.download.downloading}: ${title}`
+      : needsAac
+        ? `${t.download.useAac}: ${title}`
+        : `${t.download.action} ${title}`;
+  // A video's button opens the quality menu; a song downloads straight away.
+  const downloadOpensMenu = video && !done && !downloading && !needsAac;
   return (
     <div className="group relative min-w-0">
       <button
         type="button"
-        onClick={() => onPlay(track)}
+        onClick={() => onPlay(video ? { ...track, podcast: true } : track)}
         title={`${title}${artist ? ` · ${artist}` : ""}`}
         className="flex w-full min-w-0 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
       >
         <span className={`relative block ${shape} w-full overflow-hidden rounded-lg`}>
           <TrackCover src={track.cover} fallbackSrc={track.fallbackCover} className={`${shape} w-full rounded-lg`} />
           <SourceBadge source={video ? "youtube" : track.source}>
-            {!video && codec && <span className="tabular-nums">{codec}</span>}
+            {!video && codecText && (
+              <span className="tabular-nums" title={codecTitle}>
+                {codecText}
+              </span>
+            )}
           </SourceBadge>
           {video && track.duration > 0 && (
-            <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white">
+            <span aria-hidden="true" className="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/80 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white">
               {formatDuration(track.duration)}
             </span>
           )}
           <span
             className={`pointer-events-none absolute inset-0 flex items-center justify-center bg-black/40 transition-opacity ${
-              playing ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+              current ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
             }`}
           >
             <span className="pointer-events-auto flex h-11 w-11 items-center justify-center rounded-full bg-black/70 text-white transition-colors hover:bg-white/25">
@@ -166,34 +214,89 @@ const DiscoverCard = memo(function DiscoverCard({
         <span className={`${video ? "line-clamp-2 leading-snug" : "truncate"} text-sm font-semibold text-white`}>{title}</span>
         {artist && <span className="truncate text-xs text-[#B3B3B3]">{artist}</span>}
       </button>
+      {showError && (
+        <span role="alert" className="mt-1 flex flex-col gap-1 text-[11px] leading-tight">
+          {youtubeBlocked && <YoutubeBlockHint />}
+          <span className="line-clamp-3 text-[#FFB4BC]">
+            {t.download.failedPrefix} {downloadState?.message?.slice(0, 200)}
+          </span>
+          {onClearDownloadError && (
+            <button
+              type="button"
+              onClick={() => onClearDownloadError(track.id)}
+              className="self-start text-[#B3B3B3] underline hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+            >
+              {t.externalSearch.dismissError}
+            </button>
+          )}
+        </span>
+      )}
       <div className="absolute right-1.5 top-1.5 flex items-center gap-1.5">
         {canDownload && (
-          <button
-            type="button"
-            onClick={() => onDownload(track)}
-            disabled={done || downloading}
-            aria-label={done ? downloadDoneLabel : downloadLabel}
-            title={done ? downloadDoneLabel : downloadLabel}
-            className={`${ACTION_BUTTON} ${done ? "text-[#1DB954]" : failed ? "text-[#FF6B6B]" : ""} ${
-              downloading ? "opacity-100" : HOVER_REVEAL
-            }`}
-          >
-            {done ? (
-              <CheckIcon className="h-[18px] w-[18px]" />
-            ) : downloading ? (
-              <span className="text-[10px] font-bold tabular-nums">{downloadState?.percent ?? 0}%</span>
-            ) : (
-              <DownloadIcon className="h-[18px] w-[18px]" />
+          <div className={`relative ${qualityMenuOpen ? "z-40" : ""}`} data-discover-quality-menu>
+            <button
+              type="button"
+              onClick={() => (downloadOpensMenu ? onToggleQualityMenu(track.id) : onDownload(track))}
+              disabled={done || downloading}
+              aria-expanded={downloadOpensMenu ? qualityMenuOpen : undefined}
+              aria-haspopup={downloadOpensMenu ? "menu" : undefined}
+              aria-label={downloadLabel}
+              title={downloadOpensMenu ? `${t.externalSearch.downloadQuality}: ${title}` : downloadLabel}
+              className={`${ACTION_BUTTON} ${
+                done ? "text-[#1DB954]" : needsAac ? "text-[#FFCC80]" : failed ? "text-[#FF6B6B]" : ""
+              } ${done || downloading || failed || needsAac ? "opacity-100" : HOVER_REVEAL}`}
+            >
+              {done ? (
+                <CheckIcon className="h-[18px] w-[18px]" />
+              ) : downloading ? (
+                <span className="text-[10px] font-bold tabular-nums">{downloadState?.percent ?? 0}%</span>
+              ) : needsAac ? (
+                <span className="text-[9px] font-bold">AAC</span>
+              ) : (
+                <DownloadIcon className="h-[18px] w-[18px]" />
+              )}
+            </button>
+            {downloadOpensMenu && qualityMenuOpen && (
+              <ul
+                role="menu"
+                aria-label={t.externalSearch.downloadQuality}
+                className="absolute right-0 top-full z-50 mt-1 w-40 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl"
+              >
+                {PODCAST_QUALITIES.map((quality) => (
+                  <li key={quality} role="none">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onToggleQualityMenu(track.id);
+                        onDownload(track, quality);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-white transition-colors hover:bg-[#383838] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                    >
+                      <span>
+                        {quality === "audio"
+                          ? t.externalSearch.audioOnly
+                          : t.externalSearch.videoQuality({ height: quality })}
+                      </span>
+                      {quality === podcastQuality && (
+                        <span className="shrink-0 text-[10px] font-bold text-[#1DB954]">
+                          {t.externalSearch.defaultQualityTag}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
             )}
-          </button>
+          </div>
         )}
         {canLike && (
           <button
             type="button"
             onClick={() => onToggleLike(track)}
             aria-pressed={liked}
-            aria-label={liked ? unlikeLabel : likeLabel}
-            title={liked ? unlikeLabel : likeLabel}
+            aria-label={liked ? t.trackList.unlikeTrack({ title }) : t.trackList.likeTrack({ title })}
+            title={liked ? t.trackList.unlikeTrack({ title }) : t.trackList.likeTrack({ title })}
             className={`${ACTION_BUTTON} ${liked ? "text-[#FF5A79] opacity-100" : HOVER_REVEAL}`}
           >
             <HeartIcon className="h-[18px] w-[18px]" filled={liked} />
@@ -205,33 +308,35 @@ const DiscoverCard = memo(function DiscoverCard({
 });
 
 /** The same footprint as the real feed, so nothing jumps when it arrives. */
-function SkeletonFeed({ wide }: { wide: boolean }) {
+function SkeletonFeed({ wide, label }: { wide: boolean; label: string }) {
   const videoCols = wide ? 4 : 2;
   const songCols = wide ? 6 : 3;
   return (
-    <div aria-hidden="true" className="flex flex-col gap-5">
-      {[0, 1].map((row) => (
-        <ul key={`v${row}`} className={`grid gap-x-3 gap-y-5 ${wide ? "grid-cols-4" : "grid-cols-2"}`}>
-          {Array.from({ length: videoCols }, (_, index) => (
-            <li key={index} className="flex min-w-0 flex-col gap-2">
-              <span className="aspect-video w-full animate-pulse rounded-lg bg-[#282828]" />
-              <span className="h-3.5 w-4/5 animate-pulse rounded bg-[#282828]" />
-              <span className="h-3 w-1/2 animate-pulse rounded bg-[#202020]" />
-            </li>
-          ))}
-        </ul>
-      ))}
-      {[0, 1].map((row) => (
-        <ul key={`s${row}`} className={`grid gap-x-3 gap-y-5 ${wide ? "grid-cols-6" : "grid-cols-3"}`}>
-          {Array.from({ length: songCols }, (_, index) => (
-            <li key={index} className="flex min-w-0 flex-col gap-2">
-              <span className="aspect-square w-full animate-pulse rounded-lg bg-[#282828]" />
-              <span className="h-3.5 w-4/5 animate-pulse rounded bg-[#282828]" />
-              <span className="h-3 w-1/2 animate-pulse rounded bg-[#202020]" />
-            </li>
-          ))}
-        </ul>
-      ))}
+    <div role="status" aria-busy="true" aria-label={label} className="flex flex-col gap-5">
+      <div aria-hidden="true" className="flex flex-col gap-5">
+        {[0, 1].map((row) => (
+          <ul key={`v${row}`} className={`grid gap-x-3 gap-y-5 ${wide ? "grid-cols-4" : "grid-cols-2"}`}>
+            {Array.from({ length: videoCols }, (_, index) => (
+              <li key={index} className="flex min-w-0 flex-col gap-2">
+                <span className="aspect-video w-full animate-pulse rounded-lg bg-[#282828]" />
+                <span className="h-3.5 w-4/5 animate-pulse rounded bg-[#282828]" />
+                <span className="h-3 w-1/2 animate-pulse rounded bg-[#202020]" />
+              </li>
+            ))}
+          </ul>
+        ))}
+        {[0, 1].map((row) => (
+          <ul key={`s${row}`} className={`grid gap-x-3 gap-y-5 ${wide ? "grid-cols-6" : "grid-cols-3"}`}>
+            {Array.from({ length: songCols }, (_, index) => (
+              <li key={index} className="flex min-w-0 flex-col gap-2">
+                <span className="aspect-square w-full animate-pulse rounded-lg bg-[#282828]" />
+                <span className="h-3.5 w-4/5 animate-pulse rounded bg-[#282828]" />
+                <span className="h-3 w-1/2 animate-pulse rounded bg-[#202020]" />
+              </li>
+            ))}
+          </ul>
+        ))}
+      </div>
     </div>
   );
 }
@@ -244,12 +349,14 @@ function codecLabel(info: { codec: string; bitrate: number | null } | null | und
 }
 
 /** Calls the latest handler through a callback whose identity never changes. */
-function useStableHandler(handler: ((track: ExternalTrack) => void) | undefined): (track: ExternalTrack) => void {
+function useStableHandler<A extends unknown[]>(
+  handler: ((...args: A) => void) | undefined,
+): (...args: A) => void {
   const ref = useRef(handler);
   useLayoutEffect(() => {
     ref.current = handler;
   });
-  return useCallback((track: ExternalTrack) => ref.current?.(track), []);
+  return useCallback((...args: A) => ref.current?.(...args), []);
 }
 
 interface FeedProps extends Omit<DiscoverProps, "state" | "onRetry"> {
@@ -279,7 +386,9 @@ function Feed({
   downloadedIds = [],
   downloadStates = {},
   downloadsEnabled = true,
+  podcastQuality = DEFAULT_PODCAST_QUALITY,
   onDownload,
+  onClearDownloadError,
   more = { videos: false, songs: false },
   loadingMore = false,
   moreError = null,
@@ -302,9 +411,11 @@ function Feed({
     () => buildDiscoverBlocks(videos, songs, videosPerRow, songsPerRow, finished),
     [videos, songs, videosPerRow, songsPerRow, finished],
   );
-  const [shown, setShown] = useState(() => shownByFeed.get(builtAt) ?? BLOCKS_PER_STEP);
+  const [shown, setShown] = useState(() =>
+    shownByFeed && shownByFeed.builtAt === builtAt ? shownByFeed.shown : BLOCKS_PER_STEP,
+  );
   useEffect(() => {
-    shownByFeed.set(builtAt, shown);
+    shownByFeed = { builtAt, shown };
   }, [builtAt, shown]);
   const visible: DiscoverBlock[] = useMemo(() => blocks.slice(0, shown), [blocks, shown]);
   const visibleSongs = useMemo(
@@ -314,6 +425,11 @@ function Feed({
   const formats = useFormatInfo(visibleSongs, audioFormat);
   const liked = useMemo(() => new Set(likedIds), [likedIds]);
   const downloaded = useMemo(() => new Set(downloadedIds), [downloadedIds]);
+  // One quality menu is open at a time, so a single id answers for the whole feed.
+  const [qualityMenuFor, setQualityMenuFor] = useState<string | null>(null);
+  const toggleQualityMenu = useCallback((trackId: string) => {
+    setQualityMenuFor((curr) => (curr === trackId ? null : trackId));
+  }, []);
 
   const play = useStableHandler(onPlay);
   const toggleLike = useStableHandler(onToggleLike);
@@ -338,9 +454,23 @@ function Feed({
     return () => observer.disconnect();
   }, [hasMore, drawnAll, loadingMore, moreError, onLoadMore, short, shown, blocks.length]);
 
-  if (blocks.length === 0) {
-    return <p className="text-[15px] text-[#B3B3B3]">{t.discover.empty}</p>;
-  }
+  // Esc or a click anywhere outside the menu closes it.
+  useEffect(() => {
+    if (!qualityMenuFor) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setQualityMenuFor(null);
+    };
+    const onPointer = (event: PointerEvent) => {
+      if ((event.target as Element | null)?.closest("[data-discover-quality-menu]")) return;
+      setQualityMenuFor(null);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("pointerdown", onPointer);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("pointerdown", onPointer);
+    };
+  }, [qualityMenuFor]);
 
   return (
     <div className="flex flex-col gap-5">
@@ -348,6 +478,9 @@ function Feed({
         <p role="status" className="text-sm text-[#FFB4BC]">
           {t.discover.partial({ reason: warnings.join(" · ") })}
         </p>
+      )}
+      {blocks.length === 0 && finished && (
+        <p className="text-[15px] text-[#B3B3B3]">{t.discover.empty}</p>
       )}
       {visible.map((block, index) => {
         const isVideos = block.kind === "videos";
@@ -361,8 +494,9 @@ function Feed({
                 <DiscoverCard
                   track={track}
                   kind={isVideos ? "video" : "song"}
+                  current={track.id === playingId}
                   playing={track.id === playingId && isPlaying}
-                  codec={isVideos ? null : codecLabel(formats[track.id])}
+                  format={isVideos ? null : formats[track.id] ?? null}
                   liked={liked.has(track.id)}
                   downloaded={downloaded.has(track.id)}
                   downloadState={downloadStates[track.id]}
@@ -371,10 +505,10 @@ function Feed({
                   onPlay={play}
                   onToggleLike={toggleLike}
                   onDownload={download}
-                  likeLabel={t.trackList.likeTitle}
-                  unlikeLabel={t.trackList.unlikeTitle}
-                  downloadLabel={`${t.download.action} ${track.title}`}
-                  downloadDoneLabel={`${t.download.done}: ${track.title}`}
+                  onClearDownloadError={onClearDownloadError}
+                  qualityMenuOpen={qualityMenuFor === track.id}
+                  onToggleQualityMenu={toggleQualityMenu}
+                  podcastQuality={podcastQuality}
                 />
               </li>
             ))}
@@ -399,7 +533,7 @@ function Feed({
           <>
             <div ref={moreRef} aria-hidden="true" className="h-px" />
             {/* The next round is on its way: what follows waits here. */}
-            {drawnAll && <SkeletonFeed wide={wide} />}
+            {drawnAll && <SkeletonFeed wide={wide} label={t.externalSearch.loadingMore} />}
           </>
         )
       )}
@@ -417,7 +551,7 @@ export function Discover({ state, onRetry, ...rest }: DiscoverProps) {
   const wide = useSyncExternalStore(subscribeWide, wideSnapshot, wideServerSnapshot);
 
   if (state.status === "idle" || state.status === "loading") {
-    return <SkeletonFeed wide={wide} />;
+    return <SkeletonFeed wide={wide} label={t.externalSearch.loading} />;
   }
 
   if (state.status === "few-listens") {

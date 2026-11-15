@@ -11,7 +11,8 @@ import type { YoutubeTrack } from "./types";
  * The response shape is undocumented and changes without notice, so every
  * field is read defensively: a row whose id or title is missing is dropped
  * instead of throwing, and a changed shape degrades to fewer results rather
- * than a broken page.
+ * than a broken page. A network or HTTP failure is a different thing and is
+ * thrown, so callers can tell "YouTube is unreachable" from "nothing matched".
  *
  * Server side only.
  */
@@ -29,6 +30,11 @@ const MAX_PAGE_TRACKS = 20;
 const MAX_TRACK_SECONDS = 3600;
 /** Podcast episodes run long; the podcast road accepts up to six hours. */
 const MAX_PODCAST_SECONDS = 6 * 3600;
+/**
+ * InnerTube search filter (base64url protobuf) for "uploaded this week" +
+ * "sort by view count": the closest keyless stand-in for a trending chart.
+ */
+const TRENDING_SEARCH_PARAMS = "CAMSBAgDEAE=";
 
 export class YoutubeWebError extends Error {}
 
@@ -221,6 +227,24 @@ function mapVideo(video: Json, podcast: boolean): YoutubeTrack | null {
   };
 }
 
+/** Maps every usable `videoRenderer` in a payload, de-duplicated, capped. */
+function tracksFromPayload(payload: unknown, podcast: boolean): YoutubeTrack[] {
+  if (!payload || typeof payload !== "object") return [];
+  const videos: Json[] = [];
+  collectVideos(payload, videos);
+
+  const tracks: YoutubeTrack[] = [];
+  const seen = new Set<string>();
+  for (const video of videos) {
+    const track = mapVideo(video, podcast);
+    if (!track || seen.has(track.id)) continue;
+    seen.add(track.id);
+    tracks.push(track);
+    if (tracks.length >= MAX_PAGE_TRACKS) break;
+  }
+  return tracks;
+}
+
 export interface YoutubeSearchPage {
   tracks: YoutubeTrack[];
   /** InnerTube's own cursor; undefined once the results run out. */
@@ -233,6 +257,9 @@ export interface YoutubeSearchPage {
  * `continuation` carries InnerTube's cursor for the next page; without it the
  * query starts from the top. A page that yields no usable row also yields no
  * cursor, so a shape change cannot loop the client forever.
+ *
+ * A network or HTTP failure is thrown, not swallowed: the routes show it as a
+ * warning instead of pretending the query found nothing.
  */
 export async function searchYoutube(
   query: string,
@@ -244,35 +271,56 @@ export async function searchYoutube(
   if (!term && !continuation) return { tracks: [] };
   const podcast = options?.podcast === true;
 
+  const payload = await postJson(
+    "search",
+    continuation ? { context: clientContext(), continuation } : { context: clientContext(), query: term },
+    signal,
+  );
+
+  const tracks = tracksFromPayload(payload, podcast);
+  return { tracks, nextToken: tracks.length > 0 ? firstContinuation(payload) : undefined };
+}
+
+/**
+ * Turkey's trending videos without a key.
+ *
+ * YouTube retired its dedicated Trending feed (`browseId: FEtrending`) in 2025:
+ * the WEB client now answers HTTP 400 for it, so that chart road is usually
+ * gone. The closest keyless stand-in is InnerTube's own search sorted by view
+ * count and limited to the last week — the same filter the site's "This week" +
+ * "Sort by view count" chips apply — with `gl: TR` keeping it to Turkey. The
+ * seed query stays broad so the sort, not the topic, decides the list.
+ */
+export async function trendingYoutube(music: boolean, signal?: AbortSignal): Promise<YoutubeTrack[]> {
+  // 1) YouTube's own Trending feed, tried first for forward compatibility: it
+  //    is retired today, so this step normally falls straight through.
+  try {
+    const chart = await postJson("browse", { context: clientContext(), browseId: "FEtrending" }, signal);
+    const chartTracks = tracksFromPayload(chart, false);
+    if (chartTracks.length > 0) return chartTracks;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    // Retired feed (HTTP 400) or a shape change: fall through to the search road.
+  }
+
+  // 2) The working source today: "most viewed this week" search. A ubiquitous
+  //    stop-word seed lets the sort, not the topic, decide the list.
+  const query = music ? "müzik" : "bir";
   try {
     const payload = await postJson(
       "search",
-      continuation ? { context: clientContext(), continuation } : { context: clientContext(), query: term },
+      { context: clientContext(), query, params: TRENDING_SEARCH_PARAMS },
       signal,
     );
-
-    if (!payload || typeof payload !== "object") {
-      return { tracks: [] };
-    }
-
-    const videos: Json[] = [];
-    collectVideos(payload, videos);
-
-    const tracks: YoutubeTrack[] = [];
-    const seen = new Set<string>();
-    for (const video of videos) {
-      const track = mapVideo(video, podcast);
-      if (!track || seen.has(track.id)) continue;
-      seen.add(track.id);
-      tracks.push(track);
-      if (tracks.length >= MAX_PAGE_TRACKS) break;
-    }
-
-    return { tracks, nextToken: tracks.length > 0 ? firstContinuation(payload) : undefined };
+    const tracks = tracksFromPayload(payload, false);
+    if (tracks.length > 0) return tracks;
   } catch (err) {
     if (signal?.aborted) throw err;
-    return { tracks: [] };
+    // The filtered search was refused (e.g. the params changed): fall through
+    // to a plain keyless search rather than failing the whole feed.
   }
+  // Last resort: a plain keyless search. This one throws if YouTube is down.
+  return (await searchYoutube(query, undefined, signal)).tracks;
 }
 
 /** One video's metadata through the player endpoint; null when unplayable. */
@@ -283,42 +331,38 @@ export async function lookupYoutubeVideo(
   const id = videoId.trim();
   if (!id) return null;
 
-  try {
-    const payload = await postJson(
-      "player",
-      { context: clientContext(), videoId: id, contentCheckOk: true, racyCheckOk: true },
-      signal,
-    );
-    if (!payload || typeof payload !== "object") return null;
-    const root = asObject(payload);
-    // The player endpoint reports UNPLAYABLE for many videos that still carry
-    // full metadata: it wants a signature and a PO token for the stream itself,
-    // which yt-dlp supplies at playback time. Only a missing videoDetails means
-    // "no such video", so playabilityStatus is not a reason to drop the row.
-    const details = asObject(root?.videoDetails);
-    if (!details) return null;
+  // As in searchYoutube, a network or HTTP failure is thrown; only a missing
+  // video or a changed shape comes back as null.
+  const payload = await postJson(
+    "player",
+    { context: clientContext(), videoId: id, contentCheckOk: true, racyCheckOk: true },
+    signal,
+  );
+  const root = asObject(payload);
+  // The player endpoint reports UNPLAYABLE for many videos that still carry
+  // full metadata: it wants a signature and a PO token for the stream itself,
+  // which yt-dlp supplies at playback time. Only a missing videoDetails means
+  // "no such video", so playabilityStatus is not a reason to drop the row.
+  const details = asObject(root?.videoDetails);
+  if (!details) return null;
 
-    const title = typeof details.title === "string" ? details.title.trim() : "";
-    if (!title) return null;
+  const title = typeof details.title === "string" ? details.title.trim() : "";
+  if (!title) return null;
 
-    const artist = typeof details.author === "string" && details.author.trim() ? details.author.trim() : "YouTube";
-    const seconds = Number.parseInt(String(details.lengthSeconds ?? "0"), 10);
-    const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
-    const covers = thumbnailsOf(details.thumbnail);
+  const artist = typeof details.author === "string" && details.author.trim() ? details.author.trim() : "YouTube";
+  const seconds = Number.parseInt(String(details.lengthSeconds ?? "0"), 10);
+  const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+  const covers = thumbnailsOf(details.thumbnail);
 
-    return {
-      id: `youtube-${id}`,
-      title,
-      artist,
-      album: "YouTube",
-      duration,
-      cover: covers.at(-1) ?? FALLBACK_COVER,
-      source: "youtube",
-      videoId: id,
-      externalUrl: `https://www.youtube.com/watch?v=${id}`,
-    };
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    return null;
-  }
+  return {
+    id: `youtube-${id}`,
+    title,
+    artist,
+    album: "YouTube",
+    duration,
+    cover: covers.at(-1) ?? FALLBACK_COVER,
+    source: "youtube",
+    videoId: id,
+    externalUrl: `https://www.youtube.com/watch?v=${id}`,
+  };
 }
