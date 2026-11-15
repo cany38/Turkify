@@ -382,6 +382,9 @@ export async function POST(request: NextRequest) {
     url = `ytsearch1:${query.replace(/:/g, " ").trim()}`;
     useYtDlp = true;
   } else if (title) {
+    if (title.length > 200) {
+      return NextResponse.json({ error: "Parca adi cok uzun." }, { status: 400 });
+    }
     const q = [title, artist].filter(Boolean).join(" ").trim();
     if (q.length < 2) {
       return NextResponse.json({ error: "Indirilecek parca bilgisi eksik." }, { status: 400 });

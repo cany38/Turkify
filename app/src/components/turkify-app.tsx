@@ -21,6 +21,7 @@ import { ConfirmDialog } from "./confirm-dialog";
 import { Player } from "./player";
 import { PodcastVideoDock } from "./podcast-video-dock";
 import { BackupKeyNotice } from "./backup-key-notice";
+import { LibrarySaveNotice } from "./library-save-notice";
 import { PlaylistAddSongs, PlaylistEditForm, PlaylistPanel } from "./playlist-panel";
 import { BackIcon, CheckIcon, ChevronDownIcon, CloseIcon, DownloadIcon, HeartIcon, LibraryIcon, MusicIcon, PauseIcon, PencilIcon, PlayIcon, PlusIcon, PodcastBadge, PodcastIcon, SearchIcon, TurkifyLogo, UploadIcon , SpotifyLogo, YoutubeLogo } from "./icons";
 import { useMusicSearch } from "../hooks/use-music-search";
@@ -30,7 +31,7 @@ import { syncTrackToMusics } from "../lib/musics-sync";
 import { clearYoutubeKey, isValidYoutubeKey, loadYoutubeKey, saveYoutubeKey } from "../lib/youtube-key";
 import { selectHomeTracks, type HomeTab } from "../lib/home-tabs";
 import { useAudioFormat } from "../hooks/use-audio-format";
-import { isStreamedSessionTrack, streamedTrackToExternal } from "../lib/spotify-similar";
+import { isStreamedSessionTrack, safeEncodeURIComponent, streamedTrackToExternal } from "../lib/spotify-similar";
 import { CodecSettings } from "./codec-settings";
 import EqSettingsPanel from "./eq-settings";
 import { useSearchSuggestions } from "../hooks/use-search-suggestions";
@@ -69,8 +70,8 @@ import {
 } from "../lib/playlist-download";
 import { MEDIA_EXT_PATTERN, MEDIA_FILE_ACCEPT } from "../lib/media-formats";
 import { inferDownloadedFormatInfo, type FormatInfo } from "../lib/format-info-cache";
-import { DEFAULT_PODCAST_QUALITY, DEFAULT_STREAM_VIDEO_HEIGHT, PODCAST_QUALITIES, isVideoFileName, readStoredPodcastQuality, writeStoredPodcastQuality, type PodcastQuality } from "../lib/podcast";
-import { DEFAULT_SEARCH_MODE, DEFAULT_SEARCH_SOURCES, DEFAULT_SEARCH_TAB, readStoredSearchMode, readStoredSearchSources, readStoredSearchTab, writeStoredSearchMode, writeStoredSearchSources, writeStoredSearchTab, type SearchMode, type SearchSources, type SearchTab } from "../lib/search-mode";
+import { DEFAULT_PODCAST_QUALITY, DEFAULT_STREAM_VIDEO_HEIGHT, PODCAST_QUALITIES, isVideoFileName, isVideoTrack, readStoredPodcastQuality, writeStoredPodcastQuality, type PodcastQuality } from "../lib/podcast";
+import { DEFAULT_SEARCH_SOURCES, getSearchSettingsServerSnapshot, getSearchSettingsSnapshot, readStoredDiscoverSources, subscribeSearchSettings, writeStoredDiscoverSources, writeStoredSearchMode, writeStoredSearchSources, writeStoredSearchTab, type SearchMode, type SearchSources, type SearchTab } from "../lib/search-mode";
 
 interface PlaylistBulkDownloadState {
   playlistId: string;
@@ -122,7 +123,7 @@ function externalStreamUrl(track: ExternalTrack, format: AudioFormat): string {
   // Sent when the duration is known: matching should pick the
   // right-length record instead of a wrong version (remix, live, long edit).
   const durationParam = track.duration > 0 ? `&duration=${Math.round(track.duration)}` : "";
-  return `/api/stream?q=${encodeURIComponent(`${track.title} ${track.artist}`)}&title=${encodeURIComponent(track.title)}&artist=${encodeURIComponent(track.artist)}&format=${format}${durationParam}`;
+  return `/api/stream?q=${safeEncodeURIComponent(`${track.title} ${track.artist}`)}&title=${safeEncodeURIComponent(track.title)}&artist=${safeEncodeURIComponent(track.artist)}&format=${format}${durationParam}`;
 }
 
 /** Turns an external record into a playable session track; the id stays the raw external id. */
@@ -217,6 +218,35 @@ function getGreetingHourServerSnapshot(): null {
  */
 const MemoDiscover = memo(Discover);
 
+/**
+ * Discover's own source set, read through an external store like the search
+ * settings: the first paint already shows the stored ticks, and a write drops
+ * the cached snapshot before the subscribers are told.
+ */
+let cachedDiscoverSources: SearchSources | null = null;
+
+function subscribeDiscoverSources(onStoreChange: () => void): () => void {
+  return subscribeSearchSettings(() => {
+    cachedDiscoverSources = null;
+    onStoreChange();
+  });
+}
+
+function getDiscoverSourcesSnapshot(): SearchSources {
+  return (cachedDiscoverSources ??= readStoredDiscoverSources());
+}
+
+function getDiscoverSourcesServerSnapshot(): SearchSources {
+  return DEFAULT_SEARCH_SOURCES;
+}
+
+/**
+ * A one-time clock reading for Discover's recency weighting. Taken when the
+ * module loads on the client, so the first render already has the real time;
+ * the server reads 0 and the feed only ever builds on the client.
+ */
+const DISCOVER_CLOCK = typeof window === "undefined" ? 0 : Date.now();
+
 export function TurkifyApp() {
   const { locale, t } = useI18n();
   const [view, setView] = useState<MainView>("home");
@@ -229,22 +259,37 @@ export function TurkifyApp() {
   const [keysReady, setKeysReady] = useState(false);
   // Why staging this device's settings for sharing last failed, or null.
   const [stageError, setStageError] = useState<string | null>(null);
-  const [searchSources, setSearchSources] = useState<SearchSources>(DEFAULT_SEARCH_SOURCES);
-  // Music or podcast: the switch flips the YouTube road between the music
-  // search and the podcast search (long videos, yellow badge). The choice is
-  // remembered, so the next visit opens on the same mode.
-  const [searchMode, setSearchMode] = useState<SearchMode>(DEFAULT_SEARCH_MODE);
+  // The remembered search choices - mode, sources and tab - are read in one
+  // pass through an external store, so the first paint already shows the
+  // stored values instead of jumping after mount. Music or podcast: the switch
+  // flips the YouTube road between the music search and the podcast search
+  // (long videos, yellow badge).
+  const searchSettings = useSyncExternalStore(
+    subscribeSearchSettings,
+    getSearchSettingsSnapshot,
+    getSearchSettingsServerSnapshot,
+  );
+  const searchMode = searchSettings.mode;
+  const searchSources = searchSettings.sources;
+  const searchTab = searchSettings.tab;
+  // Discover's own source set, kept apart from the search box's mode.
+  const discoverSources = useSyncExternalStore(
+    subscribeDiscoverSources,
+    getDiscoverSourcesSnapshot,
+    getDiscoverSourcesServerSnapshot,
+  );
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const selectSearchMode = useCallback((mode: SearchMode) => {
-    setSearchMode(mode);
+    // Music and videos each come back with their own ticked sources; the store
+    // re-reads them once the mode is written.
     writeStoredSearchMode(mode);
-    // Music and videos each come back with their own ticked sources.
-    setSearchSources(readStoredSearchSources(mode));
   }, []);
   const toggleSearchSource = (source: keyof SearchSources, checked: boolean) => {
-    const next = { ...searchSources, [source]: checked };
-    setSearchSources(next);
-    writeStoredSearchSources(searchMode, next);
+    if (searchTab === "discover") {
+      writeStoredDiscoverSources({ ...discoverSources, [source]: checked });
+      return;
+    }
+    writeStoredSearchSources(searchMode, { ...searchSources, [source]: checked });
   };
   const externalSources = [
     searchSources.spotify && searchMode === "music" ? "spotify" : "",
@@ -278,19 +323,8 @@ export function TurkifyApp() {
     const timer = window.setTimeout(() => setPodcastQuality(readStoredPodcastQuality()), 0);
     return () => window.clearTimeout(timer);
   }, []);
-  // The search tab's two options: the search box, or Discover. The choice is
-  // remembered, so reopening the app lands on the same pane.
-  const [searchTab, setSearchTab] = useState<SearchTab>(DEFAULT_SEARCH_TAB);
-  // The remembered search mode is read once on the client.
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const mode = readStoredSearchMode();
-      setSearchMode(mode);
-      setSearchSources(readStoredSearchSources(mode));
-      setSearchTab(readStoredSearchTab());
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, []);
+  // The search tab's two options - the search box, or Discover - come from the
+  // same external store, so a remembered pane opens without a jump.
   const rememberSearchTap = useCallback((track: ExternalTrack) => {
     pushSearchRecent(track);
     setSearchRecents(readSearchRecents());
@@ -318,12 +352,13 @@ export function TurkifyApp() {
   const [activeSuggestion, setActiveSuggestion] = useState(-1);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
   const selectSearchTab = useCallback((tab: SearchTab) => {
-    setSearchTab(tab);
     writeStoredSearchTab(tab);
   }, []);
   // Which services each tab offers: Discover only picks YouTube or Spotify.
   const sourceOptions: (keyof SearchSources)[] =
     searchTab === "discover" ? ["spotify", "youtube"] : ["local", "spotify", "youtube", "youtubeLink"];
+  // The ticked services for the open tab: Discover keeps its own set.
+  const activeSources = searchTab === "discover" ? discoverSources : searchSources;
   const [dismissedSearches, setDismissedSearches] = useState<string[]>([]);
   const suggestions = useSearchSuggestions(query, suggestionsOpen);
   const suggestionItems = useMemo(() => buildSearchSuggestionItems(searchHistory, suggestions, dismissedSearches, query, locale), [searchHistory, suggestions, dismissedSearches, query, locale]);
@@ -1219,22 +1254,23 @@ export function TurkifyApp() {
   );
   const weekly = useWeeklyPicks({ ready: featuredReady, tracks: ownedSongs, history: player.listeningHistory });
   // `pickDiscoverSeeds` weighs plays by how recently they happened, so it wants
-  // a clock reading. Reading the clock in render is impure, so it is taken once
-  // on the client instead.
-  const [discoverClock, setDiscoverClock] = useState(0);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDiscoverClock(Date.now()), 0);
-    return () => window.clearTimeout(timer);
-  }, []);
+  // a clock reading. It is taken once when the module loads on the client, so
+  // the first render already has the real time.
+  const discoverClock = DISCOVER_CLOCK;
+  // A video channel is not a music artist, so it never seeds the song feed.
+  const discoverSongSources = useMemo(
+    () => ownedSongs.filter((track) => !isVideoTrack(track)),
+    [ownedSongs],
+  );
   const discoverSeeds = useMemo(() => {
-    const listened = pickDiscoverSeeds(ownedSongs, player.listeningHistory, discoverClock);
-    return listened.length > 0 ? listened : libraryArtistSeeds(ownedSongs);
-  }, [ownedSongs, player.listeningHistory, discoverClock]);
+    const listened = pickDiscoverSeeds(discoverSongSources, player.listeningHistory, discoverClock);
+    return listened.length > 0 ? listened : libraryArtistSeeds(discoverSongSources);
+  }, [discoverSongSources, player.listeningHistory, discoverClock]);
   const discover = useDiscover({
     ready: featuredReady,
     active: view === "search" && searchTab === "discover",
     musicSeeds: discoverSeeds,
-    sources: { youtube: searchSources.youtube, spotify: searchSources.spotify },
+    sources: { youtube: discoverSources.youtube, spotify: discoverSources.spotify },
     youtubeKey,
   });
   // The Discover feed's props, held steady: the player redraws the app four
@@ -1855,6 +1891,10 @@ export function TurkifyApp() {
             </div>
           )}
           {removeError && <p role="alert" className="mb-4 text-sm text-[#FFB4BC]">{removeError}</p>}
+          <LibrarySaveNotice
+            message={library.librarySaveError}
+            onDismiss={library.clearLibrarySaveError}
+          />
           {view === "home" && (
             <div className="flex flex-col gap-8">
               <section aria-labelledby="home-title">
@@ -2077,7 +2117,7 @@ export function TurkifyApp() {
                     aria-controls="search-tabpanel"
                     aria-selected={searchTab === "search"}
                     onClick={() => selectSearchTab("search")}
-                    className={`inline-flex items-center rounded-full border-2 px-4 py-1 text-3xl font-bold tracking-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "search" ? "border-[#6A6A6A] shadow-[0_0_0_1px_#6A6A6A] text-white" : "border-[#3A3A3A] shadow-[0_0_0_1px_#3A3A3A] text-[#8A8A8A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
+                    className={`inline-flex items-center rounded-full px-4 py-1 text-3xl font-bold tracking-tight transition-[border-width,border-color,box-shadow,margin] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "search" ? "border-[3px] border-[#6A6A6A] -m-[1px] text-white shadow-[0_0_0_1px_#6A6A6A]" : "border-2 border-[#3A3A3A] text-[#8A8A8A] shadow-[0_0_0_1px_#3A3A3A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
                   >
                     {t.search.title}
                   </button>
@@ -2088,7 +2128,7 @@ export function TurkifyApp() {
                     aria-controls="discover-tabpanel"
                     aria-selected={searchTab === "discover"}
                     onClick={() => selectSearchTab("discover")}
-                    className={`inline-flex items-center rounded-full border-2 px-4 py-1 text-3xl font-bold tracking-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "discover" ? "border-[#6A6A6A] shadow-[0_0_0_1px_#6A6A6A] text-white" : "border-[#3A3A3A] shadow-[0_0_0_1px_#3A3A3A] text-[#8A8A8A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
+                    className={`inline-flex items-center rounded-full px-4 py-1 text-3xl font-bold tracking-tight transition-[border-width,border-color,box-shadow,margin] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "discover" ? "border-[3px] border-[#6A6A6A] -m-[1px] text-white shadow-[0_0_0_1px_#6A6A6A]" : "border-2 border-[#3A3A3A] text-[#8A8A8A] shadow-[0_0_0_1px_#3A3A3A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
                   >
                     {t.search.discover}
                   </button>
@@ -2208,7 +2248,7 @@ export function TurkifyApp() {
                   {sourceOptions
                     .filter((source) => !(searchTab === "search" && searchMode === "podcast" && source === "spotify"))
                     .map((source) => {
-                      const checked = searchSources[source];
+                      const checked = activeSources[source];
                       const accent = source === "youtubeLink" ? "#A855F7" : "#1DB954";
                       return (
                         <label key={source} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
@@ -2276,7 +2316,9 @@ export function TurkifyApp() {
                   downloadStates={searchDownloader.states}
                   downloadsEnabled={downloadsEnabled}
                   podcastQuality={podcastQuality}
+                  onPodcastQualityChange={handlePodcastQualityChange}
                   onDownload={discoverDownload}
+                  onClearDownloadError={searchDownloader.clearError}
                   more={discoverMore}
                   loadingMore={discover.loadingMore}
                   moreError={discover.moreError}
@@ -2572,6 +2614,7 @@ export function TurkifyApp() {
                     podcastQuality={podcastQuality}
                     onPodcastQualityChange={handlePodcastQualityChange}
                     youtubeQuotaExceeded={musicSearch.youtubeQuotaExceeded}
+                    needsYoutubeKey={musicSearch.needsYoutubeKey}
                     likedIds={likedIdsWithAliases}
                     playlists={library.playlists}
                     onToggleLike={handleToggleExternalLike}

@@ -6,6 +6,35 @@ import { HOST_COOKIE, LAN_COOKIE } from "./lib/host-access";
 const PAIR_PATH = "/api/server/pair";
 
 /**
+ * GET endpoints that cost real work or change state: yt-dlp/spotDL spawns,
+ * orphan pruning, device probes, LAN share key reads. A cross-site
+ * `<img>`/`<script>` GET carries no Origin, so the Origin check alone never
+ * sees it; these paths are refused when the browser marks the request
+ * cross-site or the Referer points at another host. Plain reads and static
+ * assets are not listed.
+ */
+const SAME_ORIGIN_GET_PATHS = [
+  "/api/stream",
+  "/api/media/list",
+  "/api/library",
+  "/api/devices",
+  "/api/lan-server",
+  "/api/download",
+  "/api/format",
+  "/api/search",
+  "/api/suggest",
+  "/api/youtube",
+  "/api/spotify",
+];
+
+function needsSameOriginGate(pathname: string): boolean {
+  const path = pathname.toLowerCase();
+  return SAME_ORIGIN_GET_PATHS.some(
+    (base) => path === base || path.startsWith(`${base}/`),
+  );
+}
+
+/**
  * LAN gate.
  *
  * Without a LAN token the server binds loopback only, so nothing outside the
@@ -40,6 +69,27 @@ export function proxy(request: NextRequest) {
   const unsafe = !["GET", "HEAD", "OPTIONS"].includes(request.method);
   if ((origin && origin !== `http://${host}` && origin !== `https://${host}`) || (unsafe && !origin)) {
     return new NextResponse("Same-origin request required", { status: 403 });
+  }
+  // Side-effectful / costly GET endpoints: a cross-site `<img>`/`<script>`
+  // GET carries no Origin, so the Origin check above never sees it. Refuse
+  // such paths on a cross-site marker or a foreign Referer; plain reads and
+  // static assets stay open.
+  if (needsSameOriginGate(request.nextUrl.pathname)) {
+    if (request.headers.get("sec-fetch-site") === "cross-site") {
+      return new NextResponse("Same-origin request required", { status: 403 });
+    }
+    const referer = request.headers.get("referer");
+    if (referer) {
+      let refererHost = "";
+      try {
+        refererHost = new URL(referer).host;
+      } catch {
+        refererHost = "";
+      }
+      if (refererHost !== host) {
+        return new NextResponse("Same-origin request required", { status: 403 });
+      }
+    }
   }
   return NextResponse.next();
 }
