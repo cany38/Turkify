@@ -42,6 +42,20 @@ const BLOCKS_PER_STEP = 4;
  */
 let shownByFeed: { builtAt: number; shown: number } | null = null;
 
+/**
+ * File-name pattern a download produces: the same transform as the server's
+ * displayBase and external-results' candidate stem, "title - artist", 80
+ * chars, file-name cleanup, lowercase. Matches the disk library's stems, so a
+ * song downloaded under another source id still reads as downloaded.
+ */
+function trackStemKey(track: ExternalTrack): string {
+  const title = decodeHtmlEntities(track.title);
+  const artist = decodeHtmlEntities(track.artist);
+  const joined = [title, artist].filter(Boolean).join(" - ").slice(0, 80);
+  const cleaned = joined.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  return (cleaned || "parca").toLowerCase();
+}
+
 interface DiscoverProps {
   state: DiscoverState;
   /** Builds the feed anew, past the day's stored copy. */
@@ -56,6 +70,8 @@ interface DiscoverProps {
   onToggleLike?: (track: ExternalTrack) => void;
   /** Downloaded search ids; the button greys out from here. */
   downloadedIds?: string[];
+  /** File-name stems in the folder; catches downloads without a search-id record. */
+  downloadedStems?: string[];
   downloadStates?: Record<string, DownloadState>;
   /** Access mode may switch downloads off entirely. */
   downloadsEnabled?: boolean;
@@ -402,6 +418,7 @@ function Feed({
   likedIds = [],
   onToggleLike,
   downloadedIds = [],
+  downloadedStems = [],
   downloadStates = {},
   downloadsEnabled = true,
   podcastQuality = DEFAULT_PODCAST_QUALITY,
@@ -444,6 +461,7 @@ function Feed({
   const formats = useFormatInfo(visibleSongs, audioFormat);
   const liked = useMemo(() => new Set(likedIds), [likedIds]);
   const downloaded = useMemo(() => new Set(downloadedIds), [downloadedIds]);
+  const downloadedStemSet = useMemo(() => new Set(downloadedStems), [downloadedStems]);
   // One quality menu is open at a time, so a single id answers for the whole feed.
   const [qualityMenuFor, setQualityMenuFor] = useState<string | null>(null);
   const toggleQualityMenu = useCallback((trackId: string) => {
@@ -522,7 +540,7 @@ function Feed({
                     ext={info?.ext ?? null}
                     sampleRate={info?.sampleRate ?? null}
                     liked={liked.has(track.id)}
-                    downloaded={downloaded.has(track.id)}
+                    downloaded={downloaded.has(track.id) || downloadedStemSet.has(trackStemKey(track))}
                     downloadState={downloadStates[track.id]}
                     canLike={Boolean(onToggleLike)}
                     canDownload={downloadsEnabled && Boolean(onDownload)}

@@ -16,7 +16,7 @@ export interface VideoWatch {
 
 export const VIDEO_HISTORY_KEY = "turkify:video-history:v1";
 const MAX_VIDEO_HISTORY = 60;
-const MAX_ID_LENGTH = 200;
+const MAX_ID_LENGTH = 512;
 const MAX_TEXT_LENGTH = 300;
 const MAX_COVER_LENGTH = 2048;
 

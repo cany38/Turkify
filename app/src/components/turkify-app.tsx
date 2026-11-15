@@ -2428,6 +2428,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
                   likedIds={likedIdsWithAliases}
                   onToggleLike={discoverOnToggleLike}
                   downloadedIds={diskLibrary.downloadedExternalIds}
+                  downloadedStems={diskLibrary.downloadedStems}
                   downloadStates={searchDownloader.states}
                   downloadsEnabled={canDownload}
                   podcastQuality={podcastQuality}

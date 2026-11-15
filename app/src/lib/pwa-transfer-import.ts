@@ -45,7 +45,7 @@ const MAX_REMOVED_IDS = 5_000;
 const MAX_PLAYLISTS = 200;
 const MAX_TRACK_IDS_PER_PLAYLIST = 2_000;
 const MAX_EXTERNAL_TRACKS = 2_000;
-const MAX_ID_LENGTH = 200;
+const MAX_ID_LENGTH = 512;
 const MAX_TEXT_LENGTH = 200;
 
 const AUDIO_TYPES: Record<string, string> = {

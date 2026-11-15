@@ -76,6 +76,17 @@ export function markBadgeStart(now = Date.now()): void {
   state.starts.push(now);
 }
 
+/**
+ * Claims the next badge slot for `now` and records it straight away, so a
+ * second caller computes its wait from this reservation instead of waking on
+ * the same timer and racing for the same slot. Returns when the slot opens.
+ */
+function reserveBadgeSlot(now: number): number {
+  const slot = now + badgeWaitMs(now);
+  state.starts.push(slot);
+  return slot;
+}
+
 function sleep(milliseconds: number, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     if (signal.aborted) {
@@ -99,15 +110,17 @@ function sleep(milliseconds: number, signal: AbortSignal): Promise<boolean> {
  * "aborted" when the caller gave up first; "ok" means the run may start.
  */
 export async function takeBadgeSlot(signal: AbortSignal): Promise<"ok" | "cooldown" | "aborted"> {
+  if (signal.aborted) return "aborted";
+  if (youtubeCooldownRemaining() > 0) return "cooldown";
+  // Reserve the slot before waiting: simultaneous callers then hold distinct
+  // times instead of all waking together for one slot.
+  const slot = reserveBadgeSlot(Date.now());
   for (;;) {
     if (signal.aborted) return "aborted";
     if (youtubeCooldownRemaining() > 0) return "cooldown";
-    const wait = badgeWaitMs();
-    if (wait === 0) {
-      markBadgeStart();
-      return "ok";
-    }
-    if (!(await sleep(wait, signal))) return "aborted";
+    const now = Date.now();
+    if (now >= slot) return "ok";
+    if (!(await sleep(slot - now, signal))) return "aborted";
   }
 }
 

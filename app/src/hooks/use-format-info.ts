@@ -9,6 +9,7 @@ import {
   type FormatInfo,
 } from "../lib/format-info-cache";
 import {
+  dequeueUnwantedFormatProbes,
   enqueueFormatProbes,
   formatQueueCancelRevision,
   readFormatQueueResult,
@@ -96,8 +97,11 @@ export function useFormatInfo(
     const batchKeys = new Set(batch.map(({ key }) => key));
 
     // The returned cleanup drops this round's waiters: a list that scrolled
-    // out or unmounted must not keep a state setter alive in the queue.
-    return enqueueFormatProbes(
+    // out or unmounted must not keep a state setter alive in the queue. It
+    // also drops the rows this view left queued but never started, so they do
+    // not keep running yt-dlp and hold the badge slot while the rows now on
+    // screen wait.
+    const dropWaiters = enqueueFormatProbes(
       batch.map(({ track }) => track),
       audioFormat,
       (key, info) => {
@@ -109,6 +113,10 @@ export function useFormatInfo(
         setBatchRevision((revision) => revision + 1);
       },
     );
+    return () => {
+      dropWaiters();
+      dequeueUnwantedFormatProbes();
+    };
   }, [tracks, audioFormat, knownKeys, cancelRevision, batchRevision]);
 
   const current: Record<string, FormatInfo | null> = {};
