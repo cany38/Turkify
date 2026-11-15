@@ -25,13 +25,18 @@ export type { FormatInfo } from "../lib/format-info-cache";
 const PROBE_BATCH = 12;
 
 /** The badge shown before the probe answers, and kept when it answers null. */
+const OPTIMISTIC_FORMATS: Record<AudioFormat, FormatInfo> = {
+  opus: { codec: "opus", bitrate: null, ext: "opus", sampleRate: null },
+  aac: { codec: "aac", bitrate: null, ext: "m4a", sampleRate: null },
+};
+
+/**
+ * One shared object per format: the same input returns the same reference, so
+ * a row still waiting for its probe keeps a stable prop and its memoized card
+ * is not redrawn on every list render.
+ */
 function optimisticFormat(audioFormat: AudioFormat): FormatInfo {
-  return {
-    codec: audioFormat === "opus" ? "opus" : "aac",
-    bitrate: null,
-    ext: audioFormat === "opus" ? "opus" : "m4a",
-    sampleRate: null,
-  };
+  return OPTIMISTIC_FORMATS[audioFormat];
 }
 
 /**
@@ -53,6 +58,10 @@ export function useFormatInfo(
   // for every row still in flight, and the queue is module level, so those
   // waiters piled up for the whole session. Delivered keys are added here.
   const [knownKeys] = useState(() => new Set(Object.keys(infoByKey)));
+  // Bumped once a probe batch is fully answered, so the effect asks for the
+  // next batch; without it the effect never re-runs (knownKeys is a stable
+  // Set) and rows past the first batch keep their optimistic badge all session.
+  const [batchRevision, setBatchRevision] = useState(0);
   // A playback start drains the queue; this changes so the effect re-asks.
   const cancelRevision = useSyncExternalStore(
     subscribeFormatQueueCancel,
@@ -71,20 +80,35 @@ export function useFormatInfo(
 
   useEffect(() => {
     const targets = tracks.map((track) => ({ track, key: buildFormatCacheKey(audioFormat, track) }));
-    const pending = targets.filter(({ key }) => !knownKeys.has(key));
+    // A row the queue already answered - but this hook never heard back from -
+    // is not asked again; the badge reads it straight from the queue.
+    const pending = targets.filter(
+      ({ key }) => !knownKeys.has(key) && readFormatQueueResult(key) === undefined,
+    );
     if (pending.length === 0) return;
+
+    // One batch at a time: the list arrives in visible order, so the first
+    // rows are the ones on screen. When the batch is fully answered the
+    // revision below changes and the next batch starts, so rows past the first
+    // screen are not left optimistic for the whole session.
+    const batch = pending.slice(0, PROBE_BATCH);
+    const batchKeys = new Set(batch.map(({ key }) => key));
 
     // The returned cleanup drops this round's waiters: a list that scrolled
     // out or unmounted must not keep a state setter alive in the queue.
     return enqueueFormatProbes(
-      pending.slice(0, PROBE_BATCH).map(({ track }) => track),
+      batch.map(({ track }) => track),
       audioFormat,
       (key, info) => {
         knownKeys.add(key);
         setInfoByKey((prev) => (key in prev ? prev : { ...prev, [key]: info }));
+        for (const batchKey of batchKeys) {
+          if (!knownKeys.has(batchKey)) return;
+        }
+        setBatchRevision((revision) => revision + 1);
       },
     );
-  }, [tracks, audioFormat, knownKeys, cancelRevision]);
+  }, [tracks, audioFormat, knownKeys, cancelRevision, batchRevision]);
 
   const current: Record<string, FormatInfo | null> = {};
   for (const track of tracks) {

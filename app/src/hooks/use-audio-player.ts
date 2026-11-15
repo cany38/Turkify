@@ -104,18 +104,6 @@ function rampFadeGain(ctx: AudioContext | null, fade: GainNode | null, target: n
   }
 }
 
-function rampVolumeGain(ctx: AudioContext | null, volNode: GainNode | null, target: number, ms = 25): void {
-  if (!ctx || !volNode) return;
-  try {
-    const now = ctx.currentTime;
-    volNode.gain.cancelScheduledValues(now);
-    volNode.gain.setValueAtTime(volNode.gain.value, now);
-    volNode.gain.linearRampToValueAtTime(target, now + ms / 1000);
-  } catch {
-    // ignore
-  }
-}
-
 /** Drops a fade-out in flight; the element keeps playing at its own volume. */
 function cancelPendingPause(pending: { current: PendingPause | null }): void {
   const current = pending.current;
@@ -408,6 +396,26 @@ export function useAudioPlayer(options: Options = {}) {
     setListeningHistory(next);
     try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
   }, [historyMapping]);
+
+  // A deleted playlist must leave the listening history for good: the player
+  // rewrites the whole history from its ref on the next play, so clearing
+  // storage alone would resurrect the key.
+  useEffect(() => {
+    const handlePlaylistDeleted = (event: Event) => {
+      const detail = (event as CustomEvent<{ playlistId?: unknown }>).detail;
+      const playlistId = typeof detail?.playlistId === "string" ? detail.playlistId : "";
+      if (!playlistId) return;
+      const key = `${PLAYLIST_HISTORY_PREFIX}${playlistId}`;
+      if (!Object.hasOwn(listeningHistoryRef.current, key)) return;
+      const next = { ...listeningHistoryRef.current };
+      delete next[key];
+      listeningHistoryRef.current = next;
+      setListeningHistory(next);
+      try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
+    };
+    window.addEventListener("turkify-playlist-deleted", handlePlaylistDeleted);
+    return () => window.removeEventListener("turkify-playlist-deleted", handlePlaylistDeleted);
+  }, []);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const queueRef = useRef<Track[]>([]);
   /** "Add to queue" songs, kept apart from the list (see play-queue.ts). */
@@ -482,7 +490,6 @@ export function useAudioPlayer(options: Options = {}) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolumeState] = useState(0.9);
-  const volumeRef = useRef(0.9);
   const [muted, setMuted] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
   /** Remote source address resolving: audio has not started but there is no error either. */
@@ -505,7 +512,6 @@ export function useAudioPlayer(options: Options = {}) {
   const graphSuspendTimerRef = useRef<number | undefined>(undefined);
   // Last node before the speakers; user pauses fade it instead of cutting.
   const fadeGainRef = useRef<GainNode | null>(null);
-  const volumeGainRef = useRef<GainNode | null>(null);
   const pendingPauseRef = useRef<PendingPause | null>(null);
   const chainRef = useRef<RemixChain | null>(null);
   const sourceRef = useRef<MediaElementAudioSourceNode | null>(null);
@@ -681,16 +687,15 @@ export function useAudioPlayer(options: Options = {}) {
         }
         chainRef.current = chain;
         try {
-          const volNode = ctx.createGain();
-          volNode.gain.value = volumeRef.current;
-          volumeGainRef.current = volNode;
-
+          // The element's own volume is the single level control. A gain node
+          // here as well squared the level (0.5 played at 0.25) whenever the
+          // effect graph was on, because createMediaElementSource keeps
+          // applying el.volume.
           const fade = ctx.createGain();
           fade.gain.value = 1;
           fadeGainRef.current = fade;
 
-          chain.output.connect(volNode);
-          volNode.connect(fade);
+          chain.output.connect(fade);
           fade.connect(ctx.destination);
         } catch {
           // ignore
@@ -1224,16 +1229,28 @@ export function useAudioPlayer(options: Options = {}) {
       const track = currentRef.current;
       if (!track || el.paused || el.ended || el.seeking || el.readyState < 3) return;
       const session = listeningSessionRef.current;
+      // A video is a watch, not a listen: only real music feeds the listening
+      // history, so a video podcast cannot seed music recommendations.
+      const video = isVideoTrack(track);
       if (!session.started) {
         session.started = true;
-        recordListening(track.id, false);
-        recordPlaylistFromContext(false);
+        if (!video) {
+          recordListening(track.id, false);
+          recordPlaylistFromContext(false);
+        }
       }
       session.seconds += elapsed;
-      if (!session.counted && session.seconds >= 30) {
+      // A clip shorter than the flat mark is still watched through, so the
+      // mark follows the video's own length instead of losing it entirely.
+      const watchMark = video && Number.isFinite(el.duration) && el.duration > 0
+        ? Math.min(30, el.duration * 0.5)
+        : 30;
+      if (!session.counted && session.seconds >= watchMark) {
         session.counted = true;
-        recordListening(track.id, true);
-        recordPlaylistFromContext(true);
+        if (!video) {
+          recordListening(track.id, true);
+          recordPlaylistFromContext(true);
+        }
         // Only a real picture counts as a watch, and only after the same
         // threshold that marks a full listen.
         if (isWatchedVideo(track)) recordVideoWatch(track);
@@ -1475,7 +1492,6 @@ export function useAudioPlayer(options: Options = {}) {
       }
       chainRef.current = null;
       sourceRef.current = null;
-      volumeGainRef.current = null;
       fadeGainRef.current = null;
       cancelPendingPause(pendingPauseRef);
       window.clearTimeout(graphSuspendTimerRef.current);
@@ -1874,7 +1890,6 @@ export function useAudioPlayer(options: Options = {}) {
   const setVolume = useCallback((value: number) => {
     const el = audioRef.current;
     const clamped = Math.max(0, Math.min(1, value));
-    volumeRef.current = clamped;
     setVolumeState(clamped);
     if (pendingPauseRef.current && pendingPauseRef.current.volume !== null) {
       pendingPauseRef.current.volume = clamped;
@@ -1885,11 +1900,6 @@ export function useAudioPlayer(options: Options = {}) {
         el.muted = false;
         setMuted(false);
       }
-    }
-    const ctx = audioCtxRef.current;
-    const volNode = volumeGainRef.current;
-    if (ctx && volNode && ctx.state === "running") {
-      rampVolumeGain(ctx, volNode, clamped, 25);
     }
   }, []);
 
@@ -2564,11 +2574,19 @@ export function useAudioPlayer(options: Options = {}) {
       contextTracksRef.current = contextTracksRef.current.filter((t) => t.id !== trackId);
       applySmartIds(smartIdsRef.current.filter((id) => id !== trackId));
       if (orderIdsRef.current) {
-        const nextOrder = orderIdsRef.current.filter((id) => id !== trackId);
+        const order = orderIdsRef.current;
+        const removedAt = order.indexOf(trackId);
+        const nextOrder = order.filter((id) => id !== trackId);
         if (nextOrder.length <= 0) {
           applyOrder(null, 0);
         } else {
-          applyOrder(nextOrder, Math.min(orderPosRef.current, Math.max(0, nextOrder.length - 1)));
+          // Positions after the deleted song move up by one, so the playing
+          // song's own index has to follow rather than just be clamped.
+          const playingAt = nextOrder.indexOf(currentRef.current?.id ?? "");
+          const shifted = removedAt >= 0 && removedAt < orderPosRef.current
+            ? orderPosRef.current - 1
+            : orderPosRef.current;
+          applyOrder(nextOrder, playingAt >= 0 ? playingAt : Math.min(Math.max(0, shifted), Math.max(0, nextOrder.length - 1)));
         }
       }
     },

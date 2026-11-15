@@ -21,5 +21,9 @@ export function decodeHtmlEntities(value: string): string {
 // folded into the Private Use Area by ToUint16. Out of range it throws, so a
 // malformed reference stays as written instead.
 function fromCodePoint(codePoint: number, original: string): string {
-  return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : original;
+  // A lone surrogate cannot be encoded (`URIError: URI malformed`) and is
+  // never a real character; keep the reference as written instead.
+  if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) return original;
+  if (codePoint >= 0xd800 && codePoint <= 0xdfff) return original;
+  return String.fromCodePoint(codePoint);
 }

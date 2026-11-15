@@ -44,6 +44,8 @@ interface ExternalResultsProps {
   onPodcastQualityChange?: (quality: PodcastQuality) => void;
   /** YouTube 429: a short red quota warning replaces the raw error. */
   youtubeQuotaExceeded?: boolean;
+  /** The keyless road failed and no backup key is stored: point at the key. */
+  needsYoutubeKey?: boolean;
   /** Like state reads from the row heart; no download needed. */
   likedIds: string[];
   /** For the + button's list picker. */
@@ -156,6 +158,7 @@ export function ExternalResults({
   podcastQuality = DEFAULT_PODCAST_QUALITY,
   onPodcastQualityChange,
   youtubeQuotaExceeded = false,
+  needsYoutubeKey = false,
   likedIds = [],
   playlists = [],
   onToggleLike,
@@ -324,6 +327,11 @@ export function ExternalResults({
             {t.externalSearch.youtubeQuota({ hours: quotaResetHours })}
           </p>
         )}
+        {needsYoutubeKey && (
+          <p role="status" className="rounded-lg bg-[#282828] px-4 py-3 text-sm text-[#B3B3B3]">
+            {t.youtubeKey.title}
+          </p>
+        )}
         <div
           role="status"
           aria-live="polite"
@@ -348,6 +356,11 @@ export function ExternalResults({
       {youtubeQuotaExceeded && (
         <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-3 text-sm text-[#FFB4BC]">
           {t.externalSearch.youtubeQuota({ hours: quotaResetHours })}
+        </p>
+      )}
+      {needsYoutubeKey && (
+        <p role="status" className="rounded-lg bg-[#282828] px-4 py-3 text-sm text-[#B3B3B3]">
+          {t.youtubeKey.title}
         </p>
       )}
       {warnings.length > 0 && (

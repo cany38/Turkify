@@ -503,7 +503,10 @@ test("a run stopped by refused tracks says why and still brings the lists", asyn
   transferJobs.clear();
   const id = reserveTransfer("http://phone:3401");
   const job = startTransfer(id!, "http://phone:3401", "tok", { musicsDir: dir, fetchImpl: serve });
-  await expect.poll(() => job.state, { timeout: 15_000 }).not.toBe("running");
+  // Wait for the run to finish, not merely for the state to leave "running":
+  // the state turns "error" before the library merge is written, so polling it
+  // alone could read `libraryMerged` while it is still unset.
+  await expect.poll(() => job.finishedAt, { timeout: 15_000 }).not.toBeNull();
 
   expect(job.state).toBe("error");
   expect(job.copied).toBe(2);

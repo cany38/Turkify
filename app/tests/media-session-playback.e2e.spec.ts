@@ -90,6 +90,9 @@ async function installMediaFakes(page: import("@playwright/test").Page) {
 }
 
 test.beforeEach(async ({ page }) => {
+  // The labels asserted here are English; pin the locale instead of relying on
+  // the default one.
+  await page.addInitScript(() => localStorage.setItem("turkify:locale:v1", "en"));
   await installMediaFakes(page);
   await page.route("**/api/media/list", (route) => route.fulfill({ json: [] }));
   await page.route("**/api/library", (route) =>

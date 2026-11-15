@@ -3,8 +3,10 @@ node_modules/
 next-env.d.ts
 *.tsbuildinfo
 .env*
+!.env.example
 dist-mobile/
 .signing/
 .toolchains/
 test-results/
 playwright-report/
+.pw-out/

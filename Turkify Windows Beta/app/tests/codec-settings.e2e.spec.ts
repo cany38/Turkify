@@ -24,6 +24,9 @@ async function openSettings(page: Page): Promise<void> {
 
 
 test.beforeEach(async ({ page }) => {
+  // Bu dosyadaki etiketler Turkce; sayfa varsayilan (Ingilizce) dile dusmesin
+  // diye dili sayfa acilmadan once sabitliyoruz.
+  await page.addInitScript(() => localStorage.setItem("turkify:locale:v1", "tr"));
   await page.route("**/api/media/list", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
   );

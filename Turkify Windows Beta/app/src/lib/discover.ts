@@ -26,10 +26,11 @@ function wholeRowBlocks(items: ExternalTrack[], size: number, row: number): Exte
  *
  * Only whole rounds are laid out, so the pattern never breaks: while more can
  * still arrive (`finished` false), what does not fill a round waits for the
- * next page. Once nothing more is coming, one last round is drawn from what is
- * left, in whole rows, and a short row is kept rather than dropped, so a thin
- * feed still shows what it has. A side the user switched off (empty) leaves
- * the other side laid out alone, in whole rows.
+ * next page. Once nothing more is coming, every whole row left on either side
+ * is drawn, so nothing is held back; a partial row is dropped, except when no
+ * row at all fills, where a short list is still shown so the feed is never
+ * empty. A side the user switched off (empty) leaves the other side laid out
+ * alone, in whole rows.
  */
 export function buildDiscoverBlocks(
   videos: ExternalTrack[],
@@ -50,7 +51,8 @@ export function buildDiscoverBlocks(
     const row = kind === "videos" ? videoRow : songRow;
     const ready = finished ? items : items.slice(0, items.length - (items.length % size));
     const blocks: DiscoverBlock[] = wholeRowBlocks(ready, size, row).map((block) => ({ kind, items: block }));
-    // Too short to fill a row: show what there is rather than nothing.
+    // No row filled: show the short list rather than an empty feed. A partial
+    // row after a full one is still dropped.
     if (blocks.length === 0 && items.length > 0) blocks.push({ kind, items: items.slice(0, size) });
     return blocks;
   }
@@ -62,10 +64,8 @@ export function buildDiscoverBlocks(
     blocks.push({ kind: "songs", items: songs.slice(index * songSize, (index + 1) * songSize) });
   }
   if (finished) {
-    const lastVideos = wholeRowBlocks(videos.slice(rounds * videoSize, (rounds + 1) * videoSize), videoSize, videoRow)[0];
-    const lastSongs = wholeRowBlocks(songs.slice(rounds * songSize, (rounds + 1) * songSize), songSize, songRow)[0];
-    if (lastVideos) blocks.push({ kind: "videos", items: lastVideos });
-    if (lastSongs) blocks.push({ kind: "songs", items: lastSongs });
+    for (const chunk of wholeRowBlocks(videos.slice(rounds * videoSize), videoSize, videoRow)) blocks.push({ kind: "videos", items: chunk });
+    for (const chunk of wholeRowBlocks(songs.slice(rounds * songSize), songSize, songRow)) blocks.push({ kind: "songs", items: chunk });
   }
   // Nothing filled a row: show what there is rather than an empty feed.
   if (blocks.length === 0) {
@@ -119,7 +119,7 @@ function foldName(value: string): string {
 }
 
 /** A guest-list split: "feat." and the like are never names. */
-const ARTIST_SEPARATORS = /,|&|\/|;|\s+(?:feat\b\.?|ft\b\.?|featuring)\s*/i;
+const ARTIST_SEPARATORS = /,|&|\s+\/\s+|;|\s+(?:feat\b\.?|ft\b\.?|featuring)\s*/i;
 /** Loose joiners, lowercase only, so "Malcolm X" and "The X Factor" stay whole. */
 const ARTIST_JOINERS = /\s+(?:x|and|with|ve)\s+/;
 /** Leftover separator words that must never become an artist. */
@@ -140,17 +140,30 @@ function artistNames(artist: string): string[] {
 
 /** A decoration that names the upload, not the song: "official video", "lyric video"... */
 const NOISE_PHRASE = "(?:(?:official|lyric|lyrics|music|hd|hq|uhd|4k|8k)\\s+)+(?:video|audio|visualizer|mv)";
-/** Single decorations that are never a song's name. */
-const NOISE_TOKEN = "(?:hd|hq|uhd|4k|8k|mv|remaster(?:ed)?|visualizer|lyric|lyrics)";
 /**
- * Trailing decorations only. A bare "music" or "video" is left alone, so a song
- * actually called "Night Music" or "Video Games" keeps its name.
+ * Trailing decorations only. A bare "music", "video", "lyrics" or "remastered"
+ * is left alone, so a song actually called "Night Music", "Video Games" or
+ * "Lyrics" keeps its name.
  */
-const TRAILING_NOISE = new RegExp(`(?:\\s+(?:${NOISE_PHRASE}|${NOISE_TOKEN}))+\\s*$`, "i");
+const TRAILING_NOISE = new RegExp(`(?:\\s+(?:${NOISE_PHRASE}))+\\s*$`, "i");
 
-/** A title with its bracketed parts and trailing decorations dropped. */
+/** Bracketed upload decorations, never a song's own name. */
+const BRACKET_NOISE_WORDS = new Set([
+  "official", "lyric", "lyrics", "music", "video", "audio", "visualizer", "mv",
+  "hd", "hq", "uhd", "4k", "8k", "remaster", "remastered",
+]);
+
+/** Drops "(Official Video)" and "[HD]" but keeps "(Part 1)", "(Remix)", "(Live)". */
+function dropBracketNoise(title: string): string {
+  return title.replace(/\(([^)]*)\)|\[([^\]]*)\]/g, (whole, paren: string | undefined, square: string | undefined) => {
+    const words = foldName(paren ?? square ?? "").split(" ").filter(Boolean);
+    return words.length > 0 && words.every((word) => BRACKET_NOISE_WORDS.has(word)) ? " " : whole;
+  });
+}
+
+/** A title with its decorative bracketed parts and trailing decorations dropped. */
 function normalizeTitle(title: string): string {
-  return foldName(title.replace(/\([^)]*\)|\[[^\]]*\]/g, " ")).replace(TRAILING_NOISE, "").trim();
+  return foldName(dropBracketNoise(title)).replace(TRAILING_NOISE, "").trim();
 }
 
 /**

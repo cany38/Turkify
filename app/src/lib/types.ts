@@ -51,7 +51,7 @@ export interface SearchApiResponse {
   needsYoutubeKey?: boolean;
   /** The keyless road failed and the stored backup key answered instead. */
   usedBackupKey?: boolean;
-  /** YouTube daily quota spent (429); a short warning replaces the raw error text */
+  /** YouTube daily quota spent (403/quotaExceeded); a short warning replaces the raw error text */
   youtubeQuotaExceeded?: boolean;
   /** Offset for the next Spotify page; undefined once Spotify is exhausted. */
   nextSpotifyOffset?: number;

@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { inferDownloadedFormatInfo } from "../src/lib/format-info-cache";
+import { MESSAGES } from "../src/lib/i18n";
 
 test.describe("UX and Frontend fixes verification", () => {
   test("inferDownloadedFormatInfo resolves opus and aac correctly", () => {
@@ -14,8 +15,12 @@ test.describe("UX and Frontend fixes verification", () => {
     expect(m4a?.ext).toBe("m4a");
   });
 
-  test("empty message formatting logic handles blank lists cleanly", () => {
-    const emptySearch = (query: string) => `No results for "${query}"`;
-    expect(emptySearch("test")).toBe('No results for "test"');
+  test("the search empty message comes from the real i18n table", () => {
+    // This test used to build its own string and compare it to itself, so it
+    // passed whatever the app did. Call the message the UI actually shows.
+    expect(MESSAGES.en.search.noResults({ query: "test" })).toBe(
+      "No results for “test”. Try another song or artist.",
+    );
+    expect(MESSAGES.tr.search.noResults({ query: "test" })).toContain("test");
   });
 });

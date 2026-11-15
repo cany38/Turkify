@@ -6,6 +6,12 @@ test.use({ serviceWorkers: "block" });
 
 const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://127.0.0.1:3400";
 
+test.beforeEach(async ({ page }) => {
+  // The labels asserted here are English; pin the locale instead of relying on
+  // the default one.
+  await page.addInitScript(() => localStorage.setItem("turkify:locale:v1", "en"));
+});
+
 const externalTracks = Array.from({ length: 10 }, (_, index) => {
   const number = index + 1;
   return {

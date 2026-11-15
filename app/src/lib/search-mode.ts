@@ -158,10 +158,17 @@ function invalidateSearchSettings(): void {
  */
 export function subscribeSearchSettings(onStoreChange: () => void): () => void {
   if (typeof window === "undefined") return () => {};
-  window.addEventListener("storage", onStoreChange);
+  // A write in another tab arrives as a `storage` event; drop the cached
+  // snapshot first, or `getSearchSettingsSnapshot` would hand back the same
+  // object and React would skip the re-render.
+  const onStorage = () => {
+    cachedSearchSettings = null;
+    onStoreChange();
+  };
+  window.addEventListener("storage", onStorage);
   window.addEventListener(SEARCH_SETTINGS_EVENT, onStoreChange);
   return () => {
-    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener("storage", onStorage);
     window.removeEventListener(SEARCH_SETTINGS_EVENT, onStoreChange);
   };
 }

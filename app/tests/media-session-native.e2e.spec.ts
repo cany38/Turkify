@@ -4,6 +4,12 @@ const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3400";
 
 test.use({ channel: "msedge" });
 
+test.beforeEach(async ({ page }) => {
+  // The labels asserted here are English; pin the locale instead of relying on
+  // the default one.
+  await page.addInitScript(() => localStorage.setItem("turkify:locale:v1", "en"));
+});
+
 test("Edge exposes the playing and restored track through its native media session", async ({ page }) => {
   await page.route("**/api/media/list", (route) => route.fulfill({ json: [] }));
   await page.route("**/api/library", (route) =>
