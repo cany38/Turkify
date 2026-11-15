@@ -1,6 +1,7 @@
 import type { ExternalTrack, LibraryState, Playlist } from "./types";
 import { cleanExternalTracks } from "./library-identity";
 import { getAllTracksFromDB } from "./audio-db";
+import { sanitizePlaylistName } from "./playlist-name";
 
 export const LIBRARY_STORAGE_KEY = "turkify:library:v1";
 export const LIBRARY_STORAGE_VERSION = 1;
@@ -44,7 +45,7 @@ function sanitize(input: LibraryState): StoredLibrary {
     .map((p) => ({
       ...p,
       createdAt: typeof p.createdAt === "number" && Number.isFinite(p.createdAt) ? p.createdAt : 0,
-      name: p.name.trim().slice(0, 60),
+      name: sanitizePlaylistName(p.name),
       trackIds: p.trackIds.filter(
         (id) => typeof id === "string" && isPersistableTrackId(id),
       ),

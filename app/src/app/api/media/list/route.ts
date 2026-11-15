@@ -140,11 +140,11 @@ export async function GET() {
       let duration = known?.size === stat.size && known.modifiedAt === stat.mtimeMs && Number.isFinite(known.duration) && known.duration > 0
         ? known.duration : 0;
       if (!duration) {
-        try {
-          duration = (await inspectAudioFile(path.join(MUSICS_DIR, fileName))).duration ?? 0;
-        } catch {
-          // A failed probe must not remove an otherwise playable song from the list.
-        }
+        // ffmpeg may be missing or fail on a hand-dropped file; a failed probe
+        // leaves the duration at 0 and must never fail the whole list.
+        duration = await inspectAudioFile(path.join(MUSICS_DIR, fileName))
+          .then((info) => info.duration ?? 0)
+          .catch(() => 0);
       }
       if (duration > 0) durations[fileName] = { size: stat.size, modifiedAt: stat.mtimeMs, duration };
       const rawExt = path.extname(fileName);

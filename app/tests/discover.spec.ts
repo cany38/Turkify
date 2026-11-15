@@ -26,11 +26,12 @@ test("while more can come, only whole rounds of two video rows and two song rows
   expect(blocks.map((block) => block.items.length)).toEqual([8, 12, 8, 12]);
 });
 
-test("the end of a finished feed never turns into a run of songs", () => {
+test("a finished feed lays out the rest in whole rows, so nothing is lost", () => {
   const blocks = buildDiscoverBlocks(tracks("v", 20), tracks("s", 100), 4, 6, true);
-  // Two whole rounds, then the last 4 videos (one whole row) and a block of songs.
-  expect(kinds(blocks)).toEqual(["videos", "songs", "videos", "songs", "videos", "songs"]);
-  expect(blocks.map((block) => block.items.length)).toEqual([8, 12, 8, 12, 4, 12]);
+  // Two whole rounds, then the last 4 videos (one whole row) and the remaining
+  // 76 songs in six whole rows; the 4 songs left over do not fill a row.
+  expect(kinds(blocks)).toEqual(["videos", "songs", "videos", "songs", "videos", "songs", "songs", "songs", "songs", "songs", "songs"]);
+  expect(blocks.map((block) => block.items.length)).toEqual([8, 12, 8, 12, 4, 12, 12, 12, 12, 12, 12]);
 });
 
 test("a finished feed drops a half row instead of drawing it", () => {
