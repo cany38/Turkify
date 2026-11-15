@@ -165,7 +165,7 @@ export function WeeklyPicks({
             const liked = likedIdSet.has(track.id);
             const download = downloadStates[track.id];
             const downloaded = downloadedIdSet.has(track.id) || download?.stage === "done";
-            const downloading = download?.stage === "downloading";
+            const downloading = download?.stage === "downloading" || download?.stage === "queued";
             const downloadFailed = download?.stage === "error" || download?.stage === "needs-aac-confirmation";
             return (
               <li key={track.id} className="min-w-0">

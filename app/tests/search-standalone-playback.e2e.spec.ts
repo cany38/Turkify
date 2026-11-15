@@ -4,6 +4,15 @@ const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://127.0.0.1:3400";
 
 test.use({ channel: "msedge", serviceWorkers: "block" });
 
+// No catalog ships with the app (`LIBRARY_TRACKS` is empty): the library is
+// whatever the Musics folder holds. Seed the disk read so "Next" has a library
+// to walk after a standalone search result, the way the old demo catalog did.
+const LIBRARY = [
+  { fileName: "ben-boyleyim.mp3", title: "Ben Böyleyim", artist: "Ayten Alpman", album: "Türkçe Klasikler", duration: 202, size: 2048, modifiedAt: 3 },
+  { fileName: "rondo-alla-turca.mp3", title: "Rondo Alla Turca", artist: "Mozart", album: "Türk Marşı", duration: 243, size: 2048, modifiedAt: 2 },
+  { fileName: "aria-math.mp3", title: "Aria Math", artist: "C418", album: "Minecraft Volume Beta", duration: 173, size: 2048, modifiedAt: 1 },
+];
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.clear();
@@ -56,7 +65,7 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/library", (route) =>
     route.fulfill({ status: 200, json: { state: null } }),
   );
-  await page.route("**/api/media/list", (route) => route.fulfill({ status: 200, json: [] }));
+  await page.route("**/api/media/list", (route) => route.fulfill({ status: 200, json: LIBRARY }));
   await page.route("**/api/suggest**", (route) => route.fulfill({ status: 200, json: { suggestions: [] } }));
   await page.route("**/api/search**", (route) => route.fulfill({
     status: 200,
@@ -123,7 +132,7 @@ test("Search with green shuffle continues from the library in shuffled order", a
   await expect(title).not.toHaveText("Search Seed");
 });
 
-test("Search coerces stored Smart Shuffle to plain shuffle and repeat still locks", async ({ page }) => {
+test("Search plays stored Smart Shuffle as plain shuffle and never suggests", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("turkify:shuffle-mode:v1", "smart");
   });
@@ -135,26 +144,32 @@ test("Search coerces stored Smart Shuffle to plain shuffle and repeat still lock
   await page.getByRole("button", { name: "Play Search Seed", exact: true }).click();
 
   const player = page.getByRole("region", { name: "Player" });
-  // Smart is list-only: starting Search drops the stored purple mode to green.
-  await expect(
-    player.getByRole("button", { name: "Shuffling the playlist; turn on Smart Shuffle", exact: true }),
-  ).toBeVisible();
+  // Smart is list-only: the purple selection is kept (so a later playlist turns
+  // suggestions back on), but Search plays it as plain green shuffle.
   await expect(
     player.getByRole("button", { name: "Smart Shuffle is on; turn it off", exact: true }),
-  ).toHaveCount(0);
+  ).toBeVisible();
 
   const next = player.getByRole("button", { name: "Next track", exact: true });
   await expect(next).toBeEnabled();
 
+  // Repeat cycles in a Search context without dropping the playing song.
   await player.getByRole("button", { name: "Repeat is off; turn on playlist repeat", exact: true }).click();
-  await expect(next).toBeDisabled();
+  await expect(
+    player.getByRole("button", { name: "Playlist repeat is on; repeat this track", exact: true }),
+  ).toBeVisible();
   await expect(player.getByText("Search Seed", { exact: true })).toBeVisible();
 
   await player.getByRole("button", { name: "Playlist repeat is on; repeat this track", exact: true }).click();
-  await expect(next).toBeDisabled();
+  await expect(
+    player.getByRole("button", { name: "This track is repeating; turn repeat off", exact: true }),
+  ).toBeVisible();
   await expect(player.getByText("Search Seed", { exact: true })).toBeVisible();
 
   await player.getByRole("button", { name: "This track is repeating; turn repeat off", exact: true }).click();
+  await expect(
+    player.getByRole("button", { name: "Repeat is off; turn on playlist repeat", exact: true }),
+  ).toBeVisible();
   await expect(next).toBeEnabled();
 
   // No suggestions in Search: Next walks the library, never the mock suggestion.

@@ -12,7 +12,8 @@ import type { PodcastQuality } from "../lib/podcast";
 
 export interface DownloadState {
   trackId: string;
-  stage: "downloading" | "needs-aac-confirmation" | "done" | "error";
+  /** "queued" waits its turn in the serial queue; progress starts once it runs. */
+  stage: "queued" | "downloading" | "needs-aac-confirmation" | "done" | "error";
   message?: string;
   percent?: number;
   phase?: "matching" | "downloading";
@@ -349,7 +350,10 @@ export function useDownload(audioFormat: AudioFormat) {
       cancelledRef.current.delete(id);
       let didRun = false;
       queueIdsRef.current.set(id, id);
-      setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
+      // The task waits its turn behind the serial queue; it only turns
+      // "downloading" (and starts reporting progress) when the queue runs it,
+      // so a waiting row never sits on a frozen "0 %".
+      setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "queued" } }));
       const queued = enqueueQueuedDownload({
         id,
         formatOverride,
@@ -363,7 +367,7 @@ export function useDownload(audioFormat: AudioFormat) {
       if (result === undefined && !didRun) {
         setStates((prev) => {
           const cur = prev[id];
-          if (!cur || cur.stage !== "downloading") return prev;
+          if (!cur || (cur.stage !== "queued" && cur.stage !== "downloading")) return prev;
           const next = { ...prev };
           delete next[id];
           return next;
@@ -438,7 +442,7 @@ export function useDownload(audioFormat: AudioFormat) {
     // killing the other instance's real download is not.
     setStates((prev) => {
       const cur = prev[trackId];
-      if (!cur || cur.stage !== "downloading") return prev;
+      if (!cur || (cur.stage !== "queued" && cur.stage !== "downloading")) return prev;
       const next = { ...prev };
       delete next[trackId];
       return next;

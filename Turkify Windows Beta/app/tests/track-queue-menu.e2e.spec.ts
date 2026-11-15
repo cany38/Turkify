@@ -93,6 +93,27 @@ function player(page: Page): Locator {
   return page.getByRole("region", { name: "Player" });
 }
 
+/**
+ * Opens a row's menu with a right click and returns it.
+ *
+ * The menu closes itself on any scroll, and Playwright scrolls a row into
+ * view right before clicking when it is not fully visible. That scroll event
+ * can land after the menu mounted, so it opened and vanished in the same
+ * breath. Scrolling first and letting the event settle removes the race; the
+ * retry covers the odd frame where it still slips through.
+ */
+async function openMenu(page: Page, title: string): Promise<Locator> {
+  const target = row(page, title);
+  const menu = page.getByRole("dialog", { name: `Options for ${title}` });
+  await expect(async () => {
+    await target.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(120);
+    await target.click({ button: "right" });
+    await expect(menu).toBeVisible({ timeout: 1500 });
+  }).toPass({ timeout: 15_000 });
+  return menu;
+}
+
 test("a right click opens the song menu, and Add to queue plays it next", async ({ page }) => {
   await page.goto(APP_URL);
   const list = page.getByRole("list", { name: "Track list" }).first();
@@ -106,9 +127,7 @@ test("a right click opens the song menu, and Add to queue plays it next", async 
   await row(page, first).getByRole("button", { name: `Play ${first}` }).click();
   await expect(player(page)).toContainText(first);
 
-  await row(page, last).click({ button: "right" });
-  const menu = page.getByRole("dialog", { name: `Options for ${last}` });
-  await expect(menu).toBeVisible();
+  const menu = await openMenu(page, last);
   await expect(menu).toContainText(`${last} Artist`);
   const lastFile = files.find((file) => file.title === last);
   await expect(menu).toContainText(`3:0${(lastFile?.duration ?? 180) - 180}`);
@@ -141,8 +160,7 @@ async function shownTitles(page: Page): Promise<string[]> {
 }
 
 async function enqueue(page: Page, title: string) {
-  await row(page, title).click({ button: "right" });
-  const menu = page.getByRole("dialog", { name: `Options for ${title}` });
+  const menu = await openMenu(page, title);
   await menu.getByRole("button", { name: "Add to queue" }).click();
   await expect(menu).toBeHidden();
 }
@@ -246,8 +264,7 @@ test("collapsing the queue panel keeps only its header", async ({ page }) => {
 });
 
 async function deleteSong(page: Page, title: string) {
-  await row(page, title).first().click({ button: "right" });
-  const menu = page.getByRole("dialog", { name: `Options for ${title}` });
+  const menu = await openMenu(page, title);
   await menu.getByRole("button", { name: "Remove from library" }).click();
   await page.getByRole("button", { name: "Delete", exact: true }).click();
 }
@@ -272,8 +289,8 @@ test("deleting the song playing moves on: to the queue first, then the list", as
 
 test("with nothing playing, Add to queue starts the song", async ({ page }) => {
   await page.goto(APP_URL);
-  await row(page, "Charlie").click({ button: "right" });
-  await page.getByRole("dialog", { name: "Options for Charlie" }).getByRole("button", { name: "Add to queue" }).click();
+  const menu = await openMenu(page, "Charlie");
+  await menu.getByRole("button", { name: "Add to queue" }).click();
   await expect(player(page)).toContainText("Charlie");
 });
 
@@ -305,8 +322,7 @@ test("every list's menu has like, add to playlist and delete, the liked list inc
   await page.goto(APP_URL);
   for (const tab of ["Liked", "All songs"]) {
     await page.getByRole("tab", { name: tab, exact: true }).click();
-    await row(page, "Charlie").click({ button: "right" });
-    const menu = page.getByRole("dialog", { name: "Options for Charlie" });
+    const menu = await openMenu(page, "Charlie");
     await expect(menu.getByRole("button", { name: "Unlike" })).toBeVisible();
     await expect(menu.getByRole("button", { name: "Add to playlist" })).toBeVisible();
     await expect(menu.getByRole("button", { name: "Remove from library" })).toBeVisible();

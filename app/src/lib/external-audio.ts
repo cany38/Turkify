@@ -178,6 +178,8 @@ export async function resolveSpotifyMediaUrl(
   title: string,
   artist: string,
   expectedDuration?: number,
+  /** Cancels the spotDL match (and the search fallback) with the download. */
+  signal?: AbortSignal,
 ): Promise<string | null> {
   let parsed: URL;
   try {
@@ -205,12 +207,13 @@ export async function resolveSpotifyMediaUrl(
     pythonBin(),
     ["-m", "spotdl", "url", canonicalUrl],
     45_000,
+    signal,
   );
   let mediaUrl = result.timedOut || result.code !== 0
     ? null
     : extractMediaUrl(`${result.stdout}\n${result.stderr}`);
   if (!mediaUrl) {
-    const videoId = await resolveYoutubeVideoId(title, artist, expectedDuration);
+    const videoId = await resolveYoutubeVideoId(title, artist, expectedDuration, signal);
     if (videoId) mediaUrl = `https://www.youtube.com/watch?v=${videoId}`;
   }
   if (mediaUrl) {

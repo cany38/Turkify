@@ -34,8 +34,17 @@ test.beforeEach(async ({ page }) => {
 
 test("song remix persists without replacing the general remix", async ({ page }) => {
   await page.addInitScript(() => {
+    // The home tab opens on Liked, and the live library has likes, so the
+    // mocked songs would never show. Seed a library where they are the likes.
+    localStorage.setItem("turkify:library:v1", JSON.stringify({
+      version: 1, likedIds: ["disk-one.mp3", "disk-two.mp3"], removedTrackIds: [], playlists: [], externalTracks: [],
+    }));
     if (!localStorage.getItem("turkify:remix:v1")) localStorage.setItem("turkify:remix:v1", JSON.stringify({ speed: 0.9, reverb: 0, bass: 0 }));
   });
+  // The server's own library must not overwrite the seeded one.
+  await page.route("**/api/library", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ state: null }) }),
+  );
   await page.route("**/api/media/list", (route) => route.fulfill({ json: [
     { fileName: "one.mp3", title: "Remix One", artist: "Test", album: "Test", size: 2048, modifiedAt: 1 },
     { fileName: "two.mp3", title: "Remix Two", artist: "Test", album: "Test", size: 2048, modifiedAt: 1 },
@@ -112,6 +121,8 @@ test("failed deletion preserves likes and playlist membership", async ({ page })
   );
   await page.goto(APP_URL);
   await page.getByRole("button", { name: "Protected song parçasını kitaplıktan kaldır", exact: true }).click();
+  // Removal asks for confirmation first; the alert only follows the confirm.
+  await page.getByRole("dialog").getByRole("button", { name: "Sil", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Protected song" })).toBeVisible();
   const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("turkify:library:v1")!));
   expect(stored.likedIds).toContain("disk-protected.mp3");

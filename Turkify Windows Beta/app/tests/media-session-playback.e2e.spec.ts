@@ -4,6 +4,19 @@ const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3400";
 
 test.use({ channel: "msedge" });
 
+// No catalog ships with the app (`LIBRARY_TRACKS` is empty): the library is
+// whatever the Musics folder holds, so the disk read is seeded with the track
+// this test plays instead of relying on the old demo catalog.
+const TRACK = {
+  fileName: "aria-math.mp3",
+  title: "Aria Math",
+  artist: "C418",
+  album: "Minecraft Volume Beta",
+  duration: 173,
+  size: 2048,
+  modifiedAt: 1,
+};
+
 async function installMediaFakes(page: import("@playwright/test").Page) {
   await page.addInitScript(() => {
     type Handler = ((details: MediaSessionActionDetails) => void) | null;
@@ -94,7 +107,7 @@ test.beforeEach(async ({ page }) => {
   // the default one.
   await page.addInitScript(() => localStorage.setItem("turkify:locale:v1", "en"));
   await installMediaFakes(page);
-  await page.route("**/api/media/list", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/media/list", (route) => route.fulfill({ json: [TRACK] }));
   await page.route("**/api/library", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ state: null }) }),
   );
