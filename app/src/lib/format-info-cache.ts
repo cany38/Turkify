@@ -214,6 +214,16 @@ function scheduleFlush(): void {
   flushTimer = setTimeout(flushEntries, FLUSH_DELAY_MS);
 }
 
+// Another tab writes the shared cache; without this the parsed copy here stays
+// stale until the page reloads.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === FORMAT_INFO_STORAGE_KEY || event.key === null) {
+      cachedEntries = null;
+    }
+  });
+}
+
 export function readStoredFormatInfo(now = Date.now()): Record<string, FormatInfo> {
   return Object.fromEntries(
     Object.entries(readEntries(now)).map(([key, entry]) => [key, entry.info]),

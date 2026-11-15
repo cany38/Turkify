@@ -173,13 +173,6 @@ export async function searchYoutubeWithKey(
     throw new YoutubeDataApiError(`YouTube Data API'ye ulaşılamadı (${reason.slice(0, 120)}).`);
   }
 
-  if (res.status === 403) {
-    // Quota exceeded: seamlessly fallback to InnerTube
-    console.warn("YouTube Data API v3 403 Quota Exceeded. Falling back to InnerTube.");
-    const webPage = await searchYoutube(query, pageToken, signal, options);
-    return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
-  }
-
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     if (isQuotaExceeded(text)) {
@@ -353,7 +346,7 @@ export async function trendingYoutubeWithKey(
 
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    if (res.status === 403 || isQuotaExceeded(body)) {
+    if (isQuotaExceeded(body)) {
       // Quota exceeded: the chart needs a key, so fall back to the keyless
       // trending road rather than failing the feed.
       console.warn("YouTube Data API v3 trend quota exceeded. Falling back to InnerTube.");

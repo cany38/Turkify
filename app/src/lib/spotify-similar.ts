@@ -1,5 +1,28 @@
 import type { ExternalTrack } from "./types";
 
+/**
+ * Ensures a string has no lone surrogate code points, avoiding `URIError: URI malformed`
+ * when encoding or matching.
+ */
+export function ensureWellFormed(value: string): string {
+  if (typeof value !== "string") return "";
+  if (typeof (value as unknown as { toWellFormed?: () => string }).toWellFormed === "function") {
+    return value.toWellFormed();
+  }
+  return value.replace(
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
+    "\uFFFD",
+  );
+}
+
+export function safeEncodeURIComponent(value: string): string {
+  try {
+    return encodeURIComponent(ensureWellFormed(value));
+  } catch {
+    return encodeURIComponent(value.replace(/[\uD800-\uDFFF]/g, ""));
+  }
+}
+
 /** Similar tracks, or the real reason none came. Aborted requests carry neither. */
 export interface SimilarResult {
   tracks: ExternalTrack[];

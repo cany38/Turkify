@@ -342,9 +342,22 @@ export async function embedCoverInM4a(
   }
 }
 
+const EXTENSION_DEFAULT_CODEC: Record<string, string> = {
+  ".m4a": "aac",
+  ".aac": "aac",
+  ".mp3": "mp3",
+  ".flac": "flac",
+  ".wav": "pcm_s16le",
+  ".ogg": "vorbis",
+  ".oga": "vorbis",
+  ".opus": "opus",
+  ".webm": "opus",
+};
+
 export async function inspectAudioFile(
   filePath: string,
 ): Promise<{ codec: string; ext: string; duration?: number }> {
+  const ext = path.extname(filePath).toLowerCase();
   const bundled = path.join(process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl"), "ffmpeg");
   const command = fsSync.existsSync(bundled) ? bundled : "ffmpeg";
   const nullTarget = process.platform === "win32" ? "NUL" : "/dev/null";
@@ -353,12 +366,20 @@ export async function inspectAudioFile(
     ["-hide_banner", "-i", filePath, "-map", "0:a:0", "-t", "0.1", "-f", "null", nullTarget],
     20_000,
   );
-  if (result.timedOut || result.code !== 0) throw new Error("audio validation failed");
+  if (result.timedOut || result.code !== 0) {
+    // A missing ffmpeg binary must not fail the caller: fall back to the
+    // extension's default codec. A file ffmpeg did inspect and reject still
+    // throws, so corrupt audio is not waved through.
+    const missing = !result.timedOut && /spawn .*ENOENT/.test(result.stderr);
+    const fallbackCodec = missing ? EXTENSION_DEFAULT_CODEC[ext] : undefined;
+    if (fallbackCodec) return { codec: fallbackCodec, ext };
+    throw new Error("audio validation failed");
+  }
   const codec = /Audio:\s*([^,\s]+)/i.exec(result.stderr)?.[1]?.toLowerCase();
   if (!codec) throw new Error("audio codec unavailable");
   const match = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(result.stderr);
   const duration = match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;
-  return { codec, ext: path.extname(filePath).toLowerCase(), ...(duration > 0 ? { duration } : {}) };
+  return { codec, ext, ...(duration > 0 ? { duration } : {}) };
 }
 
 /** First valid video id in yt-dlp `--print id` output. */

@@ -8,7 +8,6 @@ app/playwright-report/
 app/.pw-out/
 app/.env*
 app/ios/App/Python.xcframework/
-app/ios/App/app/
 app/ios/App/build/
 .runtime/
 Musics/

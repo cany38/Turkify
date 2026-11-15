@@ -18,6 +18,9 @@ import { HISTORY_KEY, playlistHistoryKey } from "../lib/listening-history";
 
 const initialState: LibraryState = { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [] };
 
+/** Why the last server save did not land; the notice maps it to a message. */
+export type LibrarySaveError = "unreadable" | "tooLarge" | "coverDropped" | null;
+
 /**
  * Upper bound for a cover data URL. Matches the server's per-cover field
  * limit (`library-store.ts` MAX_COVER_LENGTH, 2 MB): a bigger cover is
@@ -99,7 +102,7 @@ export function useLibrary() {
   // Set when a save cannot reach the server record (409 with no state, 503):
   // the local copy stays, the base revision is kept, and the next save
   // retries. Never silently dropped.
-  const [librarySaveError, setLibrarySaveError] = useState<string | null>(null);
+  const [librarySaveError, setLibrarySaveError] = useState<LibrarySaveError>(null);
   // The server state this page last took over. Writing it straight back is an
   // echo, not a save, and an echo that lands after a transfer's merge put the
   // pre-merge library back over it.
@@ -246,27 +249,6 @@ export function useLibrary() {
     };
   }, [adoptServerState]);
 
-  // A finished device transfer merges the main device's likes and playlists
-  // into the server file behind this page's back. The server file is the
-  // source, so when the transfer announces itself, adopt what is there now.
-  useEffect(() => {
-    if (!hydrated) return;
-    const adopt = async () => {
-      try {
-        const res = await fetch("/api/library", { cache: "no-store" });
-        if (!res.ok) return;
-        const answer = await readLibraryAnswer(res);
-        const server = answer?.state ?? null;
-        if (!server || !hasLibraryContent(server)) return;
-        adoptServerState(server, answer?.revision ?? null);
-      } catch {
-        // The next transfer announces itself again; nothing to recover here.
-      }
-    };
-    window.addEventListener("turkify-library-updated", adopt);
-    return () => window.removeEventListener("turkify-library-updated", adopt);
-  }, [hydrated, adoptServerState]);
-
   /**
    * Re-reads the library after a device transfer merged into it.
    *
@@ -352,27 +334,19 @@ export function useLibrary() {
         }
         if (res.status === 503) {
           // Server file unreadable: same as a stateless 409, keep base and retry later.
-          setLibrarySaveError(
-            "Kutuphane dosyasi okunamadi; degisiklikler yerelde sakli, sonra yeniden denenecek.",
-          );
+          setLibrarySaveError("unreadable");
           return;
         }
         if (res.status === 413) {
           // Request body over the server limit: keep the base and tell the
           // user; the next save retries. Oversized covers were stripped above.
-          setLibrarySaveError(
-            "Kutuphane kaydi sunucu boyut sinirini asti; degisiklikler yerelde sakli, sonra yeniden denenecek.",
-          );
+          setLibrarySaveError("tooLarge");
           return;
         }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const answer = await readLibraryAnswer(res);
         if (answer) serverBaseRef.current = { state: payload, revision: answer.revision };
-        setLibrarySaveError(
-          payload === latest
-            ? null
-            : "Kapak gorseli sunucu sinirini astigi icin kaydedilmedi.",
-        );
+        setLibrarySaveError(payload === latest ? null : "coverDropped");
       })
       .catch(() => undefined);
   }, [
@@ -456,11 +430,11 @@ export function useLibrary() {
     setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
     // Drop the list's listening record too, so a future list reusing the id
     // does not inherit the old count.
+    const key = playlistHistoryKey(playlistId);
     try {
       const raw = localStorage.getItem(HISTORY_KEY);
       if (raw) {
         const history = JSON.parse(raw) as Record<string, unknown>;
-        const key = playlistHistoryKey(playlistId);
         if (history && typeof history === "object" && !Array.isArray(history) && key in history) {
           delete history[key];
           localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
@@ -469,6 +443,12 @@ export function useLibrary() {
     } catch {
       // History cleanup is best effort; it must not block the delete.
     }
+    // The player keeps its own in-memory copy of the history and writes the
+    // whole record back on the next track, which resurrects the key deleted
+    // above. Tell it which list went away so it drops the same key.
+    window.dispatchEvent(
+      new CustomEvent("turkify-playlist-deleted", { detail: { playlistId } }),
+    );
   }, []);
 
   const updatePlaylist = useCallback(
