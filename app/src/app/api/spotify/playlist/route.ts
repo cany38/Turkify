@@ -65,9 +65,10 @@ export async function POST(request: NextRequest) {
       tracks = mapFetchedTracks(fetched.tracks, fetched.cover);
       skipped = fetched.tracks.length - tracks.length;
 
-      // A script that stops at 100 tracks is the unpaginated boundary; the web
-      // player pathfinder pages the rest.
-      if (fetched.tracks.length === 100) {
+      // A script that stops near 100 tracks is the unpaginated boundary; a
+      // skipped podcast or local row can leave 99 or 98, so the web player
+      // pathfinder pages the rest.
+      if (fetched.tracks.length >= 95 && fetched.tracks.length <= 100) {
         try {
           const webPl = await fetchSpotifyPlaylistWeb(id);
           if (webPl.tracks.length > 100) {

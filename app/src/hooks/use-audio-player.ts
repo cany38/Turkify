@@ -86,6 +86,8 @@ const PAUSE_FADE_MS = 80;
 const RESUME_FADE_MS = 30;
 /** Recent history packages remembered, so an alternating pair is never re-applied. */
 const APPLIED_MERGE_MEMORY = 20;
+/** Longest track id accepted from another device; matches the history stores. */
+const MAX_ID_LENGTH = 512;
 
 interface PendingPause {
   el: HTMLAudioElement;
@@ -346,7 +348,7 @@ export function useAudioPlayer(options: Options = {}) {
     }
     const merged: ListeningHistory = { ...listeningHistoryRef.current };
     for (const [id, raw] of Object.entries(incoming)) {
-      if (!id || id.length > 200 || id.startsWith("blob:")) continue;
+      if (!id || id.length > MAX_ID_LENGTH || id.startsWith("blob:")) continue;
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
       const record = raw as Record<string, unknown>;
       const count =

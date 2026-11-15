@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ImportedPlaylistTrack } from "../lib/types";
 import type { Locale } from "../lib/i18n";
 import { useI18n } from "./locale-provider";
@@ -113,9 +113,19 @@ export function YoutubePlaylistImport({ onImport, podcast = false }: Props) {
   const [message, setMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
   const inputId = podcast ? "youtube-podcast-playlist-url" : "youtube-playlist-url";
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Closing the modal unmounts this panel; cancel the in-flight import so the
+  // server stops working and no callback fires into a closed view.
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
 
   async function importPlaylist() {
     if (!url.trim()) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setBusy(true);
     setMessage(null);
     try {
@@ -125,6 +135,7 @@ export function YoutubePlaylistImport({ onImport, podcast = false }: Props) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ url, ...(podcast ? { podcast: true } : {}) }),
+        signal: controller.signal,
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
@@ -132,10 +143,14 @@ export function YoutubePlaylistImport({ onImport, podcast = false }: Props) {
       setIsError(false);
       setMessage(t.imported({ count: data.tracks.length, skipped: data.skipped ?? 0 }));
     } catch (e) {
+      if (controller.signal.aborted) return;
       setIsError(true);
       setMessage(e instanceof Error ? e.message : t.privateHint);
     } finally {
-      setBusy(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setBusy(false);
+      }
     }
   }
 
