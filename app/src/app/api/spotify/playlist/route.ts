@@ -4,12 +4,18 @@ import {
   fetchSpotifyPlaylist,
   mapFetchedTracks,
 } from "../../../../lib/spotify-playlist-source";
+import { fetchSpotifyPlaylistWeb } from "../../../../lib/spotify-web";
 
 export const dynamic = "force-dynamic";
 
 function extractPlaylistId(value: string): string | null {
-  const match = value.trim().match(/(?:playlist[/:])([A-Za-z0-9]+)(?:[/?&#]|$)/);
-  return match?.[1] ?? null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/(?:playlist[/:])([A-Za-z0-9]{10,40})(?:[/?&#]|$)/);
+  if (match?.[1]) return match[1];
+  // A bare base62 id pasted without its share link.
+  if (/^[A-Za-z0-9]{10,40}$/.test(trimmed)) return trimmed;
+  return null;
 }
 
 interface SpotifyApiPlaylistTrack {
@@ -46,16 +52,67 @@ export async function POST(request: NextRequest) {
     );
   }
   try {
-    // The list reads through spotDL's own ids; no user key needed, and the
-    // client pages internally.
-    const fetched = await fetchSpotifyPlaylist(id);
-    const tracks = mapFetchedTracks(fetched.tracks, fetched.cover);
-    // Album and cover come with each track from the same read.
-    const skipped = fetched.tracks.length - tracks.length;
+    let tracks: ImportedPlaylistTrack[] = [];
+    let playlistName = "Spotify playlist";
+    let playlistCover: string | undefined;
+    let skipped = 0;
+
+    try {
+      // First try the script path.
+      const fetched = await fetchSpotifyPlaylist(id);
+      playlistName = fetched.name || playlistName;
+      playlistCover = fetched.cover || undefined;
+      tracks = mapFetchedTracks(fetched.tracks, fetched.cover);
+      skipped = fetched.tracks.length - tracks.length;
+
+      // A script that stops at 100 tracks is the unpaginated boundary; the web
+      // player pathfinder pages the rest.
+      if (fetched.tracks.length === 100) {
+        try {
+          const webPl = await fetchSpotifyPlaylistWeb(id);
+          if (webPl.tracks.length > 100) {
+            playlistName = webPl.name || playlistName;
+            playlistCover = webPl.cover || playlistCover;
+            tracks = webPl.tracks.map((t) => ({
+              id: t.id,
+              source: "spotify",
+              spotifyId: t.id.replace(/^spotify-/, ""),
+              spotifyUrl: t.externalUrl,
+              title: t.title,
+              artist: t.artist,
+              album: t.album,
+              duration: t.duration,
+              cover: t.cover,
+            }));
+            skipped = 0;
+          }
+        } catch {
+          // If the web player query fails, keep the 100 tracks from the script.
+        }
+      }
+    } catch {
+      // Script failed: fall back to the web player pathfinder directly.
+      const webPl = await fetchSpotifyPlaylistWeb(id);
+      playlistName = webPl.name || playlistName;
+      playlistCover = webPl.cover || undefined;
+      tracks = webPl.tracks.map((t) => ({
+        id: t.id,
+        source: "spotify",
+        spotifyId: t.id.replace(/^spotify-/, ""),
+        spotifyUrl: t.externalUrl,
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        duration: t.duration,
+        cover: t.cover,
+      }));
+      skipped = 0;
+    }
+
     return NextResponse.json({
       id,
-      name: fetched.name || "Spotify playlist",
-      cover: fetched.cover || undefined,
+      name: playlistName,
+      cover: playlistCover,
       tracks,
       skipped,
     });

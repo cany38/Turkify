@@ -5,7 +5,7 @@ export default defineConfig({
   workers: 1,
   reporter: "list",
   use: {
-    baseURL: "http://127.0.0.1:3403",
+    baseURL: "http://127.0.0.1:3404",
   },
   projects: [
     // Windows'taki `unit` projesiyle parite. iOS'ta `share-gateway.spec.ts`
@@ -15,8 +15,8 @@ export default defineConfig({
     { name: "unit", testMatch: /(?<!\.e2e)\.spec\.ts$/ },
   ],
   webServer: {
-    command: "node node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 3403",
-    url: "http://127.0.0.1:3403/pwa",
+    command: "node node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 3404",
+    url: "http://127.0.0.1:3404/pwa",
     reuseExistingServer: true,
     timeout: 120_000,
   },

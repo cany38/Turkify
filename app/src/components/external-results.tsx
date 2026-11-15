@@ -298,7 +298,8 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           const qualityMenuOpen = qualityMenuFor === track.id;
           const videoHeight = downloadedVideoHeights?.[track.id];
           const st = states[track.id];
-          const isDownloading = st?.stage === "downloading";
+          const isDownloading = st?.stage === "downloading" || st?.stage === "queued";
+          const queued = st?.stage === "queued";
           const isDone = st?.stage === "done";
           const isError = st?.stage === "error";
           const needsAacConfirmation = st?.stage === "needs-aac-confirmation";
@@ -386,7 +387,10 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                       ) : null}
                     </span>
                   </span>
-                  <span className="pointer-events-none relative z-10 hidden shrink-0 text-xs text-[#8A8A8A] sm:block">
+                  <span
+                    className="pointer-events-auto relative z-10 hidden shrink-0 text-xs text-[#8A8A8A] sm:block"
+                    onClick={() => onPlay?.(track)}
+                  >
                     {isPodcast ? (
                       videoHeight ? <VideoQualityBadge height={videoHeight} /> : null
                     ) : fmt === undefined ? (
@@ -453,10 +457,17 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                       {t.download.done}
                     </button>
                   ) : isDownloading ? (
-                    <div role="progressbar" aria-label={t.download.downloading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.percent ?? 0} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
-                      <span className="absolute inset-y-0 left-0 bg-[#F5C518] transition-[width]" style={{ width: `${st.percent ?? 0}%` }} />
-                      <span className="relative">{st.percent ?? 0}%</span>
-                    </div>
+                    queued ? (
+                      <div role="progressbar" aria-label={t.download.queued} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
+                        <span className="absolute inset-y-0 left-0 w-full animate-pulse bg-[#F5C518]/60" />
+                        <span className="relative">{t.download.queued}</span>
+                      </div>
+                    ) : (
+                      <div role="progressbar" aria-label={t.download.downloading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.percent ?? 0} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
+                        <span className="absolute inset-y-0 left-0 bg-[#F5C518] transition-[width]" style={{ width: `${st.percent ?? 0}%` }} />
+                        <span className="relative">{st.percent ?? 0}%</span>
+                      </div>
+                    )
                   ) : (
                     <>
                       <button
@@ -498,19 +509,29 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                   )
                 ) : canRetryAsAac ? (
                   <div className="flex max-w-[25rem] items-center gap-2">
-                    <div
-                      role="progressbar"
-                      aria-label={t.download.downloading}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={st.percent ?? 0}
-                      className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
-                    >
-                      <span
-                        className="absolute inset-y-0 left-0 bg-[#16883F]"
-                        style={{ width: `${st.percent ?? 0}%` }}
-                      />
-                    </div>
+                    {queued ? (
+                      <div
+                        role="progressbar"
+                        aria-label={t.download.queued}
+                        className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
+                      >
+                        <span className="absolute inset-y-0 left-0 w-full animate-pulse bg-[#16883F]/60" />
+                      </div>
+                    ) : (
+                      <div
+                        role="progressbar"
+                        aria-label={t.download.downloading}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={st.percent ?? 0}
+                        className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
+                      >
+                        <span
+                          className="absolute inset-y-0 left-0 bg-[#16883F]"
+                          style={{ width: `${st.percent ?? 0}%` }}
+                        />
+                      </div>
+                    )}
                     <span className="text-[11px] leading-tight text-[#FFCC80]">
                       {needsAacConfirmation
                         ? t.download.opusUnavailableQuestion
@@ -522,7 +543,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                         void download(track, (local) => {
                           onDownloaded?.(local);
                           onFeedback?.(t.download.added({ title: local.title }));
-                        }, "aac");
+                        }, "aac", isPodcast ? podcastQuality : undefined);
                       }}
                       className="min-h-[32px] shrink-0 rounded-full bg-[#1DB954] px-3 text-[11px] font-bold text-black hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
                     >
@@ -535,10 +556,17 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                     <span className="relative">{t.download.matching}</span>
                   </div>
                 ) : isDownloading ? (
-                  <div role="progressbar" aria-label={t.download.downloading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.percent ?? 0} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
-                    <span className="absolute inset-y-0 left-0 bg-[#16883F] transition-[width]" style={{ width: `${st.percent ?? 0}%` }} />
-                    <span className="relative">{st.percent ?? 0}%</span>
-                  </div>
+                  queued ? (
+                    <div role="progressbar" aria-label={t.download.queued} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
+                      <span className="absolute inset-y-0 left-0 w-full animate-pulse bg-[#16883F]/60" />
+                      <span className="relative">{t.download.queued}</span>
+                    </div>
+                  ) : (
+                    <div role="progressbar" aria-label={t.download.downloading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.percent ?? 0} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
+                      <span className="absolute inset-y-0 left-0 bg-[#16883F] transition-[width]" style={{ width: `${st.percent ?? 0}%` }} />
+                      <span className="relative">{st.percent ?? 0}%</span>
+                    </div>
+                  )
                 ) : <button
                   type="button"
                   disabled={alreadyDownloaded || isDone}
@@ -548,7 +576,13 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                       onFeedback?.(t.download.added({ title: local.title }));
                     });
                   }}
-                  aria-label={alreadyDownloaded || isDone ? `${t.download.done}: ${track.title}` : `${t.download.action} ${track.title}`}
+                  aria-label={
+                    alreadyDownloaded || isDone
+                      ? `${t.download.done}: ${track.title}`
+                      : isError
+                        ? `${t.download.failedPrefix} ${track.title}`
+                        : `${t.download.action} ${track.title}`
+                  }
                   className={`flex min-h-[36px] items-center justify-center rounded-full px-4 text-xs font-bold transition-colors focus-visible:outline-2 ${accent.ring} ${
                     showError
                       ? "bg-[#FF0000] text-white hover:bg-[#FF6B6B] hover:text-black"

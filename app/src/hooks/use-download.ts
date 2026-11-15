@@ -8,11 +8,13 @@ import { audioFormatExtension } from "../lib/audio-format";
 import { parseDispositionFileName } from "../lib/download-headers";
 import type { AudioFormat } from "../lib/audio-format";
 import { createProgressId } from "../lib/android-runtime";
+import { mediaDownloadQueue, type DownloadPriority, type DownloadQueueBatch } from "../lib/download-queue";
 import type { PodcastQuality } from "../lib/podcast";
 
 export interface DownloadState {
   trackId: string;
-  stage: "downloading" | "needs-aac-confirmation" | "done" | "error";
+  /** "queued" waits its turn in the serial queue; progress starts once it runs. */
+  stage: "queued" | "downloading" | "needs-aac-confirmation" | "done" | "error";
   message?: string;
   percent?: number;
   phase?: "matching" | "downloading";
@@ -59,11 +61,21 @@ if (typeof window !== "undefined" && !pagehideWired) {
   });
 }
 
+export function enqueueQueuedDownload<T>(input: {
+  id: string;
+  formatOverride?: AudioFormat;
+  run: (signal: AbortSignal) => Promise<T>;
+}): Promise<T | undefined> {
+  const priority: DownloadPriority = input.formatOverride ? "codec" : "normal";
+  return mediaDownloadQueue.enqueue({ id: input.id, priority, run: input.run });
+}
+
 export function useDownload(audioFormat: AudioFormat) {
   const [states, setStates] = useState<Record<string, DownloadState>>({});
   // Downloads continue across page changes; finished/cancelled info lives here.
   const controllersRef = useRef(new Map<string, AbortController>());
   const cancelledRef = useRef(new Set<string>());
+  const queueIdsRef = useRef(new Map<string, string>());
   const doneTimersRef = useRef(new Map<string, number>());
   const mountedRef = useRef(true);
 
@@ -86,24 +98,25 @@ export function useDownload(audioFormat: AudioFormat) {
     });
   }, []);
 
-  const download = useCallback(
+  const performDownload = useCallback(
     async (
       track: ExternalTrack,
       onSaved: (local: LocalTrack) => void,
       formatOverride?: AudioFormat,
       onFailure?: (message: string) => void,
+      queueSignal?: AbortSignal,
       podcastOptions?: PodcastDownloadOptions,
     ): Promise<boolean> => {
       const id = track.id;
-      // A new request starts clean: a cancel that landed as the previous
-      // attempt finished must not make this one's real error read "cancelled".
-      cancelledRef.current.delete(id);
       const requestedFormat = formatOverride ?? audioFormat;
       const videoMode = podcastOptions !== undefined && podcastOptions.quality !== "audio";
       const allowAacFallback = !videoMode && requestedFormat === "opus";
       const videoHeight = videoMode ? Number.parseInt(podcastOptions!.quality, 10) : 0;
       const progressId = createProgressId();
       const controller = new AbortController();
+      const abortFromQueue = () => controller.abort();
+      if (queueSignal?.aborted) controller.abort();
+      queueSignal?.addEventListener("abort", abortFromQueue, { once: true });
       controllersRef.current.set(id, controller);
       activeProgressIds.set(id, progressId);
       let stopped = false;
@@ -131,6 +144,7 @@ export function useDownload(audioFormat: AudioFormat) {
         album: track.album,
         cover: track.cover,
         format: requestedFormat,
+        ...(formatOverride ? { priority: "codec" } : {}),
         ...(podcastOptions ? { podcast: true } : {}),
         ...(videoMode ? { mode: "video", quality: String(videoHeight) } : {}),
       };
@@ -152,7 +166,7 @@ export function useDownload(audioFormat: AudioFormat) {
       try {
         for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
           if (attempt > 0) {
-            if (controller.signal.aborted || cancelledRef.current.has(id)) {
+            if (controller.signal.aborted || queueSignal?.aborted || cancelledRef.current.has(id)) {
               cancelledRef.current.delete(id);
               clearStateEntry(id);
               return false;
@@ -174,7 +188,7 @@ export function useDownload(audioFormat: AudioFormat) {
                 resolve();
               }, { once: true });
             });
-            if (controller.signal.aborted || cancelledRef.current.has(id)) {
+            if (controller.signal.aborted || queueSignal?.aborted || cancelledRef.current.has(id)) {
               cancelledRef.current.delete(id);
               clearStateEntry(id);
               return false;
@@ -194,7 +208,7 @@ export function useDownload(audioFormat: AudioFormat) {
             });
           } catch (err) {
             // Cancelling is not an error: the row goes idle, stays out of the queue count.
-            if (controller.signal.aborted || cancelledRef.current.has(id)) {
+            if (controller.signal.aborted || queueSignal?.aborted || cancelledRef.current.has(id)) {
               cancelledRef.current.delete(id);
               clearStateEntry(id);
               return false;
@@ -252,7 +266,12 @@ export function useDownload(audioFormat: AudioFormat) {
               }));
               return false;
             }
-            if (data.code === "YOUTUBE_RATE_LIMITED") rateLimited = true;
+            if (data.code === "YOUTUBE_RATE_LIMITED") {
+              rateLimited = true;
+              // The provider asked us to back off: the whole queue waits, so
+              // the next row does not walk straight into the same block.
+              mediaDownloadQueue.pauseFor(60_000);
+            }
           } catch {
             const text = await res.text().catch(() => "");
             if (text) msg = text.slice(0, 400);
@@ -393,7 +412,7 @@ export function useDownload(audioFormat: AudioFormat) {
         return true;
       } catch (err) {
         // Cancelling is not an error: the row goes idle, stays out of the queue count.
-        if (controller.signal.aborted || cancelledRef.current.has(id)) {
+        if (controller.signal.aborted || queueSignal?.aborted || cancelledRef.current.has(id)) {
           cancelledRef.current.delete(id);
           clearStateEntry(id);
           return false;
@@ -416,9 +435,82 @@ export function useDownload(audioFormat: AudioFormat) {
         controllersRef.current.delete(id);
         activeProgressIds.delete(id);
         if (timer) clearTimeout(timer);
+        queueSignal?.removeEventListener("abort", abortFromQueue);
       }
     },
     [audioFormat, clearStateEntry],
+  );
+
+  const download = useCallback(
+    async (
+      track: ExternalTrack,
+      onSaved: (local: LocalTrack) => void,
+      formatOverride?: AudioFormat,
+      onFailure?: (message: string) => void,
+      podcastOptions?: PodcastDownloadOptions,
+    ): Promise<boolean> => {
+      const id = track.id;
+      if (mediaDownloadQueue.has(id)) return false;
+      // A new request starts clean: a cancel that landed as the previous
+      // attempt finished must not make this one's real error read "cancelled".
+      cancelledRef.current.delete(id);
+      let didRun = false;
+      queueIdsRef.current.set(id, id);
+      // The task waits its turn behind the serial queue; it only turns
+      // "downloading" (and starts reporting progress) when the queue runs it,
+      // so a waiting row never sits on a frozen "0 %".
+      setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "queued" } }));
+      const queued = enqueueQueuedDownload({
+        id,
+        formatOverride,
+        run: (signal) => {
+          didRun = true;
+          return performDownload(track, onSaved, formatOverride, onFailure, signal, podcastOptions);
+        },
+      });
+      const result = await queued;
+      queueIdsRef.current.delete(id);
+      if (result === undefined && !didRun) {
+        setStates((prev) => {
+          const cur = prev[id];
+          if (!cur || (cur.stage !== "queued" && cur.stage !== "downloading")) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        return false;
+      }
+      return result === true;
+    },
+    [performDownload],
+  );
+
+  const downloadBatch = useCallback(
+    async (
+      batchId: string,
+      tracks: ExternalTrack[],
+      onSaved: (local: LocalTrack) => void,
+      callbacks?: Pick<DownloadQueueBatch<boolean>, "onTaskStart" | "onTaskSettled">,
+      podcastOptionsFor?: (track: ExternalTrack) => PodcastDownloadOptions | undefined,
+    ): Promise<boolean[]> => {
+      for (const track of tracks) {
+        cancelledRef.current.delete(track.id);
+        queueIdsRef.current.set(track.id, track.id);
+      }
+      const queued = mediaDownloadQueue.enqueueBatch({
+        id: batchId,
+        priority: "normal",
+        tasks: tracks.map((track) => ({
+          id: track.id,
+          run: (signal) => performDownload(track, onSaved, undefined, undefined, signal, podcastOptionsFor?.(track)),
+        })),
+        ...callbacks,
+      });
+      const results = await queued;
+      for (const track of tracks) queueIdsRef.current.delete(track.id);
+      return results.map((result) => result === true);
+    },
+    [performDownload],
   );
 
   const clearError = useCallback((trackId: string) => {
@@ -438,14 +530,36 @@ export function useDownload(audioFormat: AudioFormat) {
    */
   const cancelDownload = useCallback((trackId: string) => {
     cancelledRef.current.add(trackId);
-    controllersRef.current.get(trackId)?.abort();
-    const progressId = activeProgressIds.get(trackId);
-    if (progressId) {
-      activeProgressIds.delete(trackId);
-      sendCancel([progressId]);
+    const ownsRun = controllersRef.current.has(trackId);
+    if (ownsRun) {
+      const queueId = queueIdsRef.current.get(trackId);
+      if (queueId) mediaDownloadQueue.cancel(queueId);
+      controllersRef.current.get(trackId)?.abort();
+      const progressId = activeProgressIds.get(trackId);
+      if (progressId) {
+        activeProgressIds.delete(trackId);
+        sendCancel([progressId]);
+      }
+      clearStateEntry(trackId);
+      return;
     }
-    clearStateEntry(trackId);
+    // The id belongs to another hook instance's run (e.g. the second panel
+    // showing the same song). Clearing this panel's optimistic row is safe;
+    // killing the other instance's real download is not.
+    setStates((prev) => {
+      const cur = prev[trackId];
+      if (!cur || (cur.stage !== "queued" && cur.stage !== "downloading")) return prev;
+      const next = { ...prev };
+      delete next[trackId];
+      return next;
+    });
   }, [clearStateEntry]);
+
+  const stopBatch = useCallback((batchId: string) => {
+    // Stop halts the queue; the download already running finishes first, as
+    // the UI promises. Use cancelDownload to kill the in-flight request instead.
+    mediaDownloadQueue.stopBatch(batchId);
+  }, []);
 
   /** Read once so a bulk queue never mistakes a cancelled track for failed. */
   const isCancelled = useCallback((trackId: string) => {
@@ -454,7 +568,7 @@ export function useDownload(audioFormat: AudioFormat) {
     return true;
   }, []);
 
-  return { states, download, clearError, cancelDownload, isCancelled };
+  return { states, download, downloadBatch, clearError, cancelDownload, stopBatch, isCancelled };
 }
 
 function sanitizeFileStem(value: string): string {

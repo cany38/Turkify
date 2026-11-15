@@ -6,10 +6,14 @@ import { useEffect, useRef, useState } from "react";
 const MAX_CONCURRENT_COVERS = 5;
 const COVER_TIMEOUT_MS = 2_000;
 const MAX_RESOLVED_COVERS = 500;
+// Only the first covers to enter the viewport are LCP candidates; the rest are
+// fetched at low priority so they never compete with the audio stream.
+const PRIORITY_COVER_BUDGET = 5;
 
 interface CoverJob {
   cancelled: boolean;
   key: string;
+  priority: boolean;
   urls: string[];
   onReady: (url: string) => void;
 }
@@ -17,9 +21,19 @@ interface CoverJob {
 const pendingJobs: CoverJob[] = [];
 const resolvedCovers = new Map<string, string>();
 let activeJobs = 0;
+let prioritizedCovers = 0;
+// Mounted covers; the budget resets once the last one unmounts so a newly
+// opened page gets its own LCP candidates.
+const mountedCovers = new Set<Element>();
+
+function claimPrioritySlot(): boolean {
+  if (prioritizedCovers >= PRIORITY_COVER_BUDGET) return false;
+  prioritizedCovers += 1;
+  return true;
+}
 
 // One observer for every cover on the page, like the result lists use.
-const visibilityCallbacks = new WeakMap<Element, () => void>();
+const visibilityCallbacks = new WeakMap<Element, (priority: boolean) => void>();
 let sharedObserver: IntersectionObserver | null = null;
 
 function getSharedObserver(): IntersectionObserver | null {
@@ -29,7 +43,7 @@ function getSharedObserver(): IntersectionObserver | null {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
         const callback = visibilityCallbacks.get(entry.target);
-        if (callback) callback();
+        if (callback) callback(claimPrioritySlot());
       }
     },
     { rootMargin: "160px 0px" },
@@ -47,7 +61,7 @@ function rememberCover(key: string, url: string): void {
   }
 }
 
-function preloadCover(url: string): Promise<boolean> {
+function preloadCover(url: string, priority: boolean): Promise<boolean> {
   return new Promise((resolve) => {
     const image = new window.Image();
     let settled = false;
@@ -62,9 +76,10 @@ function preloadCover(url: string): Promise<boolean> {
     };
     const timer = window.setTimeout(() => finish(false), COVER_TIMEOUT_MS);
     image.decoding = "async";
-    // Visible covers are what the eye sees first, so they are not pushed to
-    // the back of the connection queue behind the audio stream.
-    image.fetchPriority = "high";
+    // The first covers in the viewport are what the eye sees first, so they
+    // jump the connection queue; everything else stays low and never makes the
+    // audio stream wait.
+    image.fetchPriority = priority ? "high" : "low";
     image.onload = () => finish(true);
     image.onerror = () => finish(false);
     image.src = url;
@@ -80,7 +95,7 @@ function pumpCoverQueue(): void {
     void (async () => {
       for (const url of job.urls) {
         if (job.cancelled) return;
-        if (await preloadCover(url)) {
+        if (await preloadCover(url, job.priority)) {
           rememberCover(job.key, url);
           if (!job.cancelled) job.onReady(url);
           return;
@@ -96,6 +111,7 @@ function pumpCoverQueue(): void {
 function enqueueCover(
   primary: string,
   fallback: string | undefined,
+  priority: boolean,
   onReady: (url: string) => void,
 ): () => void {
   const urls = Array.from(new Set([primary, fallback].filter((url): url is string => Boolean(url))));
@@ -105,7 +121,7 @@ function enqueueCover(
     const timer = window.setTimeout(() => onReady(cached), 0);
     return () => window.clearTimeout(timer);
   }
-  const job: CoverJob = { cancelled: false, key, urls, onReady };
+  const job: CoverJob = { cancelled: false, key, priority, urls, onReady };
   pendingJobs.push(job);
   pumpCoverQueue();
   return () => {
@@ -123,10 +139,15 @@ interface TrackCoverProps {
   className: string;
 }
 
-/** Throttles cover requests; audio requests never wait in the browser connection queue. */
+/**
+ * Throttles cover requests. Only the first covers to enter the viewport are LCP
+ * candidates and load eagerly at high priority; the rest load lazily at low
+ * priority, so audio requests never wait in the browser connection queue.
+ */
 export function TrackCover({ src, fallbackSrc, className }: TrackCoverProps) {
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const [visible, setVisible] = useState(false);
+  const [priority, setPriority] = useState(false);
   const coverKey = `${src}\n${fallbackSrc ?? ""}`;
   const [ready, setReady] = useState<{ key: string; src: string } | null>(null);
   const readySrc = ready?.key === coverKey ? ready.src : null;
@@ -136,12 +157,18 @@ export function TrackCover({ src, fallbackSrc, className }: TrackCoverProps) {
     if (!host) return;
     const observer = getSharedObserver();
     if (!observer) {
-      const timer = window.setTimeout(() => setVisible(true), 0);
+      const isPriority = claimPrioritySlot();
+      const timer = window.setTimeout(() => {
+        setPriority(isPriority);
+        setVisible(true);
+      }, 0);
       return () => window.clearTimeout(timer);
     }
-    const onVisible = () => {
+    mountedCovers.add(host);
+    const onVisible = (isPriority: boolean) => {
       visibilityCallbacks.delete(host);
       observer.unobserve(host);
+      setPriority(isPriority);
       setVisible(true);
     };
     visibilityCallbacks.set(host, onVisible);
@@ -149,13 +176,17 @@ export function TrackCover({ src, fallbackSrc, className }: TrackCoverProps) {
     return () => {
       visibilityCallbacks.delete(host);
       observer.unobserve(host);
+      mountedCovers.delete(host);
+      if (mountedCovers.size === 0) prioritizedCovers = 0;
     };
   }, []);
 
   useEffect(() => {
     if (!visible || !src) return;
-    return enqueueCover(src, fallbackSrc, (url) => setReady({ key: coverKey, src: url }));
-  }, [coverKey, fallbackSrc, src, visible]);
+    return enqueueCover(src, fallbackSrc, priority, (url) =>
+      setReady({ key: coverKey, src: url }),
+    );
+  }, [coverKey, fallbackSrc, priority, src, visible]);
 
   return (
     <span ref={hostRef} aria-hidden="true" className={`block bg-[#242424] ${className}`}>
@@ -166,7 +197,8 @@ export function TrackCover({ src, fallbackSrc, className }: TrackCoverProps) {
           aria-hidden="true"
           width={48}
           height={48}
-          loading="eager"
+          loading={priority ? "eager" : "lazy"}
+          fetchPriority={priority ? "high" : "low"}
           unoptimized
           onError={() => {
             if (fallbackSrc && readySrc !== fallbackSrc) {

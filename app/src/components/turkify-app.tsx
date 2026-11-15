@@ -56,6 +56,7 @@ import { rankFeaturedItems } from "../lib/listening-history";
 import { useDiscover } from "../hooks/use-discover";
 import { Discover } from "./discover";
 import { libraryArtistSeeds, pickDiscoverSeeds } from "../lib/discover";
+import { useStableHandler } from "../lib/use-stable-handler";
 import { SMART_RECENT_MS } from "../lib/smart-queue";
 import { pushSearchRecent, readSearchRecents, removeSearchRecent } from "../lib/search-recents";
 import { resolveTrackLikeState } from "../lib/library-identity";
@@ -249,19 +250,6 @@ function uniqueTracksById<T extends { id: string }>(tracks: T[]): T[] {
     seen.add(track.id);
     return true;
   });
-}
-
-/**
- * A handler whose identity never changes, always calling the latest one. The
- * player redraws the app four times a second while a song plays, so this keeps
- * a memoized child's props steady and lets it skip those redraws.
- */
-function useStableHandler<A extends unknown[]>(handler: (...args: A) => void): (...args: A) => void {
-  const ref = useRef(handler);
-  useEffect(() => {
-    ref.current = handler;
-  });
-  return useCallback((...args: A) => ref.current(...args), []);
 }
 
 function subscribeGreetingHour(onStoreChange: () => void): () => void {
@@ -497,6 +485,8 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
   const bulkQueueRef = useRef<ExternalTrack[]>([]);
   const bulkNextIndexRef = useRef(0);
   const bulkQualityRef = useRef<PodcastQuality | undefined>(undefined);
+  // The serial download queue knows the running bulk by this id; stop halts it.
+  const bulkBatchIdRef = useRef<string | null>(null);
 
   // The YouTube key lives in the browser only; no writes before the read lands.
   useEffect(() => {
@@ -565,10 +555,12 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
   const handleStopBulkDownload = useCallback(() => {
     if (!playlistBulkRunningRef.current) return;
     bulkStopRef.current = true;
+    const batchId = bulkBatchIdRef.current;
+    if (batchId) playlistDownloader.stopBatch(batchId);
     setPlaylistBulkDownload((previous) =>
       previous?.running ? { ...previous, stopRequested: true } : previous,
     );
-  }, []);
+  }, [playlistDownloader]);
 
   /** Cancel (confirmed): the current download stops, the half file is deleted, finished ones stay. */
   const handleCancelBulkDownload = useCallback(() => {
@@ -576,6 +568,8 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
     bulkCancelRef.current = true;
     const currentId = bulkCurrentIdRef.current;
     if (currentId) playlistDownloader.cancelDownload(currentId);
+    const batchId = bulkBatchIdRef.current;
+    if (batchId) playlistDownloader.stopBatch(batchId);
     setPendingBulkCancel(false);
   }, [playlistDownloader]);
 
@@ -611,103 +605,103 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
   // remix defaults): this phone's blanks only, never an overwrite. Runs at
   // startup and after every finished transfer, so a shared phone lands
   // fully ready without typing keys by hand.
+  //
+  // The values compared against are read when a bundle arrives, not when the
+  // effect was set up: the effect is armed once, so its closure would otherwise
+  // keep the codec, EQ and id mapping of that first render.
+  const adoptInputsRef = useRef({ codecPreference, player, legacyIdMapping: diskLibrary.legacyIdMapping });
+  useEffect(() => {
+    adoptInputsRef.current = { codecPreference, player, legacyIdMapping: diskLibrary.legacyIdMapping };
+  });
   useEffect(() => {
     if (!keysReady) return;
     let cancelled = false;
-    const adopt = async () => {
-      try {
-        const res = await fetch("/api/device-keys", { cache: "no-store" });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        if (cancelled) return;
-        const bundle = ((await res.json()) as { bundle?: Record<string, unknown> | null }).bundle;
-        if (!bundle || typeof bundle !== "object" || cancelled) return;
-        if (!loadYoutubeKey() && isValidYoutubeKey(bundle.youtube)) {
-          if (saveYoutubeKey(bundle.youtube)) setYoutubeKey({ ...bundle.youtube });
-        }
-        const parsedFormat = parseAudioFormat(bundle.audioFormat);
-        if (parsedFormat.ok && markAdoptedSetting("format", parsedFormat.value)) {
-          if (
-            codecPreference.audioFormat === DEFAULT_AUDIO_FORMAT &&
-            parsedFormat.value !== codecPreference.audioFormat
-          ) {
-            codecPreference.setAudioFormat(parsedFormat.value);
+    const adopt = () => {
+      void (async () => {
+        const { codecPreference, player, legacyIdMapping } = adoptInputsRef.current;
+        try {
+          const res = await fetch("/api/device-keys", { cache: "no-store" });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (cancelled) return;
+          const bundle = ((await res.json()) as { bundle?: Record<string, unknown> | null }).bundle;
+          if (!bundle || typeof bundle !== "object" || cancelled) return;
+          if (!loadYoutubeKey() && isValidYoutubeKey(bundle.youtube)) {
+            if (saveYoutubeKey(bundle.youtube)) setYoutubeKey({ ...bundle.youtube });
           }
-        }
-        if (Array.isArray(bundle.eq)) {
-          const eq = sanitizeEq(bundle.eq);
-          if (markAdoptedSetting("eq", JSON.stringify(eq))) {
-            if (isDefaultEq(player.eq) && !isDefaultEq(eq)) player.setEq(eq);
-          }
-        }
-        if (bundle.remix && typeof bundle.remix === "object") {
-          const remix = sanitizeRemix(bundle.remix);
-          // Compared with the stored general preset, not the live remix: a
-          // song's own remix playing right now says nothing about it. The
-          // mark keeps a local reset (Normal preset) from instantly
-          // re-adopting the same remote value; a changed remote value re-arms.
-          if (markAdoptedSetting("remix", JSON.stringify(remix))) {
-            if (isDefaultRemix(readStoredRemix() ?? DEFAULT_REMIX) && !isDefaultRemix(remix)) {
-              player.setGeneralRemix(remix);
+          const parsedFormat = parseAudioFormat(bundle.audioFormat);
+          if (parsedFormat.ok && markAdoptedSetting("format", parsedFormat.value)) {
+            if (
+              codecPreference.audioFormat === DEFAULT_AUDIO_FORMAT &&
+              parsedFormat.value !== codecPreference.audioFormat
+            ) {
+              codecPreference.setAudioFormat(parsedFormat.value);
             }
           }
-        }
-        {
-          // Per-track remix from the main device: its value wins for every
-          // song this phone has not re-tuned since the last sync, so a remix
-          // changed there updates here and one set on the phone stays. A
-          // bundle without the field means the main device holds none.
-          // File-name ids (`disk-...`) are mapped onto this phone's ids.
-          const incoming = bundle.trackRemix;
-          const { adopted, changed } = syncTrackRemixMap(
-            incoming && typeof incoming === "object" && !Array.isArray(incoming) ? incoming : {},
-            readAdoptedTrackRemix(),
-            { read: readTrackRemix, write: writeTrackRemix, remove: removeTrackRemix },
-            (key) => diskLibrary.legacyIdMapping[key] ?? key,
-          );
-          writeAdoptedTrackRemix(adopted);
-          if (changed.length > 0) player.refreshTrackRemix(changed);
-        }
-        if (bundle.history && typeof bundle.history === "object" && !Array.isArray(bundle.history)) {
-          // Old file-name ids ride along as their extension-independent
-          // counterparts, so a renamed track keeps its plays.
-          const remapped: Record<string, unknown> = {};
-          for (const [id, entry] of Object.entries(bundle.history as Record<string, unknown>)) {
-            remapped[diskLibrary.legacyIdMapping[id] ?? id] = entry;
+          if (Array.isArray(bundle.eq)) {
+            const eq = sanitizeEq(bundle.eq);
+            if (markAdoptedSetting("eq", JSON.stringify(eq))) {
+              if (isDefaultEq(player.eq) && !isDefaultEq(eq)) player.setEq(eq);
+            }
           }
-          player.mergeListeningHistory(remapped);
+          if (bundle.remix && typeof bundle.remix === "object") {
+            const remix = sanitizeRemix(bundle.remix);
+            // Compared with the stored general preset, not the live remix: a
+            // song's own remix playing right now says nothing about it. The
+            // mark keeps a local reset (Normal preset) from instantly
+            // re-adopting the same remote value; a changed remote value re-arms.
+            if (markAdoptedSetting("remix", JSON.stringify(remix))) {
+              if (isDefaultRemix(readStoredRemix() ?? DEFAULT_REMIX) && !isDefaultRemix(remix)) {
+                player.setGeneralRemix(remix);
+              }
+            }
+          }
+          {
+            // Per-track remix from the main device: its value wins for every
+            // song this phone has not re-tuned since the last sync, so a remix
+            // changed there updates here and one set on the phone stays. A
+            // bundle without the field means the main device holds none.
+            // File-name ids (`disk-...`) are mapped onto this phone's ids.
+            const incoming = bundle.trackRemix;
+            const { adopted, changed } = syncTrackRemixMap(
+              incoming && typeof incoming === "object" && !Array.isArray(incoming) ? incoming : {},
+              readAdoptedTrackRemix(),
+              { read: readTrackRemix, write: writeTrackRemix, remove: removeTrackRemix },
+              (key) => legacyIdMapping[key] ?? key,
+            );
+            writeAdoptedTrackRemix(adopted);
+            if (changed.length > 0) player.refreshTrackRemix(changed);
+          }
+          if (bundle.history && typeof bundle.history === "object" && !Array.isArray(bundle.history)) {
+            // Old file-name ids ride along as their extension-independent
+            // counterparts, so a renamed track keeps its plays.
+            const remapped: Record<string, unknown> = {};
+            for (const [id, entry] of Object.entries(bundle.history as Record<string, unknown>)) {
+              remapped[legacyIdMapping[id] ?? id] = entry;
+            }
+            player.mergeListeningHistory(remapped);
+          }
+          window.dispatchEvent(new CustomEvent("turkify-settings-adoption-result", {
+            detail: { ok: true },
+          }));
+        } catch (error) {
+          if (cancelled) return;
+          window.dispatchEvent(new CustomEvent("turkify-settings-adoption-result", {
+            detail: {
+              ok: false,
+              message: error instanceof Error ? error.message : String(error),
+            },
+          }));
         }
-        window.dispatchEvent(new CustomEvent("turkify-settings-adoption-result", {
-          detail: { ok: true },
-        }));
-      } catch (error) {
-        if (cancelled) return;
-        window.dispatchEvent(new CustomEvent("turkify-settings-adoption-result", {
-          detail: {
-            ok: false,
-            message: error instanceof Error ? error.message : String(error),
-          },
-        }));
-      }
+      })();
     };
-    void adopt();
+    const timer = setTimeout(adopt, 0);
     window.addEventListener("turkify-library-updated", adopt);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
       window.removeEventListener("turkify-library-updated", adopt);
     };
-  }, [
-    keysReady,
-    codecPreference.audioFormat,
-    codecPreference.setAudioFormat,
-    player.eq,
-    player.remix,
-    player.refreshTrackRemix,
-    player.setGeneralRemix,
-    player.setEq,
-    player.setRemix,
-    player.mergeListeningHistory,
-    diskLibrary.legacyIdMapping,
-  ]);
+  }, [keysReady]);
 
   const nativePlaybackSnapshotRef = useRef<{
     playing: boolean;
@@ -1709,6 +1703,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
 
   const handleDownloadSelectedPlaylist = useCallback(async (quality?: PodcastQuality) => {
     if (!selectedPlaylist || playlistBulkRunningRef.current) return;
+    const batchId = `playlist:${selectedPlaylist.id}`;
     const canResume =
       playlistBulkDownload?.playlistId === selectedPlaylist.id &&
       playlistBulkDownload.outcome === "stopped" &&
@@ -1728,6 +1723,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
     bulkStopRef.current = false;
     bulkCancelRef.current = false;
     bulkCurrentIdRef.current = null;
+    bulkBatchIdRef.current = batchId;
     if (quality) bulkQualityRef.current = quality;
     if (!canResume) {
       bulkQueueRef.current = queue;
@@ -1748,41 +1744,46 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
     });
 
     try {
-      for (let index = bulkNextIndexRef.current; index < queue.length; index += 1) {
-        const track = queue[index]!;
-        // Stop: the current download finishes, queued ones never start. Cancel: the current one stops too.
-        if (bulkStopRef.current || bulkCancelRef.current) break;
-        setPlaylistBulkDownload((previous) =>
-          previous && previous.playlistId === selectedPlaylist.id
-            ? { ...previous, currentTitle: track.title }
-            : previous,
-        );
-        bulkCurrentIdRef.current = track.id;
-        const ok = await playlistDownloader.download(track, (local) => {
-          handleDownloaded(local);
-        }, undefined, undefined, track.podcast && bulkQualityRef.current ? { quality: bulkQualityRef.current, podcast: true } : undefined);
-        bulkCurrentIdRef.current = null;
-        if (bulkCancelRef.current || playlistDownloader.isCancelled(track.id)) {
-          break;
-        }
-        completed += 1;
-        if (!ok) failed += 1;
-        bulkNextIndexRef.current = index + 1;
-        setPlaylistBulkDownload({
-          playlistId: selectedPlaylist.id,
-          running: true,
-          stopRequested: bulkStopRef.current,
-          completed,
-          total: queue.length,
-          failed,
-          outcome: "done",
-          ...(queue[index + 1]?.title
-            ? { currentTitle: queue[index + 1]!.title }
-            : {}),
-        });
-      }
+      // The batch joins the shared serial queue: one download runs at a time,
+      // the rest wait as "queued". Stop halts the batch, cancel kills the
+      // running row too.
+      const queuedTracks = queue.slice(bulkNextIndexRef.current);
+      await playlistDownloader.downloadBatch(batchId, queuedTracks, (local) => {
+        handleDownloaded(local);
+      }, {
+        onTaskStart: (trackId) => {
+          const track = queue.find((candidate) => candidate.id === trackId);
+          if (!track) return;
+          bulkCurrentIdRef.current = track.id;
+          setPlaylistBulkDownload((previous) =>
+            previous && previous.playlistId === selectedPlaylist.id
+              ? { ...previous, currentTitle: track.title }
+              : previous,
+          );
+        },
+        onTaskSettled: (trackId, result) => {
+          if (bulkCurrentIdRef.current === trackId) bulkCurrentIdRef.current = null;
+          if (result === undefined || playlistDownloader.isCancelled(trackId)) return;
+          completed += 1;
+          if (result !== true) failed += 1;
+          const index = queue.findIndex((candidate) => candidate.id === trackId);
+          if (index >= 0) bulkNextIndexRef.current = Math.max(bulkNextIndexRef.current, index + 1);
+          setPlaylistBulkDownload((previous) =>
+            previous && previous.playlistId === selectedPlaylist.id
+              ? {
+                  ...previous,
+                  completed,
+                  failed,
+                  stopRequested: bulkStopRef.current,
+                  currentTitle: queue[bulkNextIndexRef.current]?.title,
+                }
+              : previous,
+          );
+        },
+      }, (track) => (track.podcast && bulkQualityRef.current ? { quality: bulkQualityRef.current, podcast: true } : undefined));
     } finally {
       playlistBulkRunningRef.current = false;
+      bulkBatchIdRef.current = null;
       const outcome = bulkCancelRef.current ? "cancelled" : bulkStopRef.current ? "stopped" : "done";
       bulkStopRef.current = false;
       bulkCancelRef.current = false;
@@ -2455,7 +2456,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
                       {searchRecents.map((track) => {
                         const likeState = resolveTrackLikeState(likedIdsWithAliases, track);
                         const recentsDownloadState = searchDownloader.states[track.id];
-                        const isRecentsDownloading = recentsDownloadState?.stage === "downloading";
+                        const isRecentsDownloading = recentsDownloadState?.stage === "downloading" || recentsDownloadState?.stage === "queued";
                         const isRecentsDownloaded =
                           diskLibrary.downloadedExternalIds.includes(track.id) ||
                           recentsDownloadState?.stage === "done";
@@ -3433,7 +3434,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
         onRemoveCurrent={() => setPendingCurrentRemoval(player.currentTrack ?? null)}
         menuDownloadable={menuSnapshot !== undefined && canDownload}
         menuDownloaded={menuDownloaded}
-        menuDownloading={menuDownloadState?.stage === "downloading"}
+        menuDownloading={menuDownloadState?.stage === "downloading" || menuDownloadState?.stage === "queued"}
         menuDownloadError={
           menuDownloadState?.stage === "error" ? (menuDownloadState.message ?? null) : null
         }

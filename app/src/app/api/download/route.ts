@@ -27,6 +27,7 @@ import { pushJsRuntimeArgs } from "../../../lib/js-runtime";
 import { noteYoutubeFailure } from "../../../lib/youtube-cooldown";
 import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, friendlyYoutubeError, pushCookies, pushFallbackClients } from "../../../lib/yt-dlp-auth";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
+import { acquireServerDownloadSlot, isYoutubeEnforcementSignal, serverDownloadQueue } from "../../../lib/server-download-queue";
 
 export const dynamic = "force-dynamic";
 // The ceiling follows what the route fetches: a video podcast runs minutes,
@@ -345,6 +346,7 @@ export async function POST(request: NextRequest) {
     const value = typeof raw === "number" ? raw : Number.parseFloat(String(raw ?? ""));
     return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
   })();
+  const requestedPriority = record.priority === "codec" ? "codec" : "normal";
 
   let url: string | null = null;
   let useYtDlp = false;
@@ -464,6 +466,20 @@ export async function POST(request: NextRequest) {
   // The client may already be gone (the dupe check above); a listener added
   // to an aborted signal never fires, so the abort is applied by hand.
   if (request.signal.aborted) onRequestAbort();
+  // One heavy provider job at a time: the slot is taken after the cancel
+  // handle is registered, so a cancel reaches a download still waiting in
+  // line, not only the one already running.
+  let releaseServerSlot: (() => void) | undefined;
+  try {
+    releaseServerSlot = await acquireServerDownloadSlot(requestedPriority, jobController.signal);
+  } catch {
+    releaseDownloadLock();
+    clearProgressState();
+    await removeDirWithRetry(workDir).catch(() => {
+      // ignore
+    });
+    return NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
+  }
 
   let result: { code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean } | null = null;
   const abortError = () => NextResponse.json({ error: "İndirme iptal edildi." }, { status: 499 });
@@ -637,6 +653,14 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    if (result.code !== 0 && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
+      serverDownloadQueue.pauseFor(60_000);
+      return NextResponse.json(
+        { code: "YOUTUBE_RATE_LIMITED", error: "YouTube geçici olarak doğrulama istiyor; yeni indirme denenmedi." },
+        { status: 429 },
+      );
+    }
+
     // The match (spotdl) may point at a wrong or unusable video (like an age
     // gate). When the download blows up before starting, a title+artist
     // alternate is found and tried once more; only when no file came down.
@@ -665,6 +689,13 @@ export async function POST(request: NextRequest) {
 
     if (!result) {
       return NextResponse.json({ error: "Indirme baslatilamadi." }, { status: 500 });
+    }
+    if (result.code !== 0 && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
+      serverDownloadQueue.pauseFor(60_000);
+      return NextResponse.json(
+        { code: "YOUTUBE_RATE_LIMITED", error: "YouTube geçici olarak doğrulama istiyor; yeni indirme denenmedi." },
+        { status: 429 },
+      );
     }
     if (result.aborted || jobController.signal.aborted) {
       console.info(`[download] cancelled: ${displayBase}`);
@@ -821,6 +852,7 @@ export async function POST(request: NextRequest) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: `Bilinmeyen hata: ${msg.slice(0, 500)}` }, { status: 500 });
   } finally {
+    releaseServerSlot?.();
     releaseDownloadLock();
     clearProgressState();
     await removeDirWithRetry(workDir).catch(() => {

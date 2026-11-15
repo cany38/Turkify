@@ -1,6 +1,6 @@
 import type { YoutubeTrack } from "./types";
 import { decodeHtmlEntities } from "./html-entities";
-import { searchYoutube, lookupYoutubeVideo, trendingYoutube } from "./youtube-web";
+import { searchYoutube, lookupYoutubeVideo, trendingYoutube, tagYoutubePageToken, parseYoutubePageToken } from "./youtube-web";
 
 /**
  * YouTube through the official Data API v3: the backup road.
@@ -133,6 +133,11 @@ async function durationsOf(ids: string[], apiKey: string, signal?: AbortSignal):
 
 export interface YoutubeKeySearchPage {
   tracks: YoutubeTrack[];
+  /**
+   * The Data API's own cursor, tagged `key:`; undefined on the last page. When
+   * the keyless road answered instead (`fellBackToWeb`), it is that road's
+   * `web:`-tagged cursor, so the search route can round-trip one field safely.
+   */
   nextToken?: string;
   fellBackToWeb?: boolean;
   /** True when the key's quota was the reason the keyless road answered. */
@@ -144,6 +149,10 @@ export interface YoutubeKeySearchPage {
  *
  * If the quota is exceeded (HTTP 403 / quotaExceeded), automatically falls back
  * to InnerTube's keyless search so search keeps answering.
+ *
+ * The two roads issue different cursors, so only a `key:`-tagged `pageToken`
+ * continues this search; a `web:` cursor (the keyless road answered the last
+ * page) starts this road from the top instead of being replayed.
  */
 export async function searchYoutubeWithKey(
   query: string,
@@ -154,6 +163,11 @@ export async function searchYoutubeWithKey(
   options?: { podcast?: boolean },
 ): Promise<YoutubeKeySearchPage> {
   const podcast = options?.podcast === true;
+  const cursor = parseYoutubePageToken(pageToken);
+  const keyCursor = cursor?.owner === "key" ? cursor.token : undefined;
+  // Only a keyless cursor may continue the keyless fallback; a Data API cursor
+  // must never be handed to InnerTube (and vice versa).
+  const webCursor = cursor?.owner === "web" ? pageToken : undefined;
   const url = new URL(YOUTUBE_SEARCH_URL);
   url.searchParams.set("part", "snippet");
   url.searchParams.set("q", query);
@@ -163,7 +177,7 @@ export async function searchYoutubeWithKey(
   // not, or talk shows and interviews would never surface.
   if (!podcast) url.searchParams.set("videoCategoryId", "10");
   url.searchParams.set("key", apiKey);
-  if (pageToken) url.searchParams.set("pageToken", pageToken);
+  if (keyCursor) url.searchParams.set("pageToken", keyCursor);
 
   let res: Response;
   try {
@@ -177,11 +191,11 @@ export async function searchYoutubeWithKey(
     const text = await res.text().catch(() => "");
     if (isQuotaExceeded(text)) {
       console.warn("YouTube Data API v3 quota exceeded. Falling back to InnerTube.");
-      const webPage = await searchYoutube(query, pageToken, signal, options);
+      const webPage = await searchYoutube(query, webCursor, signal, options);
       return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
     }
     try {
-      const webPage = await searchYoutube(query, pageToken, signal, options);
+      const webPage = await searchYoutube(query, webCursor, signal, options);
       if (webPage.tracks.length > 0) {
         return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
       }
@@ -194,7 +208,7 @@ export async function searchYoutubeWithKey(
   const text = await res.text().catch(() => "");
   if (!text || !text.trim()) {
     try {
-      const webPage = await searchYoutube(query, pageToken, signal, options);
+      const webPage = await searchYoutube(query, webCursor, signal, options);
       return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
     } catch {
       return { tracks: [] };
@@ -215,7 +229,7 @@ export async function searchYoutubeWithKey(
     const reasons = (data.error.errors ?? []).map((e) => e.reason).join(" ");
     if (data.error.message?.includes("quota") || reasons.includes("quotaExceeded")) {
       console.warn("YouTube Data API quotaExceeded in payload. Falling back to InnerTube.");
-      const webPage = await searchYoutube(query, pageToken, signal, options);
+      const webPage = await searchYoutube(query, webCursor, signal, options);
       return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
     }
     throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
@@ -230,7 +244,7 @@ export async function searchYoutubeWithKey(
     const track = mapSearchItem(item, durations.get(item.id?.videoId ?? "") ?? 0, podcast);
     if (track) tracks.push(track);
   }
-  return { tracks, nextToken: data.nextPageToken };
+  return { tracks, nextToken: data.nextPageToken ? tagYoutubePageToken("key", data.nextPageToken) : undefined };
 }
 
 /** One video's metadata through `videos.list`; null when the id is unknown. */

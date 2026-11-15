@@ -1,4 +1,5 @@
 import type { ExternalTrack, LibraryState, Playlist } from "./types";
+import { remapLibraryState } from "./library-identity";
 
 /**
  * Folds this page's edits into a library state someone else saved meanwhile.
@@ -187,4 +188,75 @@ function mergePlaylist(before: Playlist | null, own: Playlist, their: Playlist):
   if (imported.length > 0) merged.importedTracks = imported;
   else delete merged.importedTracks;
   return merged;
+}
+
+/**
+ * The server base after an id rename.
+ *
+ * A rename must move the base's ids too. Leaving them behind makes the next
+ * 409 replay the rename as delete + add against the pre-rename ids, and the
+ * changes this page made since it last saw the server are lost in the merge.
+ */
+export function remapServerBase(
+  base: LibraryState | null,
+  mapping: Record<string, string>,
+): LibraryState | null {
+  return base === null ? null : remapLibraryState(base, mapping);
+}
+
+/**
+ * Drops covers until the save body fits the server's limits.
+ *
+ * The server rejects a cover over its per-cover cap and a whole body over its
+ * total cap with a 413, which then stalls every later save. A single oversized
+ * cover goes first; after that, while the encoded body is still too big, the
+ * largest remaining cover comes off. Returns the state to send and whether
+ * anything was dropped, so the caller can tell the user.
+ */
+export function stripOversizedCovers(
+  state: LibraryState,
+  limits: {
+    maxCoverLength: number;
+    maxBodyBytes: number;
+    measureBody: (state: LibraryState) => number;
+  },
+): { state: LibraryState; dropped: boolean } {
+  const { maxCoverLength, maxBodyBytes, measureBody } = limits;
+  const oversized = (cover: string | undefined): boolean =>
+    cover !== undefined && cover.length > maxCoverLength;
+  let dropped = false;
+  let playlists = state.playlists;
+  if (playlists.some((playlist) => oversized(playlist.cover))) {
+    dropped = true;
+    playlists = playlists.map((playlist) =>
+      oversized(playlist.cover) ? { ...playlist, cover: undefined } : playlist,
+    );
+  }
+  let next: LibraryState = dropped ? { ...state, playlists } : state;
+  while (measureBody(next) > maxBodyBytes) {
+    const largest = largestCoverIndex(next.playlists);
+    if (largest < 0) break;
+    dropped = true;
+    next = {
+      ...next,
+      playlists: next.playlists.map((playlist, index) =>
+        index === largest ? { ...playlist, cover: undefined } : playlist,
+      ),
+    };
+  }
+  return { state: next, dropped };
+}
+
+/** Index of the playlist carrying the longest cover, or -1 when none has one. */
+function largestCoverIndex(playlists: readonly Playlist[]): number {
+  let index = -1;
+  let length = 0;
+  playlists.forEach((playlist, position) => {
+    const cover = playlist.cover?.length ?? 0;
+    if (cover > length) {
+      length = cover;
+      index = position;
+    }
+  });
+  return index;
 }
