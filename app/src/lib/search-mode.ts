@@ -65,3 +65,35 @@ export function writeStoredSearchSources(mode: SearchMode, sources: SearchSource
     return false;
   }
 }
+
+/**
+ * Which of the search tab's two panes the user left off on: the search box or
+ * Discover. Remembered so reopening the app lands on the same one.
+ */
+export type SearchTab = "search" | "discover";
+
+export const SEARCH_TAB_STORAGE_KEY = "turkify:search-tab:v1";
+export const DEFAULT_SEARCH_TAB: SearchTab = "search";
+
+export function parseSearchTab(value: unknown): SearchTab | null {
+  return value === "search" || value === "discover" ? value : null;
+}
+
+export function readStoredSearchTab(): SearchTab {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return DEFAULT_SEARCH_TAB;
+    return parseSearchTab(window.localStorage.getItem(SEARCH_TAB_STORAGE_KEY)) ?? DEFAULT_SEARCH_TAB;
+  } catch {
+    return DEFAULT_SEARCH_TAB;
+  }
+}
+
+export function writeStoredSearchTab(tab: SearchTab): boolean {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return false;
+    window.localStorage.setItem(SEARCH_TAB_STORAGE_KEY, tab);
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,65 @@
+import { expect, test } from "@playwright/test";
+
+import { buildDiscoverBlocks, dedupeBySong } from "../src/lib/discover";
+import type { ExternalTrack } from "../src/lib/types";
+
+function tracks(prefix: string, count: number): ExternalTrack[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `${prefix}-${index}`,
+    title: `${prefix} ${index}`,
+    artist: `Artist ${prefix} ${index}`,
+    album: "",
+    duration: 200,
+    cover: "",
+    source: "youtube",
+    videoId: `${prefix}${index}`,
+    externalUrl: "",
+  }));
+}
+
+const kinds = (blocks: ReturnType<typeof buildDiscoverBlocks>) => blocks.map((block) => block.kind);
+
+test("while more can come, only whole rounds of two video rows and two song rows are laid out", () => {
+  // PC: 4 videos and 6 songs a row, so a round is 8 videos and 12 songs.
+  const blocks = buildDiscoverBlocks(tracks("v", 20), tracks("s", 100), 4, 6, false);
+  expect(kinds(blocks)).toEqual(["videos", "songs", "videos", "songs"]);
+  expect(blocks.map((block) => block.items.length)).toEqual([8, 12, 8, 12]);
+});
+
+test("the end of a finished feed never turns into a run of songs", () => {
+  const blocks = buildDiscoverBlocks(tracks("v", 20), tracks("s", 100), 4, 6, true);
+  // Two whole rounds, then the last 4 videos (one whole row) and a block of songs.
+  expect(kinds(blocks)).toEqual(["videos", "songs", "videos", "songs", "videos", "songs"]);
+  expect(blocks.map((block) => block.items.length)).toEqual([8, 12, 8, 12, 4, 12]);
+});
+
+test("a finished feed drops a half row instead of drawing it", () => {
+  // Phone: 2 videos and 3 songs a row.
+  // One round, then 1 video and 2 songs left: neither fills a row, so neither is drawn.
+  const blocks = buildDiscoverBlocks(tracks("v", 5), tracks("s", 8), 2, 3, true);
+  expect(kinds(blocks)).toEqual(["videos", "songs"]);
+  expect(blocks.map((block) => block.items.length)).toEqual([4, 6]);
+});
+
+test("with one side switched off, the other side is laid out alone in whole rows", () => {
+  // 16 songs at 6 a row: two whole rows, the 4 left over are not drawn.
+  const blocks = buildDiscoverBlocks([], tracks("s", 16), 4, 6, true);
+  expect(kinds(blocks)).toEqual(["songs"]);
+  expect(blocks.map((block) => block.items.length)).toEqual([12]);
+});
+
+test("the Spotify and YouTube copies of one song are offered once", () => {
+  const spotify: ExternalTrack = {
+    id: "spotify-gel",
+    title: "Gel",
+    artist: "Umur Doma, Hande Ünsal",
+    album: "",
+    duration: 200,
+    cover: "",
+    source: "spotify",
+    externalUrl: "",
+    previewUrl: null,
+  };
+  const youtube = { ...tracks("y", 1)[0], title: "Umur Doma - Gel (Official Video)", artist: "Umur Doma" };
+  expect(dedupeBySong([spotify, youtube]).map((track) => track.id)).toEqual([spotify.id]);
+});
