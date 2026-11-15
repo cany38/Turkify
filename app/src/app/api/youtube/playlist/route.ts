@@ -8,7 +8,7 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
-  const body = (await request.json().catch(() => null)) as { url?: string } | null;
+  const body = (await request.json().catch(() => null)) as { url?: string; podcast?: boolean } | null;
   const id = body?.url ? extractYoutubePlaylistId(body.url) : null;
   if (!id) {
     return NextResponse.json(
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
     // The list reads via yt-dlp; no user key needed, and the script pages
     // internally.
     const fetched = await fetchYoutubePlaylist(id);
-    const tracks = mapFetchedYoutubeTracks(fetched.tracks, fetched.cover);
+    const tracks = mapFetchedYoutubeTracks(fetched.tracks, fetched.cover, body?.podcast === true);
     const skipped = fetched.tracks.length - tracks.length;
     return NextResponse.json({
       id,

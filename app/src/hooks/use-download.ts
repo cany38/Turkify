@@ -106,13 +106,16 @@ export function useDownload(audioFormat: AudioFormat) {
       activeProgressIds.set(id, progressId);
       let stopped = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const poll = async () => {
+      // One poll chain per attempt: a retry bumps the generation so the old
+      // chain stops rescheduling instead of doubling the progress requests.
+      let pollGeneration = 0;
+      const poll = async (generation: number) => {
         try {
           const response = await fetch(`/api/download?id=${progressId}`, { cache: "no-store" });
           const data = await response.json();
-          if (!stopped && typeof data.percent === "number") setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading", percent: data.percent, ...(data.phase === "matching" ? { phase: "matching" as const } : {}) } }));
+          if (!stopped && generation === pollGeneration && typeof data.percent === "number") setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading", percent: data.percent, ...(data.phase === "matching" ? { phase: "matching" as const } : {}) } }));
         } catch { /* The download request determines success or failure. */ }
-        if (!stopped) timer = setTimeout(poll, 700);
+        if (!stopped && generation === pollGeneration) timer = setTimeout(() => poll(generation), 700);
       };
 
       setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "downloading" } }));
@@ -142,16 +145,96 @@ export function useDownload(audioFormat: AudioFormat) {
         payload.spotifyUrl = (track as { externalUrl: string }).externalUrl ?? "";
       }
 
+      const MAX_RETRIES = 2; // Up to 3 total attempts with exponential backoff
+      let res: Response | null = null;
       try {
-        timer = setTimeout(poll, 700);
-        const res = await fetch("/api/download", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-        });
-        if (!res.ok) {
+        for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+          if (attempt > 0) {
+            if (controller.signal.aborted || cancelledRef.current.has(id)) {
+              cancelledRef.current.delete(id);
+              clearStateEntry(id);
+              return false;
+            }
+            const backoffMs = 1000 * Math.pow(2, attempt - 1);
+            setStates((prev) => ({
+              ...prev,
+              [id]: {
+                trackId: id,
+                stage: "downloading",
+                message: `Yeniden deneniyor (${attempt}/${MAX_RETRIES})...`,
+                percent: prev[id]?.percent,
+              },
+            }));
+            await new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, backoffMs);
+              controller.signal.addEventListener("abort", () => {
+                clearTimeout(t);
+                resolve();
+              }, { once: true });
+            });
+            if (controller.signal.aborted || cancelledRef.current.has(id)) {
+              cancelledRef.current.delete(id);
+              clearStateEntry(id);
+              return false;
+            }
+          }
+
+          pollGeneration += 1;
+          const generation = pollGeneration;
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => poll(generation), 700);
+          try {
+            res = await fetch("/api/download", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+              signal: controller.signal,
+            });
+          } catch (err) {
+            // Cancelling is not an error: the row goes idle, stays out of the queue count.
+            if (controller.signal.aborted || cancelledRef.current.has(id)) {
+              cancelledRef.current.delete(id);
+              clearStateEntry(id);
+              return false;
+            }
+            if (attempt < MAX_RETRIES) continue;
+            const msg = err instanceof Error ? err.message : String(err);
+            setStates((prev) => ({
+              ...prev,
+              [id]: {
+                trackId: id,
+                stage: "error",
+                message: msg.slice(0, 400),
+                ...(allowAacFallback ? { aacRetryAvailable: true } : {}),
+              },
+            }));
+            onFailure?.(msg.slice(0, 400));
+            return false;
+          }
+
+          if (res.ok) {
+            const declaredSize = Number(res.headers.get("X-File-Size") ?? res.headers.get("Content-Length"));
+            if (Number.isFinite(declaredSize) && declaredSize > 0 && declaredSize < 1024) {
+              void res.body?.cancel().catch(() => undefined);
+              if (attempt < MAX_RETRIES) continue;
+              stopped = true;
+              setStates((prev) => ({
+                ...prev,
+                [id]: {
+                  trackId: id,
+                  stage: "error",
+                  message: "Dosya cok kucuk veya bos.",
+                  ...(allowAacFallback ? { aacRetryAvailable: true } : {}),
+                },
+              }));
+              onFailure?.("Dosya cok kucuk veya bos.");
+              return false;
+            }
+            break;
+          }
+
           let msg = `HTTP ${res.status}`;
+          let rateLimited = false;
           try {
             const data = (await res.json()) as { code?: string; error?: string };
             if (data.error) msg = data.error;
@@ -167,10 +250,26 @@ export function useDownload(audioFormat: AudioFormat) {
               }));
               return false;
             }
+            if (data.code === "YOUTUBE_RATE_LIMITED") rateLimited = true;
           } catch {
             const text = await res.text().catch(() => "");
             if (text) msg = text.slice(0, 400);
           }
+          // Do not retry on non-transient client errors or a YouTube rate limit
+          if (rateLimited || res.status === 400 || res.status === 404 || res.status === 409 || res.status === 499) {
+            setStates((prev) => ({
+              ...prev,
+              [id]: {
+                trackId: id,
+                stage: "error",
+                message: msg,
+                ...(allowAacFallback ? { aacRetryAvailable: true } : {}),
+              },
+            }));
+            onFailure?.(msg);
+            return false;
+          }
+          if (attempt < MAX_RETRIES) continue;
           setStates((prev) => ({
             ...prev,
             [id]: {
@@ -184,21 +283,9 @@ export function useDownload(audioFormat: AudioFormat) {
           return false;
         }
 
-        stopped = true;
+        if (!res) return false;
         const declaredSize = Number(res.headers.get("X-File-Size") ?? res.headers.get("Content-Length"));
-        if (Number.isFinite(declaredSize) && declaredSize > 0 && declaredSize < 1024) {
-          setStates((prev) => ({
-            ...prev,
-            [id]: {
-              trackId: id,
-              stage: "error",
-              message: "Dosya cok kucuk veya bos.",
-              ...(allowAacFallback ? { aacRetryAvailable: true } : {}),
-            },
-          }));
-          onFailure?.("Dosya cok kucuk veya bos.");
-          return false;
-        }
+        stopped = true;
         // The file already sits in Musics on the server; hauling the same
         // bytes to the browser again would stall the tick for nothing.
         void res.body?.cancel().catch(() => undefined);

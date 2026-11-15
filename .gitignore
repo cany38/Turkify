@@ -5,6 +5,7 @@ app/*.tsbuildinfo
 app/dist-mobile/
 app/test-results/
 app/playwright-report/
+app/.pw-out/
 app/.env*
 app/ios/App/Python.xcframework/
 app/ios/App/app/

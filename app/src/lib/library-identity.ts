@@ -27,10 +27,30 @@ export function remapLibraryState(
     playlists: state.playlists.map((playlist) => ({
       ...playlist,
       trackIds: unique(playlist.trackIds),
+      ...(playlist.importedTracks
+        ? {
+            importedTracks: playlist.importedTracks.map((track) =>
+              track.localTrackId ? { ...track, localTrackId: remap(track.localTrackId) } : track,
+            ),
+          }
+        : {}),
     })),
     removedTrackIds: unique(state.removedTrackIds),
-    externalTracks: state.externalTracks,
+    externalTracks: remapExternalTracks(state.externalTracks ?? [], remap),
   };
+}
+
+/** Carries an id rename into the stream copies too, dropping duplicates. */
+function remapExternalTracks(tracks: ExternalTrack[], remap: (id: string) => string): ExternalTrack[] {
+  const seen = new Set<string>();
+  const out: ExternalTrack[] = [];
+  for (const track of tracks) {
+    const id = remap(track.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id === track.id ? track : { ...track, id });
+  }
+  return out;
 }
 
 const MAX_EXTERNAL_TRACKS = 2_000;
@@ -50,6 +70,7 @@ function isExternalRecord(value: unknown): value is Record<string, unknown> {
 export function cleanExternalTracks(value: unknown): ExternalTrack[] {
   if (!Array.isArray(value)) return [];
   const out: ExternalTrack[] = [];
+  const seen = new Set<string>();
   for (const item of value) {
     if (!isExternalRecord(item)) continue;
     if (item.source !== "spotify" && item.source !== "youtube") continue;
@@ -63,8 +84,10 @@ export function cleanExternalTracks(value: unknown): ExternalTrack[] {
       duration: typeof item.duration === "number" && Number.isFinite(item.duration) ? item.duration : 0,
       cover: typeof item.cover === "string" ? item.cover.slice(0, MAX_EXTERNAL_COVER_LENGTH) : "/covers/demo-01.svg",
     };
+    if (seen.has(base.id)) continue;
     if (item.source === "youtube") {
       if (typeof item.videoId !== "string" || !item.videoId) continue;
+      seen.add(base.id);
       out.push({
         ...base,
         source: "youtube",
@@ -73,6 +96,7 @@ export function cleanExternalTracks(value: unknown): ExternalTrack[] {
         ...(item.podcast === true ? { podcast: true } : {}),
       });
     } else {
+      seen.add(base.id);
       out.push({
         ...base,
         source: "spotify",

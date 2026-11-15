@@ -15,18 +15,6 @@ import { randomUUID } from "node:crypto";
 
 export const dynamic = "force-dynamic";
 
-const AUDIO_EXT = new Set([
-  ".mp3",
-  ".m4a",
-  ".opus",
-  ".ogg",
-  ".oga",
-  ".webm",
-  ".wav",
-  ".flac",
-  ".aac",
-]);
-
 // Video podcasts land in the same folder; the player reads their audio track
 // and the rows wear a video-quality badge. The list carries the wide video
 // set so a hand-added video shows up too.
@@ -36,6 +24,50 @@ const VIDEO_EXT = new Set<string>([...VIDEO_EXTENSIONS, ...VIDEO_MEDIA_EXTENSION
 // enough for that one.
 const VIDEO_BY_EXT = new Set<string>(Array.from(VIDEO_EXT).filter((extension) => extension !== ".webm"));
 const ALLOWED_EXT = new Set([...ALLOWED_MEDIA_EXTENSIONS, ...AUDIO_MEDIA_EXTENSIONS, ...VIDEO_EXT]);
+
+/**
+ * Derives title/artist/album from a file name when no info record exists.
+ * Handles "Artist - Title", "Artist - Album - Title", "01 - Artist - Title",
+ * percent-encoded names and underscores. The Windows build keeps this in
+ * track-meta; the list needs the same fallback so a recordless file shows its
+ * real name instead of the raw stem.
+ */
+function parseFilenameMetadataFallback(fileName: string): {
+  title: string;
+  artist: string;
+  album: string;
+} {
+  const ext = path.extname(fileName);
+  let stem = fileName.slice(0, fileName.length - ext.length);
+
+  try {
+    if (stem.includes("%")) stem = decodeURIComponent(stem);
+  } catch {
+    // ignore decode error
+  }
+
+  stem = stem.replace(/_/g, " ").replace(/\s+/g, " ").trim();
+
+  // Strip leading track numbers like "01 - ", "01. ", "1 - "
+  const trackNumMatch = /^(\d{1,3}[\s._-]+)(.+)$/.exec(stem);
+  if (trackNumMatch && trackNumMatch[2]) {
+    stem = trackNumMatch[2].trim();
+  }
+
+  const parts = stem.split(/\s+-\s+/);
+  if (parts.length >= 3) {
+    return {
+      artist: parts[0].trim(),
+      album: parts[1].trim(),
+      title: parts.slice(2).join(" - ").trim() || stem,
+    };
+  }
+  if (parts.length === 2) {
+    return { artist: parts[0].trim(), album: "", title: parts[1].trim() || stem };
+  }
+
+  return { title: stem || "Bilinmeyen Parça", artist: "", album: "" };
+}
 
 /**
  * Lists the audio files at the root of the `Musics` folder.
@@ -145,12 +177,13 @@ export async function GET() {
           }
         }
       }
+      const fallbackMeta = parseFilenameMetadataFallback(fileName);
       items.push({
         duration,
         fileName,
-        title: entryMeta?.title || stem,
-        artist: entryMeta?.artist ?? "",
-        album: entryMeta?.album ?? "",
+        title: entryMeta?.title || fallbackMeta.title || stem,
+        artist: entryMeta?.artist || fallbackMeta.artist || "",
+        album: entryMeta?.album || fallbackMeta.album || "",
         ...(entryMeta?.origin ? { origin: entryMeta.origin } : {}),
         ...(coverFile ? { coverFile } : {}),
         ...(entryMeta?.externalId ? { externalId: entryMeta.externalId } : {}),

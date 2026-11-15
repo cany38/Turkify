@@ -9,15 +9,22 @@ import type {
   PlaylistMutationResult,
 } from "../lib/types";
 import { loadLibrary, migrateLocalIdsToDisk, saveLibrary } from "../lib/storage";
+import { sanitizePlaylistName } from "../lib/playlist-name";
 import { toTurkishLower } from "../data/tracks";
 import { useI18n } from "../components/locale-provider";
 import { remapLibraryState } from "../lib/library-identity";
 import { mergeLibraryChanges, sameLibraryState } from "../lib/library-merge";
+import { HISTORY_KEY, playlistHistoryKey } from "../lib/listening-history";
 
 const initialState: LibraryState = { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [] };
 
-/** Upper bound for cover data URLs: 50 MB (the server file carries it). */
-const MAX_COVER_DATA_URL_LENGTH = 50 * 1024 * 1024;
+/**
+ * Upper bound for a cover data URL. Matches the server's per-cover field
+ * limit (`library-store.ts` MAX_COVER_LENGTH, 2 MB): a bigger cover is
+ * dropped by the server (or rejected as an oversized body) and vanishes on
+ * the next reload.
+ */
+const MAX_COVER_DATA_URL_LENGTH = 2 * 1024 * 1024;
 
 function normalizeName(name: string): string {
   return toTurkishLower(name.trim());
@@ -31,6 +38,23 @@ function hasLibraryContent(state: LibraryState): boolean {
     state.removedTrackIds.length > 0 ||
     (state.externalTracks ?? []).length > 0
   );
+}
+
+/**
+ * Drops covers over the server's per-cover limit before a save, so one
+ * oversized cover cannot stall every later save with a 413. Returns the
+ * same object when nothing needs dropping.
+ */
+function stripOversizedCovers(state: LibraryState): LibraryState {
+  const oversized = (cover: string | undefined): boolean =>
+    cover !== undefined && cover.length > MAX_COVER_DATA_URL_LENGTH;
+  if (!state.playlists.some((p) => oversized(p.cover))) return state;
+  return {
+    ...state,
+    playlists: state.playlists.map((p) =>
+      oversized(p.cover) ? { ...p, cover: undefined } : p,
+    ),
+  };
 }
 
 /** `{ state, revision }` from a library answer; an older server has no revision. */
@@ -300,11 +324,13 @@ export function useLibrary() {
         // names the revision it builds on.
         const latest = currentState();
         const base = serverBaseRef.current;
+        // A cover over the server's limit would make the whole body fail.
+        const payload = stripOversizedCovers(latest);
         const res = await fetch("/api/library", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            state: latest,
+            state: payload,
             ...(base.revision !== null ? { baseRevision: base.revision } : {}),
           }),
         });
@@ -331,10 +357,22 @@ export function useLibrary() {
           );
           return;
         }
+        if (res.status === 413) {
+          // Request body over the server limit: keep the base and tell the
+          // user; the next save retries. Oversized covers were stripped above.
+          setLibrarySaveError(
+            "Kutuphane kaydi sunucu boyut sinirini asti; degisiklikler yerelde sakli, sonra yeniden denenecek.",
+          );
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const answer = await readLibraryAnswer(res);
-        if (answer) serverBaseRef.current = { state: latest, revision: answer.revision };
-        setLibrarySaveError(null);
+        if (answer) serverBaseRef.current = { state: payload, revision: answer.revision };
+        setLibrarySaveError(
+          payload === latest
+            ? null
+            : "Kapak gorseli sunucu sinirini astigi icin kaydedilmedi.",
+        );
       })
       .catch(() => undefined);
   }, [
@@ -382,7 +420,7 @@ export function useLibrary() {
 
   const createPlaylist = useCallback(
     (rawName: string, cover?: string): CreatePlaylistResult => {
-      const name = rawName.trim();
+      const name = sanitizePlaylistName(rawName, "");
       if (name.length === 0) {
         return { ok: false, message: t.playlists.emptyName };
       }
@@ -416,6 +454,21 @@ export function useLibrary() {
 
   const deletePlaylist = useCallback((playlistId: string) => {
     setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+    // Drop the list's listening record too, so a future list reusing the id
+    // does not inherit the old count.
+    try {
+      const raw = localStorage.getItem(HISTORY_KEY);
+      if (raw) {
+        const history = JSON.parse(raw) as Record<string, unknown>;
+        const key = playlistHistoryKey(playlistId);
+        if (history && typeof history === "object" && !Array.isArray(history) && key in history) {
+          delete history[key];
+          localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+        }
+      }
+    } catch {
+      // History cleanup is best effort; it must not block the delete.
+    }
   }, []);
 
   const updatePlaylist = useCallback(
@@ -427,7 +480,7 @@ export function useLibrary() {
       if (!target) return { ok: false, message: t.playlists.notFound };
       let nextName = target.name;
       if (patch.name !== undefined) {
-        const name = patch.name.trim().slice(0, 60);
+        const name = sanitizePlaylistName(patch.name, "");
         if (name.length === 0) return { ok: false, message: t.playlists.emptyName };
         const normalized = normalizeName(name);
         const duplicate = playlists.some(
@@ -622,6 +675,9 @@ export function useLibrary() {
     setPlaylists(next.playlists);
     setRemovedTrackIds(next.removedTrackIds);
     setExternalTracks(next.externalTracks);
+    // The server base has to follow the remap: a later 409 would otherwise
+    // merge against the pre-remap ids and read the rename as delete + add.
+    serverBaseRef.current = { ...serverBaseRef.current, state: next };
     return true;
   }, []);
 
@@ -639,6 +695,9 @@ export function useLibrary() {
     setLikedIds((prev) => prev.filter((id) => id !== trackId));
   }, []);
 
+  /** Clears the save-error notice once the UI has shown it. */
+  const clearLibrarySaveError = useCallback(() => setLibrarySaveError(null), []);
+
   return {
     likedIds,
     playlists,
@@ -646,6 +705,7 @@ export function useLibrary() {
     externalTracks,
     hydrated,
     librarySaveError,
+    clearLibrarySaveError,
     isLiked,
     toggleLike,
     unlikeIds,

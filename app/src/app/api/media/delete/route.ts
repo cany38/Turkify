@@ -18,6 +18,15 @@ export async function POST(request: NextRequest) {
   // empty the library through the API.
   const rejected = hostOnlyRejection(request);
   if (rejected) return rejected;
+
+  // A cross-site page must not delete from the library either; the request
+  // has to come from this server's own origin.
+  const host = request.headers.get("host") ?? "";
+  const origin = request.headers.get("origin");
+  if (origin && origin !== `http://${host}` && origin !== `https://${host}`) {
+    return NextResponse.json({ error: "Yetkisiz CSRF isteği." }, { status: 403 });
+  }
+
   let body: unknown;
   try {
     body = await request.json();
