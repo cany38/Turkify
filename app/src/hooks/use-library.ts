@@ -19,7 +19,13 @@ import { HISTORY_KEY, playlistHistoryKey } from "../lib/listening-history";
 const initialState: LibraryState = { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [] };
 
 /** Why the last server save did not land; the notice maps it to a message. */
-export type LibrarySaveError = "unreadable" | "tooLarge" | "coverDropped" | null;
+export type LibrarySaveError = "unreadable" | "tooLarge" | null;
+
+/**
+ * A save that landed but left something behind. The record is safe on the
+ * server, so the notice maps it to an informational message, not an error.
+ */
+export type LibrarySaveNotice = "coverDropped" | null;
 
 /**
  * Upper bound for a cover data URL. Matches the server's per-cover field
@@ -103,6 +109,9 @@ export function useLibrary() {
   // the local copy stays, the base revision is kept, and the next save
   // retries. Never silently dropped.
   const [librarySaveError, setLibrarySaveError] = useState<LibrarySaveError>(null);
+  // A save that landed but dropped an oversized cover: the record is safe, so
+  // this is information the user sees, never a failure.
+  const [librarySaveNotice, setLibrarySaveNotice] = useState<LibrarySaveNotice>(null);
   // The server state this page last took over. Writing it straight back is an
   // echo, not a save, and an echo that lands after a transfer's merge put the
   // pre-merge library back over it.
@@ -323,6 +332,7 @@ export function useLibrary() {
           if (answer?.state) {
             adoptServerState(answer.state, answer.revision);
             setLibrarySaveError(null);
+            setLibrarySaveNotice(null);
           } else if (answer) {
             // No usable record on the server (missing or corrupt): build on
             // its revision and save again, so this page's library replaces
@@ -346,7 +356,8 @@ export function useLibrary() {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const answer = await readLibraryAnswer(res);
         if (answer) serverBaseRef.current = { state: payload, revision: answer.revision };
-        setLibrarySaveError(payload === latest ? null : "coverDropped");
+        setLibrarySaveError(null);
+        setLibrarySaveNotice(payload === latest ? null : "coverDropped");
       })
       .catch(() => undefined);
   }, [
@@ -677,6 +688,8 @@ export function useLibrary() {
 
   /** Clears the save-error notice once the UI has shown it. */
   const clearLibrarySaveError = useCallback(() => setLibrarySaveError(null), []);
+  /** Clears the cover-dropped notice once the UI has shown it. */
+  const clearLibrarySaveNotice = useCallback(() => setLibrarySaveNotice(null), []);
 
   return {
     likedIds,
@@ -686,6 +699,8 @@ export function useLibrary() {
     hydrated,
     librarySaveError,
     clearLibrarySaveError,
+    librarySaveNotice,
+    clearLibrarySaveNotice,
     isLiked,
     toggleLike,
     unlikeIds,

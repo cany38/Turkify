@@ -16,7 +16,7 @@
 
 export type Locale = "tr" | "en" | "az";
 
-export const DEFAULT_LOCALE: Locale = "en";
+export const DEFAULT_LOCALE: Locale = "tr";
 
 export const LOCALE_STORAGE_KEY = "turkify:locale:v1";
 
@@ -488,6 +488,7 @@ export interface Messages {
   download: {
     action: string;
     downloading: string;
+    queued: string;
     downloadingPlay: string;
     matching: string;
     done: string;
@@ -1030,6 +1031,7 @@ const TR: Messages = {
   download: {
     action: "İndir",
     downloading: "İndiriliyor...",
+    queued: "Kuyrukta",
     downloadingPlay: "Şimdi indiriliyor, inince çalmaya başlayacak.",
     matching: "Eşleşiyor…",
     done: "İndirildi",
@@ -1588,6 +1590,7 @@ const EN: Messages = {
   download: {
     action: "Download",
     downloading: "Downloading...",
+    queued: "Queued",
     downloadingPlay: "Downloading now, it starts playing when it lands.",
     matching: "Matching…",
     done: "Downloaded",
@@ -2131,6 +2134,7 @@ const AZ: Messages = {
   download: {
     action: "Endir",
     downloading: "Endirilir...",
+    queued: "Növbədə",
     downloadingPlay: "İndi endirilir, düşəndə çalmağa başlayacaq.",
     matching: "Uyğun nəticə tapılır…",
     done: "Endirildi",

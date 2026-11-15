@@ -805,11 +805,13 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
       ? null
       : dockVideoSource;
 
-  // A new track opens its video window again, even after a PiP close.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+  // A new track opens its video window again, even after a PiP close. Derived
+  // during render instead of an effect, so the dock never flashes closed.
+  const [videoDockTrackId, setVideoDockTrackId] = useState(player.currentTrackId);
+  if (videoDockTrackId !== player.currentTrackId) {
+    setVideoDockTrackId(player.currentTrackId);
     setVideoDockOpen(true);
-  }, [player.currentTrackId]);
+  }
   // Most listened, mixed: a heavy list jumps ahead, unless a song outlistens it.
   //
   // The ranking needs both halves of `allTracks`. Lists hydrate from
@@ -2033,7 +2035,9 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
           {removeError && <p role="alert" className="mb-4 text-sm text-[#FFB4BC]">{removeError}</p>}
           <LibrarySaveNotice
             message={library.librarySaveError}
+            notice={library.librarySaveNotice}
             onDismiss={library.clearLibrarySaveError}
+            onDismissNotice={library.clearLibrarySaveNotice}
           />
           {view === "home" && (
             <div className="flex flex-col gap-8">

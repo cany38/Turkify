@@ -18,6 +18,8 @@ export interface DownloadState {
   phase?: "matching" | "downloading";
   /** When the Opus request fails for another reason too, the user may try AAC. */
   aacRetryAvailable?: boolean;
+  /** YouTube's bot check refused the download; the row shows how to get a new IP. */
+  youtubeBlocked?: boolean;
 }
 
 /** Podcast rows pick a quality: audio-only, or a video capped at a height. */
@@ -263,6 +265,8 @@ export function useDownload(audioFormat: AudioFormat) {
                 trackId: id,
                 stage: "error",
                 message: msg,
+                // The row shows the "get a new IP" hint instead of a bare error.
+                ...(rateLimited ? { youtubeBlocked: true } : {}),
                 ...(allowAacFallback ? { aacRetryAvailable: true } : {}),
               },
             }));
