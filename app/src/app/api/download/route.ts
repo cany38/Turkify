@@ -379,13 +379,16 @@ export async function POST(request: NextRequest) {
     if (query.length < 2 || query.length > 200) {
       return NextResponse.json({ error: "Sorgu cok kisa veya cok uzun." }, { status: 400 });
     }
-    url = query;
+    // Plain text is not a URL: yt-dlp resolves it through a search.
+    url = `ytsearch1:${query.replace(/:/g, " ").trim()}`;
+    useYtDlp = true;
   } else if (title) {
     const q = [title, artist].filter(Boolean).join(" ").trim();
     if (q.length < 2) {
       return NextResponse.json({ error: "Indirilecek parca bilgisi eksik." }, { status: 400 });
     }
-    url = q;
+    url = `ytsearch1:${q.replace(/:/g, " ").trim()}`;
+    useYtDlp = true;
   }
 
   if (!url) {
@@ -735,10 +738,8 @@ export async function POST(request: NextRequest) {
         await fs.promises.writeFile(temporaryCover, coverAsset.data);
         audioPath = await embedCoverInM4a(audioPath, temporaryCover);
       } catch {
-        return NextResponse.json(
-          { error: "AAC dosyasına kapak gömülemedi; ses dosyası kaydedilmedi." },
-          { status: 502 },
-        );
+        // The cover is best effort: a failed mux must not throw the audio away.
+        // The cover still lands as a separate file next to the track.
       }
     }
 

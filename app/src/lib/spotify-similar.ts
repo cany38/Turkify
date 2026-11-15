@@ -66,7 +66,11 @@ export async function fetchSimilarTracks(
   if (!seedArtist) return { tracks: [] };
   const cacheKey = `${normalizeSimilarKey(seedArtist)}\n${normalizeSimilarKey(seedTitle)}`;
   const cached = sessionCache.get(cacheKey);
-  if (cached && cached.expires > Date.now()) return { tracks: cached.tracks.slice(0, limit) };
+  if (cached) {
+    if (cached.expires > Date.now()) return { tracks: cached.tracks.slice(0, limit) };
+    // Expired: drop it on the way past, not only when something new is added.
+    sessionCache.delete(cacheKey);
+  }
   try {
     const params = new URLSearchParams({
       artist: seedArtist,

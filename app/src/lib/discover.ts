@@ -7,7 +7,11 @@ export interface DiscoverBlock {
   items: ExternalTrack[];
 }
 
-/** Splits `items` into blocks of `size`, the last one cut to whole rows of `row`. */
+/**
+ * Splits `items` into blocks of `size`, dropping a row that does not fill so
+ * the two-row pattern never breaks. A list too short to fill even one row is
+ * handled by the caller, which shows it rather than an empty feed.
+ */
 function wholeRowBlocks(items: ExternalTrack[], size: number, row: number): ExternalTrack[][] {
   const usable = items.length - (items.length % row);
   const out: ExternalTrack[][] = [];
@@ -23,8 +27,8 @@ function wholeRowBlocks(items: ExternalTrack[], size: number, row: number): Exte
  * Only whole rounds are laid out, so the pattern never breaks: while more can
  * still arrive (`finished` false), what does not fill a round waits for the
  * next page. Once nothing more is coming, one last round is drawn from what is
- * left, in whole rows, and the rest is dropped rather than turning the end of
- * the page into a run of one kind. A side the user switched off (empty) leaves
+ * left, in whole rows, and a short row is kept rather than dropped, so a thin
+ * feed still shows what it has. A side the user switched off (empty) leaves
  * the other side laid out alone, in whole rows.
  */
 export function buildDiscoverBlocks(
@@ -45,7 +49,10 @@ export function buildDiscoverBlocks(
     const size = kind === "videos" ? videoSize : songSize;
     const row = kind === "videos" ? videoRow : songRow;
     const ready = finished ? items : items.slice(0, items.length - (items.length % size));
-    return wholeRowBlocks(ready, size, row).map((block) => ({ kind, items: block }));
+    const blocks: DiscoverBlock[] = wholeRowBlocks(ready, size, row).map((block) => ({ kind, items: block }));
+    // Too short to fill a row: show what there is rather than nothing.
+    if (blocks.length === 0 && items.length > 0) blocks.push({ kind, items: items.slice(0, size) });
+    return blocks;
   }
 
   const blocks: DiscoverBlock[] = [];
@@ -59,6 +66,11 @@ export function buildDiscoverBlocks(
     const lastSongs = wholeRowBlocks(songs.slice(rounds * songSize, (rounds + 1) * songSize), songSize, songRow)[0];
     if (lastVideos) blocks.push({ kind: "videos", items: lastVideos });
     if (lastSongs) blocks.push({ kind: "songs", items: lastSongs });
+  }
+  // Nothing filled a row: show what there is rather than an empty feed.
+  if (blocks.length === 0) {
+    if (videos.length > 0) blocks.push({ kind: "videos", items: videos.slice(0, videoSize) });
+    if (songs.length > 0) blocks.push({ kind: "songs", items: songs.slice(0, songSize) });
   }
   return blocks;
 }
@@ -74,7 +86,11 @@ export const DISCOVER_SEED_LIMIT = 6;
 /** Fewer listened songs than this and there is too little to go on. */
 const MIN_LISTENED_SONGS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** The video side leans on what was watched; the rest is filled from music. */
+/**
+ * The video side leans on what was watched; the rest is filled from music. The
+ * share is rounded to whole seeds, so a limit of 6 gives 4 watched and 2 music
+ * (about 70/30).
+ */
 const VIDEO_HISTORY_SHARE = 0.7;
 
 const PLACEHOLDER_ARTISTS = new Set([
@@ -86,29 +102,51 @@ const PLACEHOLDER_ARTISTS = new Set([
   "cesitli sanatcilar",
 ]);
 
+/** Letters NFKD leaves alone; folded to their ASCII spelling so names match. */
+const FOLD_LETTERS: Record<string, string> = {
+  ß: "ss", ø: "o", ł: "l", æ: "ae", œ: "oe", đ: "d", ð: "d", þ: "th", ħ: "h", ŧ: "t",
+};
+
 function foldName(value: string): string {
   return value
     .toLocaleLowerCase("tr-TR")
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[ßøłæœđðþħŧ]/g, (letter) => FOLD_LETTERS[letter] ?? letter)
     .replace(/ı/g, "i")
     .replace(/[^\p{L}\p{N}]+/gu, " ")
     .trim();
 }
 
+/** A guest-list split: "feat." and the like are never names. */
+const ARTIST_SEPARATORS = /,|&|\/|;|\s+(?:feat\b\.?|ft\b\.?|featuring)\s*/i;
+/** Loose joiners, lowercase only, so "Malcolm X" and "The X Factor" stay whole. */
+const ARTIST_JOINERS = /\s+(?:x|and|with|ve)\s+/;
+/** Leftover separator words that must never become an artist. */
+const SEPARATOR_WORDS = new Set(["feat", "ft", "featuring"]);
+
 /** "A, B & C feat. D" -> the people on the track, folded for comparison. */
 function artistNames(artist: string): string[] {
-  return artist
-    .split(/,|&|\/|;|\s+(?:feat\.?|ft\.?|featuring|x|ve|and|with)\s+/i)
-    .map((name) => foldName(name.replace(/\s*-\s*topic\s*$/i, "").replace(/vevo\s*$/i, "")))
-    .filter((name) => !PLACEHOLDER_ARTISTS.has(name));
+  const names: string[] = [];
+  for (const part of artist.split(ARTIST_SEPARATORS)) {
+    for (const name of part.split(ARTIST_JOINERS)) {
+      const folded = foldName(name.replace(/\s*-\s*topic\s*$/i, "").replace(/vevo\s*$/i, ""));
+      if (!folded || SEPARATOR_WORDS.has(folded) || PLACEHOLDER_ARTISTS.has(folded)) continue;
+      names.push(folded);
+    }
+  }
+  return names;
 }
 
-/** Words that decorate an upload's title without naming a different song. */
-const NOISE_WORD =
-  "(?:official|audio|video|lyrics?|lyric|hd|hq|uhd|4k|8k|mv|visualizer|remaster(?:ed)?|topic|vevo|prod|explicit|music)";
-/** Trailing decorations only, so a song actually called "Video Games" is safe. */
-const TRAILING_NOISE = new RegExp(`(?:\\s+${NOISE_WORD})+\\s*$`, "i");
+/** A decoration that names the upload, not the song: "official video", "lyric video"... */
+const NOISE_PHRASE = "(?:(?:official|lyric|lyrics|music|hd|hq|uhd|4k|8k)\\s+)+(?:video|audio|visualizer|mv)";
+/** Single decorations that are never a song's name. */
+const NOISE_TOKEN = "(?:hd|hq|uhd|4k|8k|mv|remaster(?:ed)?|visualizer|lyric|lyrics)";
+/**
+ * Trailing decorations only. A bare "music" or "video" is left alone, so a song
+ * actually called "Night Music" or "Video Games" keeps its name.
+ */
+const TRAILING_NOISE = new RegExp(`(?:\\s+(?:${NOISE_PHRASE}|${NOISE_TOKEN}))+\\s*$`, "i");
 
 /** A title with its bracketed parts and trailing decorations dropped. */
 function normalizeTitle(title: string): string {
@@ -116,15 +154,34 @@ function normalizeTitle(title: string): string {
 }
 
 /**
+ * A YouTube "Artist - Song" upload: the leading segment is the artist list, so
+ * it is dropped when it names someone the channel already credits. "A & B -
+ * Song" then folds like Spotify's "Song" by "A, B".
+ */
+function stripArtistPrefix(title: string, names: string[]): string {
+  const segment = title.match(/^(.*?)\s+[-–—]\s+(.+)$/);
+  if (!segment) return title;
+  const head = segment[1] ?? "";
+  const rest = segment[2] ?? "";
+  const headNames = artistNames(head);
+  if (headNames.length === 0 || !headNames.some((name) => names.includes(name))) return title;
+  return rest;
+}
+
+/**
  * One song's identity across services: its cleaned title and lead artist. A
  * YouTube upload's "Artist - Song" prefix is dropped when the channel already
  * names the artist, so the Spotify and YouTube copies of one song fold to the
- * same key. Null when there is no title to go on.
+ * same key. Null when there is no title or no artist to match on.
  */
 export function songIdentity(track: { title: string; artist: string }): string | null {
-  const artist = artistNames(track.artist)[0] ?? "";
-  let title = normalizeTitle(track.title);
-  if (artist && title.startsWith(`${artist} `)) title = title.slice(artist.length + 1);
+  const names = artistNames(track.artist);
+  const artist = names[0] ?? "";
+  // A placeholder artist cannot tell two songs apart: keep the track rather
+  // than folding every unknown artist's "Intro" onto one key.
+  if (!artist) return null;
+  let title = normalizeTitle(stripArtistPrefix(track.title, names));
+  if (title.startsWith(`${artist} `)) title = title.slice(artist.length + 1);
   if (!title) return null;
   return `${title}::${artist}`;
 }
@@ -211,9 +268,9 @@ export function libraryArtistSeeds(
   for (const track of tracks) {
     const artist = track.artist?.trim();
     if (!artist) continue;
-    const key = foldName(artist);
-    if (key.length === 0 || seen.has(key)) continue;
-    seen.add(key);
+    const lead = artistNames(artist)[0];
+    if (!lead || seen.has(lead)) continue;
+    seen.add(lead);
     out.push({ artist, title: "" });
     if (out.length >= limit) break;
   }

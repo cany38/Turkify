@@ -101,7 +101,7 @@ async function finalizeUploadedTarget(
  *
  * Before the folder rule arrived, downloaded tracks lived only in IndexedDB;
  * this endpoint moves them to disk. The body streams straight to the file
- * while bytes are counted, so the 100 MB cap answers before the whole upload
+ * while bytes are counted, so the 1 GB cap answers before the whole upload
  * is in memory. A same-name same-size file already there is never rewritten,
  * reports "skipped".
  */
@@ -110,6 +110,15 @@ export async function POST(request: NextRequest) {
   // found the API must not be able to fill the disk with uploads.
   const rejected = hostOnlyRejection(request);
   if (rejected) return rejected;
+
+  // Same-origin rule as delete: a cross-site page must not write into the
+  // library through the user's browser.
+  const host = request.headers.get("host") ?? "";
+  const origin = request.headers.get("origin");
+  if (origin && origin !== `http://${host}` && origin !== `https://${host}`) {
+    return NextResponse.json({ error: "Yetkisiz CSRF isteği." }, { status: 403 });
+  }
+
   const rawName = request.nextUrl.searchParams.get("name")?.trim() ?? "";
   if (!rawName) {
     return NextResponse.json({ error: "Dosya adı gerekli." }, { status: 400 });

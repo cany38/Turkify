@@ -1,5 +1,3 @@
-import type { ExternalTrack } from "./types";
-
 /**
  * The videos the user actually watched, newest first. Kept apart from the
  * listening history: that one is keyed by id and holds no titles, so it can
@@ -18,6 +16,9 @@ export interface VideoWatch {
 
 export const VIDEO_HISTORY_KEY = "turkify:video-history:v1";
 const MAX_VIDEO_HISTORY = 60;
+const MAX_ID_LENGTH = 200;
+const MAX_TEXT_LENGTH = 300;
+const MAX_COVER_LENGTH = 2048;
 
 function isVideoWatch(value: unknown): value is VideoWatch {
   if (typeof value !== "object" || value === null) return false;
@@ -25,8 +26,16 @@ function isVideoWatch(value: unknown): value is VideoWatch {
   return (
     typeof record.id === "string" &&
     record.id.length > 0 &&
+    record.id.length <= MAX_ID_LENGTH &&
     typeof record.title === "string" &&
+    record.title.length <= MAX_TEXT_LENGTH &&
     typeof record.artist === "string" &&
+    record.artist.length <= MAX_TEXT_LENGTH &&
+    typeof record.cover === "string" &&
+    record.cover.length <= MAX_COVER_LENGTH &&
+    typeof record.duration === "number" &&
+    Number.isFinite(record.duration) &&
+    record.duration >= 0 &&
     typeof record.at === "number" &&
     Number.isFinite(record.at)
   );
@@ -45,9 +54,10 @@ export function loadVideoHistory(): VideoWatch[] {
       if (!isVideoWatch(entry) || seen.has(entry.id)) continue;
       seen.add(entry.id);
       out.push(entry);
-      if (out.length >= MAX_VIDEO_HISTORY) break;
     }
-    return out;
+    // Newest first, whatever order storage handed back.
+    out.sort((a, b) => b.at - a.at);
+    return out.slice(0, MAX_VIDEO_HISTORY);
   } catch {
     return [];
   }
@@ -82,9 +92,4 @@ export function recordVideoWatch(track: WatchableTrack): void {
   } catch {
     // Quota full / access blocked: the watch history is a nicety, skip.
   }
-}
-
-/** Videos from an external record, for callers that only have the search hit. */
-export function videoWatchFromExternal(track: ExternalTrack): WatchableTrack {
-  return { id: track.id, title: track.title, artist: track.artist, cover: track.cover, duration: track.duration };
 }
