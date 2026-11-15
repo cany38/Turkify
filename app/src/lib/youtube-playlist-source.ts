@@ -72,6 +72,7 @@ function isFetchedYoutubeTrack(value: unknown): value is FetchedPlaylistTrack {
 export function mapFetchedYoutubeTracks(
   tracks: FetchedPlaylistTrack[],
   playlistCover: string,
+  podcast = false,
 ): ImportedPlaylistTrack[] {
   const fallbackCover = playlistCover || "/covers/demo-01.svg";
   const mapped: ImportedPlaylistTrack[] = [];
@@ -87,6 +88,8 @@ export function mapFetchedYoutubeTracks(
       album: track.album || "YouTube",
       duration: Math.round(track.duration),
       cover: track.cover || fallbackCover,
+      // A podcast list keeps its videos out of the music lists.
+      ...(podcast ? { podcast: true } : {}),
     });
   }
   return mapped;

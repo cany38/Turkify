@@ -25,7 +25,10 @@ const MAX_LIKED_IDS = 5_000;
 const MAX_REMOVED_IDS = 5_000;
 const MAX_PLAYLISTS = 200;
 const MAX_TRACK_IDS_PER_PLAYLIST = 2_000;
-const MAX_ID_LENGTH = 200;
+// Long enough for a `disk-<file name>` id (Windows file names reach 255
+// characters); the client mints those with no length check of its own, so a
+// lower cap silently dropped long-named files from the server record.
+const MAX_ID_LENGTH = 512;
 const MAX_EXTERNAL_TEXT_LENGTH = 200;
 const MAX_EXTERNAL_COVER_LENGTH = 2_000;
 const MAX_COVER_LENGTH = 2 * 1024 * 1024;
@@ -56,9 +59,10 @@ function cleanPlaylist(value: unknown): Playlist | null {
   if (typeof value.id !== "string" || !value.id.trim() || value.id.length > MAX_ID_LENGTH) {
     return null;
   }
-  if (typeof value.name !== "string") return null;
-  const name = sanitizePlaylistName(value.name, "");
-  if (!name) return null;
+  // A name that sanitizes to nothing is not a reason to drop the list and
+  // its tracks; fall back to the default name instead (the client does the
+  // same).
+  const name = sanitizePlaylistName(value.name);
   // A missing or odd timestamp is not a reason to throw the playlist away.
   const createdAt = typeof value.createdAt === "number" && Number.isFinite(value.createdAt) ? value.createdAt : 0;
   // A non-array track list means a broken record; counting it empty would lose data.

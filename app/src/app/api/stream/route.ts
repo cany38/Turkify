@@ -10,6 +10,19 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
+ * Signed media URLs carry an `expire` stamp (seconds). Local copy of the
+ * helper the Windows build keeps in external-audio: the stream must not hand
+ * an already expired address to the player.
+ */
+function isStreamUrlExpired(streamUrl: string, marginMs = 30_000): boolean {
+  const match = streamUrl.match(/[?&]expire=(\d+)/);
+  if (!match) return false;
+  const expirySec = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(expirySec) || expirySec <= 0) return false;
+  return Date.now() >= expirySec * 1000 - marginMs;
+}
+
+/**
  * Instant listening endpoint.
  *
  * `/api/download` pulls the track end to end and re-encodes, so the whole
@@ -31,7 +44,7 @@ export async function GET(request: NextRequest) {
   // playback's yt-dlp, so they go first.
   killByPurpose("badge");
 
-  const outcome = await resolveStream(spec.value, request.signal);
+  let outcome = await resolveStream(spec.value, request.signal);
   if (outcome.aborted || request.signal.aborted) {
     return new NextResponse(null, { status: 499 });
   }
@@ -40,6 +53,19 @@ export async function GET(request: NextRequest) {
       { error: outcome.error || "Ses akışı bulunamadı." },
       { status: 502 },
     );
+  }
+
+  // BUG #090: a cached address may already be (nearly) expired; drop it and
+  // resolve again instead of failing the first request.
+  if (isStreamUrlExpired(outcome.url)) {
+    forgetStreamUrl(spec.value.cacheKey);
+    outcome = await resolveStream(spec.value, request.signal);
+    if (!outcome.url || outcome.aborted) {
+      return NextResponse.json(
+        { error: outcome.error || "Ses akışı süresi doldu ve yenilenemedi." },
+        { status: 502 },
+      );
+    }
   }
 
   // Pass Range upward verbatim; seeking works because of it.

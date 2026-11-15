@@ -11,7 +11,8 @@ import type { YoutubeTrack } from "./types";
  * The response shape is undocumented and changes without notice, so every
  * field is read defensively: a row whose id or title is missing is dropped
  * instead of throwing, and a changed shape degrades to fewer results rather
- * than a broken page.
+ * than a broken page. A network or HTTP failure is a different thing and is
+ * thrown, so callers can tell "YouTube is unreachable" from "nothing matched".
  *
  * Server side only.
  */
@@ -29,6 +30,11 @@ const MAX_PAGE_TRACKS = 20;
 const MAX_TRACK_SECONDS = 3600;
 /** Podcast episodes run long; the podcast road accepts up to six hours. */
 const MAX_PODCAST_SECONDS = 6 * 3600;
+/**
+ * InnerTube search filter (base64url protobuf) for "uploaded this week" +
+ * "sort by view count": the closest keyless stand-in for a trending chart.
+ */
+const TRENDING_SEARCH_PARAMS = "CAMSBAgDEAE=";
 
 export class YoutubeWebError extends Error {}
 
@@ -62,7 +68,13 @@ async function postJson(path: string, body: unknown, signal?: AbortSignal): Prom
       signal: abort,
     });
     if (!res.ok) throw new YoutubeWebError(`YouTube ${res.status} döndürdü.`);
-    return (await res.json()) as unknown;
+    const text = await res.text();
+    if (!text || !text.trim()) return null;
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return null;
+    }
   } catch (err) {
     if (err instanceof YoutubeWebError) throw err;
     const reason = controller.signal.aborted
@@ -112,20 +124,34 @@ function durationOf(node: unknown): number {
 }
 
 /**
- * "141.228.493 görüntüleme" or "1.2M views" to a number; 0 when unreadable.
- * Without a k/m/b suffix the dots and commas are thousand separators, so every
- * non-digit goes; with one, the number before it may hold a decimal point.
+ * Extracts video duration across evolving YouTube DOM representations:
+ * 1. video.lengthText
+ * 2. thumbnailOverlays -> thumbnailOverlayTimeStatusRenderer.text
+ * 3. video.lengthSeconds
  */
-function countOf(node: unknown): number {
-  const text = textOf(node);
-  if (!text) return 0;
-  const token = text.split(/\s+/)[0]?.toLowerCase() ?? "";
-  const suffix = token.slice(-1);
-  const multiplier = suffix === "b" ? 1e9 : suffix === "m" ? 1e6 : suffix === "k" ? 1e3 : 1;
-  const digits = multiplier > 1 ? token.slice(0, -1) : token;
-  const cleaned = multiplier > 1 ? digits.replace(/[^\d.]/g, "") : digits.replace(/\D/g, "");
-  const value = Number.parseFloat(cleaned);
-  return Number.isFinite(value) ? Math.round(value * multiplier) : 0;
+function extractVideoDuration(video: Json): number {
+  // 1. Direct lengthText
+  let dur = durationOf(video.lengthText);
+  if (dur > 0) return dur;
+
+  // 2. thumbnailOverlays
+  const overlays = asArray(video.thumbnailOverlays);
+  for (const overlay of overlays) {
+    const o = asObject(overlay);
+    const timeStatus = asObject(o?.thumbnailOverlayTimeStatusRenderer);
+    if (timeStatus) {
+      dur = durationOf(timeStatus.text);
+      if (dur > 0) return dur;
+    }
+  }
+
+  // 3. lengthSeconds field
+  if (video.lengthSeconds !== undefined) {
+    const sec = Number.parseInt(String(video.lengthSeconds), 10);
+    if (Number.isFinite(sec) && sec > 0) return sec;
+  }
+
+  return 0;
 }
 
 /** Every `videoRenderer` in the tree, in document order. */
@@ -178,10 +204,11 @@ function mapVideo(video: Json, podcast: boolean): YoutubeTrack | null {
   const title = textOf(video.title);
   if (!videoId || !title) return null;
 
-  const duration = durationOf(video.lengthText);
+  const duration = extractVideoDuration(video);
   // The music road skips long uploads; the podcast road keeps them.
+  // Tracks with duration 0 are not dropped, only excessively long tracks are skipped.
   const maxSeconds = podcast ? MAX_PODCAST_SECONDS : MAX_TRACK_SECONDS;
-  if (duration <= 0 || duration > maxSeconds) return null;
+  if (duration > 0 && duration > maxSeconds) return null;
 
   const artist = textOf(video.ownerText) || textOf(video.longBylineText) || "YouTube";
   const covers = thumbnailsOf(video.thumbnail);
@@ -200,6 +227,24 @@ function mapVideo(video: Json, podcast: boolean): YoutubeTrack | null {
   };
 }
 
+/** Maps every usable `videoRenderer` in a payload, de-duplicated, capped. */
+function tracksFromPayload(payload: unknown, podcast: boolean): YoutubeTrack[] {
+  if (!payload || typeof payload !== "object") return [];
+  const videos: Json[] = [];
+  collectVideos(payload, videos);
+
+  const tracks: YoutubeTrack[] = [];
+  const seen = new Set<string>();
+  for (const video of videos) {
+    const track = mapVideo(video, podcast);
+    if (!track || seen.has(track.id)) continue;
+    seen.add(track.id);
+    tracks.push(track);
+    if (tracks.length >= MAX_PAGE_TRACKS) break;
+  }
+  return tracks;
+}
+
 export interface YoutubeSearchPage {
   tracks: YoutubeTrack[];
   /** InnerTube's own cursor; undefined once the results run out. */
@@ -212,6 +257,9 @@ export interface YoutubeSearchPage {
  * `continuation` carries InnerTube's cursor for the next page; without it the
  * query starts from the top. A page that yields no usable row also yields no
  * cursor, so a shape change cannot loop the client forever.
+ *
+ * A network or HTTP failure is thrown, not swallowed: the routes show it as a
+ * warning instead of pretending the query found nothing.
  */
 export async function searchYoutube(
   query: string,
@@ -229,20 +277,50 @@ export async function searchYoutube(
     signal,
   );
 
-  const videos: Json[] = [];
-  collectVideos(payload, videos);
+  const tracks = tracksFromPayload(payload, podcast);
+  return { tracks, nextToken: tracks.length > 0 ? firstContinuation(payload) : undefined };
+}
 
-  const tracks: YoutubeTrack[] = [];
-  const seen = new Set<string>();
-  for (const video of videos) {
-    const track = mapVideo(video, podcast);
-    if (!track || seen.has(track.id)) continue;
-    seen.add(track.id);
-    tracks.push(track);
-    if (tracks.length >= MAX_PAGE_TRACKS) break;
+/**
+ * Turkey's trending videos without a key.
+ *
+ * YouTube retired its dedicated Trending feed (`browseId: FEtrending`) in 2025:
+ * the WEB client now answers HTTP 400 for it, so that chart road is usually
+ * gone. The closest keyless stand-in is InnerTube's own search sorted by view
+ * count and limited to the last week — the same filter the site's "This week" +
+ * "Sort by view count" chips apply — with `gl: TR` keeping it to Turkey. The
+ * seed query stays broad so the sort, not the topic, decides the list.
+ */
+export async function trendingYoutube(music: boolean, signal?: AbortSignal): Promise<YoutubeTrack[]> {
+  // 1) YouTube's own Trending feed, tried first for forward compatibility: it
+  //    is retired today, so this step normally falls straight through.
+  try {
+    const chart = await postJson("browse", { context: clientContext(), browseId: "FEtrending" }, signal);
+    const chartTracks = tracksFromPayload(chart, false);
+    if (chartTracks.length > 0) return chartTracks;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    // Retired feed (HTTP 400) or a shape change: fall through to the search road.
   }
 
-  return { tracks, nextToken: tracks.length > 0 ? firstContinuation(payload) : undefined };
+  // 2) The working source today: "most viewed this week" search. A ubiquitous
+  //    stop-word seed lets the sort, not the topic, decide the list.
+  const query = music ? "müzik" : "bir";
+  try {
+    const payload = await postJson(
+      "search",
+      { context: clientContext(), query, params: TRENDING_SEARCH_PARAMS },
+      signal,
+    );
+    const tracks = tracksFromPayload(payload, false);
+    if (tracks.length > 0) return tracks;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    // The filtered search was refused (e.g. the params changed): fall through
+    // to a plain keyless search rather than failing the whole feed.
+  }
+  // Last resort: a plain keyless search. This one throws if YouTube is down.
+  return (await searchYoutube(query, undefined, signal)).tracks;
 }
 
 /** One video's metadata through the player endpoint; null when unplayable. */
@@ -253,6 +331,8 @@ export async function lookupYoutubeVideo(
   const id = videoId.trim();
   if (!id) return null;
 
+  // As in searchYoutube, a network or HTTP failure is thrown; only a missing
+  // video or a changed shape comes back as null.
   const payload = await postJson(
     "player",
     { context: clientContext(), videoId: id, contentCheckOk: true, racyCheckOk: true },

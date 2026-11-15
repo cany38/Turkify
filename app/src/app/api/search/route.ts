@@ -2,9 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import type { ExternalTrack, SearchApiResponse, SpotifyTrack, YoutubeTrack } from "../../../lib/types";
 import { searchSpotifyTracks } from "../../../lib/spotify-web";
 import { searchYoutube } from "../../../lib/youtube-web";
-import { searchYoutubeWithKey } from "../../../lib/youtube-data-api";
+import { isQuotaExceeded, searchYoutubeWithKey } from "../../../lib/youtube-data-api";
 
 export const dynamic = "force-dynamic";
+
+/** Same ceiling `suggest` and `format` use; a longer query is not a search. */
+const MAX_QUERY_LENGTH = 200;
 
 /** Network-level failure text for a provider; shown as a warning, not a 500. */
 function providerUnreachable(name: string, err: unknown): string {
@@ -33,6 +36,10 @@ interface YoutubeFetchResult {
   nextPageToken?: string;
   /** True when the stored backup key answered instead of the keyless road. */
   usedBackupKey?: boolean;
+  /** The keyless road failed and no backup key is stored; the UI offers to add one. */
+  needsYoutubeKey?: boolean;
+  /** The stored key's daily quota is spent; the UI shows the reset band. */
+  youtubeQuotaExceeded?: boolean;
 }
 
 /**
@@ -42,6 +49,7 @@ interface YoutubeFetchResult {
  * stored in Settings is a backup: it is only dialled when the keyless road
  * throws or comes back empty, which is what a silent shape change looks like
  * from here. Without a key the failure is reported as-is.
+ * If the key hits 403 / Quota Exceeded, it automatically falls back to InnerTube.
  */
 async function fetchYoutube(
   query: string,
@@ -66,6 +74,7 @@ async function fetchYoutube(
       // and point at the way out, instead of leaving a bare network message.
       return {
         results: [],
+        needsYoutubeKey: true,
         error: `${providerUnreachable("YouTube", err)} Kayıtlı yedek anahtar yok; Ayarlar'dan bir YouTube anahtarı ekleyebilirsin.`,
       };
     }
@@ -75,11 +84,30 @@ async function fetchYoutube(
   // The keyless road failed and a backup key is stored: take the second road.
   try {
     const page = await searchYoutubeWithKey(query, key, pageToken || undefined, limit, signal, { podcast });
-    return { results: page.tracks, nextPageToken: page.nextToken, usedBackupKey: true };
+    return {
+      results: page.tracks,
+      nextPageToken: page.nextToken,
+      usedBackupKey: !page.fellBackToWeb,
+      youtubeQuotaExceeded: page.quotaExceeded || undefined,
+    };
   } catch (err) {
+    const quota = isQuotaExceeded(err);
+    if (quota) {
+      try {
+        const fallbackPage = await searchYoutube(query, pageToken || undefined, signal, { podcast });
+        return {
+          results: fallbackPage.tracks,
+          nextPageToken: fallbackPage.nextToken,
+          youtubeQuotaExceeded: true,
+        };
+      } catch {
+        // Continue to error reporting below
+      }
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return {
       results: [],
+      youtubeQuotaExceeded: quota || undefined,
       error: `Anahtarsız YouTube yolu başarısız (${keylessFailure.slice(0, 120)}); yedek anahtar da başarısız (${msg.slice(0, 160)}).`,
     };
   }
@@ -109,6 +137,15 @@ export async function GET(request: NextRequest) {
   const query = request.nextUrl.searchParams.get("q")?.trim() ?? "";
   if (query.length < 2 || (!spotifySelected && !youtubeSelected)) {
     const body: SearchApiResponse = { source: "mixed", query, results: [] };
+    return NextResponse.json(body);
+  }
+  if (query.length > MAX_QUERY_LENGTH) {
+    const body: SearchApiResponse = {
+      source: "mixed",
+      query: query.slice(0, MAX_QUERY_LENGTH),
+      results: [],
+      errors: [`Arama sorgusu çok uzun (en fazla ${MAX_QUERY_LENGTH} karakter).`],
+    };
     return NextResponse.json(body);
   }
 
@@ -141,12 +178,20 @@ export async function GET(request: NextRequest) {
   try {
     [spotify, youtube] = await Promise.all([spotifyPromise, youtubePromise]);
   } catch (err) {
+    if (request.signal.aborted) {
+      return new NextResponse(null, { status: 499 });
+    }
     // Last net: a provider throwing past its own guards still answers JSON,
     // never an empty 500 that the client cannot parse.
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json(
-      { error: `Arama yarıda kesildi (${msg.slice(0, 120)}). Tekrar dene.` },
-      { status: 502 },
+      {
+        source: "mixed",
+        query,
+        results: [],
+        errors: [`Arama yarıda kesildi (${msg.slice(0, 120)}). Tekrar dene.`],
+      },
+      { status: 200 },
     );
   }
 
@@ -167,6 +212,8 @@ export async function GET(request: NextRequest) {
     results,
     // The notice at the bottom of the page says so when this is set.
     usedBackupKey: youtube.usedBackupKey || undefined,
+    needsYoutubeKey: youtube.needsYoutubeKey || undefined,
+    youtubeQuotaExceeded: youtube.youtubeQuotaExceeded || undefined,
     errors: errors.length ? errors : undefined,
     nextSpotifyOffset,
     nextYoutubePageToken,

@@ -85,6 +85,7 @@ export interface Messages {
       morning: string;
       afternoon: string;
       evening: string;
+      night: string;
       neutral: string;
     };
     featured: string;
@@ -632,6 +633,7 @@ const TR: Messages = {
       morning: "Günaydın",
       afternoon: "İyi günler",
       evening: "İyi akşamlar",
+      night: "İyi geceler",
       neutral: "Hoş geldin",
     },
     featured: "En çok dinlediklerin",
@@ -672,7 +674,7 @@ const TR: Messages = {
     empty: "Şimdilik gösterilecek bir şey yok.",
     failed: (p) => `Keşfet yüklenemedi (${p.reason}).`,
     partial: (p) => `Bazı öneriler alınamadı (${p.reason}).`,
-    retry: "Yenile",
+    retry: "Tekrar dene",
     retryMore: "Tekrar dene",
   },
   podcasts: {
@@ -970,7 +972,7 @@ const TR: Messages = {
     presetSpedUp: "Sped Up",
     speedLabel: "Hız",
     reverbLabel: "Reverb",
-    bassLabel: "Bass boost",
+    bassLabel: "Bas güçlendirme",
     reset: "Sıfırla",
     saveTrackDefault: "Varsayılan yap",
     trackDefaultSaved: "Bu şarkı için kaydedildi.",
@@ -1201,6 +1203,7 @@ const EN: Messages = {
       morning: "Good morning",
       afternoon: "Good afternoon",
       evening: "Good evening",
+      night: "Good night",
       neutral: "Welcome",
     },
     featured: "Most played",
@@ -1241,7 +1244,7 @@ const EN: Messages = {
     empty: "Nothing to show yet.",
     failed: (p) => `Discover could not load (${p.reason}).`,
     partial: (p) => `Some picks could not load (${p.reason}).`,
-    retry: "Refresh",
+    retry: "Try again",
     retryMore: "Try again",
   },
   podcasts: {
@@ -1777,6 +1780,7 @@ const AZ: Messages = {
       morning: "Sabahınız xeyir",
       afternoon: "Günortanız xeyir",
       evening: "Axşamınız xeyir",
+      night: "Gecəniz xeyir",
       neutral: "Xoş gəlmisiniz",
     },
     featured: "Ən çox dinlədikləriniz",
@@ -1817,7 +1821,7 @@ const AZ: Messages = {
     empty: "Hələ göstəriləcək bir şey yoxdur.",
     failed: (p) => `Kəşf et yüklənmədi (${p.reason}).`,
     partial: (p) => `Bəzi təkliflər yüklənmədi (${p.reason}).`,
-    retry: "Yenilə",
+    retry: "Yenidən cəhd et",
     retryMore: "Yenidən cəhd et",
   },
   podcasts: {
@@ -1860,7 +1864,7 @@ const AZ: Messages = {
   settings: {
     title: "Parametrlər",
     languageTitle: "Dil",
-    codecTitle: "Audio format",
+    codecTitle: "Səs formatı",
     codecDescription: "Dinləmə və mahnı endirmələri burada seçdiyiniz audio kodekdən (Opus və ya AAC) istifadə edir. Videolar seçilmiş keyfiyyətdə, kodekinizə uyğun konteynerdə endirilir: Opus üçün WebM, AAC üçün MP4 (H.264 + AAC). Yalnız səs seçildikdə seçdiyiniz audio format tətbiq olunur.",
     opusLabel: "Opus → WebM",
     opusDescription: "Mahnılar və dəstəklənən masaüstü videoları üçün eyni fayl ölçüsündə adətən daha yüksək səs keyfiyyəti verir.",
@@ -2020,11 +2024,11 @@ const AZ: Messages = {
     exitPip: "Kiçik pəncərədən çıx",
   },
   nowPlaying: {
-    openLabel: "Tam ekran çalanı aç",
-    closeLabel: "Çalanı qapat",
-    playlistKicker: "Oynatma siyahısından çalınır",
-    searchKicker: "Axtarışdan çalınır",
-    genericKicker: "İndi çalınır",
+    openLabel: "Tam ekran pleyeri aç",
+    closeLabel: "Pleyeri bağla",
+    playlistKicker: "Pleylistdən oxunur",
+    searchKicker: "Axtarışdan oxunur",
+    genericKicker: "İndi oxunur",
     outputLabel: "Çıxış cihazı",
   },
   trackList: {
@@ -2308,13 +2312,14 @@ const AZ: Messages = {
 
 export const MESSAGES: Record<Locale, Messages> = { tr: TR, en: EN, az: AZ };
 
-export type GreetingPeriod = "morning" | "afternoon" | "evening";
+export type GreetingPeriod = "morning" | "afternoon" | "evening" | "night";
 
 /** Picks the greeting period from the device local time (single source of truth). */
 export function getGreetingPeriod(hour: number): GreetingPeriod {
   if (hour >= 5 && hour < 12) return "morning";
   if (hour >= 12 && hour < 18) return "afternoon";
-  return "evening";
+  if (hour >= 18) return "evening";
+  return "night";
 }
 
 /** Returns that language's greeting for the given hour. */

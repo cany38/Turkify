@@ -9,8 +9,12 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
+    ".gradle/**",
+    ".toolchains/**",
+    ".signing/**",
+    "node_modules/**",
     "android/**/build/**",
-    "android/app/src/main/assets/public/**",
+    "android/app/src/main/assets/**",
     "dist-mobile/**",
     "out/**",
     "next-env.d.ts",
