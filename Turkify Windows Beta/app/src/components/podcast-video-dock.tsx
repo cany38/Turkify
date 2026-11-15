@@ -234,9 +234,10 @@ export function PodcastVideoDock({
     const el = videoRef.current;
     // A buffering picture has no currentTime worth trusting yet: seeking it
     // there cancels the request that was already in flight, which starts the
-    // next one, and the two keep cancelling each other. Only a picture with
-    // data in hand is corrected.
-    if (!el || el.readyState < 3) return;
+    // next one, and the two keep cancelling each other. A seek already on its
+    // way is left to land for the same reason. Only a settled picture is
+    // corrected.
+    if (!el || el.readyState < 3 || el.seeking) return;
     if (Math.abs(el.currentTime - currentTime) > MAX_DRIFT) {
       try {
         el.currentTime = currentTime;

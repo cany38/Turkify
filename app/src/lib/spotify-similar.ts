@@ -115,8 +115,13 @@ export function safeEncodeURIComponent(value: string): string {
   }
 }
 
-/** Stream address of a Spotify record; shared shape with the search flow. */
+/** Stream address of an external record; shared shape with the search flow. */
 export function spotifyStreamUrl(track: ExternalTrack, format: AudioFormat): string {
+  // A YouTube hit carries an exact video id: address it directly instead of
+  // searching by title, which could land on the wrong version.
+  if (track.source === "youtube") {
+    return `/api/stream?v=${encodeURIComponent(track.videoId)}&format=${format}`;
+  }
   const title = ensureWellFormed(track.title);
   const artist = ensureWellFormed(track.artist);
   const durationParam = track.duration > 0 ? `&duration=${Math.round(track.duration)}` : "";
@@ -135,6 +140,7 @@ export function toStreamedTrack(track: ExternalTrack, format: AudioFormat): Loca
     source: "local",
     objectUrl: spotifyStreamUrl(track, format),
     origin: track.source,
+    ...(track.podcast ? { podcast: true } : {}),
   };
 }
 

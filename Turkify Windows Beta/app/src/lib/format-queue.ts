@@ -263,6 +263,21 @@ export function enqueueFormatProbes(
   };
 }
 
+/**
+ * Drops rows that are still queued but no mounted list waits on any more. A
+ * list that unmounted or scrolled away must not keep spending the server's
+ * badge quota, nor hold the single worker while the rows now on screen wait.
+ * The row in flight is already out of `items`, and a row another mounted list
+ * still waits on keeps its subscriber, so neither is touched.
+ */
+export function dequeueUnwantedFormatProbes(): void {
+  if (state.items.length === 0) return;
+  state.items = state.items.filter((item) => {
+    const waiters = state.subscribers.get(item.key);
+    return waiters !== undefined && waiters.length > 0;
+  });
+}
+
 /** Bumped whenever the queue is drained, so hooks can re-ask for their rows. */
 let cancelRevision = 0;
 const cancelListeners = new Set<() => void>();

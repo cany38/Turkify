@@ -154,8 +154,11 @@ function Stop-TargetProcesses([string]$Root) {
     $needle = $Root + '\'
     $betaNeedle = (Join-Path $Root 'Turkify Windows Beta') + '\'
     $roots = @{}
+    # yt-dlp ve ffprobe de indirme/donusturme sirasinda dosyalari acik tutar;
+    # kapatilmazsa kopyalama sirasinda EBUSY olusur.
+    $mediaNames = @('node.exe', 'TurkifyHost.exe', 'msedgewebview2.exe', 'python.exe', 'ffmpeg.exe', 'ffprobe.exe', 'yt-dlp.exe', 'deno.exe')
     foreach ($p in $all) {
-        if ($p.Name -notin 'node.exe', 'TurkifyHost.exe', 'msedgewebview2.exe', 'python.exe', 'ffmpeg.exe', 'deno.exe') { continue }
+        if ($mediaNames -notcontains $p.Name) { continue }
         $cmd = [string]$p.CommandLine
         $exe = [string]$p.ExecutablePath
         if (-not ($cmd.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
@@ -176,7 +179,18 @@ function Stop-TargetProcesses([string]$Root) {
         Say "Kapatiliyor: $($roots[$id]) ($id)"
         & taskkill.exe /PID $id /T /F *> $null
     }
-    if ($roots.Count -gt 0) { Start-Sleep -Seconds 2 }
+    if ($roots.Count -gt 0) {
+        # Kapanma bitmeden kopyalamaya baslamak yarim dosya ve EBUSY uretir;
+        # surecler gercekten gidene kadar bekle, kalanlari zorla tekrar kapat.
+        for ($attempt = 1; $attempt -le 12; $attempt++) {
+            Start-Sleep -Milliseconds 500
+            $alive = @($roots.Keys | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+            if ($alive.Count -eq 0) { break }
+            if ($attempt -eq 12) {
+                foreach ($id in $alive) { & taskkill.exe /PID $id /T /F *> $null }
+            }
+        }
+    }
     return $roots.Count
 }
 
@@ -204,6 +218,19 @@ function Copy-WithRetry([string]$From, [string]$To) {
     for ($i = 1; ; $i++) {
         try { [IO.File]::Copy($From, $To, $true); return }
         catch { if ($i -ge 5) { throw }; Start-Sleep -Seconds 1 }
+    }
+}
+
+# Kopyalama oncesi kilit kontrolu: acik bir surec dosyayi tutuyorsa
+# FileShare::None ile acma basarisiz olur ve dosya kilitli sayilir.
+function Test-PathLocked([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $stream.Close()
+        return $false
+    } catch {
+        return $true
     }
 }
 
@@ -299,6 +326,23 @@ function Undo-Update {
 
 $failed = $null
 try {
+    # Kopyalamadan once kilit kontrolu: acik medya surecleri (node/python/
+    # ffmpeg/yt-dlp) hedef dosyalari tutuyorsa yarim kopya ve EBUSY olusur.
+    # Hicbir sey yazilmadan once net bir hata ile dur.
+    $lockProbe = @(
+        (Join-Path $TargetRoot 'Launcher.bat'),
+        (Join-Path $TargetRoot 'turkify-version.json'),
+        (Join-Path $TargetRoot 'app\package.json'),
+        (Join-Path $TargetRoot 'app\next.config.ts'),
+        (Join-Path $TargetRoot 'app\tsconfig.json'),
+        (Join-Path $TargetRoot 'Musics\.turkify-meta.json'),
+        (Join-Path $TargetRoot 'Musics\.turkify-library.json')
+    )
+    $locked = @($lockProbe | Where-Object { Test-PathLocked $_ })
+    if ($locked.Count -gt 0) {
+        Fail "Dosya kilitli: $($locked -join ', '). Acik Turkify/medya sureclerini kapatip tekrar deneyin."
+    }
+
     $sourceFiles = @(Get-RelativeFiles $Source $ProtectedDirs | Where-Object { -not (Test-Protected $_) })
     $sourceSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($rel in $sourceFiles) { [void]$sourceSet.Add($rel) }

@@ -84,23 +84,31 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
   // Mouse wheel: moves the band under the cursor 1 dB, the page never scrolls.
   // React binds wheel passively so preventDefault never fires; hence a native
   // listener with `passive: false` (same pattern as player.tsx).
-  useEffect(() => {
-    const root = trackRef.current;
-    if (!root) return;
-    const onWheel = (e: WheelEvent) => {
-      const target = e.target as HTMLElement | null;
+  //
+  // The handler is held in a ref and refreshed every render, so the listener is
+  // bound once instead of being torn down and rebuilt on each band change while
+  // a drag is in progress.
+  const wheelHandlerRef = useRef<(event: WheelEvent) => void>(() => {});
+  useLayoutEffect(() => {
+    wheelHandlerRef.current = (event: WheelEvent) => {
+      const target = event.target as HTMLElement | null;
       const band = target?.closest?.("[data-eq-band]") as HTMLElement | null;
       if (!band) return;
       const index = Number(band.dataset.eqBand);
       if (!Number.isInteger(index)) return;
-      e.preventDefault();
-      const step = e.shiftKey ? 3 : 1;
+      event.preventDefault();
+      const step = event.shiftKey ? 3 : 1;
       const current = eqRef.current[index] ?? 0;
-      setBand(index, current + (e.deltaY < 0 ? step : -step));
+      setBand(index, current + (event.deltaY < 0 ? step : -step));
     };
+  });
+  useEffect(() => {
+    const root = trackRef.current;
+    if (!root) return;
+    const onWheel = (event: WheelEvent) => wheelHandlerRef.current(event);
     root.addEventListener("wheel", onWheel, { passive: false });
     return () => root.removeEventListener("wheel", onWheel);
-  }, [eq]);
+  }, []);
 
   // Touch: a vertical finger drag on a band must adjust the band, not scroll
   // the page. `touch-none` covers modern WebViews; this non-passive listener

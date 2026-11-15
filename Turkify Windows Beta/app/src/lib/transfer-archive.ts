@@ -43,7 +43,7 @@ export const TRANSFER_MAX_VIDEO_BYTES = 4096 * 1024 * 1024;
 
 const MAX_COVER_BYTES = 5 * 1024 * 1024;
 const MAX_SETTINGS_ENTRIES = 500;
-const MAX_ID_LENGTH = 200;
+const MAX_ID_LENGTH = 512;
 const BLOCK = 512;
 const READ_CHUNK = 256 * 1024;
 const DURATIONS_FILE = ".turkify-durations.json";

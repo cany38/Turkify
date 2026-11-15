@@ -130,7 +130,7 @@ test("the watch history keeps only well-formed, newest-first, unique entries", (
         good("b", 300),
         { id: "no-title", artist: "A", cover: "", duration: 1, at: 200 },
         good("a", 50), // a repeated id must not appear twice
-        { ...good("huge", 400), id: "x".repeat(201) },
+        { ...good("huge", 400), id: "x".repeat(513) },
       ]),
     );
     expect(loadVideoHistory().map((item) => item.id)).toEqual(["b", "a"]);

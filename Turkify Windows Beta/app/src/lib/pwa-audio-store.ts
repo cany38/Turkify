@@ -164,8 +164,13 @@ export async function savePwaTrack(
       }
     } catch (error) {
       if (!isConstraintError(error) || attempt >= 9) throw error;
-      fileName = withCopySuffix(requestedName, copy);
-      copy += 1;
+      // The name just tried is taken (by the concurrent winner); remember it
+      // and take the next free suffix, skipping any name already known.
+      names.add(fileName.toLocaleLowerCase("en-US"));
+      do {
+        fileName = withCopySuffix(requestedName, copy);
+        copy += 1;
+      } while (names.has(fileName.toLocaleLowerCase("en-US")));
     }
   }
   throw new Error("Could not save track: name is taken");

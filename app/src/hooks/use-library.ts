@@ -8,7 +8,7 @@ import type {
   Playlist,
   PlaylistMutationResult,
 } from "../lib/types";
-import { loadLibrary, migrateLocalIdsToDisk, saveLibrary } from "../lib/storage";
+import { LIBRARY_STORAGE_KEY, loadLibrary, migrateLocalIdsToDisk, saveLibrary } from "../lib/storage";
 import { sanitizePlaylistName } from "../lib/playlist-name";
 import { toTurkishLower } from "../data/tracks";
 import { useI18n } from "../components/locale-provider";
@@ -69,6 +69,25 @@ async function readLibraryAnswer(
   } catch {
     return null;
   }
+}
+
+/**
+ * The state another tab's `storage` write should put on this page, or null
+ * when it changes nothing worth adopting.
+ *
+ * An empty record never replaces content this page holds: a fresh tab that
+ * never reached the server writes one, and taking it would drop the library
+ * the other tab is still showing. A real clear reaches the server and comes
+ * back through the normal read, so ignoring it here loses nothing.
+ */
+export function storedLibraryUpdate(
+  incoming: LibraryState | null,
+  current: LibraryState,
+): LibraryState | null {
+  if (!incoming) return null;
+  if (!hasLibraryContent(incoming) && hasLibraryContent(current)) return null;
+  if (sameLibraryState(incoming, current)) return null;
+  return incoming;
 }
 
 export function useLibrary() {
@@ -278,6 +297,31 @@ export function useLibrary() {
     window.addEventListener("turkify-library-updated", adopt);
     return () => window.removeEventListener("turkify-library-updated", adopt);
   }, [adoptServerState]);
+
+  /**
+   * Another tab's write reaches this one only through the `storage` event;
+   * without it the tabs drift apart and the next save from either side pushes
+   * its stale copy over the other's. Adopting the newer local record is enough
+   * here: a write that truly races still goes through the server merge.
+   */
+  useEffect(() => {
+    if (!hydrated) return;
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== LIBRARY_STORAGE_KEY) return;
+      const next = storedLibraryUpdate(loadLibrary(), currentState());
+      if (!next) return;
+      likedIdsRef.current = next.likedIds;
+      playlistsRef.current = next.playlists;
+      removedTrackIdsRef.current = next.removedTrackIds;
+      externalTracksRef.current = next.externalTracks;
+      setLikedIds(next.likedIds);
+      setPlaylists(next.playlists);
+      setRemovedTrackIds(next.removedTrackIds);
+      setExternalTracks(next.externalTracks);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [hydrated, currentState]);
 
   // Never save empty state before the read commits (so user data survives).
   // The local backup always writes; the server file queues up, last state wins.

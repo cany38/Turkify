@@ -1981,6 +1981,7 @@ export function TurkifyApp() {
                 isPlaying={player.isPlaying}
                 likedIds={likedIdsWithAliases}
                 downloadedIds={diskLibrary.downloadedExternalIds}
+                downloadedStems={diskLibrary.downloadedStems}
                 downloadStates={searchDownloader.states}
                 downloadsEnabled={downloadsEnabled}
                 onPlay={playWeeklyPick}
@@ -2322,6 +2323,7 @@ export function TurkifyApp() {
                   likedIds={likedIdsWithAliases}
                   onToggleLike={discoverOnToggleLike}
                   downloadedIds={diskLibrary.downloadedExternalIds}
+                  downloadedStems={diskLibrary.downloadedStems}
                   downloadStates={searchDownloader.states}
                   downloadsEnabled={downloadsEnabled}
                   podcastQuality={podcastQuality}

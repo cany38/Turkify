@@ -258,11 +258,31 @@ if ($Rebuild -and (Test-Path (Join-Path $app '.next'))) {
 # A stale bundle silently drops newer routes and UI (the phone then pulls
 # nothing and the share card never appears). Rebuild when sources are newer
 # than the last build, so an update can never be missed by accident.
+# Sources are not the only input: package.json, next.config.ts, public/ and
+# scripts/ change the bundle too, so they are checked as well. Watching src
+# alone let a config or asset update keep running the old .next build.
 if ((Test-Path $buildId) -and -not $Rebuild) {
     $buildTime = (Get-Item $buildId).LastWriteTime
-    $freshSource = Get-ChildItem -Path (Join-Path $app 'src') -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.LastWriteTime -gt $buildTime } |
-        Select-Object -First 1
+    $watchPaths = @(
+        (Join-Path $app 'src'),
+        (Join-Path $app 'public'),
+        (Join-Path $app 'scripts'),
+        (Join-Path $app 'package.json'),
+        (Join-Path $app 'next.config.ts')
+    )
+    $freshSource = $null
+    foreach ($watch in $watchPaths) {
+        if (-not (Test-Path -LiteralPath $watch)) { continue }
+        $item = Get-Item -LiteralPath $watch
+        if ($item.PSIsContainer) {
+            $freshSource = Get-ChildItem -LiteralPath $watch -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTime -gt $buildTime } |
+                Select-Object -First 1
+        } elseif ($item.LastWriteTime -gt $buildTime) {
+            $freshSource = $item
+        }
+        if ($freshSource) { break }
+    }
     if ($freshSource) {
         Write-Step 'Kaynaklar paketten yeni, yeniden derleniyor...'
         Remove-Item -Recurse -Force (Join-Path $app '.next')

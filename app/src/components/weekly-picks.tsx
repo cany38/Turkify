@@ -12,6 +12,20 @@ import { useI18n } from "./locale-provider";
 import { TrackActionMenu, useTrackActionMenu, useTrackQueue } from "./track-action-menu";
 import { TrackCover } from "./track-cover";
 
+/**
+ * File-name pattern a download produces: the same transform as the server's
+ * displayBase and external-results' candidate stem, "title - artist", 80
+ * chars, file-name cleanup, lowercase. Matches the disk library's stems, so a
+ * song downloaded under another source id still reads as downloaded.
+ */
+function trackStemKey(track: ExternalTrack): string {
+  const title = decodeHtmlEntities(track.title);
+  const artist = decodeHtmlEntities(track.artist);
+  const joined = [title, artist].filter(Boolean).join(" - ").slice(0, 80);
+  const cleaned = joined.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  return (cleaned || "parca").toLowerCase();
+}
+
 interface WeeklyPicksProps {
   state: WeeklyPicksState;
   onRetry: () => void;
@@ -20,6 +34,8 @@ interface WeeklyPicksProps {
   isPlaying: boolean;
   likedIds?: string[];
   downloadedIds?: string[];
+  /** File-name stems in the folder; catches downloads without a search-id record. */
+  downloadedStems?: string[];
   downloadStates?: Record<string, DownloadState>;
   downloadsEnabled?: boolean;
   onPlay: (track: ExternalTrack) => void;
@@ -65,6 +81,7 @@ export function WeeklyPicks({
   isPlaying,
   likedIds = [],
   downloadedIds = [],
+  downloadedStems = [],
   downloadStates = {},
   downloadsEnabled = true,
   onPlay,
@@ -99,6 +116,7 @@ export function WeeklyPicks({
   );
   const likedIdSet = useMemo(() => new Set(likedIds ?? []), [likedIds]);
   const downloadedIdSet = useMemo(() => new Set(downloadedIds ?? []), [downloadedIds]);
+  const downloadedStemSet = useMemo(() => new Set(downloadedStems ?? []), [downloadedStems]);
 
   const subtitle = useMemo(() => {
     if (!state) return null;
@@ -164,7 +182,10 @@ export function WeeklyPicks({
             const current = track.id === playingId;
             const liked = likedIdSet.has(track.id);
             const download = downloadStates[track.id];
-            const downloaded = downloadedIdSet.has(track.id) || download?.stage === "done";
+            const downloaded =
+              downloadedIdSet.has(track.id) ||
+              downloadedStemSet.has(trackStemKey(track)) ||
+              download?.stage === "done";
             const downloading = download?.stage === "downloading" || download?.stage === "queued";
             const downloadFailed = download?.stage === "error" || download?.stage === "needs-aac-confirmation";
             return (

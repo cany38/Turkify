@@ -31,6 +31,14 @@ powershell -NoProfile -Command "try { $c=New-Object Net.Sockets.TcpClient; $iar=
 if not errorlevel 1 goto ac
 
 REM 2. Cift tiklama (TOCTOU) kilit kontrolu: Baska bir pencere su an baslatiliyorsa bekle
+REM Kilit icinde baslatan surecin PID'i ve UTC zaman damgasi tutulur. Kayitli
+REM surec artik yoksa (pencere kapatilmis ya da cokmus) veya kilit 90 sn'den
+REM eskiyip surec bir baslatma sureci degilse beklemeden silinir; boylece
+REM yarim kalan bir ilk baslatmadan sonra bos yere 60 sn beklenmez.
+if exist "%RUNTIME_DIR%\launcher.lock" (
+  powershell -NoProfile -Command "$lock=Join-Path $env:TURKIFY_ROOT '.runtime\launcher.lock'; $stale=$true; try { $raw=(Get-Content -LiteralPath $lock -Raw -ErrorAction Stop).Trim(); $parts=$raw -split '\s+'; $ts=0L; $procId=0; [void][long]::TryParse($parts[0],[ref]$ts); if ($parts.Count -gt 1) { [void][int]::TryParse($parts[1],[ref]$procId) }; if ($ts -gt 0) { $proc=if ($procId -gt 0) { Get-Process -Id $procId -ErrorAction SilentlyContinue } else { $null }; if ($proc) { $age=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-$ts; $startup=@('cmd','powershell','pwsh','node'); if ($age -le 90 -or $startup -contains $proc.ProcessName) { $stale=$false } } } } catch { $stale=$true }; if ($stale) { exit 0 } else { exit 1 }"
+  if not errorlevel 1 del "%RUNTIME_DIR%\launcher.lock" 2>nul
+)
 if exist "%RUNTIME_DIR%\launcher.lock" (
   echo Turkify zaten baslatiliyor, acilmasi bekleniyor...
   powershell -NoProfile -Command "$n=0; while ($n -lt 60) { try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3400,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1000); $c.Close(); if ($ok) { exit 0 } } catch { }; Start-Sleep -Seconds 1; $n=$n+1 }; exit 1"
@@ -38,8 +46,8 @@ if exist "%RUNTIME_DIR%\launcher.lock" (
   del "%RUNTIME_DIR%\launcher.lock" 2>nul
 )
 
-REM Kilidi al
-echo %DATE% %TIME% > "%RUNTIME_DIR%\launcher.lock"
+REM Kilidi al: baslatan surecin PID'i ve UTC zaman damgasi yazilir.
+powershell -NoProfile -Command "$lock=Join-Path $env:TURKIFY_ROOT '.runtime\launcher.lock'; $me=(Get-CimInstance Win32_Process -Filter ('ProcessId={0}' -f $PID) -ErrorAction SilentlyContinue).ParentProcessId; if (-not $me) { $me=$PID }; Set-Content -LiteralPath $lock -Value ('{0} {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(), $me) -Encoding ascii"
 
 if not exist "%APP_DIR%\node_modules\" (
   echo Bagimliliklar kuruluyor, ilk calistirma biraz surebilir...

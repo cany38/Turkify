@@ -46,25 +46,36 @@ export function DeviceSettings() {
   // Transfer looked like it did nothing at all.
   const [transferError, setTransferError] = useState<string | null>(null);
   const liveRef = useRef(true);
+  // Bumped whenever a transfer we started lands, so a poll that was already in
+  // flight cannot put the previous job back on screen.
+  const jobEpochRef = useRef(0);
   // The library re-reads itself through `useTransferWatch`, which runs on every
   // screen; this section only shows progress.
 
   const load = useCallback(async () => {
-    try {
-      const response = await fetch("/api/devices", { cache: "no-store" });
-      if (!response.ok) return;
-      const data = (await response.json()) as { devices?: DeviceStatus[] };
-      if (liveRef.current) setDevices(data.devices ?? []);
-    } catch {
-      // A failed poll leaves the last known list on screen rather than blanking it.
+    const epoch = jobEpochRef.current;
+    // Both reads run together: a device probe can take seconds when a machine
+    // is down, and the progress bar must not wait behind it.
+    const [devicesResult, transferResult] = await Promise.allSettled([
+      fetch("/api/devices", { cache: "no-store" }),
+      fetch("/api/transfer", { cache: "no-store" }),
+    ]);
+    if (devicesResult.status === "fulfilled" && devicesResult.value.ok) {
+      try {
+        const data = (await devicesResult.value.json()) as { devices?: DeviceStatus[] };
+        if (liveRef.current) setDevices(data.devices ?? []);
+      } catch {
+        // A failed poll leaves the last known list on screen rather than blanking it.
+      }
     }
-    try {
-      const response = await fetch("/api/transfer", { cache: "no-store" });
-      if (!response.ok) return;
-      const data = (await response.json()) as { job?: TransferJob | null };
-      if (liveRef.current) setJob(data.job ?? null);
-    } catch {
-      // Progress is a nicety; losing a poll must not disturb the list.
+    if (transferResult.status === "fulfilled" && transferResult.value.ok) {
+      try {
+        const data = (await transferResult.value.json()) as { job?: TransferJob | null };
+        // A poll that started before a fresh transfer must not restore the old job.
+        if (liveRef.current && jobEpochRef.current === epoch) setJob(data.job ?? null);
+      } catch {
+        // Progress is a nicety; losing a poll must not disturb the list.
+      }
     }
   }, []);
 
@@ -80,7 +91,11 @@ export function DeviceSettings() {
       const data = (await response.json()) as { job?: TransferJob; error?: string };
       if (response.ok) window.dispatchEvent(new CustomEvent(TRANSFER_STARTED_EVENT));
       if (!liveRef.current) return;
-      if (data.job) setJob(data.job);
+      if (data.job) {
+        // Any poll already in flight belongs to the previous job.
+        jobEpochRef.current += 1;
+        setJob(data.job);
+      }
       if (data.error) setTransferError(data.error);
       else if (!response.ok) setTransferError(`HTTP ${response.status}`);
     } catch (err) {

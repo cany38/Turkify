@@ -2,6 +2,11 @@ export interface ListeningEntry { count: number; lastPlayed: number }
 export type ListeningHistory = Record<string, ListeningEntry>;
 export const HISTORY_KEY = "turkify:listening-history:v1";
 
+// Long enough for a `disk-<file name>` id (Windows file names reach 255
+// characters); the client mints those with no length check of its own, so a
+// lower cap silently dropped long-named files from the history.
+const MAX_ID_LENGTH = 512;
+
 /** Prefixed so playlist listens never collide with track ids. */
 export const PLAYLIST_HISTORY_PREFIX = "playlist:";
 
@@ -96,9 +101,9 @@ export function loadListeningHistory(): ListeningHistory {
   try {
     const value = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "{}");
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    return Object.fromEntries(Object.entries(value).filter(([, entry]) => {
+    return Object.fromEntries(Object.entries(value).filter(([key, entry]) => {
       const item = entry as ListeningEntry | null;
-      return item && Number.isInteger(item.count) && item.count >= 0 && Number.isFinite(item.lastPlayed);
+      return key.length <= MAX_ID_LENGTH && item && Number.isInteger(item.count) && item.count >= 0 && Number.isFinite(item.lastPlayed);
     })) as ListeningHistory;
   } catch { return {}; }
 }

@@ -21,6 +21,9 @@ const NO_STORE = { "Cache-Control": "no-store" };
  * it lasts until the server stops.
  */
 const MAX_HISTORY_ENTRIES = 500;
+// Long enough for a `disk-<file name>` id (Windows file names reach 255
+// characters); a lower cap silently dropped long-named tracks.
+const MAX_ID_LENGTH = 512;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -71,7 +74,7 @@ function cleanHistory(value: unknown): StagedBundle["history"] {
   if (!isRecord(value)) return undefined;
   const entries: Array<{ id: string; count: number; lastPlayed: number }> = [];
   for (const [id, raw] of Object.entries(value)) {
-    if (!id || id.length > 200 || id.startsWith("blob:")) continue;
+    if (!id || id.length > MAX_ID_LENGTH || id.startsWith("blob:")) continue;
     if (!isRecord(raw)) continue;
     const { count, lastPlayed } = raw as { count?: unknown; lastPlayed?: unknown };
     if (typeof count !== "number" || !Number.isInteger(count) || count < 0) continue;

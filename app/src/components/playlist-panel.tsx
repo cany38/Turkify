@@ -32,6 +32,39 @@ export interface PlaylistPatch {
   removeCover?: boolean;
 }
 
+/** Covers live in localStorage, so shrink a picked image before it becomes a data URL. */
+const MAX_COVER_EDGE = 512;
+const COVER_JPEG_QUALITY = 0.82;
+
+async function readCoverAsDataUrl(file: File): Promise<string | null> {
+  const original = await new Promise<string | null>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      resolve(typeof reader.result === "string" ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+  if (!original) return null;
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error("cover decode failed"));
+      element.src = original;
+    });
+    const scale = Math.min(1, MAX_COVER_EDGE / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    const context = canvas.getContext("2d");
+    if (!context) return original;
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", COVER_JPEG_QUALITY);
+  } catch {
+    return original;
+  }
+}
+
 interface PlaylistEditFormProps {
   playlist: Playlist;
   /** Two forms may stay open on one page, so input ids carry a prefix. */
@@ -58,14 +91,11 @@ export function PlaylistEditForm({
   const handleEditCoverChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setEditCover(reader.result);
-        setEditRemoveCover(false);
-      }
-    };
-    reader.readAsDataURL(file);
+    void readCoverAsDataUrl(file).then((dataUrl) => {
+      if (!dataUrl) return;
+      setEditCover(dataUrl);
+      setEditRemoveCover(false);
+    });
   };
 
   const handleEditSubmit = (e: FormEvent) => {
@@ -237,7 +267,9 @@ export function PlaylistAddSongs({
       ) : (
         <ul className="plk-scroll mt-2 flex max-h-64 flex-col gap-1 overflow-y-auto">
           {candidates.map((track) => {
-            const contained = playlist.trackIds.includes(track.id);
+            const contained =
+              playlist.trackIds.includes(track.id) ||
+              (playlist.importedTracks ?? []).some((item) => item.id === track.id);
             const checked = contained || selected.includes(track.id);
             return (
               <li key={track.id}>
@@ -347,13 +379,9 @@ export function PlaylistPanel({
   const handleCoverChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setCoverPreview(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    void readCoverAsDataUrl(file).then((dataUrl) => {
+      if (dataUrl) setCoverPreview(dataUrl);
+    });
   };
 
   const handleMenuKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
