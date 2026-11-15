@@ -151,9 +151,13 @@ export function PodcastVideoDock({
   const timeRef = useRef(currentTime);
   const playingRef = useRef(isPlaying);
   const rateRef = useRef(playbackRate);
-  timeRef.current = currentTime;
-  playingRef.current = isPlaying;
-  rateRef.current = playbackRate;
+  // The picture reads these from its own events, so they only need to be
+  // current by the time those fire - never during render.
+  useEffect(() => {
+    timeRef.current = currentTime;
+    playingRef.current = isPlaying;
+    rateRef.current = playbackRate;
+  }, [currentTime, isPlaying, playbackRate]);
 
   const [expanded, setExpanded] = useState(false);
   const [active, setActive] = useState(false);
@@ -186,14 +190,17 @@ export function PodcastVideoDock({
   // The app shells always get it: some phones with a stylus report hover.
   const touchUi = fingerScreen || isAndroidShell || platform === "ios";
   const onPipDismissedRef = useRef(onPipDismissed);
-  onPipDismissedRef.current = onPipDismissed;
-  scrubbingRef.current = scrubbing;
+  useEffect(() => {
+    onPipDismissedRef.current = onPipDismissed;
+    scrubbingRef.current = scrubbing;
+  }, [onPipDismissed, scrubbing]);
 
   const trackId = track?.id ?? null;
 
   // Reset vertical drag position when leaving expanded mode.
   useEffect(() => {
     if (!expanded) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the drag offset is only meaningful while expanded; clearing it follows that mode ending.
       setExpandedOffsetY(0);
       setIsDraggingVideo(false);
     }
@@ -203,6 +210,7 @@ export function PodcastVideoDock({
   useEffect(() => {
     const update = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
     update();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the mount flag gates the opening morph, which must not play on the very first paint.
     setMounted(true);
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
@@ -219,6 +227,7 @@ export function PodcastVideoDock({
 
   // A new podcast opens small again.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the reset follows the track source changing; it is not data the render can derive.
     startMotion("morph");
     setExpanded(false);
     setExpandedOffsetY(0);
@@ -227,6 +236,7 @@ export function PodcastVideoDock({
 
   // A fresh address gets a fresh chance; a failed stream hides the window.
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a new stream address clears the previous failure; the reset follows the source changing.
     setVideoFailed(false);
     if (!url) {
       setPageFullscreen(false);
@@ -248,7 +258,9 @@ export function PodcastVideoDock({
       setPreview(null);
     }, CONTROLS_HIDE_MS);
   }, []);
-  bumpRef.current = bump;
+  useEffect(() => {
+    bumpRef.current = bump;
+  }, [bump]);
 
   useEffect(
     () => () => {

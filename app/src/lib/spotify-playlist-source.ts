@@ -2,6 +2,7 @@ import { spawn } from "child_process";
 import path from "path";
 import { resolveScriptsDir } from "./data-dir";
 import { registerChild, killChildTree } from "./child-processes";
+import { pythonBin } from "./python-bin";
 import type { ImportedPlaylistTrack } from "./types";
 
 /** Raw track record the script writes to stdout; album/cover may be empty on old clients. */
@@ -109,7 +110,7 @@ export function mapFetchedTracks(
 export function fetchSpotifyPlaylist(playlistId: string): Promise<FetchedPlaylist> {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(resolveScriptsDir(), "spotify-playlist.py");
-    const child = spawn("python", [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
+    const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
     const unregister = registerChild(child, "playlist");
     let stdout = "";
     let timedOut = false;

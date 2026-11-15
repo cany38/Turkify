@@ -284,8 +284,9 @@ export function TrackList({
                 </span>
               {(showCodecChip || showVideoChip) && (
                 <span
-                  className="pointer-events-none relative z-10 hidden min-w-[72px] shrink-0 items-center justify-end gap-1 text-right text-xs text-[#8A8A8A] sm:flex"
+                  className="pointer-events-auto relative z-10 hidden min-w-[72px] shrink-0 items-center justify-end gap-1 text-right text-xs text-[#8A8A8A] sm:flex"
                   title={codecTitle}
+                  onClick={() => onPlay(track)}
                 >
                   {showCodecChip && format === undefined ? (
                     "…"
@@ -379,14 +380,18 @@ export function TrackList({
                       ? `${t.download.done}: ${track.title}`
                       : isDownloading
                         ? `${t.download.downloading}: ${track.title}`
-                      : `${t.download.action} ${track.title}`
+                      : isDownloadError
+                        ? `${t.download.failedPrefix} ${track.title}`
+                        : `${t.download.action} ${track.title}`
                   }
                   title={
                     isDownloaded
                       ? t.download.done
                       : isDownloading
                         ? t.download.downloading
-                        : t.download.action
+                        : isDownloadError
+                          ? t.download.failedPrefix
+                          : t.download.action
                   }
                   className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-default ${
                     isDownloaded
