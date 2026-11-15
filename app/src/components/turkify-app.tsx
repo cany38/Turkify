@@ -68,6 +68,7 @@ import { WeeklyPicks } from "./weekly-picks";
 import { useDiscover } from "../hooks/use-discover";
 import { Discover } from "./discover";
 import { libraryArtistSeeds, pickDiscoverSeeds } from "../lib/discover";
+import { useStableHandler } from "../lib/use-stable-handler";
 import {
   dismissDownloadRateWarning,
   loadDownloadRateWarningState,
@@ -187,19 +188,6 @@ function uniqueTracksById<T extends { id: string }>(tracks: T[]): T[] {
     seen.add(track.id);
     return true;
   });
-}
-
-/**
- * A handler whose identity never changes, always calling the latest one. The
- * player redraws the app four times a second while a song plays, so this keeps
- * a memoized child's props steady and lets it skip those redraws.
- */
-function useStableHandler<A extends unknown[]>(handler: (...args: A) => void): (...args: A) => void {
-  const ref = useRef(handler);
-  useEffect(() => {
-    ref.current = handler;
-  });
-  return useCallback((...args: A) => ref.current(...args), []);
 }
 
 function subscribeGreetingHour(onStoreChange: () => void): () => void {

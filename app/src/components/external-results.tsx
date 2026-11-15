@@ -361,7 +361,10 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                 )}
               </span>
               {!isPodcast && (
-              <span className="pointer-events-none relative z-10 hidden shrink-0 sm:block">
+              <span
+                className="pointer-events-auto relative z-10 hidden shrink-0 sm:block"
+                onClick={() => onPlay?.(track)}
+              >
                 {(() => {
                   const fmt = downloadedFormats?.[track.id] ?? formats[track.id];
                   if (fmt === undefined) return <span className="text-xs text-[#8A8A8A] opacity-50">…</span>;
@@ -558,7 +561,13 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                       onFeedback?.(t.download.added({ title: local.title }));
                     });
                   }}
-                  aria-label={alreadyDownloaded || isDone ? `${t.download.done}: ${track.title}` : `${t.download.action} ${track.title}`}
+                  aria-label={
+                    alreadyDownloaded || isDone
+                      ? `${t.download.done}: ${track.title}`
+                      : isError
+                        ? `${t.download.failedPrefix} ${track.title}`
+                        : `${t.download.action} ${track.title}`
+                  }
                   className={`flex min-h-[36px] items-center justify-center rounded-full px-4 text-xs font-bold transition-colors focus-visible:outline-2 ${accent.ring} ${
                     showError
                       ? "bg-[#FF0000] text-white hover:bg-[#FF6B6B] hover:text-black"

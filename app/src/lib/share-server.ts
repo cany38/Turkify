@@ -17,8 +17,8 @@ import { resolveDataDir } from "./data-dir";
  * Server-side only: `fs`/`os` kullanir, client bundle'a girmemelidir.
  */
 
-// Uygulamanin kendisi 3402'de; gecit onunla cakismasin diye 3403'ten baslar.
-export const LAN_SHARE_PORT = 3403;
+// Uygulamanin kendisi 3403'te; gecit onunla cakismasin diye 3404'ten baslar.
+export const LAN_SHARE_PORT = 3404;
 const LAN_TOKEN_FILE = "lan-token";
 const LAN_SHARE_STATE_FILE = "lan-share.json";
 
@@ -181,7 +181,7 @@ export function isShareableAddress(address: string): boolean {
  */
 export function isTrustedPeerAddress(address: string | null | undefined): boolean {
   if (!address) return false;
-  let bare = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const bare = address.trim().toLowerCase().replace(/^\[|\]$/g, "");
   if (!bare) return false;
   if (bare.startsWith("::ffff:")) {
     const embedded = bare.slice("::ffff:".length);

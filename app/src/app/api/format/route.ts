@@ -10,6 +10,7 @@ import {
 import { resolveYoutubeVideoId, runCommand } from "../../../lib/external-audio";
 import { takeBadgeSlot, youtubeCooldownRemaining } from "../../../lib/youtube-cooldown";
 import { pushCookies } from "../../../lib/yt-dlp-auth";
+import { pythonBin } from "../../../lib/python-bin";
 import type { AudioFormat } from "../../../lib/audio-format";
 
 export const dynamic = "force-dynamic";
@@ -76,7 +77,7 @@ async function probe(
   }
   args.push(target);
 
-  const result = await runCommand(process.env.TURKIFY_PYTHON || "python3", args, PROBE_TIMEOUT_MS, signal, "badge");
+  const result = await runCommand(pythonBin(), args, PROBE_TIMEOUT_MS, signal, "badge");
   if (result.aborted || result.timedOut) return null;
 
   const line = result.stdout

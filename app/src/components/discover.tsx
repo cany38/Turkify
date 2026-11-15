@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { formatDuration } from "../data/tracks";
 import { useFormatInfo } from "../hooks/use-format-info";
@@ -11,6 +11,7 @@ import { buildDiscoverBlocks, type DiscoverBlock } from "../lib/discover";
 import { decodeHtmlEntities } from "../lib/html-entities";
 import { DEFAULT_PODCAST_QUALITY, PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
 import type { ExternalTrack } from "../lib/types";
+import { useStableHandler } from "../lib/use-stable-handler";
 import { CheckIcon, DownloadIcon, HeartIcon, PauseIcon, PlayIcon, SpotifyLogo, YoutubeLogo } from "./icons";
 import { useI18n } from "./locale-provider";
 import { TrackCover } from "./track-cover";
@@ -189,7 +190,9 @@ const DiscoverCard = memo(function DiscoverCard({
       ? `${t.download.downloading}: ${title}`
       : canRetryAsAac
         ? `${t.download.useAac}: ${title}`
-        : `${t.download.action} ${title}`;
+        : failed
+          ? `${t.download.failedPrefix} ${title}`
+          : `${t.download.action} ${title}`;
   // A video's button opens the quality menu; a song downloads straight away.
   const downloadOpensMenu = video && !done && !downloading && !canRetryAsAac;
   return (
@@ -204,7 +207,7 @@ const DiscoverCard = memo(function DiscoverCard({
           <TrackCover src={track.cover} fallbackSrc={track.fallbackCover} className={`${shape} w-full rounded-lg`} />
           <SourceBadge source={video ? "youtube" : track.source}>
             {!video && codecText && (
-              <span className="tabular-nums" title={codecTitle}>
+              <span className="pointer-events-auto tabular-nums" title={codecTitle}>
                 {codecText}
               </span>
             )}
@@ -261,7 +264,7 @@ const DiscoverCard = memo(function DiscoverCard({
           <div className={`relative ${qualityMenuOpen ? "z-40" : ""}`} data-discover-quality-menu>
             <button
               type="button"
-              onClick={() => (downloadOpensMenu ? onToggleQualityMenu(track.id) : onDownload(track))}
+              onClick={() => (downloadOpensMenu ? onToggleQualityMenu(track.id) : video ? onDownload(track, podcastQuality) : onDownload(track))}
               disabled={done || downloading}
               aria-expanded={downloadOpensMenu ? qualityMenuOpen : undefined}
               aria-haspopup={downloadOpensMenu ? "menu" : undefined}
@@ -372,17 +375,6 @@ function codecLabel(info: { codec: string; bitrate: number | null } | null | und
   const name = info.codec.split(".")[0]?.toUpperCase() ?? "";
   if (!name) return null;
   return info.bitrate ? `${name} ${info.bitrate}k` : name;
-}
-
-/** Calls the latest handler through a callback whose identity never changes. */
-function useStableHandler<A extends unknown[]>(
-  handler: ((...args: A) => void) | undefined,
-): (...args: A) => void {
-  const ref = useRef(handler);
-  useLayoutEffect(() => {
-    ref.current = handler;
-  });
-  return useCallback((...args: A) => ref.current?.(...args), []);
 }
 
 interface FeedProps extends Omit<DiscoverProps, "state" | "onRetry"> {

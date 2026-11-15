@@ -769,7 +769,7 @@ const TR: Messages = {
     shareServerDesktopTitle: "Bu bilgisayardan veri ver",
     shareServerDesktopDescription:
       "Açtığında bu bilgisayar, aynı Wi-Fi'daki başka bir Turkify cihazının müziklerini, beğenilerini ve çalma listelerini çekebileceği bir kaynak olur. YouTube anahtarın, ses ayarların ve dinleme geçmişin de gider; karşı cihaz yalnız kendinde boş olanları doldurur.",
-    shareServerFirewallHint: "Güvenlik duvarı sorarsa 3403 portuna yerel ağ için izin ver.",
+    shareServerFirewallHint: "Güvenlik duvarı sorarsa 3404 portuna yerel ağ için izin ver.",
     transferExportTitle: "iPhone'a aktar",
     transferExportDescription:
       "Şarkıları, kapakları, beğenileri, listeleri, API anahtarlarını, EQ ayarını ve dinleme geçmişini tek dosyada toplar. iPhone'daki Turkify bu dosyayı içe aktarır.",
@@ -1310,7 +1310,7 @@ const EN: Messages = {
     shareServerDesktopTitle: "Share from this computer",
     shareServerDesktopDescription:
       "Turn this on and the computer becomes a source: another Turkify device on the same Wi-Fi can pull its music, likes and playlists. Your YouTube key, audio settings and listening history go along; the other device only fills in what it is missing.",
-    shareServerFirewallHint: "If your firewall asks, allow port 3403 on the local network.",
+    shareServerFirewallHint: "If your firewall asks, allow port 3404 on the local network.",
     transferExportTitle: "Send to iPhone",
     transferExportDescription:
       "Packs songs, covers, likes, playlists, API keys, EQ and listening history into one file. Turkify on the iPhone imports it.",
@@ -1839,7 +1839,7 @@ const AZ: Messages = {
     shareServerDesktopTitle: "Bu kompüterdən ver",
     shareServerDesktopDescription:
       "Açdığında bu kompüter mənbəyə çevrilir: eyni Wi-Fi-dakı başqa bir Turkify cihazı onun musiqisini, bəyəndiklərini və pleylistlərini çəkə bilər. YouTube açarın, səs ayarların və dinləmə tarixçən də gedir; digər cihaz yalnız özündə boş olanları doldurur.",
-    shareServerFirewallHint: "Təhlükəsizlik divarı soruşsa, 3403 portuna yerli şəbəkə üçün icazə ver.",
+    shareServerFirewallHint: "Təhlükəsizlik divarı soruşsa, 3404 portuna yerli şəbəkə üçün icazə ver.",
     transferExportTitle: "iPhone-a köçür",
     transferExportDescription:
       "Mahnıları, qapaqları, bəyənmələri, siyahıları, API açarlarını, EQ ayarını və dinləmə tarixçəsini bir faylda toplayır. iPhone-dakı Turkify bu faylı idxal edir.",
