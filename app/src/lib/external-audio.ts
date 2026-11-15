@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { registerChild, killChildTree, type ChildPurpose } from "./child-processes";
+import { pythonBin } from "./python-bin";
 
 import {
   audioFormatExtension,
@@ -170,7 +171,7 @@ export async function resolveSpotifyMediaUrl(
   if (cached && cached.expiresAt > Date.now()) return cached.url;
 
   const result = await runCommand(
-    process.env.TURKIFY_PYTHON || "python3",
+    pythonBin(),
     ["-m", "spotdl", "url", parsed.toString()],
     45_000,
     signal,
@@ -224,7 +225,7 @@ export async function downloadTrackedAudio(input: {
     const denoPath = path.join(toolsDir, "deno");
     if (fsSync.existsSync(ffmpegPath)) args.push("--ffmpeg-location", toolsDir);
     args.push(url);
-    result = await runCommand(process.env.TURKIFY_PYTHON || "python3", args, 120_000);
+    result = await runCommand(pythonBin(), args, 120_000);
     // The same sign-in wall playback meets: the embedded player answers it,
     // and a replacement download is far too expensive to give up on first try.
     if (
@@ -237,7 +238,7 @@ export async function downloadTrackedAudio(input: {
       // addresses that answer 403 (measured 2026-11-08), and the embedded
       // player cannot solve YouTube's challenge without one.
       if (fsSync.existsSync(denoPath)) retryArgs.push("--js-runtimes", `deno:${denoPath}`);
-      result = await runCommand(process.env.TURKIFY_PYTHON || "python3", retryArgs, 120_000);
+      result = await runCommand(pythonBin(), retryArgs, 120_000);
     }
     // The age gate is answered by nothing but a session, so the next road is
     // the next upload of the same song.
@@ -248,14 +249,14 @@ export async function downloadTrackedAudio(input: {
       const alternateArgs = alternateSearchArgs(input.title);
       if (alternateArgs) {
         const probe = await runCommand(
-          process.env.TURKIFY_PYTHON || "python3",
+          pythonBin(),
           ["-m", "yt_dlp", "-f", getYtDlpSelector(input.format), ...alternateArgs],
           60_000,
         );
         const alternateId = firstVideoId(probe.stdout);
         if (alternateId) {
           result = await runCommand(
-            process.env.TURKIFY_PYTHON || "python3",
+            pythonBin(),
             [...args.slice(0, -1), `https://www.youtube.com/watch?v=${alternateId}`],
             120_000,
           );
@@ -265,7 +266,7 @@ export async function downloadTrackedAudio(input: {
   } else {
     const output = path.join(input.outputDir, `replacement${audioFormatExtension(input.format)}`);
     result = await runCommand(
-      process.env.TURKIFY_PYTHON || "python3",
+      pythonBin(),
       [
         "-m",
         "spotdl",
@@ -491,7 +492,7 @@ export async function resolveYoutubeVideoId(
     if (fsSync.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
     args.push(`${useDuration ? "ytsearch5" : "ytsearch1"}:${query}`);
     const result = await runCommand(
-      process.env.TURKIFY_PYTHON || "python3",
+      pythonBin(),
       args,
       useDuration ? 40_000 : 25_000,
       signal,

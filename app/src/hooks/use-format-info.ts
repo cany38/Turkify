@@ -69,6 +69,16 @@ export function useFormatInfo(
     () => 0,
   );
 
+  // Immediately sync the latest stored cache whenever the format changes.
+  useEffect(() => {
+    const stored = readStoredFormatInfo();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the format cache lives in localStorage; merge the stored entries after render so the badges pick up the newly selected format.
+    setInfoByKey((prev) => ({ ...stored, ...prev }));
+    for (const key of Object.keys(stored)) {
+      knownKeys.add(key);
+    }
+  }, [audioFormat, knownKeys]);
+
   useEffect(() => {
     const targets = tracks.map((track) => ({ track, key: buildFormatCacheKey(audioFormat, track) }));
     // A row the queue already answered - but this hook never heard back from -

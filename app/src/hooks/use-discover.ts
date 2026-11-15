@@ -318,9 +318,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
   const [exhausted, setExhausted] = useState({ videos: false, songs: false });
   const [attempt, setAttempt] = useState(0);
   const stateRef = useRef(state);
-  stateRef.current = state;
   const sourcesRef = useRef(sources);
-  sourcesRef.current = sources;
   const pagesRef = useRef<DiscoverPages>(NO_PAGES);
   const seededRef = useRef<{ videos: Set<string>; songs: Set<string> }>({ videos: new Set(), songs: new Set() });
   const emptyLoadsRef = useRef({ videos: 0, songs: 0 });
@@ -329,11 +327,20 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
   const buildRef = useRef<{ key: string; controller: AbortController } | null>(null);
   const buildingRef = useRef(false);
   const seedsRef = useRef(musicSeeds);
-  seedsRef.current = musicSeeds;
   const keyRef = useRef("");
-  keyRef.current = youtubeKey?.apiKey ?? "";
   /** Set by the retry button: the feed of this run is built anew. */
   const forceRef = useRef(false);
+
+  // The latest render's values, for the callbacks and effects that run outside
+  // render. Written after render rather than during it: a ref is not part of
+  // rendering, and this effect is declared before the build effect below, so a
+  // build started by that render already reads this render's values.
+  useEffect(() => {
+    stateRef.current = state;
+    sourcesRef.current = sources;
+    seedsRef.current = musicSeeds;
+    keyRef.current = youtubeKey?.apiKey ?? "";
+  });
 
   const sourceKey = `${sources.spotify ? "s" : ""}${sources.youtube ? "y" : ""}`;
   const apiKey = youtubeKey?.apiKey ?? "";
@@ -346,12 +353,22 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
   const seedSignature = musicSeeds.length > 0 ? "seeds" : "none";
   const feedKey = `${sourceKey}|${keySignature(apiKey)}|${seedSignature}`;
 
+  // The "more" state (a load in flight, a side's error) belongs to one feed.
+  // Its key is compared during render rather than reset from the build effect
+  // below: a rebuilt feed then never shows the previous one's spinner or error,
+  // and the effect has nothing of its own to reset.
+  const moreKey = `${feedKey}|${ready ? "r" : ""}${active ? "a" : ""}|${attempt}`;
+  const [moreKeySeen, setMoreKeySeen] = useState(moreKey);
+  if (moreKeySeen !== moreKey) {
+    setMoreKeySeen(moreKey);
+    setLoadingMore(false);
+    setMoreErrors({ videos: null, songs: null });
+  }
+
   useEffect(() => {
     // A pane nobody is looking at still cancels the page it was fetching.
     moreAbortRef.current?.abort();
     moreAbortRef.current = null;
-    setLoadingMore(false);
-    setMoreErrors({ videos: null, songs: null });
     if (!ready || !active) return;
     const wantSongs = sources.spotify || sources.youtube;
     const wantVideos = sources.youtube;

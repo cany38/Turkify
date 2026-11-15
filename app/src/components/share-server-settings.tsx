@@ -18,7 +18,7 @@ interface ShareServerSettingsProps {
  *
  * Onceki durumda bilgisayar "calisiyorsa kaynaktir"di ama pratikte kaynagin
  * acik olmasi icin ayri bir baslatma betigi gerekirdi. Artik `/api/lan-server`
- * rotasi bu bilgisayarda da var: acildiginda yerel agda yalnizca okuma sunan
+ * rotasi bu bilgisayarda da var: acildiginda 0.0.0.0:3403 uzerinde yalnizca okuma sunan
  * ayri bir gecit dinler, kapatildiginda soket kapanir. Cekme tarafinda hicbir
  * sey degismez.
  *

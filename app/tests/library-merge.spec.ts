@@ -4,7 +4,8 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { mergeLibraryChanges, sameLibraryState } from "../src/lib/library-merge";
+import { mergeLibraryChanges, remapServerBase, sameLibraryState, stripOversizedCovers } from "../src/lib/library-merge";
+import { remapLibraryState } from "../src/lib/library-identity";
 import { readLibraryRecord, writeLibraryFile } from "../src/lib/library-store";
 import type { LibraryState, Playlist } from "../src/lib/types";
 
@@ -79,4 +80,86 @@ test("every write moves the stored revision on by one", async () => {
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+/**
+ * The hook's `remapTrackIds` renames ids on this page and then moves the
+ * server base with them. These two tests pin the merge that follows, and the
+ * loss the old base handling caused.
+ */
+test("a rename moves the server base, so a merge after another device keeps this page's like", () => {
+  // This page last saw one like on the server, then renamed that file and
+  // liked a second song; neither change is saved yet.
+  const serverBase = state({ likedIds: ["disk-1"] });
+  const mapping = { "disk-1": "disk-1.mp3" };
+  const mine = remapLibraryState(state({ likedIds: ["disk-1", "disk-2"] }), mapping);
+  // Another device saved meanwhile.
+  const theirs = state({ likedIds: ["disk-1", "disk-3"] });
+
+  const merged = mergeLibraryChanges(remapServerBase(serverBase, mapping), mine, theirs);
+  expect(merged.likedIds).toContain("disk-2");
+});
+
+test("merging against this page's own state instead of the server base loses the unsaved like", () => {
+  const mapping = { "disk-1": "disk-1.mp3" };
+  const mine = remapLibraryState(state({ likedIds: ["disk-1", "disk-2"] }), mapping);
+  const theirs = state({ likedIds: ["disk-1", "disk-3"] });
+
+  // The old bug: the base was overwritten with the local state, so the merge
+  // saw no change of this page's own and dropped the new like.
+  expect(mergeLibraryChanges(mine, mine, theirs).likedIds).not.toContain("disk-2");
+});
+
+test("a cover over the per-cover cap is dropped even when the body would fit", () => {
+  const over = state({ playlists: [list("a", [], { cover: "x".repeat(3 * 1024 * 1024) })] });
+  const { state: stripped, dropped } = stripOversizedCovers(over, {
+    maxCoverLength: 2 * 1024 * 1024,
+    maxBodyBytes: 8 * 1024 * 1024,
+    measureBody: (s) => JSON.stringify(s).length,
+  });
+  expect(dropped).toBe(true);
+  expect(stripped.playlists[0]?.cover).toBeUndefined();
+});
+
+test("covers come off largest-first until the whole body fits the server limit", () => {
+  const cover = (bytes: number): string => "c".repeat(bytes);
+  const big = state({
+    playlists: [
+      list("a", [], { cover: cover(2_000_000) }),
+      list("b", [], { cover: cover(1_900_000) }),
+      list("c", [], { cover: cover(1_800_000) }),
+      list("d", [], { cover: cover(1_700_000) }),
+      list("e", [], { cover: cover(1_600_000) }),
+      list("f", [], { cover: cover(1_500_000) }),
+    ],
+  });
+  const MAX_BODY = 8 * 1024 * 1024;
+  const measure = (s: LibraryState): number => JSON.stringify(s).length;
+
+  const { state: stripped, dropped } = stripOversizedCovers(big, {
+    maxCoverLength: 2 * 1024 * 1024,
+    maxBodyBytes: MAX_BODY,
+    measureBody: measure,
+  });
+
+  expect(dropped).toBe(true);
+  expect(measure(stripped)).toBeLessThanOrEqual(MAX_BODY);
+  // The two longest covers went; the rest stayed.
+  expect(stripped.playlists.filter((p) => p.cover !== undefined).map((p) => p.id)).toEqual([
+    "c",
+    "d",
+    "e",
+    "f",
+  ]);
+});
+
+test("a save that already fits is left untouched", () => {
+  const ok = state({ playlists: [list("a", [], { cover: "x".repeat(1_000) })] });
+  const result = stripOversizedCovers(ok, {
+    maxCoverLength: 2 * 1024 * 1024,
+    maxBodyBytes: 8 * 1024 * 1024,
+    measureBody: (s) => JSON.stringify(s).length,
+  });
+  expect(result.dropped).toBe(false);
+  expect(result.state).toBe(ok);
 });

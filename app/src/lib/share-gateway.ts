@@ -22,10 +22,10 @@ import { readTrackMeta } from "./track-meta";
 import { readSharedSettings } from "./transfer";
 
 /**
- * Masaustu paylasim ag gecidi: ayri bir HTTP sunucusu (3401).
+ * Masaustu paylasim ag gecidi: ayri bir HTTP sunucusu (3403).
  *
  * Android'deki `TurkifyLanServer` sinifinin karsiligidir: ana uygulama
- * loopback'te kalir, bu gecit 0.0.0.0:3401 dinler ve yalnizca okuma
+ * loopback'te kalir, bu gecit 0.0.0.0:3403 dinler ve yalnizca okuma
  * endpoint'lerini sunar. Cekme tarafinda hicbir sey degismez: karsi cihaz
  * bunu normal bir Turkify kaynagi gibi gorur.
  *
@@ -66,8 +66,8 @@ const CONTENT_TYPES: Record<string, string> = {
 
 /**
  * Acik soket globalThis'te tutulur, modul degiskeninde degil: dev sunucusu
- * modulu yeniden yukleyince eski soket 3401'de acik kaliyor, yeni modul onu
- * gormeyip "kapali" diyordu; "Ac"a basilinca 3402'de ikinci bir gecit
+ * modulu yeniden yukleyince eski soket 3403'te acik kaliyor, yeni modul onu
+ * gormeyip "kapali" diyordu; "Ac"a basilinca 3404'te ikinci bir gecit
  * aciliyor ve eslesme adresi kayiyordu.
  */
 const gatewayGlobal = globalThis as typeof globalThis & {
@@ -391,15 +391,15 @@ function streamFile(
 }
 
 /**
- * Paylasimi acar: bayragi dosyaya yazar, anahtari uretir, 0.0.0.0:3401
- * dinlemeye baslar. Port doluysa 3408'e kadar dener; hicbiri bossa
+ * Paylasimi acar: bayragi dosyaya yazar, anahtari uretir, 0.0.0.0:3403
+ * dinlemeye baslar. Port doluysa 3410'a kadar dener; hicbiri bossa
  * hata verir, arayuz "acilamadi" der.
  */
 export function startShareGateway(preferredPort = LAN_SHARE_PORT): Promise<number> {
   if (gatewayState.server) return Promise.resolve(gatewayState.port);
   // Soket ancak dinleme basladiginda kaydediliyor; o ana kadar gelen ikinci
-  // istek ayni acilisi bekler. Yoksa ikisi de "kapali" gorup biri 3401'i,
-  // digeri 3402'yi aciyordu ve 3401 bir daha kapatilamiyordu.
+  // istek ayni acilisi bekler. Yoksa ikisi de "kapali" gorup biri 3403'ü,
+  // digeri 3404'ü aciyordu ve 3403 bir daha kapatilamiyordu.
   gatewayState.starting ??= openShareGateway(preferredPort).finally(() => {
     gatewayState.starting = null;
   });

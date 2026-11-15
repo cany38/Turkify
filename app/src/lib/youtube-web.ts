@@ -35,18 +35,85 @@ const MAX_PODCAST_SECONDS = 6 * 3600;
  * "sort by view count": the closest keyless stand-in for a trending chart.
  */
 const TRENDING_SEARCH_PARAMS = "CAMSBAgDEAE=";
+/**
+ * InnerTube browse params for the Trending tab's "most popular" view
+ * (`44 { 3: "most_popular" }`). Only the forward-compatibility probe in
+ * `trendingYoutube` uses it; YouTube currently refuses that feed with HTTP 400.
+ */
+const TRENDING_BROWSE_PARAMS = "4gIOGgxtb3N0X3BvcHVsYXI=";
+/**
+ * Broad seeds for the keyless trending search. The view-count sort, not the
+ * topic, decides the list, so a few generic words are enough; several are tried
+ * so one refused or empty query cannot blank the feed.
+ */
+const MUSIC_TRENDING_SEEDS = ["müzik", "şarkı", "türkçe müzik"];
+const GENERAL_TRENDING_SEEDS = ["gündem", "haber", "trend"];
 
-export class YoutubeWebError extends Error {}
+export class YoutubeWebError extends Error {
+  /** HTTP status when the failure was an HTTP answer; undefined for a network fault. */
+  readonly status?: number;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = "YoutubeWebError";
+    this.status = status;
+  }
+}
 
 type Json = Record<string, unknown>;
 
-function clientContext() {
+/** Which road issued a page cursor. */
+export type YoutubePageTokenOwner = "web" | "key";
+
+const WEB_TOKEN_PREFIX = "web:";
+const KEY_TOKEN_PREFIX = "key:";
+
+/**
+ * Tags a page cursor with the road that issued it.
+ *
+ * InnerTube's continuation and the Data API's pageToken are different formats
+ * and neither accepts the other, yet the search route round-trips a single
+ * `youtubePageToken` to whichever road answers next. Tagging the cursor keeps
+ * each road to its own: a road handed a foreign cursor starts from the top
+ * instead of replaying it.
+ */
+export function tagYoutubePageToken(owner: YoutubePageTokenOwner, token: string): string {
+  return `${owner === "key" ? KEY_TOKEN_PREFIX : WEB_TOKEN_PREFIX}${token}`;
+}
+
+/**
+ * Reads a tagged cursor. An untagged value counts as InnerTube's own, the shape
+ * every cursor had before the tag existed, so old cursors keep working.
+ */
+export function parseYoutubePageToken(
+  value: string | undefined,
+): { owner: YoutubePageTokenOwner; token: string } | null {
+  if (!value) return null;
+  if (value.startsWith(KEY_TOKEN_PREFIX)) {
+    return { owner: "key", token: value.slice(KEY_TOKEN_PREFIX.length) };
+  }
+  if (value.startsWith(WEB_TOKEN_PREFIX)) {
+    return { owner: "web", token: value.slice(WEB_TOKEN_PREFIX.length) };
+  }
+  return { owner: "web", token: value };
+}
+
+/**
+ * A 400 from a retired or refused InnerTube feed. It is the one failure a
+ * trending probe may fall through; every other failure is real and is thrown.
+ */
+function isRefusedFeed(err: unknown): boolean {
+  return err instanceof YoutubeWebError && err.status === 400;
+}
+
+/** The market the request is pinned to; both default to Turkey's. */
+function clientContext(locale?: { hl?: string; gl?: string }) {
   return {
     client: {
       clientName: "WEB",
       clientVersion: CLIENT_VERSION,
-      hl: "tr",
-      gl: "TR",
+      hl: locale?.hl ?? "tr",
+      gl: locale?.gl ?? "TR",
     },
   };
 }
@@ -67,7 +134,7 @@ async function postJson(path: string, body: unknown, signal?: AbortSignal): Prom
       cache: "no-store",
       signal: abort,
     });
-    if (!res.ok) throw new YoutubeWebError(`YouTube ${res.status} döndürdü.`);
+    if (!res.ok) throw new YoutubeWebError(`YouTube ${res.status} döndürdü.`, res.status);
     const text = await res.text();
     if (!text || !text.trim()) return null;
     try {
@@ -154,7 +221,7 @@ function extractVideoDuration(video: Json): number {
   return 0;
 }
 
-/** Every `videoRenderer` in the tree, in document order. */
+/** Every `videoRenderer` (or grid row) in the tree, in document order. */
 function collectVideos(node: unknown, out: Json[]): void {
   if (Array.isArray(node)) {
     for (const item of node) collectVideos(item, out);
@@ -162,7 +229,7 @@ function collectVideos(node: unknown, out: Json[]): void {
   }
   const obj = asObject(node);
   if (!obj) return;
-  const video = asObject(obj.videoRenderer);
+  const video = asObject(obj.videoRenderer) ?? asObject(obj.gridVideoRenderer);
   if (video) out.push(video);
   for (const value of Object.values(obj)) collectVideos(value, out);
 }
@@ -210,7 +277,8 @@ function mapVideo(video: Json, podcast: boolean): YoutubeTrack | null {
   const maxSeconds = podcast ? MAX_PODCAST_SECONDS : MAX_TRACK_SECONDS;
   if (duration > 0 && duration > maxSeconds) return null;
 
-  const artist = textOf(video.ownerText) || textOf(video.longBylineText) || "YouTube";
+  const artist =
+    textOf(video.ownerText) || textOf(video.longBylineText) || textOf(video.shortBylineText) || "YouTube";
   const covers = thumbnailsOf(video.thumbnail);
 
   return {
@@ -245,9 +313,9 @@ function tracksFromPayload(payload: unknown, podcast: boolean): YoutubeTrack[] {
   return tracks;
 }
 
-export interface YoutubeSearchPage {
+export interface YoutubeWebSearchPage {
   tracks: YoutubeTrack[];
-  /** InnerTube's own cursor; undefined once the results run out. */
+  /** InnerTube's own cursor, tagged `web:`; undefined once the results run out. */
   nextToken?: string;
 }
 
@@ -258,6 +326,10 @@ export interface YoutubeSearchPage {
  * query starts from the top. A page that yields no usable row also yields no
  * cursor, so a shape change cannot loop the client forever.
  *
+ * A cursor tagged for another road (the Data API's `key:`) cannot continue an
+ * InnerTube search, so it answers empty instead of replaying it; the search
+ * route then hands that cursor to the key road.
+ *
  * A network or HTTP failure is thrown, not swallowed: the routes show it as a
  * warning instead of pretending the query found nothing.
  */
@@ -266,61 +338,83 @@ export async function searchYoutube(
   continuation?: string,
   signal?: AbortSignal,
   options?: { podcast?: boolean },
-): Promise<YoutubeSearchPage> {
+): Promise<YoutubeWebSearchPage> {
   const term = query.trim();
-  if (!term && !continuation) return { tracks: [] };
+  const cursor = parseYoutubePageToken(continuation);
+  if (cursor && cursor.owner !== "web") return { tracks: [] };
+  const webCursor = cursor?.token;
+  if (!term && !webCursor) return { tracks: [] };
   const podcast = options?.podcast === true;
 
   const payload = await postJson(
     "search",
-    continuation ? { context: clientContext(), continuation } : { context: clientContext(), query: term },
+    webCursor ? { context: clientContext(), continuation: webCursor } : { context: clientContext(), query: term },
     signal,
   );
 
   const tracks = tracksFromPayload(payload, podcast);
-  return { tracks, nextToken: tracks.length > 0 ? firstContinuation(payload) : undefined };
+  const next = tracks.length > 0 ? firstContinuation(payload) : undefined;
+  return { tracks, nextToken: next ? tagYoutubePageToken("web", next) : undefined };
 }
 
 /**
  * Turkey's trending videos without a key.
  *
  * YouTube retired its dedicated Trending feed (`browseId: FEtrending`) in 2025:
- * the WEB client now answers HTTP 400 for it, so that chart road is usually
- * gone. The closest keyless stand-in is InnerTube's own search sorted by view
- * count and limited to the last week — the same filter the site's "This week" +
- * "Sort by view count" chips apply — with `gl: TR` keeping it to Turkey. The
- * seed query stays broad so the sort, not the topic, decides the list.
+ * the WEB, MWEB and TVHTML5 clients all answer HTTP 400 for it now, with or
+ * without the "most popular" params, so that road is a forward-compatibility
+ * probe only. The source that still works is InnerTube's own search sorted by
+ * view count and limited to the last week — the filter the site's "This week" +
+ * "Sort by view count" chips apply — pinned to Turkey with `gl: TR` / `hl: tr`.
+ * Each seed is broad, so the sort rather than the topic decides the list.
+ *
+ * Only the retired feed's 400 is treated as expected; a real network or HTTP
+ * failure is thrown, never silently turned into an empty feed.
  */
 export async function trendingYoutube(music: boolean, signal?: AbortSignal): Promise<YoutubeTrack[]> {
-  // 1) YouTube's own Trending feed, tried first for forward compatibility: it
-  //    is retired today, so this step normally falls straight through.
+  // 1) The dedicated Trending feed, kept for forward compatibility. It is
+  //    retired today (verified HTTP 400), so this step normally falls straight
+  //    through; any other failure is real and is reported.
   try {
-    const chart = await postJson("browse", { context: clientContext(), browseId: "FEtrending" }, signal);
+    const chart = await postJson(
+      "browse",
+      { context: clientContext(), browseId: "FEtrending", params: TRENDING_BROWSE_PARAMS },
+      signal,
+    );
     const chartTracks = tracksFromPayload(chart, false);
     if (chartTracks.length > 0) return chartTracks;
   } catch (err) {
     if (signal?.aborted) throw err;
-    // Retired feed (HTTP 400) or a shape change: fall through to the search road.
+    if (!isRefusedFeed(err)) throw err;
   }
 
-  // 2) The working source today: "most viewed this week" search. A ubiquitous
-  //    stop-word seed lets the sort, not the topic, decide the list.
-  const query = music ? "müzik" : "bir";
-  try {
-    const payload = await postJson(
-      "search",
-      { context: clientContext(), query, params: TRENDING_SEARCH_PARAMS },
-      signal,
-    );
-    const tracks = tracksFromPayload(payload, false);
-    if (tracks.length > 0) return tracks;
-  } catch (err) {
-    if (signal?.aborted) throw err;
-    // The filtered search was refused (e.g. the params changed): fall through
-    // to a plain keyless search rather than failing the whole feed.
+  // 2) The source that works today: "most viewed this week" search. The sort,
+  //    not the topic, decides the list, so each seed is a generic word and the
+  //    seeds are tried in turn until one answers.
+  const seeds = music ? MUSIC_TRENDING_SEEDS : GENERAL_TRENDING_SEEDS;
+  for (const seed of seeds) {
+    try {
+      const payload = await postJson(
+        "search",
+        { context: clientContext({ hl: "tr", gl: "TR" }), query: seed, params: TRENDING_SEARCH_PARAMS },
+        signal,
+      );
+      const tracks = tracksFromPayload(payload, false);
+      if (tracks.length > 0) return tracks;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      // A refused filter (400) is expected; anything else is a real failure.
+      if (!isRefusedFeed(err)) throw err;
+    }
   }
-  // Last resort: a plain keyless search. This one throws if YouTube is down.
-  return (await searchYoutube(query, undefined, signal)).tracks;
+
+  // 3) Last resort: the same broad seeds with no filter, in case the params
+  //    blob is ever refused. A failure here is thrown, not swallowed.
+  for (const seed of seeds) {
+    const page = await searchYoutube(seed, undefined, signal);
+    if (page.tracks.length > 0) return page.tracks;
+  }
+  return [];
 }
 
 /** One video's metadata through the player endpoint; null when unplayable. */
