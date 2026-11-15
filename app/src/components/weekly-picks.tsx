@@ -137,7 +137,7 @@ export function WeeklyPicks({
             const liked = likedIds.includes(track.id);
             const download = downloadStates[track.id];
             const downloaded = downloadedIds.includes(track.id) || download?.stage === "done";
-            const downloading = download?.stage === "downloading";
+            const downloading = download?.stage === "downloading" || download?.stage === "queued";
             const downloadFailed = download?.stage === "error" || download?.stage === "needs-aac-confirmation";
             return (
               <li key={track.id}>
