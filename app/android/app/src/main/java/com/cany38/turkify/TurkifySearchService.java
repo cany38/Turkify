@@ -381,6 +381,29 @@ final class TurkifySearchService {
      * Versions of the seed and songs the user owns are filtered on the page.
      * A failure answers 502 with the real reason, which the player shows.
      */
+    /**
+     * `/api/youtube/trending`: the items Discover sprinkles through its feed.
+     * Keyless only here, so it is a search for Turkey's trending songs or
+     * videos; a failure answers 502 with its reason, never an empty list.
+     */
+    Result trending(String requestUrl) throws Exception {
+        Map<String, String> params = queryParameters(requestUrl);
+        boolean music = "music".equals(params.getOrDefault("kind", ""));
+        String query = music ? "Türkiye trend şarkılar" : "Türkiye trend videolar";
+        try {
+            YoutubePage page = innerTubeSearch(query, "", false);
+            JSONArray results = new JSONArray();
+            for (JSONObject track : page.items) results.put(track);
+            return new Result(200, new JSONObject().put("results", results));
+        } catch (Exception error) {
+            String reason = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+            if (reason.length() > 160) reason = reason.substring(0, 160);
+            return new Result(502, new JSONObject()
+                    .put("results", new JSONArray())
+                    .put("error", "YouTube trend listesine ulaşılamadı (" + reason + ")."));
+        }
+    }
+
     Result similar(String requestUrl) throws Exception {
         Map<String, String> params = queryParameters(requestUrl);
         String artist = params.getOrDefault("artist", "").trim();

@@ -218,3 +218,53 @@ export async function lookupYoutubeVideoWithKey(
     externalUrl: `https://www.youtube.com/watch?v=${item.id}`,
   };
 }
+
+/**
+ * Turkey's most-popular chart, music category optional: the trending items
+ * Discover sprinkles through its feed. One unit of quota a call. Throws with
+ * the real reason, so a refused key is shown rather than hidden.
+ */
+export async function trendingYoutubeWithKey(
+  apiKey: string,
+  music: boolean,
+  signal?: AbortSignal,
+): Promise<YoutubeTrack[]> {
+  const url = new URL(YOUTUBE_VIDEOS_URL);
+  url.searchParams.set("part", "snippet,contentDetails");
+  url.searchParams.set("chart", "mostPopular");
+  url.searchParams.set("regionCode", "TR");
+  url.searchParams.set("maxResults", "24");
+  if (music) url.searchParams.set("videoCategoryId", "10");
+  url.searchParams.set("key", apiKey);
+
+  const res = await fetch(url.toString(), { cache: "no-store", signal: timeoutSignal(signal) });
+  if (!res.ok) throw new Error(`YouTube trend listesi reddedildi (${res.status}).`);
+  const data = (await res.json()) as {
+    items?: {
+      id?: string;
+      snippet?: { title?: string; channelTitle?: string; thumbnails?: YoutubeThumbnails };
+      contentDetails?: { duration?: string };
+    }[];
+  };
+
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const tracks: YoutubeTrack[] = [];
+  for (const item of items) {
+    // The chart answers `id` as a plain string, not the search shape's object.
+    const videoId = typeof item.id === "string" ? item.id : "";
+    const title = decodeHtmlEntities(item.snippet?.title ?? "").trim();
+    if (!videoId || !title) continue;
+    tracks.push({
+      id: `youtube-${videoId}`,
+      title,
+      artist: decodeHtmlEntities(item.snippet?.channelTitle ?? "").trim() || "YouTube",
+      album: "YouTube",
+      duration: item.contentDetails?.duration ? parseIsoDuration(item.contentDetails.duration) : 0,
+      cover: coverOf(item.snippet?.thumbnails),
+      source: "youtube",
+      videoId,
+      externalUrl: `https://www.youtube.com/watch?v=${videoId}`,
+    });
+  }
+  return tracks;
+}

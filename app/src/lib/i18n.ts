@@ -100,6 +100,7 @@ export interface Messages {
   };
   search: {
     title: string;
+    discover: string;
     recentsTitle: string;
     inputLabel: string;
     placeholder: string;
@@ -118,6 +119,14 @@ export interface Messages {
     invalidResponse: string;
     failed: string;
     unknownError: string;
+  };
+  discover: {
+    fewListens: string;
+    empty: string;
+    failed: (p: { reason: string }) => string;
+    partial: (p: { reason: string }) => string;
+    retry: string;
+    retryMore: string;
   };
   podcasts: {
     title: string;
@@ -638,6 +647,7 @@ const TR: Messages = {
   },
   search: {
     title: "Ara",
+    discover: "Keşfet",
     recentsTitle: "Son aradıkların",
     inputLabel: "Parça ya da sanatçı ara",
     placeholder: "Parça ya da sanatçı yaz…",
@@ -656,6 +666,14 @@ const TR: Messages = {
     invalidResponse: "Arama sunucusundan geçersiz yanıt alındı. Tekrar dene.",
     failed: "Arama başarısız oldu.",
     unknownError: "Bilinmeyen hata.",
+  },
+  discover: {
+    fewListens: "Keşfet senin dinlediklerinden çıkar; birkaç şarkı daha dinle.",
+    empty: "Şimdilik gösterilecek bir şey yok.",
+    failed: (p) => `Keşfet yüklenemedi (${p.reason}).`,
+    partial: (p) => `Bazı öneriler alınamadı (${p.reason}).`,
+    retry: "Yenile",
+    retryMore: "Tekrar dene",
   },
   podcasts: {
     title: "Videolar",
@@ -1198,6 +1216,7 @@ const EN: Messages = {
   },
   search: {
     title: "Search",
+    discover: "Discover",
     recentsTitle: "Your recent searches",
     inputLabel: "Search songs or artists",
     placeholder: "Search songs or artists…",
@@ -1216,6 +1235,14 @@ const EN: Messages = {
     invalidResponse: "Got an invalid response from the search server. Try again.",
     failed: "Search failed.",
     unknownError: "Unknown error.",
+  },
+  discover: {
+    fewListens: "Discover is built from what you play; listen to a few more songs.",
+    empty: "Nothing to show yet.",
+    failed: (p) => `Discover could not load (${p.reason}).`,
+    partial: (p) => `Some picks could not load (${p.reason}).`,
+    retry: "Refresh",
+    retryMore: "Try again",
   },
   podcasts: {
     title: "Videos",
@@ -1765,6 +1792,7 @@ const AZ: Messages = {
   },
   search: {
     title: "Axtar",
+    discover: "Kəşf et",
     recentsTitle: "Son axtardıqların",
     inputLabel: "Mahnı və ya ifaçı axtarın",
     placeholder: "Mahnı və ya ifaçı yazın…",
@@ -1783,6 +1811,14 @@ const AZ: Messages = {
     invalidResponse: "Axtarış serverindən yanlış cavab alındı. Yenidən sınayın.",
     failed: "Axtarış uğursuz oldu.",
     unknownError: "Naməlum xəta.",
+  },
+  discover: {
+    fewListens: "Kəşf et dinlədiklərinizdən yaranır; bir neçə mahnı da dinləyin.",
+    empty: "Hələ göstəriləcək bir şey yoxdur.",
+    failed: (p) => `Kəşf et yüklənmədi (${p.reason}).`,
+    partial: (p) => `Bəzi təkliflər yüklənmədi (${p.reason}).`,
+    retry: "Yenilə",
+    retryMore: "Yenidən cəhd et",
   },
   podcasts: {
     title: "Videolar",

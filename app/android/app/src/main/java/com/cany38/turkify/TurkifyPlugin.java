@@ -298,6 +298,9 @@ public class TurkifyPlugin extends Plugin {
             } else if (route.equals("/api/spotify/similar") && method.equals("GET")) {
                 TurkifySearchService.Result result = searchService.similar(requestUrl);
                 resolve(call, result.status, result.body, null);
+            } else if (route.equals("/api/youtube/trending") && method.equals("GET")) {
+                TurkifySearchService.Result result = searchService.trending(requestUrl);
+                resolve(call, result.status, result.body, null);
             } else if (route.equals("/api/spotify/playlist") && method.equals("POST")) {
                 PyObject result = Python.getInstance()
                         .getModule("turkify_playlists")

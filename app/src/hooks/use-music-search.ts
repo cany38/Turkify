@@ -25,8 +25,16 @@ interface UseMusicSearchResult {
 
 export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify,youtube"): UseMusicSearchResult {
   const { t } = useI18n();
-  const [query, setQuery] = useState("");
+  const [query, setQueryValue] = useState("");
   const [submission, setSubmission] = useState({ query: "", version: 0 });
+  // An emptied box ends the search: the page goes back to the recent songs
+  // instead of holding on to the last results with nothing typed.
+  const setQuery = useCallback((value: string) => {
+    setQueryValue(value);
+    if (value.trim().length === 0) {
+      setSubmission((previous) => (previous.query ? { query: "", version: previous.version + 1 } : previous));
+    }
+  }, []);
   const submitSearch = useCallback((q: string) => {
     setQuery(q);
     setSubmission((previous) => ({ query: q.trim(), version: previous.version + 1 }));
