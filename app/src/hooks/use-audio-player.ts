@@ -25,6 +25,7 @@ import {
 } from "../lib/audio-effects";
 import type { EqSettings, RemixChain, RemixSettings } from "../lib/audio-effects";
 import { SONG_SPEED_MAX, isVideoTrack } from "../lib/podcast";
+import { recordVideoWatch } from "../lib/video-history";
 import { beginPlaybackResolve } from "../lib/playback-priority";
 import {
   afterOutsideStart,
@@ -912,6 +913,7 @@ export function useAudioPlayer(options: Options = {}) {
         session.started = true;
         recordListening(track.id, false);
         recordPlaylistFromContext(false);
+        if (isVideoTrack(track) || (track.source === "local" && track.origin === "youtube")) recordVideoWatch(track);
       }
       session.seconds += elapsed;
       if (!session.counted && session.seconds >= 30) {

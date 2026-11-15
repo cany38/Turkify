@@ -51,6 +51,9 @@ import EqSettingsPanel from "./eq-settings";
 import { useSearchSuggestions } from "../hooks/use-search-suggestions";
 import { addSearchHistoryEntry, buildSearchSuggestionItems, DISMISSED_SEARCHES_STORAGE_KEY, parseDismissedSearches, parseSearchHistory, removeSearchHistoryEntry, SEARCH_HISTORY_STORAGE_KEY } from "../lib/search-history";
 import { rankFeaturedItems } from "../lib/listening-history";
+import { useDiscover } from "../hooks/use-discover";
+import { Discover } from "./discover";
+import { libraryArtistSeeds, pickDiscoverSeeds } from "../lib/discover";
 import { SMART_RECENT_MS } from "../lib/smart-queue";
 import { pushSearchRecent, readSearchRecents, removeSearchRecent } from "../lib/search-recents";
 import { resolveTrackLikeState } from "../lib/library-identity";
@@ -72,7 +75,7 @@ import {
 import { MEDIA_EXT_PATTERN, MEDIA_FILE_ACCEPT } from "../lib/media-formats";
 import { inferDownloadedFormatInfo, type FormatInfo } from "../lib/format-info-cache";
 import { DEFAULT_PODCAST_QUALITY, DEFAULT_STREAM_VIDEO_HEIGHT, PODCAST_QUALITIES, isVideoFileName, readStoredPodcastQuality, writeStoredPodcastQuality, type PodcastQuality } from "../lib/podcast";
-import { DEFAULT_SEARCH_MODE, DEFAULT_SEARCH_SOURCES, readStoredSearchMode, readStoredSearchSources, writeStoredSearchMode, writeStoredSearchSources, type SearchMode, type SearchSources } from "../lib/search-mode";
+import { DEFAULT_SEARCH_MODE, DEFAULT_SEARCH_SOURCES, DEFAULT_SEARCH_TAB, readStoredSearchMode, readStoredSearchSources, readStoredSearchTab, writeStoredSearchMode, writeStoredSearchSources, writeStoredSearchTab, type SearchMode, type SearchSources, type SearchTab } from "../lib/search-mode";
 
 interface PlaylistBulkDownloadState {
   playlistId: string;
@@ -344,6 +347,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
       const mode = readStoredSearchMode();
       setSearchMode(mode);
       setSearchSources(readStoredSearchSources(mode));
+      setSearchTab(readStoredSearchTab());
     }, 0);
     return () => window.clearTimeout(timer);
   }, []);
@@ -369,6 +373,16 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [activeSuggestion, setActiveSuggestion] = useState(-1);
   const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  // The search tab's two options: the search box, or Discover. The choice is
+  // remembered, so reopening the app lands on the same pane.
+  const [searchTab, setSearchTab] = useState<SearchTab>(DEFAULT_SEARCH_TAB);
+  const selectSearchTab = useCallback((tab: SearchTab) => {
+    setSearchTab(tab);
+    writeStoredSearchTab(tab);
+  }, []);
+  // Which services each tab offers: Discover only picks YouTube or Spotify.
+  const sourceOptions: (keyof SearchSources)[] =
+    searchTab === "discover" ? ["spotify", "youtube"] : ["local", "spotify", "youtube", "youtubeLink"];
   const [dismissedSearches, setDismissedSearches] = useState<string[]>([]);
   const suggestions = useSearchSuggestions(query, suggestionsOpen);
   const suggestionItems = useMemo(() => buildSearchSuggestionItems(searchHistory, suggestions, dismissedSearches, query, locale), [searchHistory, suggestions, dismissedSearches, query, locale]);
@@ -761,6 +775,17 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
     () => featuredItems.flatMap((item) => (item.kind === "track" ? [item.track] : [])),
     [featuredItems],
   );
+  const discoverSeeds = useMemo(() => {
+    const listened = pickDiscoverSeeds(allTracks, player.listeningHistory, Date.now());
+    return listened.length > 0 ? listened : libraryArtistSeeds(allTracks);
+  }, [allTracks, player.listeningHistory]);
+  const discover = useDiscover({
+    ready: featuredReady,
+    active: view === "search" && searchTab === "discover",
+    musicSeeds: discoverSeeds,
+    sources: { youtube: searchSources.youtube, spotify: searchSources.spotify },
+    youtubeKey,
+  });
 
   // Session object URLs are tracked with a registry and cleaned on close.
   useEffect(() => {
@@ -1380,6 +1405,18 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
       );
     },
     [player, codecPreference.audioFormat, downloadedLocalByExternalId, allTracks, searchDownloader, handleDownloaded, rememberSearchTap, playExternalLocally, playExternalInPwa, isPwa, t],
+  );
+
+  // Tapping the card that is already playing pauses it instead of starting over.
+  const handleDiscoverPlay = useCallback(
+    (track: ExternalTrack) => {
+      if (track.id === player.currentTrackId) {
+        player.toggle();
+        return;
+      }
+      handlePlayExternal(track);
+    },
+    [player, handlePlayExternal],
   );
 
   /**
@@ -2066,115 +2103,143 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
           {view === "search" && (
             <div className="flex flex-col gap-6">
               <section aria-labelledby="search-title">
-                <h1 id="search-title" className="text-3xl font-bold tracking-tight sm:text-4xl">
+                <h1 id="search-title" className="sr-only">
                   {t.search.title}
                 </h1>
-                <div className="relative max-w-xl" onBlur={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSuggestionsOpen(false);
-                }}>
-                <form
-                  role="search"
-                  onSubmit={(e) => { e.preventDefault(); submitSearch(suggestionItems[activeSuggestion]?.value ?? query); }}
-                  className="mt-4 flex max-w-xl items-center gap-2 rounded-full border border-[#282828] bg-[#181818] px-4 focus-within:border-[#B3B3B3]"
-                >
-                  <SearchIcon className="h-5 w-5 shrink-0 text-[#B3B3B3]" />
-                  <label htmlFor="search-input" className="sr-only">
-                    {t.search.inputLabel}
-                  </label>
-                  <input
-                    id="search-input"
-                    type="search"
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-expanded={suggestionsOpen && suggestionItems.length > 0}
-                    aria-controls="search-suggestions"
-                    aria-activedescendant={suggestionsOpen && activeSuggestion >= 0 && activeSuggestion < suggestionItems.length ? `suggestion-${activeSuggestion}` : undefined}
-                    onFocus={() => { readSearchHistory(); setSuggestionsOpen(true); setActiveSuggestion(-1); }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") { setSuggestionsOpen(false); setActiveSuggestion(-1); }
-                      if ((event.key === "ArrowDown" || event.key === "ArrowUp") && suggestionItems.length) {
-                        event.preventDefault();
-                        setSuggestionsOpen(true);
-                        setActiveSuggestion((previous) => (previous + (event.key === "ArrowDown" ? 1 : -1) + suggestionItems.length) % suggestionItems.length);
-                      }
-                    }}
-                    value={query}
-                    onChange={(e) => { setQuery(e.target.value); setSuggestionsOpen(true); setActiveSuggestion(-1); }}
-                    placeholder={t.search.placeholder}
-                    autoComplete="off"
-                    className="min-h-[44px] min-w-0 flex-1 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus:outline-none"
-                  />
-                  {query.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setQuery("")}
-                      aria-label={t.search.clearSearch}
-                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-sm text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
-                    >
-                      {t.search.clear}
-                    </button>
-                  )}
-                </form>
-                {suggestionsOpen && suggestionItems.length > 0 && (
-                  <ul id="search-suggestions" role="listbox" aria-label={query.trim() ? t.search.suggestionsLabel : t.search.recentSearchesLabel} className="plk-scroll absolute inset-x-0 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-[#383838] bg-[#202020] py-1 shadow-xl">
-                    {suggestionItems.map((item, index) => (
-                      <li key={item.value} role="none" onMouseDown={(event) => event.preventDefault()} className={`flex items-center text-sm hover:bg-[#383838] ${activeSuggestion === index ? "bg-[#383838]" : ""}`}>
-                        <button id={`suggestion-${index}`} type="button" role="option" aria-selected={activeSuggestion === index} onClick={() => submitSearch(item.value)} className="min-h-11 min-w-0 flex-1 cursor-pointer break-words px-4 py-3 text-left focus-visible:outline-2 focus-visible:outline-[#1DB954]">{item.value}</button>
-                        {item.fromHistory && <button type="button" aria-label={`${t.search.clear}: ${item.value}`} title={`${t.search.clear}: ${item.value}`} onClick={(event) => { event.stopPropagation(); removeSearchHistory(item.value); }} className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-[#ff4d4f] hover:bg-[#4a2020] hover:text-[#ff6b6d] focus-visible:outline-2 focus-visible:outline-[#ff4d4f]"><CloseIcon className="h-5 w-5 [stroke-width:1.5]" /></button>}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                </div>
-                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-3">
-                  <div
-                    className="relative"
-                    onBlur={(event) => {
-                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setModeMenuOpen(false);
-                    }}
+                <div role="tablist" className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={searchTab === "search"}
+                    onClick={() => selectSearchTab("search")}
+                    className={`inline-flex items-center rounded-full border-2 px-4 py-1 text-3xl font-bold tracking-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "search" ? "border-[#6A6A6A] shadow-[0_0_0_1px_#6A6A6A] text-white" : "border-[#3A3A3A] shadow-[0_0_0_1px_#3A3A3A] text-[#8A8A8A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => setModeMenuOpen((open) => !open)}
-                      aria-haspopup="listbox"
-                      aria-expanded={modeMenuOpen}
-                      aria-label={t.search.modeLabel}
-                      className="flex min-h-[40px] items-center gap-2 rounded-full px-2 text-sm font-semibold text-white transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
-                    >
-                      {searchMode === "podcast" ? <PodcastBadge className="h-4 w-4" /> : <MusicIcon className="h-4 w-4 text-[#1DB954]" />}
-                      <span>{searchMode === "podcast" ? t.search.podcastSource : t.search.musicSource}</span>
-                      <ChevronDownIcon className={`h-4 w-4 text-[#B3B3B3] transition-transform ${modeMenuOpen ? "rotate-180" : ""}`} />
-                    </button>
-                    {modeMenuOpen && (
-                      <ul role="listbox" aria-label={t.search.modeLabel} className="absolute left-0 top-full z-40 mt-1 w-44 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
-                        {(["music", "podcast"] as const).map((mode) => {
-                          const active = searchMode === mode;
-                          return (
-                            <li key={mode} role="none" onMouseDown={(event) => event.preventDefault()}>
-                              <button
-                                type="button"
-                                role="option"
-                                aria-selected={active}
-                                onClick={() => {
-                                  selectSearchMode(mode);
-                                  setModeMenuOpen(false);
-                                }}
-                                className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-[#383838] focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
-                                  active ? "text-white" : "text-[#B3B3B3]"
-                                }`}
-                              >
-                                {mode === "podcast" ? <PodcastBadge className="h-4 w-4" /> : <MusicIcon className="h-4 w-4" />}
-                                <span className="flex-1">{mode === "podcast" ? t.search.podcastSource : t.search.musicSource}</span>
-                                {active && <CheckIcon className="h-4 w-4 shrink-0 text-[#1DB954]" />}
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
+                    {t.search.title}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={searchTab === "discover"}
+                    onClick={() => selectSearchTab("discover")}
+                    className={`inline-flex items-center rounded-full border-2 px-4 py-1 text-3xl font-bold tracking-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "discover" ? "border-[#6A6A6A] shadow-[0_0_0_1px_#6A6A6A] text-white" : "border-[#3A3A3A] shadow-[0_0_0_1px_#3A3A3A] text-[#8A8A8A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
+                  >
+                    {t.search.discover}
+                  </button>
+                </div>
+                {searchTab === "search" && (
+                  <>
+                  <div className="relative max-w-xl" onBlur={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setSuggestionsOpen(false);
+                  }}>
+                  <form
+                    role="search"
+                    onSubmit={(e) => { e.preventDefault(); submitSearch(suggestionItems[activeSuggestion]?.value ?? query); }}
+                    className="mt-4 flex max-w-xl items-center gap-2 rounded-full bg-[#181818] px-4"
+                  >
+                    <SearchIcon className="h-5 w-5 shrink-0 text-[#B3B3B3]" />
+                    <label htmlFor="search-input" className="sr-only">
+                      {t.search.inputLabel}
+                    </label>
+                    <input
+                      id="search-input"
+                      type="search"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded={suggestionsOpen && suggestionItems.length > 0}
+                      aria-controls="search-suggestions"
+                      aria-activedescendant={suggestionsOpen && activeSuggestion >= 0 && activeSuggestion < suggestionItems.length ? `suggestion-${activeSuggestion}` : undefined}
+                      onFocus={() => { readSearchHistory(); setSuggestionsOpen(true); setActiveSuggestion(-1); }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") { setSuggestionsOpen(false); setActiveSuggestion(-1); }
+                        if ((event.key === "ArrowDown" || event.key === "ArrowUp") && suggestionItems.length) {
+                          event.preventDefault();
+                          setSuggestionsOpen(true);
+                          setActiveSuggestion((previous) => (previous + (event.key === "ArrowDown" ? 1 : -1) + suggestionItems.length) % suggestionItems.length);
+                        }
+                      }}
+                      value={query}
+                      onChange={(e) => { setQuery(e.target.value); setSuggestionsOpen(true); setActiveSuggestion(-1); }}
+                      placeholder={t.search.placeholder}
+                      autoComplete="off"
+                      className="min-h-[44px] min-w-0 flex-1 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus:outline-none"
+                    />
+                    {query.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setQuery("")}
+                        aria-label={t.search.clearSearch}
+                        className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-sm text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                      >
+                        {t.search.clear}
+                      </button>
                     )}
+                  </form>
+                  {suggestionsOpen && suggestionItems.length > 0 && (
+                    <ul id="search-suggestions" role="listbox" aria-label={query.trim() ? t.search.suggestionsLabel : t.search.recentSearchesLabel} className="plk-scroll absolute inset-x-0 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-[#383838] bg-[#202020] py-1 shadow-xl">
+                      {suggestionItems.map((item, index) => (
+                        <li key={item.value} role="none" onMouseDown={(event) => event.preventDefault()} className={`flex items-center text-sm hover:bg-[#383838] ${activeSuggestion === index ? "bg-[#383838]" : ""}`}>
+                          <button id={`suggestion-${index}`} type="button" role="option" aria-selected={activeSuggestion === index} onClick={() => submitSearch(item.value)} className="min-h-11 min-w-0 flex-1 cursor-pointer break-words px-4 py-3 text-left focus-visible:outline-2 focus-visible:outline-[#1DB954]">{item.value}</button>
+                          {item.fromHistory && <button type="button" aria-label={`${t.search.clear}: ${item.value}`} title={`${t.search.clear}: ${item.value}`} onClick={(event) => { event.stopPropagation(); removeSearchHistory(item.value); }} className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-[#ff4d4f] hover:bg-[#4a2020] hover:text-[#ff6b6d] focus-visible:outline-2 focus-visible:outline-[#ff4d4f]"><CloseIcon className="h-5 w-5 [stroke-width:1.5]" /></button>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   </div>
-                  {(["local", "youtube", "spotify", "youtubeLink"] as const)
-                    .filter((source) => !(searchMode === "podcast" && source === "spotify"))
+                  </>
+                )}
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-3">
+                  {searchTab === "search" && (
+                    <>
+                    <div
+                      className="relative"
+                      onBlur={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setModeMenuOpen(false);
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setModeMenuOpen((open) => !open)}
+                        aria-haspopup="listbox"
+                        aria-expanded={modeMenuOpen}
+                        aria-label={t.search.modeLabel}
+                        className="flex min-h-[40px] items-center gap-2 rounded-full px-2 text-sm font-semibold text-white transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+                      >
+                        {searchMode === "podcast" ? <PodcastBadge className="h-4 w-4" /> : <MusicIcon className="h-4 w-4 text-[#1DB954]" />}
+                        <span>{searchMode === "podcast" ? t.search.podcastSource : t.search.musicSource}</span>
+                        <ChevronDownIcon className={`h-4 w-4 text-[#B3B3B3] transition-transform ${modeMenuOpen ? "rotate-180" : ""}`} />
+                      </button>
+                      {modeMenuOpen && (
+                        <ul role="listbox" aria-label={t.search.modeLabel} className="absolute left-0 top-full z-40 mt-1 w-44 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
+                          {(["music", "podcast"] as const).map((mode) => {
+                            const active = searchMode === mode;
+                            return (
+                              <li key={mode} role="none" onMouseDown={(event) => event.preventDefault()}>
+                                <button
+                                  type="button"
+                                  role="option"
+                                  aria-selected={active}
+                                  onClick={() => {
+                                    selectSearchMode(mode);
+                                    setModeMenuOpen(false);
+                                  }}
+                                  className={`flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-[#383838] focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+                                    active ? "text-white" : "text-[#B3B3B3]"
+                                  }`}
+                                >
+                                  {mode === "podcast" ? <PodcastBadge className="h-4 w-4" /> : <MusicIcon className="h-4 w-4" />}
+                                  <span className="flex-1">{mode === "podcast" ? t.search.podcastSource : t.search.musicSource}</span>
+                                  {active && <CheckIcon className="h-4 w-4 shrink-0 text-[#1DB954]" />}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                    </>
+                  )}
+                  {sourceOptions
+                    .filter((source) => !(searchTab === "search" && searchMode === "podcast" && source === "spotify"))
                     .map((source) => (
                       <label key={source} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
                         <input type="checkbox" checked={searchSources[source]} onChange={(event) => toggleSearchSource(source, event.target.checked)} className={`h-4 w-4 ${source === "youtubeLink" ? "accent-[#A855F7]" : "accent-[#1DB954]"}`} />
@@ -2182,36 +2247,60 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
                       </label>
                     ))}
                 </div>
-                <YoutubeLinkSearch
-                  enabled={searchSources.youtubeLink}
-                  youtubeKey={youtubeKey}
-                  audioFormat={codecPreference.audioFormat}
-                  downloadedIds={diskLibrary.downloadedExternalIds}
-                  downloadedStems={diskLibrary.downloadedStems}
-                  downloadedFormats={downloadedFormatsByExternalId}
-                  likedIds={likedIdsWithAliases}
-                  playlists={library.playlists}
-                  onToggleLike={handleToggleExternalLike}
-                  onAddToPlaylist={addExternalToPlaylistMessage}
-                  onPlay={handlePlayExternal}
-                  downloadsEnabled={canDownload}
-                  {...(canDownload ? {
-                    downloadStates: searchDownloader.states,
-                    onDownloaded: handleDownloaded,
-                    onFeedback: setDownloadFeedback,
-                    onDownloadTrack: (track: ExternalTrack, onSaved: (local: LocalTrack) => void, formatOverride?: AudioFormat, podcastQuality?: PodcastQuality) => {
-                      rememberSearchTap(track);
-                      return searchDownloader.download(track, onSaved, formatOverride, undefined, podcastQuality ? { quality: podcastQuality, podcast: true } : undefined);
-                    },
-                    onClearDownloadTrackError: searchDownloader.clearError,
-                  } : {})}
-                  podcast={searchMode === "podcast"}
-                  podcastQuality={podcastQuality}
-                  onPodcastQualityChange={handlePodcastQualityChange}
-                  notice={isPwa ? t.externalSearch.pwaNotice : undefined}
-                />
+                {searchTab === "search" && (
+                  <>
+                  <YoutubeLinkSearch
+                    enabled={searchSources.youtubeLink}
+                    youtubeKey={youtubeKey}
+                    audioFormat={codecPreference.audioFormat}
+                    downloadedIds={diskLibrary.downloadedExternalIds}
+                    downloadedStems={diskLibrary.downloadedStems}
+                    downloadedFormats={downloadedFormatsByExternalId}
+                    likedIds={likedIdsWithAliases}
+                    playlists={library.playlists}
+                    onToggleLike={handleToggleExternalLike}
+                    onAddToPlaylist={addExternalToPlaylistMessage}
+                    onPlay={handlePlayExternal}
+                    downloadsEnabled={canDownload}
+                    {...(canDownload ? {
+                      downloadStates: searchDownloader.states,
+                      onDownloaded: handleDownloaded,
+                      onFeedback: setDownloadFeedback,
+                      onDownloadTrack: (track: ExternalTrack, onSaved: (local: LocalTrack) => void, formatOverride?: AudioFormat, podcastQuality?: PodcastQuality) => {
+                        rememberSearchTap(track);
+                        return searchDownloader.download(track, onSaved, formatOverride, undefined, podcastQuality ? { quality: podcastQuality, podcast: true } : undefined);
+                      },
+                      onClearDownloadTrackError: searchDownloader.clearError,
+                    } : {})}
+                    podcast={searchMode === "podcast"}
+                    podcastQuality={podcastQuality}
+                    onPodcastQualityChange={handlePodcastQualityChange}
+                    notice={isPwa ? t.externalSearch.pwaNotice : undefined}
+                  />
+                  </>
+                )}
               </section>
-              {searchSources.local && <section aria-labelledby="search-results-title">
+              {searchTab === "discover" && (
+                <Discover
+                  state={discover.state}
+                  onRetry={discover.retry}
+                  onPlay={handleDiscoverPlay}
+                  playingId={player.currentTrackId}
+                  isPlaying={player.isPlaying}
+                  audioFormat={codecPreference.audioFormat}
+                  likedIds={likedIdsWithAliases}
+                  onToggleLike={handleToggleExternalLike}
+                  downloadedIds={diskLibrary.downloadedExternalIds}
+                  downloadStates={searchDownloader.states}
+                  downloadsEnabled={canDownload}
+                  onDownload={(track) => void searchDownloader.download(track, handleDownloaded)}
+                  more={discover.more}
+                  loadingMore={discover.loadingMore}
+                  moreError={discover.moreError}
+                  onLoadMore={discover.loadMore}
+                />
+              )}
+              {searchTab === "search" && (searchSources.local || searchResults === null) && <section aria-labelledby="search-results-title">
                 <h2 id="search-results-title" className="text-xl font-bold sm:text-2xl">
                   {searchResults === null
                     ? searchRecents.length > 0
@@ -2474,7 +2563,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
                   </div>
                 )}
               </section>}
-              {externalSources && <section aria-live="polite">
+              {searchTab === "search" && externalSources && <section aria-live="polite">
                 {musicSearch.hasSearched && (
                   <h2 id="search-external-title" className="text-xl font-bold sm:text-2xl">
                     {t.search.resultsCount({ count: musicSearch.results.length })}

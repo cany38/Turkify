@@ -131,6 +131,9 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 playlistRoute(call, body, youtube: false)
             case ("/api/spotify/similar", "GET"):
                 similarRoute(call, requestUrl: url)
+            case ("/api/youtube/trending", "GET"):
+                let result = searchService.trending(url)
+                resolve(call, result.status, result.body, nil)
             case ("/api/youtube/playlist", "POST"):
                 playlistRoute(call, body, youtube: true)
             case ("/api/stream/resolve", "GET"):

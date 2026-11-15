@@ -79,6 +79,24 @@ final class TurkifySearchService {
         }
     }
 
+    /// `/api/youtube/trending`: the items Discover sprinkles through its feed.
+    /// Keyless, so it is a search for Turkey's trending songs or videos; a
+    /// failure answers 502 with its reason, never an empty list.
+    func trending(_ requestUrl: String) -> Result {
+        let music = queryParameters(requestUrl)["kind"] == "music"
+        let query = music ? "Türkiye trend şarkılar" : "Türkiye trend videolar"
+        do {
+            let page = try innerTubeSearch(query, "", false)
+            return Result(status: 200, body: TurkifySupport.jsonString(["results": page.items]))
+        } catch {
+            let reason = String(String(describing: error).prefix(160))
+            return Result(status: 502, body: TurkifySupport.jsonString([
+                "results": [],
+                "error": "YouTube trend listesine ulaşılamadı (\(reason)).",
+            ]))
+        }
+    }
+
     private func searchThrows(_ requestUrl: String, _ headers: [String: Any]) throws -> Result {
         let params = queryParameters(requestUrl)
         let query = (params["q"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
