@@ -291,7 +291,8 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           const qualityMenuOpen = qualityMenuFor === track.id;
           const videoHeight = downloadedVideoHeights?.[track.id];
           const st = states[track.id];
-          const isDownloading = st?.stage === "downloading";
+          const isDownloading = st?.stage === "downloading" || st?.stage === "queued";
+          const queued = st?.stage === "queued";
           const isDone = st?.stage === "done";
           const isError = st?.stage === "error";
           const needsAacConfirmation = st?.stage === "needs-aac-confirmation";
@@ -433,10 +434,17 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                       {t.download.done}
                     </button>
                   ) : isDownloading ? (
-                    <div role="progressbar" aria-label={t.download.downloading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.percent ?? 0} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
-                      <span className="absolute inset-y-0 left-0 bg-[#F5C518] transition-[width]" style={{ width: `${st.percent ?? 0}%` }} />
-                      <span className="relative">{st.percent ?? 0}%</span>
-                    </div>
+                    queued ? (
+                      <div role="progressbar" aria-label={t.download.queued} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
+                        <span className="absolute inset-y-0 left-0 w-full animate-pulse bg-[#F5C518]/60" />
+                        <span className="relative">{t.download.queued}</span>
+                      </div>
+                    ) : (
+                      <div role="progressbar" aria-label={t.download.downloading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.percent ?? 0} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
+                        <span className="absolute inset-y-0 left-0 bg-[#F5C518] transition-[width]" style={{ width: `${st.percent ?? 0}%` }} />
+                        <span className="relative">{st.percent ?? 0}%</span>
+                      </div>
+                    )
                   ) : (
                     <>
                       <button
@@ -478,19 +486,29 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                   )
                 ) : canRetryAsAac ? (
                   <div className="flex max-w-[25rem] items-center gap-2">
-                    <div
-                      role="progressbar"
-                      aria-label={t.download.downloading}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={st.percent ?? 0}
-                      className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
-                    >
-                      <span
-                        className="absolute inset-y-0 left-0 bg-[#16883F]"
-                        style={{ width: `${st.percent ?? 0}%` }}
-                      />
-                    </div>
+                    {queued ? (
+                      <div
+                        role="progressbar"
+                        aria-label={t.download.queued}
+                        className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
+                      >
+                        <span className="absolute inset-y-0 left-0 w-full animate-pulse bg-[#16883F]/60" />
+                      </div>
+                    ) : (
+                      <div
+                        role="progressbar"
+                        aria-label={t.download.downloading}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={st.percent ?? 0}
+                        className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
+                      >
+                        <span
+                          className="absolute inset-y-0 left-0 bg-[#16883F]"
+                          style={{ width: `${st.percent ?? 0}%` }}
+                        />
+                      </div>
+                    )}
                     <span className="text-[11px] leading-tight text-[#FFCC80]">
                       {needsAacConfirmation
                         ? t.download.opusUnavailableQuestion
@@ -515,10 +533,17 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                     <span className="relative">{t.download.matching}</span>
                   </div>
                 ) : isDownloading ? (
-                  <div role="progressbar" aria-label={t.download.downloading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.percent ?? 0} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
-                    <span className="absolute inset-y-0 left-0 bg-[#16883F] transition-[width]" style={{ width: `${st.percent ?? 0}%` }} />
-                    <span className="relative">{st.percent ?? 0}%</span>
-                  </div>
+                  queued ? (
+                    <div role="progressbar" aria-label={t.download.queued} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
+                      <span className="absolute inset-y-0 left-0 w-full animate-pulse bg-[#16883F]/60" />
+                      <span className="relative">{t.download.queued}</span>
+                    </div>
+                  ) : (
+                    <div role="progressbar" aria-label={t.download.downloading} aria-valuemin={0} aria-valuemax={100} aria-valuenow={st.percent ?? 0} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
+                      <span className="absolute inset-y-0 left-0 bg-[#16883F] transition-[width]" style={{ width: `${st.percent ?? 0}%` }} />
+                      <span className="relative">{st.percent ?? 0}%</span>
+                    </div>
+                  )
                 ) : <button
                   type="button"
                   disabled={alreadyDownloaded || isDone}

@@ -167,7 +167,7 @@ export function TrackList({
         const qualityMenuOpen = qualityMenuFor === track.id;
         const isPodcastDownload = Boolean(downloadTrack?.podcast);
         const downloadState = downloadTrack ? downloadTools?.states[downloadTrack.id] : undefined;
-        const isDownloading = downloadState?.stage === "downloading";
+        const isDownloading = downloadState?.stage === "downloading" || downloadState?.stage === "queued";
         const isDownloadError = downloadState?.stage === "error";
         const needsAacConfirmation = downloadState?.stage === "needs-aac-confirmation";
         const isVideoDownload =

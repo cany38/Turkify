@@ -95,7 +95,7 @@ function SourceBadge({
 // No backdrop blur: on a phone every blurred chip is its own costly layer, and
 // a feed holds hundreds of them.
 const ACTION_BUTTON =
-  "flex h-9 w-9 items-center justify-center rounded-full bg-black/70 text-white transition-colors hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-[#1DB954]";
+  "flex h-9 min-w-9 items-center justify-center rounded-full bg-black/70 text-white transition-colors hover:bg-white/25 focus-visible:outline-2 focus-visible:outline-[#1DB954]";
 /** Shown on hover with a mouse; a touch screen has no hover, so it always shows. */
 const HOVER_REVEAL = "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100";
 
@@ -160,7 +160,8 @@ const DiscoverCard = memo(function DiscoverCard({
   const title = decodeHtmlEntities(track.title) || "—";
   const artist = decodeHtmlEntities(track.artist);
   const done = downloaded || downloadState?.stage === "done";
-  const downloading = downloadState?.stage === "downloading";
+  const downloading = downloadState?.stage === "downloading" || downloadState?.stage === "queued";
+  const queued = downloadState?.stage === "queued";
   const failed = downloadState?.stage === "error";
   // Opus is missing: the button offers the AAC retry instead of a plain download.
   // The click goes back through onDownload; the caller sees this state and asks for AAC.
@@ -273,7 +274,7 @@ const DiscoverCard = memo(function DiscoverCard({
               {done ? (
                 <CheckIcon className="h-[18px] w-[18px]" />
               ) : downloading ? (
-                <span className="text-[10px] font-bold tabular-nums">{downloadState?.percent ?? 0}%</span>
+                <span className="px-1.5 text-[10px] font-bold tabular-nums">{queued ? t.download.queued : `${downloadState?.percent ?? 0}%`}</span>
               ) : canRetryAsAac ? (
                 <span className="text-[9px] font-bold">AAC</span>
               ) : (
