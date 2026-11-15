@@ -32,6 +32,8 @@ const SPOTIFY_SEEDS_PER_LOAD = 2;
 const MAX_EMPTY_LOADS = 3;
 /** A side stops growing here, so a long session cannot grow the feed without bound. */
 const MAX_FEED_ITEMS = 240;
+/** With no personal picks at all, the chart fills the feed, capped here. */
+const TREND_ONLY_LIMIT = 24;
 
 /** Each YouTube seed's next page, by side: where the feed carries on from. */
 export interface DiscoverPages {
@@ -114,7 +116,9 @@ function interleave(first: ExternalTrack[], second: ExternalTrack[]): ExternalTr
  */
 function sprinkle(personal: ExternalTrack[], trending: ExternalTrack[], every: number): ExternalTrack[] {
   if (trending.length === 0) return personal;
-  if (personal.length === 0) return trending;
+  // No personal picks to weave through: the chart fills the feed, but only up
+  // to a fixed ceiling, so one source cannot fill it without bound.
+  if (personal.length === 0) return trending.slice(0, TREND_ONLY_LIMIT);
   const picks = trending.slice(0, Math.max(1, Math.ceil(personal.length / every)));
   const out: ExternalTrack[] = [];
   let next = 0;
@@ -136,12 +140,17 @@ function flatten(answers: PromiseSettledResult<ExternalTrack[]>[]): ExternalTrac
 }
 
 /**
- * A short, non-technical note for the user; the raw reason only goes to the
- * console, so an HTTP status or a server's own wording never reaches the screen.
+ * What the screen is told when a request fails. The raw reason (an HTTP status,
+ * a server's own wording) only goes to the console, so it never reaches the UI;
+ * the i18n templates carry the wording. The note is blank on purpose, yet a
+ * single space rather than an empty string: the retry gate tests it for
+ * truthiness, so a failed load must still stop the automatic loading.
  */
+const FAILURE_NOTE = " ";
+
 function simplifyReason(raw: string): string {
   if (raw) console.warn("[discover]", raw);
-  return "network";
+  return FAILURE_NOTE;
 }
 
 function reasonOf(answer: PromiseRejectedResult): string {
@@ -189,11 +198,24 @@ async function fetchYoutube(seed: string, apiKey: string, signal: AbortSignal, p
   return { tracks: results, next };
 }
 
-/** Each seed's next-page token from a round of answers, in seed order. */
-function pagesOf(seeds: string[], answers: PromiseSettledResult<YoutubePage>[]): Record<string, string> {
+/**
+ * Each seed's next-page token from a round of answers, in seed order. A seed
+ * whose request failed keeps the token it already had, so a retry carries on
+ * from where it left off instead of losing its place for good.
+ */
+function pagesOf(
+  seeds: string[],
+  answers: PromiseSettledResult<YoutubePage>[],
+  previous: Record<string, string> = {},
+): Record<string, string> {
   const out: Record<string, string> = {};
   answers.forEach((answer, index) => {
-    if (answer.status === "fulfilled" && answer.value.next) out[seeds[index]] = answer.value.next;
+    const seed = seeds[index];
+    if (answer.status === "fulfilled") {
+      if (answer.value.next) out[seed] = answer.value.next;
+    } else if (previous[seed]) {
+      out[seed] = previous[seed];
+    }
   });
   return out;
 }
@@ -208,6 +230,21 @@ function flattenPages(answers: PromiseSettledResult<YoutubePage>[]): ExternalTra
  */
 function seedToken(value: string): string {
   return leadArtist({ artist: value }) ?? seedKey(value);
+}
+
+/**
+ * A short, stable signature of the YouTube key. The feed key carries it so a
+ * key swapped for another (not merely added) rebuilds the feed rather than
+ * leaving the first build on the old key.
+ */
+function keySignature(value: string): string {
+  if (!value) return "n";
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 /**
@@ -265,13 +302,19 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
   /** Which sides can still carry on with more. */
   more: { videos: boolean; songs: boolean };
   loadingMore: boolean;
-  /** Why the last attempt to carry on failed; scrolling waits for a retry. */
+  /**
+   * Why the side the feed is waiting on could not carry on; scrolling waits
+   * for a retry. Kept per side, so one side failing does not stop the other.
+   */
   moreError: string | null;
   loadMore: (side: DiscoverSide) => void;
 } {
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
   const [loadingMore, setLoadingMore] = useState(false);
-  const [moreError, setMoreError] = useState<string | null>(null);
+  const [moreErrors, setMoreErrors] = useState<{ videos: string | null; songs: string | null }>({
+    videos: null,
+    songs: null,
+  });
   const [exhausted, setExhausted] = useState({ videos: false, songs: false });
   const [attempt, setAttempt] = useState(0);
   const stateRef = useRef(state);
@@ -294,18 +337,21 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
 
   const sourceKey = `${sources.spotify ? "s" : ""}${sources.youtube ? "y" : ""}`;
   const apiKey = youtubeKey?.apiKey ?? "";
-  // The feed is keyed by the sources, whether a key is present, and the seed
-  // artists: a feed built before the key or the library arrived must not stay
-  // on screen. Sorted, so a mere reorder of the seeds does not rebuild it.
-  const seedSignature = [...new Set(musicSeeds.map((seed) => seed.artist.trim().toLowerCase()))].sort().join("|");
-  const feedKey = `${sourceKey}|${apiKey ? "k" : "n"}|${seedSignature}`;
+  // The feed is keyed by the sources, the key itself and whether there are
+  // seeds to build from: a feed built before the key or the library arrived
+  // must not stay on screen. The seed set is deliberately left out: it is
+  // recomputed from the listening history as songs are played, and rebuilding
+  // the whole feed on every play would throw away the session's feed. Only the
+  // library arriving (no seeds -> seeds) changes the key.
+  const seedSignature = musicSeeds.length > 0 ? "seeds" : "none";
+  const feedKey = `${sourceKey}|${keySignature(apiKey)}|${seedSignature}`;
 
   useEffect(() => {
     // A pane nobody is looking at still cancels the page it was fetching.
     moreAbortRef.current?.abort();
     moreAbortRef.current = null;
     setLoadingMore(false);
-    setMoreError(null);
+    setMoreErrors({ videos: null, songs: null });
     if (!ready || !active) return;
     const wantSongs = sources.spotify || sources.youtube;
     const wantVideos = sources.youtube;
@@ -343,12 +389,10 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
 
     const music = seedsRef.current.slice(0, SEED_LIMIT);
     const videoSeeds = pickVideoSeeds(loadVideoHistory(), music, SEED_LIMIT);
-    // No library and nothing watched: there is no taste to build a feed from,
-    // so say so rather than showing an empty or trend-only page.
-    if (music.length === 0 && videoSeeds.length === 0) {
-      setState({ status: "few-listens" });
-      return;
-    }
+    // No library and nothing watched: there is no taste to build from, so the
+    // charts stand in rather than a dead end. Only if they come back empty too
+    // is there nothing to show.
+    const trendOnly = music.length === 0 && videoSeeds.length === 0;
 
     const wantSpotifySongs = wantSongs && sources.spotify && music.length > 0;
     const wantYoutubeSongs = wantSongs && sources.youtube && music.length > 0;
@@ -463,19 +507,35 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
       if (signal.aborted) return;
 
       const { videos, songs, warnings } = build();
-      if (videos.length === 0 && songs.length === 0 && warnings.length > 0) {
-        setState({ status: "error", error: warnings.join(" · ") });
-        return;
+      if (videos.length === 0 && songs.length === 0) {
+        if (trendOnly) {
+          // No taste and no chart to fall back on: nothing to build from yet.
+          setState({ status: "few-listens" });
+          return;
+        }
+        if (warnings.length > 0) {
+          setState({ status: "error", error: warnings.join(" · ") });
+          return;
+        }
       }
 
       pagesRef.current = {
         videos: pagesOf(videoSeedList, videoAnswers),
         songs: pagesOf(youtubeSongSeeds, youtubeSongAnswers),
       };
-      seededRef.current = {
-        videos: new Set(videoSeedList.map(seedToken)),
-        songs: new Set([...youtubeSongSeeds, ...music.map((seed) => seed.artist)].map(seedToken)),
-      };
+      // Only seeds that actually answered are marked searched: a seed whose
+      // request failed stays open, so a later load can try it again.
+      const seededVideos = new Set<string>();
+      videoAnswers.forEach((answer, index) => {
+        if (answer.status === "fulfilled") seededVideos.add(seedToken(videoSeedList[index]));
+      });
+      const seededSongs = new Set<string>();
+      music.forEach((seed, index) => {
+        const spotifyOk = wantSpotifySongs && spotifyAnswers[index]?.status === "fulfilled";
+        const youtubeOk = wantYoutubeSongs && youtubeSongAnswers[index]?.status === "fulfilled";
+        if (spotifyOk || youtubeOk) seededSongs.add(seedToken(seed.artist));
+      });
+      seededRef.current = { videos: seededVideos, songs: seededSongs };
       session = {
         key: feedKey,
         videos,
@@ -542,7 +602,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
     const turn = limiter(YOUTUBE_CONCURRENCY);
     const spotifyTurn = limiter(SPOTIFY_CONCURRENCY);
     setLoadingMore(true);
-    setMoreError(null);
+    setMoreErrors((previous) => (previous[side] ? { ...previous, [side]: null } : previous));
     void Promise.all([
       Promise.allSettled(
         youtubeEntries.map(([seed, token]) => turn(() => fetchYoutube(seed, apiKey, controller.signal, token || undefined))),
@@ -558,10 +618,18 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
           [side]: pagesOf(
             youtubeEntries.map(([seed]) => seed),
             youtubeAnswers,
+            pagesRef.current[side],
           ),
         };
         pagesRef.current = nextPages;
-        for (const seed of newSeeds) seeded.add(seed);
+        // A seed is only marked searched when it answered: one whose request
+        // failed stays open, so the next load can try it again.
+        youtubeAnswers.forEach((answer, index) => {
+          if (answer.status === "fulfilled") seeded.add(youtubeEntries[index][0]);
+        });
+        spotifyAnswers.forEach((answer, index) => {
+          if (answer.status === "fulfilled") seeded.add(spotifySeeds[index]);
+        });
 
         const youtubeFresh = flattenPages(youtubeAnswers).filter((track) => side === "videos" || !track.podcast);
         const fresh = side === "songs" ? interleave(dedupe(flatten(spotifyAnswers)), youtubeFresh) : youtubeFresh;
@@ -575,14 +643,21 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
 
         const latest = stateRef.current;
         if (latest.status !== "ready") return;
-        const videos = side === "videos" ? appendFresh(latest.videos, latest.songs, fresh) : latest.videos;
-        const songs = side === "songs" ? appendFresh(latest.songs, latest.videos, fresh) : latest.songs;
+        // The cap is a hard ceiling: a load can add more than one item, so the
+        // list is trimmed rather than merely checked before the request.
+        const videos = side === "videos"
+          ? appendFresh(latest.videos, latest.songs, fresh).slice(0, MAX_FEED_ITEMS)
+          : latest.videos;
+        const songs = side === "songs"
+          ? appendFresh(latest.songs, latest.videos, fresh).slice(0, MAX_FEED_ITEMS)
+          : latest.songs;
         const added = (side === "videos" ? videos.length - latest.videos.length : songs.length - latest.songs.length) > 0;
 
         if (!added && failures.length > 0) {
           // Nothing came and something refused: say why and wait for a retry,
-          // instead of asking again on every scroll.
-          setMoreError([...new Set(failures)].join(" · "));
+          // instead of asking again on every scroll. The error is kept per
+          // side, so one side failing does not stop the other from loading.
+          setMoreErrors((previous) => ({ ...previous, [side]: [...new Set(failures)].join(" · ") }));
         } else if (!added) {
           emptyLoadsRef.current[side] += 1;
           if (emptyLoadsRef.current[side] >= MAX_EMPTY_LOADS) {
@@ -591,6 +666,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
           }
         } else {
           emptyLoadsRef.current[side] = 0;
+          setMoreErrors((previous) => (previous[side] ? { ...previous, [side]: null } : previous));
         }
 
         if (session) {
@@ -616,6 +692,20 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
     },
     [],
   );
+
+  // The side the feed asks for more of, by the same measure the feed uses: an
+  // error is surfaced only for the side actually waiting on it, so the other
+  // side keeps loading. (The row sizes differ by width, but their 2:3 ratio
+  // does not, so the comparison holds at any width.)
+  const shortSide: DiscoverSide =
+    state.status !== "ready" || state.videos.length === 0
+      ? "songs"
+      : state.songs.length === 0
+        ? "videos"
+        : 3 * state.videos.length <= 2 * state.songs.length
+          ? "videos"
+          : "songs";
+  const moreError = moreErrors[shortSide];
 
   return {
     state,

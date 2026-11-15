@@ -13,6 +13,8 @@ export const dynamic = "force-dynamic";
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const EMPTY_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 200;
+/** Query fields are capped so a huge input cannot reach the title matcher. */
+const MAX_TEXT_LENGTH = 200;
 const similarCache = new Map<string, { expires: number; candidates: SpotifyTrack[] }>();
 
 function rememberSimilar(artist: string, candidates: SpotifyTrack[]): void {
@@ -35,6 +37,12 @@ function normalizeText(value: string): string {
   return value.toLowerCase().replace(/\s+/g, " ").trim();
 }
 
+/** Trims and caps a query field without splitting a surrogate pair. */
+function capText(value: string, max: number): string {
+  const trimmed = value.trim();
+  return trimmed.length <= max ? trimmed : Array.from(trimmed).slice(0, max).join("");
+}
+
 /**
  * Similar tracks for a playing song, from the Spotify web player's artist
  * pages (no API key): the artist's own top tracks first, then those of its
@@ -45,8 +53,8 @@ function normalizeText(value: string): string {
  */
 export async function GET(request: NextRequest) {
   try {
-    const artist = request.nextUrl.searchParams.get("artist")?.trim() ?? "";
-    const title = request.nextUrl.searchParams.get("title")?.trim() ?? "";
+    const artist = capText(request.nextUrl.searchParams.get("artist") ?? "", MAX_TEXT_LENGTH);
+    const title = capText(request.nextUrl.searchParams.get("title") ?? "", MAX_TEXT_LENGTH);
     const rawLimit = Number.parseInt(request.nextUrl.searchParams.get("limit") ?? "", 10);
     const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 30) : 12;
     if (!artist) return NextResponse.json({ results: [] });

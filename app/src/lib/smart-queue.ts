@@ -126,8 +126,39 @@ export function songIdentity(title: string, artist: string): string {
  * Version decorations that do not make a different song. They only count at
  * the end of a title ("X Slowed Reverb", "X Sped Up"): inside a title they
  * are ordinary words, so "Video Games" stays apart from "Games".
+ *
+ * Scanned word by word from the end rather than a `(?:\s+X)+$` regex: the
+ * nested quantifier backtracked quadratically on long titles (ReDoS).
  */
-const TRAILING_VERSION = /(?:\s+(?:slowed|reverb|sped up|speed up|nightcore|daycore|remix(?:ed)?|remaster(?:ed)?|live|acoustic|edit|version|instrumental|karaoke|cover|8d(?: audio)?|bass boost(?:ed)?|boost(?:ed)?|lo ?fi|extended|radio|mix|original|demo|official|audio|video|music video|lyrics?|lyric video|visualizer|tiktok|super|ultra|phonk|and))+$/;
+const TRAILING_VERSION_WORDS = new Set([
+  "slowed", "reverb", "nightcore", "daycore", "remix", "remixed", "remaster", "remastered",
+  "live", "acoustic", "edit", "version", "instrumental", "karaoke", "cover", "8d", "boost",
+  "boosted", "lofi", "extended", "radio", "mix", "original", "demo", "official", "audio",
+  "video", "lyric", "lyrics", "visualizer", "tiktok", "super", "ultra", "phonk", "and",
+]);
+/** Two-word decorations ("Sped Up", "Bass Boost", "Music Video"). */
+const TRAILING_VERSION_PHRASES = new Set([
+  "sped up", "speed up", "8d audio", "bass boost", "bass boosted", "lo fi", "music video", "lyric video",
+]);
+
+/** Drops trailing version words in one backward pass (no backtracking). */
+function stripTrailingVersion(value: string): string {
+  const words = value.split(" ").filter((word) => word.length > 0);
+  let end = words.length;
+  while (end > 0) {
+    const phrase = end >= 2 ? `${words[end - 2]} ${words[end - 1]}` : "";
+    if (phrase && TRAILING_VERSION_PHRASES.has(phrase)) {
+      end -= 2;
+      continue;
+    }
+    if (TRAILING_VERSION_WORDS.has(words[end - 1]!)) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return words.slice(0, end).join(" ");
+}
 /** "X feat. Y" / "X ft Y" outside brackets: the guest list is not the title. */
 const FEATURING = /\s+(?:feat|ft|featuring)\s.*$/;
 /** Words a later " - ..." part may hold without naming a song ("- Remastered 2009", "- Single Version"). */
@@ -155,7 +186,7 @@ function lettersOnly(value: string): string {
 }
 
 function cleanTitlePart(value: string): string {
-  return ` ${lettersOnly(value)}`.replace(FEATURING, "").replace(TRAILING_VERSION, "").trim();
+  return stripTrailingVersion(` ${lettersOnly(value)}`.replace(FEATURING, "")).trim();
 }
 
 /** A later " - ..." part that only describes a release, never a song name. */

@@ -76,14 +76,16 @@ export interface WatchableTrack {
 export function recordVideoWatch(track: WatchableTrack): void {
   try {
     if (typeof window === "undefined" || !("localStorage" in window)) return;
-    const id = track.id?.trim();
-    const title = track.title?.trim();
+    // Clamp to the same limits isVideoWatch enforces, so a long title or cover
+    // is trimmed rather than written and then dropped on the next read.
+    const id = track.id?.trim().slice(0, MAX_ID_LENGTH);
+    const title = track.title?.trim().slice(0, MAX_TEXT_LENGTH);
     if (!id || !title) return;
     const entry: VideoWatch = {
       id,
       title,
-      artist: track.artist?.trim() ?? "",
-      cover: track.cover ?? "",
+      artist: track.artist?.trim().slice(0, MAX_TEXT_LENGTH) ?? "",
+      cover: (track.cover ?? "").slice(0, MAX_COVER_LENGTH),
       duration: typeof track.duration === "number" && Number.isFinite(track.duration) ? track.duration : 0,
       at: Date.now(),
     };

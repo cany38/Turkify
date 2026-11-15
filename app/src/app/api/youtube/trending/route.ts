@@ -7,8 +7,9 @@ export const dynamic = "force-dynamic";
 /**
  * Trending videos for Discover. With a stored key the answer is the Data API's
  * Turkey chart (music category for songs, general for videos); without one the
- * keyless InnerTube road stands in (see `trendingYoutube`). A failing key is
- * reported as it is, never swapped for the keyless road behind the user's back.
+ * keyless InnerTube road stands in (see `trendingYoutube`). A key that fails
+ * for any other reason is reported as it is; only a spent quota falls back to
+ * the keyless road.
  */
 export async function GET(request: NextRequest) {
   const apiKey = request.headers.get("x-youtube-api-key")?.trim() ?? "";

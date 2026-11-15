@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { readBodyWithinLimit } from "../../../lib/body-limit";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
 import {
@@ -14,6 +15,9 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 const MAX_SETTINGS_LENGTH = 2 * 1024 * 1024;
+/** Whole multipart body budget; the settings field is the only real payload. */
+const MAX_BODY_LENGTH = 4 * 1024 * 1024;
+const MAX_FORM_FIELDS = 8;
 
 /**
  * "Send to iPhone" (Settings → Devices).
@@ -40,9 +44,25 @@ export async function POST(request: NextRequest) {
   const rejected = hostOnlyRejection(request);
   if (rejected) return rejected;
 
+  // The whole multipart body used to be buffered with no cap. Read it within
+  // a byte budget first, then parse the single settings field from it.
+  const rawBody = await readBodyWithinLimit(request, MAX_BODY_LENGTH);
+  if (rawBody === null) {
+    return NextResponse.json({ error: "Ayar paketi cok buyuk." }, { status: 413 });
+  }
+
   let settings: TransferSettings = {};
   try {
-    const raw = (await request.formData()).get("settings");
+    const contentType = request.headers.get("content-type") ?? "";
+    const form = await new Request("http://localhost", {
+      method: "POST",
+      headers: { "content-type": contentType },
+      body: rawBody,
+    }).formData();
+    if (Array.from(form.keys()).length > MAX_FORM_FIELDS) {
+      return NextResponse.json({ error: "Gecersiz istek govdesi." }, { status: 413 });
+    }
+    const raw = form.get("settings");
     if (typeof raw === "string" && raw.length > 0) {
       if (raw.length > MAX_SETTINGS_LENGTH) {
         return NextResponse.json({ error: "Ayar paketi cok buyuk." }, { status: 413 });

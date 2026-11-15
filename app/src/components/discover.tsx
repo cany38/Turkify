@@ -8,7 +8,6 @@ import type { DownloadState } from "../hooks/use-download";
 import type { DiscoverSide, DiscoverState } from "../hooks/use-discover";
 import type { AudioFormat } from "../lib/audio-format";
 import { buildDiscoverBlocks, type DiscoverBlock } from "../lib/discover";
-import type { FormatInfo } from "../lib/format-info-cache";
 import { decodeHtmlEntities } from "../lib/html-entities";
 import { DEFAULT_PODCAST_QUALITY, PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
 import type { ExternalTrack } from "../lib/types";
@@ -63,6 +62,8 @@ interface DiscoverProps {
   podcastQuality?: PodcastQuality;
   /** A video card passes the picked quality; a song card passes none. */
   onDownload?: (track: ExternalTrack, quality?: PodcastQuality) => void;
+  /** Writes a menu pick back as the new default quality. */
+  onPodcastQualityChange?: (quality: PodcastQuality) => void;
   /** Clears a failed row's message; the dismiss button shows when given. */
   onClearDownloadError?: (trackId: string) => void;
   /** Which sides can still carry on with another page. */
@@ -105,8 +106,11 @@ interface CardProps {
   current: boolean;
   /** The song is playing right now (Pause icon); false shows Play. */
   playing: boolean;
-  /** The probed codec; null while it is still unknown. */
-  format: FormatInfo | null;
+  /** The probed codec, split into primitives so the card's memo holds. */
+  codec: string | null;
+  bitrate: number | null;
+  ext: string | null;
+  sampleRate: number | null;
   liked: boolean;
   downloaded: boolean;
   downloadState?: DownloadState;
@@ -115,6 +119,7 @@ interface CardProps {
   onPlay: (track: ExternalTrack) => void;
   onToggleLike: (track: ExternalTrack) => void;
   onDownload: (track: ExternalTrack, quality?: PodcastQuality) => void;
+  onPodcastQualityChange?: (quality: PodcastQuality) => void;
   onClearDownloadError?: (trackId: string) => void;
   /** The quality menu is open on this card; only one card's menu is open at a time. */
   qualityMenuOpen: boolean;
@@ -132,7 +137,10 @@ const DiscoverCard = memo(function DiscoverCard({
   kind,
   current,
   playing,
-  format,
+  codec,
+  bitrate,
+  ext,
+  sampleRate,
   liked,
   downloaded,
   downloadState,
@@ -141,6 +149,7 @@ const DiscoverCard = memo(function DiscoverCard({
   onPlay,
   onToggleLike,
   onDownload,
+  onPodcastQualityChange,
   onClearDownloadError,
   qualityMenuOpen,
   onToggleQualityMenu,
@@ -156,17 +165,20 @@ const DiscoverCard = memo(function DiscoverCard({
   // Opus is missing: the button offers the AAC retry instead of a plain download.
   // The click goes back through onDownload; the caller sees this state and asks for AAC.
   const needsAac = downloadState?.stage === "needs-aac-confirmation";
+  // An Opus download that failed for another reason may still be retried as AAC.
+  const aacRetryAvailable = failed && Boolean(downloadState?.aacRetryAvailable);
+  const canRetryAsAac = needsAac || aacRetryAvailable;
   // The iOS download hook carries no YouTube-block flag; read it structurally.
   const youtubeBlocked =
     downloadState !== undefined && "youtubeBlocked" in downloadState && Boolean(downloadState.youtubeBlocked);
   const showError = failed && !done && Boolean(downloadState?.message || youtubeBlocked);
-  const codecText = codecLabel(format);
+  const codecText = codec ? codecLabel({ codec, bitrate }) : null;
   const codecTitle =
-    format && codecText
+    codec && codecText
       ? t.externalSearch.codecTitle({
-          codec: format.codec,
-          ext: format.ext || "-",
-          rate: format.sampleRate ? `${Math.round(format.sampleRate / 1000)} kHz` : "-",
+          codec,
+          ext: ext || "-",
+          rate: sampleRate ? `${Math.round(sampleRate / 1000)} kHz` : "-",
         })
       : undefined;
   const shape = video ? "aspect-video" : "aspect-square";
@@ -174,11 +186,11 @@ const DiscoverCard = memo(function DiscoverCard({
     ? `${t.download.done}: ${title}`
     : downloading
       ? `${t.download.downloading}: ${title}`
-      : needsAac
+      : canRetryAsAac
         ? `${t.download.useAac}: ${title}`
         : `${t.download.action} ${title}`;
   // A video's button opens the quality menu; a song downloads straight away.
-  const downloadOpensMenu = video && !done && !downloading && !needsAac;
+  const downloadOpensMenu = video && !done && !downloading && !canRetryAsAac;
   return (
     <div className="group relative min-w-0">
       <button
@@ -214,20 +226,32 @@ const DiscoverCard = memo(function DiscoverCard({
         <span className={`${video ? "line-clamp-2 leading-snug" : "truncate"} text-sm font-semibold text-white`}>{title}</span>
         {artist && <span className="truncate text-xs text-[#B3B3B3]">{artist}</span>}
       </button>
-      {showError && (
-        <span role="alert" className="mt-1 flex flex-col gap-1 text-[11px] leading-tight">
-          {youtubeBlocked && <YoutubeBlockHint />}
-          <span className="line-clamp-3 text-[#FFB4BC]">
-            {t.download.failedPrefix} {downloadState?.message?.slice(0, 200)}
-          </span>
-          {onClearDownloadError && (
-            <button
-              type="button"
-              onClick={() => onClearDownloadError(track.id)}
-              className="self-start text-[#B3B3B3] underline hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
-            >
-              {t.externalSearch.dismissError}
-            </button>
+      {(showError || canRetryAsAac) && (
+        <span
+          role={showError ? "alert" : "status"}
+          className="mt-1 flex flex-col gap-1 text-[11px] leading-tight"
+        >
+          {canRetryAsAac && (
+            <span className="text-[#FFCC80]">
+              {needsAac ? t.download.opusUnavailableQuestion : t.download.opusFailedAacQuestion}
+            </span>
+          )}
+          {showError && (
+            <>
+              {youtubeBlocked && <YoutubeBlockHint />}
+              <span className="line-clamp-3 text-[#FFB4BC]">
+                {t.download.failedPrefix} {downloadState?.message?.slice(0, 200)}
+              </span>
+              {onClearDownloadError && (
+                <button
+                  type="button"
+                  onClick={() => onClearDownloadError(track.id)}
+                  className="self-start text-[#B3B3B3] underline hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                >
+                  {t.externalSearch.dismissError}
+                </button>
+              )}
+            </>
           )}
         </span>
       )}
@@ -243,14 +267,14 @@ const DiscoverCard = memo(function DiscoverCard({
               aria-label={downloadLabel}
               title={downloadOpensMenu ? `${t.externalSearch.downloadQuality}: ${title}` : downloadLabel}
               className={`${ACTION_BUTTON} ${
-                done ? "text-[#1DB954]" : needsAac ? "text-[#FFCC80]" : failed ? "text-[#FF6B6B]" : ""
-              } ${done || downloading || failed || needsAac ? "opacity-100" : HOVER_REVEAL}`}
+                done ? "text-[#1DB954]" : canRetryAsAac ? "text-[#FFCC80]" : failed ? "text-[#FF6B6B]" : ""
+              } ${done || downloading || failed || canRetryAsAac ? "opacity-100" : HOVER_REVEAL}`}
             >
               {done ? (
                 <CheckIcon className="h-[18px] w-[18px]" />
               ) : downloading ? (
                 <span className="text-[10px] font-bold tabular-nums">{downloadState?.percent ?? 0}%</span>
-              ) : needsAac ? (
+              ) : canRetryAsAac ? (
                 <span className="text-[9px] font-bold">AAC</span>
               ) : (
                 <DownloadIcon className="h-[18px] w-[18px]" />
@@ -269,6 +293,7 @@ const DiscoverCard = memo(function DiscoverCard({
                       role="menuitem"
                       onClick={() => {
                         onToggleQualityMenu(track.id);
+                        onPodcastQualityChange?.(quality);
                         onDownload(track, quality);
                       }}
                       className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-white transition-colors hover:bg-[#383838] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
@@ -388,6 +413,7 @@ function Feed({
   downloadsEnabled = true,
   podcastQuality = DEFAULT_PODCAST_QUALITY,
   onDownload,
+  onPodcastQualityChange,
   onClearDownloadError,
   more = { videos: false, songs: false },
   loadingMore = false,
@@ -489,29 +515,36 @@ function Feed({
             key={`${block.kind}-${index}`}
             className={`grid gap-x-3 gap-y-5 ${isVideos ? (wide ? "grid-cols-4" : "grid-cols-2") : wide ? "grid-cols-6" : "grid-cols-3"}`}
           >
-            {block.items.map((track) => (
-              <li key={track.id} className="min-w-0">
-                <DiscoverCard
-                  track={track}
-                  kind={isVideos ? "video" : "song"}
-                  current={track.id === playingId}
-                  playing={track.id === playingId && isPlaying}
-                  format={isVideos ? null : formats[track.id] ?? null}
-                  liked={liked.has(track.id)}
-                  downloaded={downloaded.has(track.id)}
-                  downloadState={downloadStates[track.id]}
-                  canLike={Boolean(onToggleLike)}
-                  canDownload={downloadsEnabled && Boolean(onDownload)}
-                  onPlay={play}
-                  onToggleLike={toggleLike}
-                  onDownload={download}
-                  onClearDownloadError={onClearDownloadError}
-                  qualityMenuOpen={qualityMenuFor === track.id}
-                  onToggleQualityMenu={toggleQualityMenu}
-                  podcastQuality={podcastQuality}
-                />
-              </li>
-            ))}
+            {block.items.map((track) => {
+              const info = isVideos ? null : formats[track.id] ?? null;
+              return (
+                <li key={track.id} className="min-w-0">
+                  <DiscoverCard
+                    track={track}
+                    kind={isVideos ? "video" : "song"}
+                    current={track.id === playingId}
+                    playing={track.id === playingId && isPlaying}
+                    codec={info?.codec ?? null}
+                    bitrate={info?.bitrate ?? null}
+                    ext={info?.ext ?? null}
+                    sampleRate={info?.sampleRate ?? null}
+                    liked={liked.has(track.id)}
+                    downloaded={downloaded.has(track.id)}
+                    downloadState={downloadStates[track.id]}
+                    canLike={Boolean(onToggleLike)}
+                    canDownload={downloadsEnabled && Boolean(onDownload)}
+                    onPlay={play}
+                    onToggleLike={toggleLike}
+                    onDownload={download}
+                    onPodcastQualityChange={onPodcastQualityChange}
+                    onClearDownloadError={onClearDownloadError}
+                    qualityMenuOpen={qualityMenuFor === track.id}
+                    onToggleQualityMenu={toggleQualityMenu}
+                    podcastQuality={podcastQuality}
+                  />
+                </li>
+              );
+            })}
           </ul>
         );
       })}

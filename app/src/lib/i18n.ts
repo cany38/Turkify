@@ -146,6 +146,9 @@ export interface Messages {
     sessionRow: (p: { name: string }) => string;
     removeFile: (p: { title: string }) => string;
     remove: string;
+    saveErrorUnreadable: string;
+    saveErrorTooLarge: string;
+    saveErrorCoverDropped: string;
   };
   files: {
     untitled: string;
@@ -629,8 +632,8 @@ const TR: Messages = {
   discover: {
     fewListens: "Keşfet senin dinlediklerinden çıkar; birkaç şarkı daha dinle.",
     empty: "Şimdilik gösterilecek bir şey yok.",
-    failed: (p) => `Keşfet yüklenemedi (${p.reason}).`,
-    partial: (p) => `Bazı öneriler alınamadı (${p.reason}).`,
+    failed: (p) => (p.reason?.trim() ? `Keşfet yüklenemedi (${p.reason.trim()}).` : "Keşfet yüklenemedi."),
+    partial: (p) => (p.reason?.trim() ? `Bazı öneriler alınamadı (${p.reason.trim()}).` : "Bazı öneriler alınamadı."),
     retry: "Tekrar dene",
     retryMore: "Tekrar dene",
   },
@@ -655,6 +658,9 @@ const TR: Messages = {
     sessionRow: (p) => `${p.name} • yerel kayıt`,
     removeFile: (p) => `${p.title} dosyasını kaldır`,
     remove: "Kaldır",
+    saveErrorUnreadable: "Kütüphane dosyası okunamadı; değişiklikler yerelde saklı, sonra yeniden denenecek.",
+    saveErrorTooLarge: "Kütüphane kaydı sunucu boyut sınırını aştı; değişiklikler yerelde saklı, sonra yeniden denenecek.",
+    saveErrorCoverDropped: "Kapak görseli sunucu sınırını aştığı için kaydedilmedi.",
   },
   files: {
     untitled: "Adsız kayıt",
@@ -883,7 +889,7 @@ const TR: Messages = {
     coverLabel: "Liste görseli",
     coverChoose: "Görsel seç",
     coverTooLarge:
-      "Görsel 50 MB'dan büyük olduğu için liste kapaksız oluşturuldu.",
+      "Görsel 2 MB'dan büyük olduğu için liste kapaksız oluşturuldu.",
     nameLabel: "Liste adı",
     namePlaceholder: "Örn. Sabah koşusu",
     cancel: "İptal",
@@ -1159,8 +1165,8 @@ const EN: Messages = {
   discover: {
     fewListens: "Discover is built from what you play; listen to a few more songs.",
     empty: "Nothing to show yet.",
-    failed: (p) => `Discover could not load (${p.reason}).`,
-    partial: (p) => `Some picks could not load (${p.reason}).`,
+    failed: (p) => (p.reason?.trim() ? `Discover could not load (${p.reason.trim()}).` : "Discover could not load."),
+    partial: (p) => (p.reason?.trim() ? `Some picks could not load (${p.reason.trim()}).` : "Some picks could not load."),
     retry: "Try again",
     retryMore: "Try again",
   },
@@ -1185,6 +1191,9 @@ const EN: Messages = {
     sessionRow: (p) => `${p.name} • local recording`,
     removeFile: (p) => `Remove ${p.title} file`,
     remove: "Remove",
+    saveErrorUnreadable: "The library file could not be read; changes are kept locally and will be retried.",
+    saveErrorTooLarge: "The library save exceeded the server size limit; changes are kept locally and will be retried.",
+    saveErrorCoverDropped: "The cover image was not saved because it exceeded the server limit.",
   },
   files: {
     untitled: "Untitled recording",
@@ -1420,7 +1429,7 @@ const EN: Messages = {
     coverLabel: "Playlist cover",
     coverChoose: "Choose image",
     coverTooLarge:
-      "Image is larger than 50 MB, so the playlist was created without a cover.",
+      "Image is larger than 2 MB, so the playlist was created without a cover.",
     nameLabel: "Playlist name",
     namePlaceholder: "E.g. Morning run",
     cancel: "Cancel",
@@ -1696,8 +1705,8 @@ const AZ: Messages = {
   discover: {
     fewListens: "Kəşf et dinlədiklərinizdən yaranır; bir neçə mahnı da dinləyin.",
     empty: "Hələ göstəriləcək bir şey yoxdur.",
-    failed: (p) => `Kəşf et yüklənmədi (${p.reason}).`,
-    partial: (p) => `Bəzi təkliflər yüklənmədi (${p.reason}).`,
+    failed: (p) => (p.reason?.trim() ? `Kəşf et yüklənmədi (${p.reason.trim()}).` : "Kəşf et yüklənmədi."),
+    partial: (p) => (p.reason?.trim() ? `Bəzi təkliflər yüklənmədi (${p.reason.trim()}).` : "Bəzi təkliflər yüklənmədi."),
     retry: "Yenidən cəhd et",
     retryMore: "Yenidən cəhd et",
   },
@@ -1722,6 +1731,9 @@ const AZ: Messages = {
     sessionRow: (p) => `${p.name} • yerli qeyd`,
     removeFile: (p) => `${p.title} faylını sil`,
     remove: "Sil",
+    saveErrorUnreadable: "Kitabxana faylı oxuna bilmədi; dəyişikliklər yerdə saxlanıldı, sonra yenidən cəhd ediləcək.",
+    saveErrorTooLarge: "Kitabxana qeydi server ölçü həddini aşdı; dəyişikliklər yerdə saxlanıldı, sonra yenidən cəhd ediləcək.",
+    saveErrorCoverDropped: "Üz qabığı şəkli server həddini aşdığı üçün yadda saxlanılmadı.",
   },
   files: {
     untitled: "Adsız qeyd",
@@ -1944,7 +1956,7 @@ const AZ: Messages = {
     menuTitle: "Yeni pleylist yarat",
     coverLabel: "Pleylist üz qabığı",
     coverChoose: "Şəkil seç",
-    coverTooLarge: "Şəkil 50 MB-dan böyük olduğu üçün pleylist üz qabığı olmadan yaradıldı.",
+    coverTooLarge: "Şəkil 2 MB-dan böyük olduğu üçün pleylist üz qabığı olmadan yaradıldı.",
     nameLabel: "Pleylistin adı",
     namePlaceholder: "Məsələn, Səhər qaçışı",
     cancel: "Ləğv et",

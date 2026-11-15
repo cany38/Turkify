@@ -44,6 +44,8 @@ interface ExternalResultsProps {
   onPodcastQualityChange?: (quality: PodcastQuality) => void;
   /** YouTube 429: a short red quota warning replaces the raw error. */
   youtubeQuotaExceeded?: boolean;
+  /** The keyless road failed and no backup key is stored: point at the key. */
+  needsYoutubeKey?: boolean;
   /** Like state reads from the row heart; no download needed. */
   likedIds: string[];
   /** For the + button's list picker. */
@@ -129,7 +131,7 @@ function hoursUntilQuotaReset(now = new Date()): number {
   }
 }
 
-export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, downloadedVideoHeights, audioFormat, podcastQuality = DEFAULT_PODCAST_QUALITY, onPodcastQualityChange, youtubeQuotaExceeded = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError, accent: accentMode = "default" }: ExternalResultsProps) {
+export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, downloadedVideoHeights, audioFormat, podcastQuality = DEFAULT_PODCAST_QUALITY, onPodcastQualityChange, youtubeQuotaExceeded = false, needsYoutubeKey = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError, accent: accentMode = "default" }: ExternalResultsProps) {
   const { t } = useI18n();
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   // Podcast rows open a quality menu instead of downloading straight away.
@@ -245,6 +247,11 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
             {t.externalSearch.youtubeQuota({ hours: hoursUntilQuotaReset() })}
           </p>
         )}
+        {needsYoutubeKey && (
+          <p role="status" className="rounded-lg bg-[#282828] px-4 py-3 text-sm text-[#B3B3B3]">
+            {t.youtubeKey.title}
+          </p>
+        )}
         <p role="status" className="py-4 text-center text-[15px] text-[#B3B3B3]">
           {t.search.noResults({ query: query.trim() })}
         </p>
@@ -260,6 +267,11 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
       {youtubeQuotaExceeded && (
         <p role="alert" className="rounded-lg bg-[#3A171B] px-4 py-3 text-sm text-[#FFB4BC]">
           {t.externalSearch.youtubeQuota({ hours: hoursUntilQuotaReset() })}
+        </p>
+      )}
+      {needsYoutubeKey && (
+        <p role="status" className="rounded-lg bg-[#282828] px-4 py-3 text-sm text-[#B3B3B3]">
+          {t.youtubeKey.title}
         </p>
       )}
       {warnings.length > 0 && (
