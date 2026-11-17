@@ -31,7 +31,7 @@ final class TurkifySearchService {
     private static let innerTubeClientVersion = "2.20240701.00.00"
     /// InnerTube answers about twenty rows a page; a longer video is not a song.
     private static let maxPageTracks = 20
-    private static let maxTrackSeconds = 3600
+    private static let maxTrackSeconds = 1800
     /// Podcast episodes run long; the podcast road accepts up to six hours.
     private static let maxPodcastSeconds = 6 * 3600
     private static let youtubeVideoIdPattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{6,20}$")
@@ -120,21 +120,26 @@ final class TurkifySearchService {
         var nextYoutubeToken = ""
         var nextSpotifyOffset: Int?
         let spotifyOffset = Int(params["spotifyOffset"] ?? "") ?? 0
-        let limit = wantsSpotify && wantsYoutube ? 5 : 10
+        let limit = 20
         // A page turn without a Spotify cursor means Spotify already ran out;
         // asking again would only repeat its first page (same rule as desktop).
         let pageTurn = params["spotifyOffset"] != nil || params["youtubePageToken"] != nil
 
-        // Spotify needs no key, so its failures always show.
+        let group = DispatchGroup()
+        var spotifyError: String?
         if wantsSpotify && (!pageTurn || params["spotifyOffset"] != nil) {
-            do {
-                let page = try self.spotify(query, spotifyOffset, limit)
-                spotify = page.items
-                nextSpotifyOffset = page.nextOffset
-            } catch let failure as SpotifyWebError {
-                errors.append("Spotify araması başarısız: \(failure.message)")
-            } catch {
-                errors.append("Spotify araması başarısız: \(error.localizedDescription)")
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                do {
+                    let page = try self.spotify(query, spotifyOffset, limit)
+                    spotify = page.items
+                    nextSpotifyOffset = page.nextOffset
+                } catch let failure as SpotifyWebError {
+                    spotifyError = "Spotify araması başarısız: \(failure.message)"
+                } catch {
+                    spotifyError = "Spotify araması başarısız: \(error.localizedDescription)"
+                }
             }
         }
 
@@ -178,6 +183,9 @@ final class TurkifySearchService {
                 }
             }
         }
+
+        group.wait()
+        if let spotifyError = spotifyError { errors.append(spotifyError) }
 
         var interleaved: [Any] = []
         let longest = max(spotify.count, youtube.count)
@@ -514,7 +522,7 @@ final class TurkifySearchService {
             return
         }
         guard let object = node as? [String: Any] else { return }
-        if let video = object["videoRenderer"] as? [String: Any] { out.append(video) }
+        if let video = (object["videoRenderer"] ?? object["gridVideoRenderer"]) as? [String: Any] { out.append(video) }
         for value in object.values { collectVideos(value, &out) }
     }
 
@@ -575,17 +583,56 @@ final class TurkifySearchService {
         return urls
     }
 
+    /// Live broadcasts carry a live badge or LIVE thumbnail overlay and never play cleanly as tracks.
+    private func isLiveVideo(_ video: [String: Any]) -> Bool {
+        if let badges = video["badges"] as? [[String: Any]] {
+            for badge in badges {
+                if let renderer = badge["metadataBadgeRenderer"] as? [String: Any],
+                   (renderer["style"] as? String) == "BADGE_STYLE_TYPE_LIVE_NOW" {
+                    return true
+                }
+            }
+        }
+        if let overlays = video["thumbnailOverlays"] as? [[String: Any]] {
+            for overlay in overlays {
+                guard let renderer = overlay["thumbnailOverlayTimeStatusRenderer"] as? [String: Any] else { continue }
+                if (renderer["style"] as? String) == "LIVE" { return true }
+                let text = textOf(renderer["text"]).uppercased()
+                if text == "LIVE" || text == "CANLI" { return true }
+            }
+        }
+        return false
+    }
+
+    /// Reads duration from `lengthText`, `thumbnailOverlays`, or `lengthSeconds`.
+    private func extractVideoDuration(_ video: [String: Any]) -> Int {
+        let fromText = durationOf(video["lengthText"])
+        if fromText > 0 { return fromText }
+        if let overlays = video["thumbnailOverlays"] as? [[String: Any]] {
+            for overlay in overlays {
+                if let renderer = overlay["thumbnailOverlayTimeStatusRenderer"] as? [String: Any] {
+                    let fromOverlay = durationOf(renderer["text"])
+                    if fromOverlay > 0 { return fromOverlay }
+                }
+            }
+        }
+        if let secInt = video["lengthSeconds"] as? Int, secInt > 0 { return secInt }
+        if let secStr = video["lengthSeconds"] as? String, let sec = Int(secStr), sec > 0 { return sec }
+        return 0
+    }
+
     /// A `videoRenderer` to the search-result shape; nil for anything unusable.
     private func mapInnerTubeVideo(_ video: [String: Any], _ podcast: Bool) -> [String: Any]? {
         let videoId = video["videoId"] as? String ?? ""
         let title = textOf(video["title"])
-        if videoId.isEmpty || title.isEmpty { return nil }
-        let duration = durationOf(video["lengthText"])
+        if videoId.isEmpty || title.isEmpty || isLiveVideo(video) { return nil }
+        let duration = extractVideoDuration(video)
         // The music road skips long uploads; the podcast road keeps them.
         let maxSeconds = podcast ? TurkifySearchService.maxPodcastSeconds : TurkifySearchService.maxTrackSeconds
-        if duration <= 0 || duration > maxSeconds { return nil }
+        if duration > 0 && duration > maxSeconds { return nil }
         var artist = textOf(video["ownerText"])
         if artist.isEmpty { artist = textOf(video["longBylineText"]) }
+        if artist.isEmpty { artist = textOf(video["shortBylineText"]) }
         if artist.isEmpty { artist = "YouTube" }
         let cover = thumbnailsOf(video["thumbnail"]).last ?? TurkifySearchService.defaultCover
         var track: [String: Any] = [
@@ -818,6 +865,7 @@ final class TurkifySearchService {
             URLQueryItem(name: "ds", value: "yt"),
             URLQueryItem(name: "hl", value: "tr"),
             URLQueryItem(name: "gl", value: "TR"),
+            URLQueryItem(name: "oe", value: "utf-8"),
             URLQueryItem(name: "q", value: query),
         ]
         guard let url = components.url else { return empty }

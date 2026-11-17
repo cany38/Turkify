@@ -135,6 +135,7 @@ interface PlayerProps {
   onLeveler: (on: boolean) => void;
   levelerFailed: boolean;
   playQueue: QueueState<Track>;
+  keyboardOpen?: boolean;
 }
 
 export function Player({
@@ -186,6 +187,7 @@ export function Player({
   onLeveler,
   levelerFailed,
   playQueue,
+  keyboardOpen = false,
 }: PlayerProps) {
   const { locale, t } = useI18n();
   const max =
@@ -370,7 +372,7 @@ export function Player({
       role="region"
       aria-label={t.player.regionLabel}
       data-player-bar=""
-      className="fixed inset-x-0 bottom-[calc(57px+var(--turkify-safe-bottom))] z-30 border-t border-black/60 bg-black/85 px-4 pt-2 pb-1 md:bottom-0 md:h-[calc(5rem+var(--turkify-safe-bottom))] md:pt-0 md:pb-[var(--turkify-safe-bottom)]"
+      className={`fixed inset-x-0 bottom-[calc(57px+var(--turkify-safe-bottom))] z-30 border-t border-black/60 bg-black/85 px-4 pt-2 pb-1 md:bottom-0 md:h-[calc(5rem+var(--turkify-safe-bottom))] md:pt-0 md:pb-[var(--turkify-safe-bottom)] ${keyboardOpen && !sheetOpen ? "max-md:hidden" : ""}`}
     >
       {hasVideo && (
         <div className="absolute bottom-full left-3 rounded-t-lg bg-black/85 p-1">
