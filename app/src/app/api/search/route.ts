@@ -133,7 +133,8 @@ export async function GET(request: NextRequest) {
   // are ticked (a podcast search already returns short videos too).
   const podcastSelected = sources.includes("podcast");
   const youtubeSelected = sources.includes("youtube") || podcastSelected;
-  const limit = spotifySelected && youtubeSelected ? 5 : 10;
+  // Pathfinder drops tracks when given low limits like 5, so ask for 20 regardless of mix.
+  const limit = 20;
   const query = request.nextUrl.searchParams.get("q")?.trim() ?? "";
   if (query.length < 2 || (!spotifySelected && !youtubeSelected)) {
     const body: SearchApiResponse = { source: "mixed", query, results: [] };

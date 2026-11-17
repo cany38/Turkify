@@ -188,6 +188,7 @@ interface PlayerProps {
   leveler: boolean;
   onLeveler: (on: boolean) => void;
   levelerFailed: boolean;
+  keyboardOpen?: boolean;
 }
 
 export function Player({
@@ -239,6 +240,7 @@ export function Player({
   leveler,
   onLeveler,
   levelerFailed,
+  keyboardOpen = false,
 }: PlayerProps) {
   const { locale, t } = useI18n();
   const { notices: smartNotices, push: pushNotices } = useSmartNotices();
@@ -423,7 +425,7 @@ export function Player({
     <div
       role="region"
       aria-label={t.player.regionLabel}
-      className="fixed inset-x-0 bottom-[57px] z-30 border-t border-[#282828] bg-[#181818] px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:bottom-0 md:h-20 md:py-0"
+      className={`fixed inset-x-0 bottom-[57px] z-30 border-t border-[#282828] bg-[#181818] px-4 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:bottom-0 md:h-20 md:py-0 ${keyboardOpen ? "max-md:hidden" : ""}`}
     >
       {playerError && (
         <div
