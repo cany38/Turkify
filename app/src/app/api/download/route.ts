@@ -109,12 +109,16 @@ function runCommand(
         // ignore
       }
     }, opts.timeoutMs);
+    let abortFallback: ReturnType<typeof setTimeout> | undefined;
     const onAbort = () => {
       try {
         killChildTree(child);
       } catch {
         // ignore
       }
+      // A killed process usually closes at once; this completes the request
+      // anyway when the close event is late, so the slot frees on time.
+      abortFallback = setTimeout(() => done({ code: null, stdout, stderr, timedOut, aborted: true }), 750);
     };
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     const done = (result: { code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }) => {
@@ -122,6 +126,7 @@ function runCommand(
       settled = true;
       unregister();
       clearTimeout(timer);
+      if (abortFallback) clearTimeout(abortFallback);
       opts.signal?.removeEventListener("abort", onAbort);
       child.stdout?.removeAllListeners();
       child.stderr?.removeAllListeners();
@@ -146,7 +151,7 @@ function runCommand(
     });
     child.on("close", (code) => {
       // A download that meets the bot check switches the badges off too.
-      if (code !== 0) noteYoutubeFailure(`${stdout}\n${stderr}`);
+      if (code !== null && code !== 0) noteYoutubeFailure(`${stdout}\n${stderr}`);
       done({ code, stdout, stderr, timedOut, ...(opts.signal?.aborted ? { aborted: true as const } : {}) });
     });
   });
@@ -248,32 +253,52 @@ function coverExtFor(contentType: string): string {
   return ".jpg";
 }
 
+/** Redirect hops a cover fetch may follow before giving up. */
+const COVER_MAX_REDIRECTS = 3;
+
 /**
  * Downloads a remote cover image into memory. The same bytes embed into the
  * M4A and store as a separate file for the fast list view.
- * Trouble at any step returns undefined; the download is unaffected.
+ *
+ * Redirects are followed by hand (`redirect: "manual"`): every hop must pass
+ * the same https and host-allowlist check, so an allowlisted CDN cannot bounce
+ * the request onto an internal address. Trouble at any step returns undefined;
+ * the download is unaffected.
  */
 async function fetchCoverAsset(
   coverUrl: string,
 ): Promise<{ data: Buffer; extension: string } | undefined> {
-  let url: URL;
-  try {
-    url = new URL(coverUrl);
-  } catch {
-    return undefined;
-  }
-  if (url.protocol !== "https:") return undefined;
-  if (!isAllowedCoverHost(url.hostname)) return undefined;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
   try {
-    const res = await fetch(url.toString(), { signal: controller.signal });
-    if (!res.ok) return undefined;
-    const contentType = res.headers.get("content-type") ?? "";
-    if (!contentType.toLowerCase().startsWith("image/")) return undefined;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.byteLength < 512 || buf.byteLength > 5 * 1024 * 1024) return undefined;
-    return { data: buf, extension: coverExtFor(contentType) };
+    let next: URL;
+    try {
+      next = new URL(coverUrl);
+    } catch {
+      return undefined;
+    }
+    for (let hop = 0; hop <= COVER_MAX_REDIRECTS; hop++) {
+      if (next.protocol !== "https:") return undefined;
+      if (!isAllowedCoverHost(next.hostname)) return undefined;
+      const res = await fetch(next.toString(), { signal: controller.signal, redirect: "manual" });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location) return undefined;
+        try {
+          next = new URL(location, next);
+        } catch {
+          return undefined;
+        }
+        continue;
+      }
+      if (!res.ok) return undefined;
+      const contentType = res.headers.get("content-type") ?? "";
+      if (!contentType.toLowerCase().startsWith("image/")) return undefined;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength < 512 || buf.byteLength > 5 * 1024 * 1024) return undefined;
+      return { data: buf, extension: coverExtFor(contentType) };
+    }
+    return undefined;
   } catch {
     return undefined;
   } finally {
@@ -422,23 +447,27 @@ export async function POST(request: NextRequest) {
   if (externalId) {
     try {
       const meta = await readTrackMeta();
-      const dupe = Object.entries(meta).find(([, entry]) => entry.externalId === externalId);
-      if (dupe) {
-        const [dupeName] = dupe;
+      const dupes = Object.entries(meta).filter(([, entry]) => entry.externalId === externalId);
+      let liveDupe: string | null = null;
+      for (const [dupeName] of dupes) {
         try {
           const dupeStat = await fs.promises.stat(path.join(MUSICS_DIR, dupeName));
           if (dupeStat.isFile()) {
-            releaseDownloadLock();
-            return NextResponse.json(
-              { error: `Bu parça zaten kütüphanede (${dupeName}).` },
-              { status: 409 },
-            );
+            liveDupe = dupeName;
+            break;
           }
         } catch {
-          // No audio file, dead record; clean up and keep downloading.
+          // No audio file, dead record; clean it up below and keep downloading.
         }
-        await removeTrackMetaEntry(dupeName);
       }
+      if (liveDupe) {
+        releaseDownloadLock();
+        return NextResponse.json(
+          { error: `Bu parça zaten kütüphanede (${liveDupe}).` },
+          { status: 409 },
+        );
+      }
+      for (const [dupeName] of dupes) await removeTrackMetaEntry(dupeName);
     } catch {
       // Unreadable info means keep downloading, never keep the user waiting.
     }
@@ -493,6 +522,7 @@ export async function POST(request: NextRequest) {
           decodedTitle || title,
           decodedArtist || artist,
           expectedDuration,
+          jobController.signal,
         ),
         // On cancel before the match lands, spotdl dies on its own timeout;
         // this side drops immediately, nothing below moves to yt-dlp.
@@ -534,7 +564,7 @@ export async function POST(request: NextRequest) {
       fallback = false,
       override?: { selector: string; merge: "webm" | "mp4" },
     ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean }> => {
-      const outTemplate = path.join(workDir, `${displayBase}.%(ext)s`);
+      const outTemplate = path.join(workDir, `${displayBase.replace(/%/g, "%%")}.%(ext)s`);
       const denoPath = path.join(process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl"), "deno");
       const ffPath = path.join(process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl"), "ffmpeg");
       const ffDir = process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl");
@@ -625,6 +655,7 @@ export async function POST(request: NextRequest) {
 
     if (
       result.code !== 0 &&
+      !result.aborted &&
       !videoMode &&
       isRequestedAudioFormatUnavailable(
         audioFormat,
@@ -656,7 +687,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    if (result.code !== 0 && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
+    if (result.code !== 0 && !result.aborted && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
       serverDownloadQueue.pauseFor(60_000);
       return NextResponse.json(
         { code: "YOUTUBE_RATE_LIMITED", error: "YouTube geçici olarak doğrulama istiyor; yeni indirme denenmedi." },
@@ -693,7 +724,7 @@ export async function POST(request: NextRequest) {
     if (!result) {
       return NextResponse.json({ error: "Indirme baslatilamadi." }, { status: 500 });
     }
-    if (result.code !== 0 && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
+    if (result.code !== 0 && !result.aborted && isYoutubeEnforcementSignal(`${result.stdout}\n${result.stderr}`)) {
       serverDownloadQueue.pauseFor(60_000);
       return NextResponse.json(
         { code: "YOUTUBE_RATE_LIMITED", error: "YouTube geçici olarak doğrulama istiyor; yeni indirme denenmedi." },
@@ -718,15 +749,20 @@ export async function POST(request: NextRequest) {
           { status: 422 },
         );
       }
-      // A wall gets the app's own sentence. Anything else keeps the log tail,
-      // because an unknown failure is only diagnosable from its own text.
-      const wall = friendlyYoutubeError(fullOutput);
-      if (wall) return NextResponse.json({ error: wall }, { status: 502 });
-      const combined = fullOutput.slice(-1200);
-      const hint = combined.toLowerCase().includes("ffmpeg") ? " FFmpeg bulunamadi." : "";
-      // The real cause sits at the log tail (ERROR line); the head is usually
-      // harmless progress output, hence the tail shows.
-      return NextResponse.json({ error: `Indirme basarisiz oldu.${hint} ${combined.slice(-600)}`.trim() }, { status: 502 });
+      // A post-processing step (metadata embed, cover mux) can fail after the
+      // audio itself landed; a playable file beats a 502 and a discarded file.
+      const salvaged = await findFirstMedia(workDir, videoMode);
+      if (!salvaged) {
+        // A wall gets the app's own sentence. Anything else keeps the log tail,
+        // because an unknown failure is only diagnosable from its own text.
+        const wall = friendlyYoutubeError(fullOutput);
+        if (wall) return NextResponse.json({ error: wall }, { status: 502 });
+        const combined = fullOutput.slice(-1200);
+        const hint = combined.toLowerCase().includes("ffmpeg") ? " FFmpeg bulunamadi." : "";
+        // The real cause sits at the log tail (ERROR line); the head is usually
+        // harmless progress output, hence the tail shows.
+        return NextResponse.json({ error: `Indirme basarisiz oldu.${hint} ${combined.slice(-600)}`.trim() }, { status: 502 });
+      }
     }
 
     let audioPath = await findFirstMedia(workDir, videoMode);
@@ -773,7 +809,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Indirilen dosya cok kucuk, bozuk olabilir." }, { status: 502 });
     }
     // Video podcasts run far larger than a song; the cap only stops runaway files.
-    const sizeLimit = videoMode ? 4096 * 1024 * 1024 : 80 * 1024 * 1024;
+    const sizeLimit = videoMode ? 4096 * 1024 * 1024 : 300 * 1024 * 1024;
     if (downloadedSize > sizeLimit) {
       return NextResponse.json({ error: "Dosya cok buyuk." }, { status: 413 });
     }

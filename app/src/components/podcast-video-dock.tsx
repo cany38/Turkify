@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import type { Track } from "../lib/types";
 import { formatDuration } from "../data/tracks";
 import { useI18n } from "./locale-provider";
@@ -162,6 +162,8 @@ export function PodcastVideoDock({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the reset follows the track source changing; it is not data the render can derive.
     setExpanded(false);
     setPreview(null);
+    // A pending single-click must not toggle the new track's window.
+    window.clearTimeout(clickTimerRef.current);
   }, [trackId]);
 
   // A fresh address gets a fresh chance; a failed stream hides the window.
@@ -177,6 +179,11 @@ export function PodcastVideoDock({
     hideTimerRef.current = window.setTimeout(() => {
       // A drag in progress must not take the bar away under the finger.
       if (scrubbingRef.current) {
+        bumpRef.current();
+        return;
+      }
+      // Keyboard focus inside the controls keeps them up the same way.
+      if (shellRef.current?.contains(document.activeElement)) {
         bumpRef.current();
         return;
       }
@@ -473,11 +480,24 @@ export function PodcastVideoDock({
   const handleBarUp = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       if (!scrubbingRef.current) return;
+      scrubbingRef.current = false;
       setScrubbing(false);
       onSeek(trackPointer(event.clientX));
     },
     [trackPointer, onSeek],
   );
+
+  /**
+   * The browser took the pointer away (a vertical swipe became a scroll, the
+   * window lost focus). The drag ends with no seek, but the bar must not stay
+   * frozen in the scrubbing state.
+   */
+  const handleBarCancel = useCallback(() => {
+    if (!scrubbingRef.current) return;
+    scrubbingRef.current = false;
+    setScrubbing(false);
+    setPreview(null);
+  }, []);
 
   /** A double-click on a side jumps ten seconds and flashes the arrow. */
   const flashSeek = useCallback(
@@ -558,7 +578,11 @@ export function PodcastVideoDock({
   const cornerW = Math.min(CORNER_WIDTH, Math.max(160, vw - CORNER_MARGIN * 2));
   const cornerH = cornerW * (9 / 16);
   const cornerBottom = vw >= 768 ? CORNER_BOTTOM_DESKTOP : CORNER_BOTTOM_MOBILE;
-  const expandedW = Math.min(EXPANDED_WIDTH, vw - 32, Math.max(320, (vh - EXPANDED_MARGIN_Y) * (16 / 9)));
+  // On a phone the player bar and bottom navigation own the lower part of the
+  // screen, so the centred box is fitted into the space above them instead of
+  // being centred on the whole viewport and sliding under the bar.
+  const expandedMarginY = vw >= 768 ? EXPANDED_MARGIN_Y : cornerBottom + 24;
+  const expandedW = Math.min(EXPANDED_WIDTH, vw - 32, Math.max(320, (vh - expandedMarginY) * (16 / 9)));
   const expandedH = expandedW * (9 / 16);
   // Fullscreen covers the screen: the 16:9 box is scaled until it reaches
   // every edge, so nothing is left black and it grows out on all sides. The
@@ -570,7 +594,12 @@ export function PodcastVideoDock({
   const target = coverScreen
     ? { w: fullW, h: fullH, x: (vw - fullW) / 2, y: (vh - fullH) / 2 }
     : expanded
-      ? { w: expandedW, h: expandedH, x: (vw - expandedW) / 2, y: (vh - expandedH) / 2 }
+      ? {
+          w: expandedW,
+          h: expandedH,
+          x: (vw - expandedW) / 2,
+          y: vw >= 768 ? (vh - expandedH) / 2 : Math.max(8, (vh - cornerBottom - expandedH) / 2),
+        }
       : { w: cornerW, h: cornerH, x: vw - cornerW - CORNER_MARGIN, y: vh - cornerH - cornerBottom };
   // When the box is bigger than the screen, the controls are pulled back in
   // to the visible area so they never sit off the edge.
@@ -601,11 +630,31 @@ export function PodcastVideoDock({
   const shownTime = scrubbing ? scrubTime : currentTime;
   const ratio = total > 0 ? Math.min(1, Math.max(0, shownTime / total)) : 0;
 
+  /**
+   * Arrow keys step five seconds, Page keys ten, Home/End jump to the ends.
+   * A plain function rather than a hook: it sits after the early return above,
+   * where a hook call would break the rules of hooks.
+   */
+  const handleBarKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === "PageUp" || event.key === "PageDown" ? SEEK_STEP : 5;
+    let next: number | null = null;
+    if (event.key === "ArrowLeft" || event.key === "PageDown") next = shownTime - step;
+    else if (event.key === "ArrowRight" || event.key === "PageUp") next = shownTime + step;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = total;
+    if (next === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onSeek(total > 0 ? Math.max(0, Math.min(total, next)) : Math.max(0, next));
+  };
+
   return (
     <div
       ref={shellRef}
       role="region"
       aria-label={t.videoDock.regionLabel}
+      tabIndex={0}
+      onFocus={bump}
       onPointerEnter={bump}
       onPointerMove={bump}
       onPointerLeave={() => {
@@ -617,7 +666,9 @@ export function PodcastVideoDock({
       onClick={handleSurfaceClick}
       onDoubleClick={handleSurfaceDoubleClick}
       style={shellStyle}
-      className={`fixed left-0 top-0 z-20 cursor-pointer overflow-hidden border border-white/10 bg-black shadow-2xl ${
+      className={`fixed left-0 top-0 ${
+        expanded || isFullscreen ? "z-40" : "z-20"
+      } cursor-pointer overflow-hidden border border-white/10 bg-black shadow-2xl ${
         isFullscreen && !active ? "cursor-none" : ""
       }`}
     >
@@ -662,6 +713,7 @@ export function PodcastVideoDock({
       {active && (
         <div
           className="pointer-events-none absolute inset-0 flex flex-col"
+          onClickCapture={() => window.clearTimeout(clickTimerRef.current)}
           style={{ paddingTop: px(coverY), paddingBottom: px(coverY), paddingLeft: px(coverX), paddingRight: px(coverX) }}
         >
           <div
@@ -751,9 +803,12 @@ export function PodcastVideoDock({
               onPointerDown={handleBarDown}
               onPointerMove={handleBarMove}
               onPointerUp={handleBarUp}
+              onPointerCancel={handleBarCancel}
+              onLostPointerCapture={handleBarCancel}
               onPointerLeave={() => setPreview(null)}
               onClick={(event) => event.stopPropagation()}
-              className="group/bar pointer-events-auto relative flex-1 cursor-pointer"
+              onKeyDown={handleBarKeyDown}
+              className="group/bar pointer-events-auto relative flex-1 cursor-pointer touch-none"
               style={{ paddingTop: pxb(8), paddingBottom: pxb(8) }}
             >
               <div className="w-full rounded-full bg-white/25" style={{ height: pxb(4) }}>

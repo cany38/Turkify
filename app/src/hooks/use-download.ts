@@ -272,7 +272,7 @@ export function useDownload(audioFormat: AudioFormat) {
             if (text) msg = text.slice(0, 400);
           }
           // Do not retry on non-transient client errors
-          if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 499) {
+          if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 413 || res.status === 499) {
             setStates((prev) => ({
               ...prev,
               [id]: {
@@ -561,7 +561,7 @@ export function useDownload(audioFormat: AudioFormat) {
 }
 
 function sanitizeFileStem(value: string): string {
-  const cleaned = value.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/[\x00-\x1F\x7F\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim();
   const sliced = Array.from(cleaned).slice(0, 80).join("").trim();
   if (sliced.length === 0) return "parca";
   const lower = sliced.toLowerCase();

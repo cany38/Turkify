@@ -11,6 +11,8 @@ import {
 } from "../lib/remix-export";
 import type { RemixExportFormat } from "../lib/remix-export";
 import { getPlayableUrl } from "./use-audio-player";
+import { useI18n } from "../components/locale-provider";
+import type { Messages } from "../lib/i18n";
 
 export type RemixExportStatus =
   | { phase: "idle" }
@@ -27,7 +29,7 @@ export interface RemixDirInfo {
   problem: string | null;
 }
 
-async function readError(response: Response): Promise<string> {
+async function readError(response: Response, t: Messages): Promise<string> {
   try {
     const data: unknown = await response.json();
     if (typeof data === "object" && data !== null) {
@@ -37,7 +39,7 @@ async function readError(response: Response): Promise<string> {
   } catch {
     // Body is not JSON; fall through to the generic text below.
   }
-  return `Sunucu ${response.status} döndü.`;
+  return t.remixExport.serverError({ status: response.status });
 }
 
 /**
@@ -79,6 +81,7 @@ async function saveSingleBlob(
   blob: Blob,
   format: RemixExportFormat,
   fallbackDir: string,
+  t: Messages,
 ): Promise<SavedBlob> {
   const saved = await fetch(
     `/api/remix/save?name=${encodeURIComponent(name)}&format=${format}`,
@@ -88,7 +91,7 @@ async function saveSingleBlob(
       body: blob,
     },
   );
-  if (!saved.ok) throw new Error(await readError(saved));
+  if (!saved.ok) throw new Error(await readError(saved, t));
   const data: unknown = await saved.json();
   const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
   // WAV answers carry the exact byte count; converted answers carry the
@@ -96,11 +99,14 @@ async function saveSingleBlob(
   if (format === "wav") {
     if (record.bytes !== blob.size) {
       throw new Error(
-        `Dosya eksik yazıldı (${typeof record.bytes === "number" ? record.bytes : "?"}/${blob.size} bayt), tekrar dene.`,
+        t.remixExport.saveIncomplete({
+          bytes: typeof record.bytes === "number" ? String(record.bytes) : "?",
+          total: String(blob.size),
+        }),
       );
     }
   } else if (typeof record.bytes !== "number" || record.bytes < 1024) {
-    throw new Error(`${format.toUpperCase()} oluşturulamadı, tekrar dene.`);
+    throw new Error(t.remixExport.convertFailed({ format: format.toUpperCase() }));
   }
   return readSavedRecord(data, name, fallbackDir);
 }
@@ -123,9 +129,10 @@ async function saveChunkedBlob(
   blob: Blob,
   format: RemixExportFormat,
   fallbackDir: string,
+  t: Messages,
 ): Promise<SavedBlob> {
   const chunks = chunkPlan(blob.size);
-  if (chunks.length === 0) throw new Error("Kaydedilecek ses üretilemedi.");
+  if (chunks.length === 0) throw new Error(t.remixExport.nothingToSave);
   const uploadId = randomUploadId();
   const abort = () => {
     void fetch(`/api/remix/save?uploadId=${encodeURIComponent(uploadId)}`, {
@@ -146,32 +153,36 @@ async function saveChunkedBlob(
           body: part,
         },
       );
-      if (!saved.ok) throw new Error(await readError(saved));
+      if (!saved.ok) throw new Error(await readError(saved, t));
       const data: unknown = await saved.json();
       const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
       const last = chunk.index === chunks.length - 1;
       if (last) {
-        if (record.saved !== true) throw new Error("Dosya tamamlanamadı, tekrar dene.");
+        if (record.saved !== true) throw new Error(t.remixExport.saveInterrupted);
         if (format === "wav") {
           if (record.bytes !== blob.size) {
             throw new Error(
-              `Dosya eksik yazıldı (${typeof record.bytes === "number" ? record.bytes : "?"}/ ${blob.size} bayt), tekrar dene.`,
+              t.remixExport.saveIncomplete({
+                bytes: typeof record.bytes === "number" ? String(record.bytes) : "?",
+                total: String(blob.size),
+              }),
             );
           }
         } else if (typeof record.bytes !== "number" || record.bytes < 1024) {
-          throw new Error(`${format.toUpperCase()} oluşturulamadı, tekrar dene.`);
+          throw new Error(t.remixExport.convertFailed({ format: format.toUpperCase() }));
         }
         return readSavedRecord(data, name, fallbackDir);
       }
-      if (record.saved === true) throw new Error("Sunucu erken bitirdi, tekrar dene.");
+      if (record.saved === true) throw new Error(t.remixExport.serverFinishedEarly);
     }
-    throw new Error("Dosya tamamlanamadı, tekrar dene.");
+    throw new Error(t.remixExport.saveInterrupted);
   } catch (err) {
     abort();
     throw err;
   }
 }
 export function useRemixExport() {
+  const { t } = useI18n();
   const [dirInfo, setDirInfo] = useState<RemixDirInfo | null>(null);
   const [status, setStatus] = useState<RemixExportStatus>({ phase: "idle" });
   const runningRef = useRef(false);
@@ -206,9 +217,9 @@ export function useRemixExport() {
         body: JSON.stringify({ dir: next }),
       });
     } catch {
-      return "Sunucuya ulaşılamadı.";
+      return t.remixExport.serverUnreachable;
     }
-    if (!response.ok) return await readError(response);
+    if (!response.ok) return await readError(response, t);
     const data: unknown = await response.json().catch(() => null);
     const dir =
       typeof data === "object" && data !== null && typeof (data as Record<string, unknown>).dir === "string"
@@ -216,7 +227,7 @@ export function useRemixExport() {
         : next;
     setDirInfo({ dir, custom: true, problem: null });
     return null;
-  }, []);
+  }, [t]);
 
   const exportRemix = useCallback(
     async (
@@ -227,14 +238,14 @@ export function useRemixExport() {
       if (runningRef.current) return;
       const url = getPlayableUrl(track);
       if (!url) {
-        setStatus({ phase: "error", message: "Bu parçanın ses kaynağı yok." });
+        setStatus({ phase: "error", message: t.remixExport.noSource });
         return;
       }
       runningRef.current = true;
       setStatus({ phase: "rendering" });
       try {
         const response = await fetch(url);
-        if (!response.ok) throw new Error("Ses dosyası alınamadı.");
+        if (!response.ok) throw new Error(t.remixExport.fetchFailed);
         const audioData = await response.arrayBuffer();
         const blob = await renderRemix(audioData, settings);
 
@@ -243,8 +254,8 @@ export function useRemixExport() {
         const fallbackDir = dirInfo?.dir ?? "";
         const result =
           blob.size <= REMIX_SINGLE_SHOT_MAX_BYTES
-            ? await saveSingleBlob(name, blob, format, fallbackDir)
-            : await saveChunkedBlob(name, blob, format, fallbackDir);
+            ? await saveSingleBlob(name, blob, format, fallbackDir, t)
+            : await saveChunkedBlob(name, blob, format, fallbackDir, t);
         setStatus({ phase: "done", name: result.name, dir: result.dir });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -253,10 +264,13 @@ export function useRemixExport() {
         runningRef.current = false;
       }
     },
-    [dirInfo],
+    [dirInfo, t],
   );
 
-  const resetStatus = useCallback(() => setStatus({ phase: "idle" }), []);
+  const resetStatus = useCallback(() => {
+    if (runningRef.current) return;
+    setStatus({ phase: "idle" });
+  }, []);
 
   return { dirInfo, status, changeDir, exportRemix, resetStatus };
 }

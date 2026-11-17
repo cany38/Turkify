@@ -4,6 +4,7 @@ import type { DownloadState } from "../hooks/use-download";
 import type { WeeklyPicksState } from "../hooks/use-weekly-picks";
 import type { AudioFormat } from "../lib/audio-format";
 import { decodeHtmlEntities } from "../lib/html-entities";
+import { sanitizeDownloadStem } from "../lib/media-formats";
 import type { ExternalTrack } from "../lib/types";
 import { seedDisplayName } from "../lib/weekly-picks";
 import { CheckIcon, DownloadIcon, HeartIcon, PauseIcon, PlayIcon } from "./icons";
@@ -18,11 +19,10 @@ import { TrackCover } from "./track-cover";
  * song downloaded under another source id still reads as downloaded.
  */
 function trackStemKey(track: ExternalTrack): string {
-  const title = decodeHtmlEntities(track.title);
-  const artist = decodeHtmlEntities(track.artist);
-  const joined = [title, artist].filter(Boolean).join(" - ").slice(0, 80);
-  const cleaned = joined.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return (cleaned || "parca").toLowerCase();
+  const joined = [decodeHtmlEntities(track.title), decodeHtmlEntities(track.artist)]
+    .filter(Boolean)
+    .join(" - ");
+  return sanitizeDownloadStem(joined).toLowerCase();
 }
 
 interface WeeklyPicksProps {

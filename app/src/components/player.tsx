@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { SmartNotice } from "../lib/smart-queue";
 import { SONG_SPEED_MAX, VIDEO_SPEED_MAX, isVideoTrack } from "../lib/podcast";
@@ -293,7 +293,14 @@ export function Player({
   // A song with no saved setting can always save the current one, normal
   // speed included, so it stops following the general preset. A saved song
   // shows the button only once the setting differs from what it saved.
-  const trackDefault = currentTrack ? readTrackRemixForTrack(currentTrack) : null;
+  // Reading the per-track remix touches localStorage and parses the whole
+  // record, so it is cached per track instead of running on every render (the
+  // player re-renders a few times a second while the time ticks).
+  const trackDefault = useMemo(
+    () => (currentTrack ? readTrackRemixForTrack(currentTrack) : null),
+    // A save rewrites the stored value, so the read has to happen again.
+    [currentTrack, remixSaveResult],
+  );
   const showSaveDefault = currentTrack !== null &&
     (trackDefault === null ||
       remix.speed !== trackDefault.speed ||
@@ -302,6 +309,9 @@ export function Player({
 
   useEffect(() => {
     if (!remixOpen) return;
+    // Opening the panel moves the focus into it; the trigger sits after it in
+    // the DOM, so Tab alone would never reach the panel's controls.
+    remixPanelRef.current?.focus({ preventScroll: true });
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -450,6 +460,7 @@ export function Player({
         <div
           ref={remixPanelRef}
           role="dialog"
+          tabIndex={-1}
           aria-labelledby="remix-title"
           className="absolute bottom-[calc(100%+0.5rem)] left-1/2 z-40 max-h-[calc(100vh-8rem)] w-[min(19rem,calc(100vw-2rem))] -translate-x-1/2 overflow-y-auto rounded-lg border border-[#282828] bg-[#282828] p-4 shadow-xl"
         >
@@ -812,7 +823,7 @@ export function Player({
                 <p
                   key={notice.id}
                   role="status"
-                  className="whitespace-nowrap rounded-full bg-[#A855F7] px-3 py-1.5 text-xs font-semibold text-white shadow-lg"
+                  className="max-w-[min(90vw,24rem)] rounded-full bg-[#A855F7] px-3 py-1.5 text-center text-xs font-semibold text-white shadow-lg"
                 >
                   {notice.kind === "list-only" ? t.player.smartListOnly : t.player.smartRepeatOne}
                 </p>

@@ -395,12 +395,26 @@ export function createTransferArchiveStream(
   settings: TransferSettings,
   createdAt: number = Date.now(),
 ): { stream: ReadableStream<Uint8Array>; size: number } {
+  // Strip huge embedded cover data urls from manifest to prevent V8 512MB string limit crash
+  const sanitizedLibrary = plan.library
+    ? {
+        ...plan.library,
+        playlists: plan.library.playlists?.map((p) => {
+          if (p.cover && p.cover.startsWith("data:") && p.cover.length > 200_000) {
+            const { cover: _cover, ...rest } = p;
+            return rest;
+          }
+          return p;
+        }),
+      }
+    : null;
+
   const manifest = Buffer.from(JSON.stringify({
     format: TRANSFER_ARCHIVE_FORMAT,
     version: TRANSFER_ARCHIVE_VERSION,
     createdAt,
     tracks: plan.tracks,
-    library: plan.library,
+    library: sanitizedLibrary,
     settings,
   }), "utf8");
   const size = BLOCK + paddedSize(manifest.length)

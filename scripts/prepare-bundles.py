@@ -120,7 +120,7 @@ def main():
                 '--dest', str(wheels)]
         for platform in TARGETS[target]:
             args.extend(['--platform', platform])
-        run(*args, 'yt-dlp[default]', 'spotdl==4.4.4', 'spotapi[pymongo]>=1,<2')
+        run(*args, 'yt-dlp[default]', 'spotdl==4.4.4', 'spotapi[pymongo]==1.2.8')
 
 
 if __name__ == '__main__':

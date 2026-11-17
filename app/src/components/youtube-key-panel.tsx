@@ -21,7 +21,7 @@ interface YoutubeKeyPanelProps {
   onRemove: () => void;
 }
 
-/** Saving runs on a short delay so the green tick shows for a moment. */
+/** The green tick lingers for a moment after the save. */
 const SAVE_DELAY_MS = 1200;
 
 type StatusMap = Record<YtVerifyStepId, YtVerifyStatus>;
@@ -189,9 +189,11 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
 
       setSaved(true);
       setIsVerifying(false);
+      // Save at once: a delayed write is lost if the panel unmounts first.
+      onSave(key);
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
-        if (mountedRef.current) onSave(key);
+        if (mountedRef.current) setSaved(false);
       }, SAVE_DELAY_MS);
     } catch (err) {
       if (!mountedRef.current || controller.signal.aborted) return;

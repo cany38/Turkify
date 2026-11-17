@@ -24,16 +24,16 @@ body {
   overflow-x: clip;
 }
 
-/* Klavye odağı her zaman görünür olsun — arama kutusu hariç */
+/* Klavye odağı her zaman görünür olsun */
 :focus-visible {
-  outline: 3px solid #444444;
+  outline: 3px solid #1DB954;
   outline-offset: 2px;
 }
 
-/* Arama kutusundaki yeşil odak kutusunu bastır */
-#search-input:focus,
+/* Arama kutusu da görünür bir odak halkası taşısın */
 #search-input:focus-visible {
-  outline: none;
+  outline: 2px solid #1DB954;
+  outline-offset: 2px;
 }
 
 /* Range girdileri dokunmatikte rahat olsun */

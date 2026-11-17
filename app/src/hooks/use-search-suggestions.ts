@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 const cache = new Map<string, { values: string[]; expires: number }>();
+
+/** One shared empty list: a fresh `[]` every render would defeat the memo below. */
+const EMPTY_SUGGESTIONS: string[] = [];
 
 function foldPrefix(value: string) {
   return value.toLocaleLowerCase("tr").replace(/ı/g, "i").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
@@ -41,14 +44,18 @@ export function useSearchSuggestions(query: string, enabled: boolean) {
     }, delay);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [q, enabled]);
-  if (!enabled || q.length < 2) return [];
-  if (result.query === q) return result.values;
-  const fq = foldPrefix(q);
-  const fr = foldPrefix(result.query);
-  // Keep closely related previous suggestions while typing so the dropdown does not flicker.
-  if (fr && (fq.startsWith(fr) || fr.startsWith(fq))) {
-    const matching = result.values.filter((item) => foldPrefix(item).includes(fq));
-    return matching.length > 0 ? matching : result.values;
-  }
-  return [];
+  return useMemo(() => {
+    if (!enabled || q.length < 2) return EMPTY_SUGGESTIONS;
+    if (result.query === q) return result.values;
+    const fq = foldPrefix(q);
+    const fr = foldPrefix(result.query);
+    // Keep closely related previous suggestions while typing so the dropdown
+    // does not flicker. Only entries that still match the new query survive:
+    // falling back to the previous query's whole list would suggest text the
+    // user never typed.
+    if (fr && (fq.startsWith(fr) || fr.startsWith(fq))) {
+      return result.values.filter((item) => foldPrefix(item).includes(fq));
+    }
+    return EMPTY_SUGGESTIONS;
+  }, [enabled, q, result]);
 }

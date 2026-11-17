@@ -94,7 +94,7 @@ export function YoutubeLinkSearch(props: YoutubeLinkSearchProps) {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     setHasSearched(true); setTrack(null); setError(null);
-    if (!parseYoutubeVideoId(raw)) { setError(t.invalidLink); return; }
+    if (!parseYoutubeVideoId(raw)) { setIsLoading(false); setError(t.invalidLink); return; }
     setIsLoading(true);
     try {
       const headers: Record<string, string> = {};
