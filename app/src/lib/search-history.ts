@@ -15,6 +15,15 @@ function normalized(value: string, locale: string) {
   return value.normalize("NFKC").toLocaleLowerCase(locale);
 }
 
+/** Folds Turkish letters and diacritics so ASCII searches match local history. */
+function foldSearch(value: string, locale: string) {
+  return normalized(value, locale)
+    .replace(/ı/g, "i")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .normalize("NFKC");
+}
+
 function cleanEntries(value: unknown, locale: string) {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
@@ -83,7 +92,7 @@ export function buildSearchSuggestionItems(
   locale: string,
   limit = 10,
 ): SearchSuggestionItem[] {
-  const normalizedQuery = normalized(query.trim(), locale);
+  const foldedQuery = foldSearch(query.trim(), locale);
   const dismissedKeys = new Set(cleanEntries(dismissed, locale).map((item) => normalized(item, locale)));
   const seen = new Set<string>();
   const result: SearchSuggestionItem[] = [];
@@ -91,14 +100,23 @@ export function buildSearchSuggestionItems(
   const append = (value: string, fromHistory: boolean) => {
     const key = normalized(value, locale);
     if (dismissedKeys.has(key) || seen.has(key) || result.length >= limit) return;
-    if (normalizedQuery && !key.startsWith(normalizedQuery)) return;
     seen.add(key);
     result.push({ value, fromHistory });
   };
 
-  for (const item of cleanEntries(history, locale)) append(item, true);
-  if (normalizedQuery) {
-    for (const item of cleanEntries(providerSuggestions, locale)) append(item, false);
+  const cleanHistory = cleanEntries(history, locale);
+  if (!foldedQuery) {
+    for (const item of cleanHistory) append(item, true);
+    return result;
   }
+
+  for (const item of cleanHistory) {
+    if (foldSearch(item, locale).startsWith(foldedQuery)) append(item, true);
+  }
+  for (const item of cleanHistory) {
+    if (foldSearch(item, locale).includes(foldedQuery)) append(item, true);
+  }
+  // Provider suggestions already match or spell-correct the typed query, so keep them.
+  for (const item of cleanEntries(providerSuggestions, locale)) append(item, false);
   return result;
 }

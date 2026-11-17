@@ -728,11 +728,11 @@ const TR: Messages = {
     codecTitle: "Ses formatı",
     codecDescription:
       "Dinleme ve şarkı indirmeleri seçtiğin ses kodeğini (Opus veya AAC) kullanır. Videolar seçili kaliteye göre indirilir ve kapsayıcı seçtiğin kodeğe uyar: Opus ile WebM, AAC ile MP4 (H.264 + AAC). \"Yalnızca ses\" seçilirse video yerine seçtiğin ses formatı kullanılır.",
-    opusLabel: "Opus → WebM",
+    opusLabel: "Opus + WebM",
     opusDescription:
       "Şarkılar ve desteklenen masaüstü videoları için aynı dosya boyutunda genellikle daha yüksek ses kalitesi sunar.",
     opusBadge: "Daha yüksek kalite",
-    aacLabel: "AAC → MP4",
+    aacLabel: "AAC + MP4",
     aacDescription:
       "Apple cihazları için en geniş uyumluluk.",
     aacBadge: "En geniş uyumluluk",
@@ -1308,11 +1308,11 @@ const EN: Messages = {
     codecTitle: "Audio format",
     codecDescription:
       "Playback and song downloads use the audio codec (Opus or AAC) you choose here. Videos download at the quality selected below, in the container that matches your codec: WebM for Opus, MP4 (H.264 + AAC) for AAC. Choosing audio only uses your selected audio format.",
-    opusLabel: "Opus → WebM",
+    opusLabel: "Opus + WebM",
     opusDescription:
       "Usually provides higher audio quality at the same file size for songs and supported desktop videos.",
     opusBadge: "Higher quality",
-    aacLabel: "AAC → MP4",
+    aacLabel: "AAC + MP4",
     aacDescription:
       "Broadest compatibility for Apple devices.",
     aacBadge: "Broadest compatibility",
@@ -1881,10 +1881,10 @@ const AZ: Messages = {
     languageTitle: "Dil",
     codecTitle: "Səs formatı",
     codecDescription: "Dinləmə və mahnı endirmələri burada seçdiyiniz audio kodekdən (Opus və ya AAC) istifadə edir. Videolar seçilmiş keyfiyyətdə, kodekinizə uyğun konteynerdə endirilir: Opus üçün WebM, AAC üçün MP4 (H.264 + AAC). Yalnız səs seçildikdə seçdiyiniz audio format tətbiq olunur.",
-    opusLabel: "Opus → WebM",
+    opusLabel: "Opus + WebM",
     opusDescription: "Mahnılar və dəstəklənən masaüstü videoları üçün eyni fayl ölçüsündə adətən daha yüksək səs keyfiyyəti verir.",
     opusBadge: "Daha yüksək keyfiyyət",
-    aacLabel: "AAC → MP4",
+    aacLabel: "AAC + MP4",
     aacDescription: "Apple cihazları üçün ən geniş uyğunluq.",
     aacBadge: "Ən geniş uyğunluq",
     codecSelected: "Seçilib",

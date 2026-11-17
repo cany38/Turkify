@@ -14,12 +14,15 @@ import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Rational;
+import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.WindowManager;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -36,6 +39,8 @@ public class MainActivity extends BridgeActivity {
     private boolean noisyReceiverRegistered;
     private boolean videoFullscreen = false;
     private boolean pipPrepared = false;
+    private Boolean lastImeVisible = null;
+    private ViewTreeObserver.OnGlobalLayoutListener imeLayoutListener;
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -136,11 +141,34 @@ public class MainActivity extends BridgeActivity {
                 new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
                 ContextCompat.RECEIVER_EXPORTED);
         noisyReceiverRegistered = true;
+        attachImeListener();
         handleMediaIntent(getIntent());
+    }
+
+    private void attachImeListener() {
+        final View decor = getWindow().getDecorView();
+        imeLayoutListener = () -> {
+            WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(decor);
+            if (insets == null) return;
+            boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
+            if (Boolean.valueOf(imeVisible).equals(lastImeVisible)) return;
+            lastImeVisible = imeVisible;
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                String js = "window.__turkifyImeVisible=" + imeVisible
+                        + ";window.dispatchEvent(new CustomEvent('turkify-ime',{detail:{visible:"
+                        + imeVisible + "}}));";
+                getBridge().getWebView().evaluateJavascript(js, null);
+            }
+        };
+        decor.getViewTreeObserver().addOnGlobalLayoutListener(imeLayoutListener);
     }
 
     @Override
     public void onDestroy() {
+        if (imeLayoutListener != null) {
+            getWindow().getDecorView().getViewTreeObserver().removeOnGlobalLayoutListener(imeLayoutListener);
+            imeLayoutListener = null;
+        }
         if (noisyReceiverRegistered) {
             unregisterReceiver(noisyReceiver);
             noisyReceiverRegistered = false;

@@ -57,6 +57,11 @@ final class TurkifySearchService {
             "PT(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?", Pattern.CASE_INSENSITIVE);
 
     private static final Object PYTHON_MUTEX = new Object();
+    private static final ExecutorService SOURCE_EXECUTOR = Executors.newFixedThreadPool(4, runnable -> {
+        Thread thread = new Thread(runnable, "turkify-source-search");
+        thread.setDaemon(true);
+        return thread;
+    });
     private static final ExecutorService PYTHON_SEARCH_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "turkify-py-search");
         thread.setDaemon(true);
@@ -132,20 +137,15 @@ final class TurkifySearchService {
         String nextYoutubeToken = "";
         Integer nextSpotifyOffset = null;
         int spotifyOffset = parsePositiveInt(params.get("spotifyOffset"));
-        int limit = wantsSpotify && wantsYoutube ? 5 : 10;
+        int limit = 20;
         // A page turn without a Spotify cursor means Spotify already ran out;
         // asking again would only repeat its first page (same rule as desktop).
         boolean pageTurn = params.containsKey("spotifyOffset") || params.containsKey("youtubePageToken");
 
-        // Spotify needs no key: the web player's own search, so its failures always show.
+        Future<TurkifySpotifyWeb.Page> spotifyFuture = null;
+        // Spotify needs no key: the web player's own search, run concurrently with YouTube.
         if (wantsSpotify && (!pageTurn || params.containsKey("spotifyOffset"))) {
-            TurkifySpotifyWeb.Page page = TurkifySpotifyWeb.search(query, spotifyOffset, limit);
-            if (page.error != null) {
-                errors.put(page.error);
-            } else {
-                spotify = page.tracks;
-                nextSpotifyOffset = page.nextOffset;
-            }
+            spotifyFuture = SOURCE_EXECUTOR.submit(() -> TurkifySpotifyWeb.search(query, spotifyOffset, limit));
         }
 
         // Keyless first: InnerTube needs no key and no quota. The stored key is
@@ -154,6 +154,7 @@ final class TurkifySearchService {
         if (wantsYoutube) {
             String pageToken = params.getOrDefault("youtubePageToken", "");
             boolean keylessFailed = false;
+            boolean keylessError = false;
             try {
                 YoutubePage page = innerTubeSearch(query, pageToken, podcast);
                 if (!page.items.isEmpty() || youtubeKey.isBlank()) {
@@ -164,7 +165,7 @@ final class TurkifySearchService {
                 }
             } catch (Exception error) {
                 if (youtubeKey.isBlank()) {
-                    errors.put("YouTube aramasına ulaşılamadı.");
+                    keylessError = true;
                 } else {
                     keylessFailed = true;
                 }
@@ -184,6 +185,39 @@ final class TurkifySearchService {
                         errors.put("YouTube hatası (" + error.status + ").");
                     }
                 }
+            }
+            if ((keylessError || (youtube.isEmpty() && !keylessFailed)) && youtubeKey.isBlank() && !pageTurn) {
+                try {
+                    Result fallback = searchYoutubeFallback(query, limit, podcast);
+                    if (fallback.status == 200) {
+                        JSONArray items = new JSONObject(fallback.body).optJSONArray("results");
+                        if (items != null) {
+                            for (int i = 0; i < items.length(); i++) {
+                                JSONObject item = items.optJSONObject(i);
+                                if (item != null) youtube.add(item);
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // Chaquopy may be unavailable in pure-JVM unit tests.
+                }
+            }
+            if (keylessError && youtube.isEmpty()) {
+                errors.put("YouTube aramasına ulaşılamadı.");
+            }
+        }
+
+        if (spotifyFuture != null) {
+            try {
+                TurkifySpotifyWeb.Page page = spotifyFuture.get(20, TimeUnit.SECONDS);
+                if (page.error != null) {
+                    errors.put(page.error);
+                } else {
+                    spotify = page.tracks;
+                    nextSpotifyOffset = page.nextOffset;
+                }
+            } catch (Exception error) {
+                errors.put("Spotify aramasına ulaşılamadı.");
             }
         }
 
@@ -253,7 +287,7 @@ final class TurkifySearchService {
         }
         List<String> values;
         try {
-            String url = SUGGEST_URL + "?client=firefox&ds=yt&hl=tr&gl=TR&q=" + encode(query);
+            String url = SUGGEST_URL + "?client=firefox&ds=yt&hl=tr&gl=TR&oe=utf-8&q=" + encode(query);
             HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
             connection.setConnectTimeout(2_500);
             connection.setReadTimeout(2_500);
@@ -469,7 +503,7 @@ final class TurkifySearchService {
     private static final String FALLBACK_COVER = "/covers/demo-01.svg";
     /** InnerTube answers about twenty rows a page; a longer video is not a song. */
     private static final int MAX_PAGE_TRACKS = 20;
-    private static final int MAX_TRACK_SECONDS = 3600;
+    private static final int MAX_TRACK_SECONDS = 1800;
     /** Podcast episodes run long; the podcast road accepts up to six hours. */
     private static final int MAX_PODCAST_SECONDS = 6 * 3600;
 
@@ -493,7 +527,7 @@ final class TurkifySearchService {
     }
 
     /** Every `videoRenderer` in the tree, in document order. */
-    private static void collectVideos(Object node, List<JSONObject> out) {
+    static void collectVideos(Object node, List<JSONObject> out) {
         if (node instanceof JSONArray) {
             JSONArray array = (JSONArray) node;
             for (int index = 0; index < array.length(); index++) collectVideos(array.opt(index), out);
@@ -502,6 +536,7 @@ final class TurkifySearchService {
         if (!(node instanceof JSONObject)) return;
         JSONObject object = (JSONObject) node;
         JSONObject video = object.optJSONObject("videoRenderer");
+        if (video == null) video = object.optJSONObject("gridVideoRenderer");
         if (video != null) out.add(video);
         for (Iterator<String> keys = object.keys(); keys.hasNext(); ) {
             collectVideos(object.opt(keys.next()), out);
@@ -581,17 +616,63 @@ final class TurkifySearchService {
         return url.isEmpty() ? FALLBACK_COVER : url;
     }
 
+    /** Live broadcasts carry a live badge or LIVE thumbnail overlay and never play cleanly as tracks. */
+    static boolean isLiveVideo(JSONObject video) {
+        JSONArray badges = video.optJSONArray("badges");
+        if (badges != null) {
+            for (int index = 0; index < badges.length(); index++) {
+                JSONObject badge = badges.optJSONObject(index);
+                JSONObject renderer = badge == null ? null : badge.optJSONObject("metadataBadgeRenderer");
+                if (renderer != null && "BADGE_STYLE_TYPE_LIVE_NOW".equals(renderer.optString("style", ""))) {
+                    return true;
+                }
+            }
+        }
+        JSONArray overlays = video.optJSONArray("thumbnailOverlays");
+        if (overlays != null) {
+            for (int index = 0; index < overlays.length(); index++) {
+                JSONObject overlay = overlays.optJSONObject(index);
+                JSONObject renderer = overlay == null ? null : overlay.optJSONObject("thumbnailOverlayTimeStatusRenderer");
+                if (renderer == null) continue;
+                if ("LIVE".equals(renderer.optString("style", ""))) return true;
+                String text = textOf(renderer.opt("text")).toUpperCase(Locale.ROOT);
+                if ("LIVE".equals(text) || "CANLI".equals(text)) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Reads duration from `lengthText`, `thumbnailOverlays`, or `lengthSeconds`. */
+    private static int extractVideoDuration(JSONObject video) {
+        int fromText = durationOfText(video.opt("lengthText"));
+        if (fromText > 0) return fromText;
+        JSONArray overlays = video.optJSONArray("thumbnailOverlays");
+        if (overlays != null) {
+            for (int index = 0; index < overlays.length(); index++) {
+                JSONObject overlay = overlays.optJSONObject(index);
+                JSONObject renderer = overlay == null ? null : overlay.optJSONObject("thumbnailOverlayTimeStatusRenderer");
+                if (renderer != null) {
+                    int fromOverlay = durationOfText(renderer.opt("text"));
+                    if (fromOverlay > 0) return fromOverlay;
+                }
+            }
+        }
+        int fromField = parsePositiveInt(video.optString("lengthSeconds", "0"));
+        return Math.max(0, fromField);
+    }
+
     /** A `videoRenderer` to the search-result shape; null for anything unusable. */
-    private static JSONObject mapInnerTubeVideo(JSONObject video, boolean podcast) throws JSONException {
+    static JSONObject mapInnerTubeVideo(JSONObject video, boolean podcast) throws JSONException {
         String videoId = video.optString("videoId", "");
         String title = textOf(video.opt("title"));
-        if (videoId.isEmpty() || title.isEmpty()) return null;
-        int duration = durationOfText(video.opt("lengthText"));
+        if (videoId.isEmpty() || title.isEmpty() || isLiveVideo(video)) return null;
+        int duration = extractVideoDuration(video);
         // The music road skips long uploads; the podcast road keeps them.
         int maxSeconds = podcast ? MAX_PODCAST_SECONDS : MAX_TRACK_SECONDS;
-        if (duration <= 0 || duration > maxSeconds) return null;
+        if (duration > 0 && duration > maxSeconds) return null;
         String artist = textOf(video.opt("ownerText"));
         if (artist.isEmpty()) artist = textOf(video.opt("longBylineText"));
+        if (artist.isEmpty()) artist = textOf(video.opt("shortBylineText"));
         if (artist.isEmpty()) artist = "YouTube";
         JSONObject track = new JSONObject()
                 .put("id", "youtube-" + videoId)
