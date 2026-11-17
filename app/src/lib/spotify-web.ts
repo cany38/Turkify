@@ -459,6 +459,7 @@ export async function fetchSpotifyPlaylistWeb(
   while (true) {
     const data = await pathfinder<{
       playlistV2?: {
+        __typename?: unknown;
         name?: unknown;
         images?: { items?: Array<{ sources?: PathfinderImage[] } | null> };
         content?: {
@@ -473,10 +474,14 @@ export async function fetchSpotifyPlaylistWeb(
           } | null>;
         };
       };
-    }>("fetchPlaylist", { uri, offset, limit: limitPerPage });
+    }>("fetchPlaylist", { uri, offset, limit: limitPerPage, enableWatchFeedEntrypoint: false });
 
     const pl = data.playlistV2;
     if (!pl) break;
+    // A missing or private list answers `__typename: "NotFound"` with 200, not null.
+    if (pl.__typename === "NotFound") {
+      throw new SpotifyWebError("Spotify listesi bulunamadı ya da gizli.");
+    }
 
     if (offset === 0) {
       if (typeof pl.name === "string" && pl.name.trim()) {

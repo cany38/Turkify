@@ -45,17 +45,22 @@ export function ShareServerSettings({ onOpen, settingsError = null }: ShareServe
     };
     try {
       const response = await fetch("/api/lan-server", { cache: "no-store" });
-      if (!response.ok) {
+      if (response.status === 404 || response.status === 405) {
+        // The route is not in this build, so this platform has no sharing.
         settle(false);
+        return;
+      }
+      if (!response.ok) {
+        // A 5xx or a proxy error is temporary: leave the section as it is and
+        // ask again on the next tick instead of hiding it for the session.
         return;
       }
       const parsed = parseLanServerStatus(await response.json());
       settle(parsed !== null);
       if (parsed && liveRef.current) setStatus(parsed);
     } catch {
-      // A desktop build has no such route; treat it as "not this platform"
-      // rather than an error the user is asked to do something about.
-      settle(false);
+      // A failed request is not proof that the route is missing (the server
+      // may be restarting); keep the ref untouched and retry on the next tick.
     }
   }, []);
 
@@ -127,6 +132,9 @@ export function ShareServerSettings({ onOpen, settingsError = null }: ShareServe
   const blocker = lanServerBlocker(status);
   const noAddress = blocker === "offline";
   const pairingUrl = status?.pairingUrl ?? null;
+  // The switch itself failed (POST) or the gateway could not open (GET, e.g. a
+  // port clash). The POST message wins: it is the newest.
+  const shareError = error ?? (!enabled ? status?.error ?? null : null);
 
   return (
     <section aria-labelledby="share-server-title" className="mt-8">
@@ -199,9 +207,9 @@ export function ShareServerSettings({ onOpen, settingsError = null }: ShareServe
         </div>
       )}
 
-      {error && (
+      {shareError && (
         <p role="alert" className="mt-2 text-sm text-[#FFB4BC]">
-          {error}
+          {shareError}
         </p>
       )}
     </section>

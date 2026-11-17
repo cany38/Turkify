@@ -507,17 +507,36 @@ export async function resolveStream(
     return { url: null, error: cachedFail.error, aborted: false, cached: true };
   }
 
-  // BUG #092: In-flight deduplication for concurrent resolutions
-  const existingPromise = inFlightResolutions.get(spec.cacheKey);
-  if (existingPromise) {
-    return await existingPromise;
+  if (signal.aborted) {
+    return { url: null, error: "İstek iptal edildi.", aborted: true, cached: false };
   }
 
-  const resolutionPromise = doResolveStream(spec, signal);
-  inFlightResolutions.set(spec.cacheKey, resolutionPromise);
-  try {
-    return await resolutionPromise;
-  } finally {
-    inFlightResolutions.delete(spec.cacheKey);
+  // BUG #092: In-flight deduplication for concurrent resolutions. The shared
+  // run gets its own controller so one caller's abort never kills it for the
+  // others; each caller waits with its own signal and only sees its own abort.
+  let shared = inFlightResolutions.get(spec.cacheKey);
+  if (!shared) {
+    const controller = new AbortController();
+    shared = doResolveStream(spec, controller.signal).finally(() => {
+      inFlightResolutions.delete(spec.cacheKey);
+    });
+    inFlightResolutions.set(spec.cacheKey, shared);
   }
+
+  return new Promise((resolve) => {
+    const onAbort = () => resolve({ url: null, error: "İstek iptal edildi.", aborted: true, cached: false });
+    signal.addEventListener("abort", onAbort, { once: true });
+    void shared!.then(
+      (res) => {
+        signal.removeEventListener("abort", onAbort);
+        if (!signal.aborted) resolve(res);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        if (!signal.aborted) {
+          resolve({ url: null, error: err instanceof Error ? err.message : String(err), aborted: false, cached: false });
+        }
+      },
+    );
+  });
 }

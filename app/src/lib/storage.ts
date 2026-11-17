@@ -126,7 +126,7 @@ export async function migrateLocalIdsToDisk(): Promise<void> {
       if (current) {
         const remap = (id: string) => mapping.get(id) ?? id;
         const unique = (ids: string[]) => Array.from(new Set(ids.map(remap)));
-        saveLibrary({
+        const saved = saveLibrary({
           likedIds: unique(current.likedIds),
           playlists: current.playlists.map((p) => ({
             ...p,
@@ -135,6 +135,9 @@ export async function migrateLocalIdsToDisk(): Promise<void> {
           removedTrackIds: unique(current.removedTrackIds),
           externalTracks: current.externalTracks,
         });
+        // Quota full or storage blocked: the old ids are still in place, so
+        // the flag must not be set or the move is never retried.
+        if (!saved) return;
       }
     }
 

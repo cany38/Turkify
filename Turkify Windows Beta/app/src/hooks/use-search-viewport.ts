@@ -49,7 +49,10 @@ function detectVirtualKeyboardOpen(baselines: Record<"portrait" | "landscape", n
   // (adjustResize) shrinks both together relative to the resting baseline height.
   const active = document.activeElement;
   const searchPanelActive = active instanceof HTMLElement && Boolean(active.closest("#search-tabpanel"));
-  const visualShrink = Boolean(vv && vv.height < window.innerHeight * 0.85);
+  // A pinch or browser zoom shrinks visualViewport without touching innerHeight;
+  // that is not a keyboard, so the shrink test only counts at scale 1.
+  const zoomed = Boolean(vv && vv.scale > 1.01);
+  const visualShrink = Boolean(vv && !zoomed && vv.height < window.innerHeight * 0.85);
   const baselineShrink = (isEditableElement(active) || searchPanelActive) && baselines[key] - currentHeight > 120;
   return visualShrink || baselineShrink;
 }
@@ -170,10 +173,12 @@ export function useSearchViewport(
     };
   }, [isOpen, containerRef, keyboardOpen]);
 
-  // Closed means nothing is measured: report the reset values as derived state
-  // instead of writing them back through an effect.
+  // Closed means nothing is measured: report the reset maxHeight as derived
+  // state instead of writing it back through an effect. The keyboard flag is
+  // not gated on `isOpen`: the shell needs it while the input is focused even
+  // with the suggestion list closed.
   return {
     maxHeight: isOpen ? maxHeight : undefined,
-    keyboardOpen: isOpen ? keyboardOpen : false,
+    keyboardOpen,
   };
 }

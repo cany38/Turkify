@@ -2,6 +2,7 @@ import {
   DEFAULT_REMIX,
   createRemixChain,
   isDefaultRemix,
+  readStoredEq,
   sanitizeRemix,
 } from "./audio-effects";
 import type { RemixSettings } from "./audio-effects";
@@ -11,8 +12,9 @@ import { encodeWav, wavByteLength, MAX_WAV_DATA_BYTES, WAV_HEADER_BYTES } from "
  * The layer that pours a remix into a file.
  *
  * While playing, effects apply in realtime; here the same chain is built
- * inside an `OfflineAudioContext`, so the downloaded file is exactly what
- * the user heard. Not a second effect pass.
+ * inside an `OfflineAudioContext`, so the downloaded file matches what the
+ * user heard, including the device-wide equalizer. Sound levelers are not
+ * part of the export. Not a second effect pass.
  *
  * Speed applies via resampling just like during playback: the player uses
  * `preservesPitch = false`, and `playbackRate` shifts pitch the same way.
@@ -209,6 +211,8 @@ export async function renderRemix(
 
   const chain = createRemixChain(offline);
   chain.apply(config);
+  const storedEq = readStoredEq();
+  if (storedEq) chain.applyEq(storedEq);
   source.connect(chain.input);
   chain.output.connect(offline.destination);
   source.start(0);

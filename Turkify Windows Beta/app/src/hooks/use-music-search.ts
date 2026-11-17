@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExternalTrack, SearchApiResponse, YoutubeKey } from "../lib/types";
 import { reportBackupKey } from "../lib/backup-key-signal";
+import { useI18n } from "../components/locale-provider";
 
 interface UseMusicSearchResult {
   query: string;
@@ -23,6 +24,7 @@ interface UseMusicSearchResult {
 
 
 export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify,youtube"): UseMusicSearchResult {
+  const { t } = useI18n();
   const [query, setQueryValue] = useState("");
   const [submission, setSubmission] = useState({ query: "", version: 0 });
   // An emptied box ends the search: the page goes back to the recent songs
@@ -56,9 +58,11 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
   const activeQueryRef = useRef("");
   const loadingMoreRef = useRef(false);
   const youtubeApiKeyRef = useRef(youtubeKey?.apiKey ?? "");
+  const tRef = useRef(t);
   useEffect(() => {
     youtubeApiKeyRef.current = youtubeKey?.apiKey ?? "";
-  }, [youtubeKey?.apiKey]);
+    tRef.current = t;
+  }, [youtubeKey?.apiKey, t]);
 
   const runSearch = useCallback(async (q: string) => {
     const trimmed = q.trim();
@@ -113,12 +117,12 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       try {
         data = (raw ? JSON.parse(raw) : {}) as SearchApiResponse & { error?: string };
       } catch {
-        throw new Error("Arama sunucusundan geçersiz yanıt alındı. Tekrar dene.");
+        throw new Error(tRef.current.search.invalidResponse);
       }
       if (!res.ok) {
         if (controller.signal.aborted) return;
         setNeedsYoutubeKey(data.needsYoutubeKey === true);
-        setError(data.error ?? "Arama başarısız oldu.");
+        setError(tRef.current.search.failed);
         setResults([]);
         setHasSearched(true);
         setHasMore(false);
@@ -136,7 +140,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       setHasSearched(true);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(err instanceof Error ? err.message : "Bilinmeyen hata.");
+      setError(tRef.current.search.unknownError);
       setResults([]);
       setNeedsYoutubeKey(false);
       reportBackupKey(false);

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   DEFAULT_AUDIO_FORMAT,
+  parseAudioFormat,
   readStoredAudioFormat,
   writeStoredAudioFormat,
 } from "../lib/audio-format";
@@ -24,6 +25,19 @@ export function useAudioFormat() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Keeps a second instance of this hook in step with the first: the setter
+  // below announces the change, so every listener adopts the same value.
+  useEffect(() => {
+    const onChanged = (event: Event) => {
+      const parsed = parseAudioFormat((event as CustomEvent<unknown>).detail);
+      if (!parsed.ok || parsed.value === null) return;
+      setAudioFormatState(parsed.value);
+      setHydrated(true);
+    };
+    window.addEventListener("turkify:audio-format-changed", onChanged);
+    return () => window.removeEventListener("turkify:audio-format-changed", onChanged);
   }, []);
 
   const setAudioFormat = useCallback((format: AudioFormat): boolean => {

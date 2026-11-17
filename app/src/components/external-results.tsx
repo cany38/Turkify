@@ -12,6 +12,7 @@ import type { DownloadState } from "../hooks/use-download";
 import { YoutubeBlockHint } from "./youtube-block-hint";
 import { useFormatInfo } from "../hooks/use-format-info";
 import { decodeHtmlEntities } from "../lib/html-entities";
+import { sanitizeDownloadStem } from "../lib/media-formats";
 import type { AudioFormat } from "../lib/audio-format";
 import type { FormatInfo } from "../lib/format-info-cache";
 import { PODCAST_QUALITIES, DEFAULT_PODCAST_QUALITY, type PodcastQuality } from "../lib/podcast";
@@ -103,11 +104,10 @@ const PAGE_SIZE = 10;
  * lowercase. Matches old downloads already in the folder.
  */
 function candidateStem(track: ExternalTrack): string {
-  const title = decodeHtmlEntities(track.title);
-  const artist = decodeHtmlEntities(track.artist);
-  const joined = [title, artist].filter(Boolean).join(" - ").slice(0, 80);
-  const cleaned = joined.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return (cleaned || "parca").toLowerCase();
+  const joined = [decodeHtmlEntities(track.title), decodeHtmlEntities(track.artist)]
+    .filter(Boolean)
+    .join(" - ");
+  return sanitizeDownloadStem(joined).toLowerCase();
 }
 
 /**
@@ -167,6 +167,7 @@ export function ExternalResults({
   downloadStates: states = {},
   onDownloadTrack: download,
   onClearDownloadTrackError: clearError,
+  notice,
   accent: accentMode = "default",
 }: ExternalResultsProps) {
   const { t } = useI18n();
@@ -347,6 +348,9 @@ export function ExternalResults({
         {warnings.length > 0 && (
           <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{warnings.join(" • ")}</p>
         )}
+        {notice && (
+          <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{notice}</p>
+        )}
       </div>
     );
   }
@@ -365,6 +369,9 @@ export function ExternalResults({
       )}
       {warnings.length > 0 && (
         <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{warnings.join(" • ")}</p>
+      )}
+      {notice && (
+        <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{notice}</p>
       )}
       <ul ref={listRef} className="flex flex-col" aria-label={t.trackList.listLabel}>
         {visibleTracks.map((track, index) => {

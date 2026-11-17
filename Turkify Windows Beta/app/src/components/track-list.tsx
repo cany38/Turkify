@@ -10,9 +10,10 @@ import { ConfirmDialog } from "./confirm-dialog";
 import { useFormatInfo } from "../hooks/use-format-info";
 import type { DownloadState } from "../hooks/use-download";
 import { YoutubeBlockHint } from "./youtube-block-hint";
-import { DEFAULT_AUDIO_FORMAT, type AudioFormat } from "../lib/audio-format";
+import { buildFormatCacheKey, DEFAULT_AUDIO_FORMAT, type AudioFormat } from "../lib/audio-format";
 import { PODCAST_QUALITIES, DEFAULT_PODCAST_QUALITY, type PodcastQuality } from "../lib/podcast";
-import { inferDownloadedFormatInfo } from "../lib/format-info-cache";
+import { inferDownloadedFormatInfo, readStoredFormatInfo } from "../lib/format-info-cache";
+import { readFormatQueueResult } from "../lib/format-queue";
 import { CodecBadge, VideoQualityBadge } from "./quality-badge";
 import { TrackCover } from "./track-cover";
 import { TrackActionMenu, useTrackActionMenu, useTrackQueue } from "./track-action-menu";
@@ -104,9 +105,9 @@ export function TrackList({
     prevTrackCountRef.current = tracks.length;
   }, [tracks.length]);
 
-  const preserveScrollAndExecute = useCallback((action: () => void) => {
+  const preserveScrollAndExecute = useCallback((action: () => void, blurActive = true) => {
     scrollPosRef.current = window.scrollY || document.documentElement.scrollTop;
-    if (listRef.current?.contains(document.activeElement)) {
+    if (blurActive && listRef.current?.contains(document.activeElement)) {
       (document.activeElement as HTMLElement)?.blur();
     }
     action();
@@ -152,7 +153,7 @@ export function TrackList({
     if (showRemove && onRemoveFromPlaylist) {
       preserveScrollAndExecute(() => onRemoveFromPlaylist(showRemove.playlistId, item.id));
     } else {
-      preserveScrollAndExecute(() => setPendingRemove(item));
+      preserveScrollAndExecute(() => setPendingRemove(item), false);
     }
   }, [trackMenuAnchor, closeTrackMenu, showRemove, onRemoveFromPlaylist, preserveScrollAndExecute]);
   const { t } = useI18n();
@@ -224,9 +225,16 @@ export function TrackList({
     ),
     [downloadTracks, downloadTools?.downloadedFormats, visibleIdSet],
   );
-  const formats = useFormatInfo(
-    formatTargets,
-    downloadTools?.audioFormat ?? DEFAULT_AUDIO_FORMAT,
+  const audioFormat = downloadTools?.audioFormat ?? DEFAULT_AUDIO_FORMAT;
+  const formats = useFormatInfo(formatTargets, audioFormat);
+  // A row whose id left the visibility cap is no longer probed, but its probe
+  // already answered and is kept in the persistent cache. Reading that answer
+  // back keeps the badge from falling to "…" after a long scroll. The parsed
+  // cache lives in memory, but rebuilding the map on every render is still
+  // waste, so it is rebuilt only when a probe lands or the list changes.
+  const storedFormats = useMemo(
+    () => readStoredFormatInfo(),
+    [formats, downloadTracks, visibleFormatIds],
   );
 
   if (isLoading) {
@@ -305,8 +313,13 @@ export function TrackList({
           ? inferDownloadedFormatInfo(localFileName, diskFile?.fileSize, diskFile?.duration ?? track.duration, Boolean(diskFile?.videoHeight || isLocalVideo))
           : undefined;
         const showCodecChip = !isPodcast && !isLocalVideo && Boolean(downloadTrack || inferred);
+        const formatKey = downloadTrack ? buildFormatCacheKey(audioFormat, downloadTrack) : "";
         const format = downloadTrack
-          ? downloadTools?.downloadedFormats?.[downloadTrack.id] ?? formats[downloadTrack.id] ?? inferred
+          ? downloadTools?.downloadedFormats?.[downloadTrack.id]
+            ?? formats[downloadTrack.id]
+            ?? readFormatQueueResult(formatKey)
+            ?? storedFormats[formatKey]
+            ?? inferred
           : inferred;
         const codecTitle = format
           ? t.externalSearch.codecTitle({
@@ -562,7 +575,7 @@ export function TrackList({
                       if (showRemove && onRemoveFromPlaylist) {
                         preserveScrollAndExecute(() => onRemoveFromPlaylist(showRemove.playlistId, track.id));
                       } else {
-                        preserveScrollAndExecute(() => setPendingRemove(track));
+                        preserveScrollAndExecute(() => setPendingRemove(track), false);
                       }
                     }}
                     aria-label={

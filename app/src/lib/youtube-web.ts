@@ -27,9 +27,9 @@ const REQUEST_TIMEOUT_MS = 12_000;
 const FALLBACK_COVER = "/covers/demo-01.svg";
 /** InnerTube answers about twenty rows a page; a longer video is not a song. */
 const MAX_PAGE_TRACKS = 20;
-const MAX_TRACK_SECONDS = 1800;
+export const MAX_TRACK_SECONDS = 1800;
 /** Podcast episodes run long; the podcast road accepts up to six hours. */
-const MAX_PODCAST_SECONDS = 6 * 3600;
+export const MAX_PODCAST_SECONDS = 6 * 3600;
 /**
  * InnerTube search filter (base64url protobuf) for "uploaded this week" +
  * "sort by view count": the closest keyless stand-in for a trending chart.

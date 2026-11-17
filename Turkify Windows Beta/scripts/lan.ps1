@@ -13,7 +13,7 @@
 param(
     [switch]$Rebuild,
     [switch]$Durdur,
-    [int]$Port = 3400
+    [int]$Port = 3401
 )
 
 $ErrorActionPreference = 'Stop'

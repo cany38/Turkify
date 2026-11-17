@@ -42,11 +42,13 @@ function Step($Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cya
 function Update-SessionPath {
     $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $user = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $parts = @($machine -split ';', $user -split ';', $ToolsDir) | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim().Trim('"') }
+    # `@($a, $b)` nests an array inside the new array instead of joining it, so
+    # the parts have to be concatenated with `+`, not listed with commas.
+    $parts = @(@($machine -split ';') + @($user -split ';') + @($ToolsDir)) | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim().Trim('"') }
     $env:Path = ($parts | Select-Object -Unique) -join ';'
     $userParts = @($user -split ';') | Where-Object { $_ -and $_.Trim() } | ForEach-Object { $_.Trim().Trim('"') }
     if ($userParts -notcontains $ToolsDir) {
-        $newUserPath = (@($userParts, $ToolsDir) | Where-Object { $_ }) -join ';'
+        $newUserPath = (@(@($userParts) + @($ToolsDir)) | Where-Object { $_ }) -join ';'
         [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
     }
 }

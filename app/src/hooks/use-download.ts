@@ -224,7 +224,7 @@ export function useDownload(audioFormat: AudioFormat) {
               }
 
               // Do not retry on non-transient client errors
-              if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 499) {
+              if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 413 || res.status === 499) {
                 setStates((prev) => ({ ...prev, [id]: { trackId: id, stage: "error", youtubeBlocked, message: msg, ...(allowAacFallback ? { aacRetryAvailable: true } : {}) } }));
                 return false;
               }
@@ -424,16 +424,20 @@ export function useDownload(audioFormat: AudioFormat) {
    */
   const cancelDownload = useCallback((trackId: string) => {
     cancelledRef.current.add(trackId);
+    // The queue id belongs to this panel's own enqueue: cancelling it stops a
+    // task still waiting in line, before any controller exists for it.
+    const queueId = queueIdsRef.current.get(trackId);
+    if (queueId) mediaDownloadQueue.cancel(queueId);
     const ownsRun = controllersRef.current.has(trackId);
+    controllersRef.current.get(trackId)?.abort();
     if (ownsRun) {
-      const queueId = queueIdsRef.current.get(trackId);
-      if (queueId) mediaDownloadQueue.cancel(queueId);
       const progressId = activeProgressIds.get(trackId);
-      controllersRef.current.get(trackId)?.abort();
       if (progressId) {
         activeProgressIds.delete(trackId);
         sendCancel([progressId]);
       }
+    }
+    if (ownsRun || queueId) {
       clearStateEntry(trackId);
       return;
     }

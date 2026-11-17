@@ -55,7 +55,7 @@ const muteExtensionErrors = `(function(){function ext(s){return typeof s==="stri
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
-      lang="en"
+      lang="tr"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <head>

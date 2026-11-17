@@ -28,16 +28,50 @@ export function CodecSettings({
   const migration = useCodecMigration();
   const [pendingFormat, setPendingFormat] = useState<AudioFormat | null>(null);
   const safeChoiceRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const refreshedJobRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!pendingFormat) return;
+    openerRef.current = (document.activeElement as HTMLElement) ?? null;
     safeChoiceRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPendingFormat(null);
+      if (event.key === "Escape") {
+        setPendingFormat(null);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const root = dialogRef.current;
+      if (!root) return;
+      const focusables = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => !el.hasAttribute("disabled"));
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (event.shiftKey) {
+        if (active === first || !root.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !root.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (openerRef.current && document.contains(openerRef.current)) {
+        openerRef.current.focus({ preventScroll: true });
+      } else {
+        (document.activeElement as HTMLElement)?.blur?.();
+      }
+    };
   }, [pendingFormat]);
 
   useEffect(() => {
@@ -272,6 +306,7 @@ export function CodecSettings({
             className="absolute inset-0 cursor-default bg-black/75"
           />
           <div
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="codec-dialog-title"

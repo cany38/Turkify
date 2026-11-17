@@ -87,3 +87,11 @@ export function getMediaExtension(fileName: string): string {
 export function isSupportedMediaFileName(fileName: string): boolean {
   return ALLOWED_MEDIA_EXTENSIONS.has(getMediaExtension(fileName));
 }
+
+/**
+ * File-name stem a search-row download produces. The transform lives in one
+ * place (`download-sanitizer.ts`); this alias keeps the client import path
+ * stable and guarantees the "already downloaded" check matches the file the
+ * server actually wrote.
+ */
+export { sanitizeDownloadFileName as sanitizeDownloadStem } from "./download-sanitizer";

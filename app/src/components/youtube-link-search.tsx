@@ -98,6 +98,7 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
     setTrack(null);
     setError(null);
     if (!parseYoutubeVideoId(raw)) {
+      setIsLoading(false);
       setError(t.invalidLink);
       return;
     }

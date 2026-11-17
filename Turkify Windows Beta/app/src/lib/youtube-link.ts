@@ -18,7 +18,10 @@ export function parseYoutubeVideoId(value: string): string | null {
       const queryId = url.searchParams.get("v");
       if (queryId) return queryId;
       const parts = url.pathname.split("/").filter(Boolean);
-      return parts[0] === "shorts" || parts[0] === "embed" || parts[0] === "live" ? parts[1] ?? null : null;
+      if (parts[0] !== "shorts" && parts[0] !== "embed" && parts[0] !== "live") return null;
+      // `embed/videoseries?list=...` is a playlist, not a video.
+      const segment = parts[1] ?? null;
+      return segment === "videoseries" ? null : segment;
     } catch {
       return null;
     }

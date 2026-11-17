@@ -27,4 +27,12 @@ export default defineConfig({
     { name: "unit-isolated", testMatch: /share-gateway\.spec\.ts$/ },
     { name: "e2e", testMatch: /\.e2e\.spec\.ts$/ },
   ],
+  // `.e2e.spec.ts` dosyalari calisan bir dev sunucusuna karsi kosar; asagidaki
+  // `webServer` onu kendisi baslatir (zaten acik bir sunucu varsa onu kullanir).
+  webServer: {
+    command: "npm run dev",
+    url: "http://localhost:3400",
+    reuseExistingServer: true,
+    timeout: 120_000,
+  },
 });

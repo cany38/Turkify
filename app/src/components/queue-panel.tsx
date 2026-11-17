@@ -48,11 +48,13 @@ export function QueuePanel({ queue }: { queue?: QueueState<Track> | null }) {
   // Preserve scroll position when items are removed, played, or moved in queue
   useLayoutEffect(() => {
     const el = scrollContainerRef.current;
+    const previousCount = prevEntryCountRef.current;
+    prevEntryCountRef.current = entries.length;
+    if (entries.length === 0) savedScrollTopRef.current = 0;
     if (!el) return;
-    if (entries.length !== prevEntryCountRef.current && savedScrollTopRef.current > 0) {
+    if (entries.length !== previousCount && savedScrollTopRef.current > 0) {
       el.scrollTop = savedScrollTopRef.current;
     }
-    prevEntryCountRef.current = entries.length;
   }, [entries]);
 
   // Read after mount (the server render cannot know it), same pattern as the player's settings.
@@ -72,16 +74,14 @@ export function QueuePanel({ queue }: { queue?: QueueState<Track> | null }) {
   }, []);
 
   const toggle = useCallback(() => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(COLLAPSED_KEY, next ? "1" : "0");
-      } catch {
-        // Not remembered this time; the panel still toggles.
-      }
-      return next;
-    });
-  }, []);
+    const next = !collapsed;
+    try {
+      window.localStorage.setItem(COLLAPSED_KEY, next ? "1" : "0");
+    } catch {
+      // Not remembered this time; the panel still toggles.
+    }
+    setCollapsed(next);
+  }, [collapsed]);
 
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     savedScrollTopRef.current = e.currentTarget.scrollTop;

@@ -5,16 +5,27 @@
  * Moved here for shared server- and script-side use; contains nothing
  * Node-specific (`fs`, `path`).
  */
+/** Named references the decoder knows; anything else stays as written. */
+const NAMED_ENTITIES: Record<string, string> = {
+  quot: '"',
+  apos: "'",
+  lt: "<",
+  gt: ">",
+  nbsp: " ",
+  amp: "&",
+};
+
 export function decodeHtmlEntities(value: string): string {
-  return value
-    .replace(/&#(\d+);/g, (match, code: string) => fromCodePoint(parseInt(code, 10), match))
-    .replace(/&#x([0-9a-f]+);/gi, (match, code: string) => fromCodePoint(parseInt(code, 16), match))
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&");
+  // One pass: a decoded "&" must not seed a second decode ("&#38;lt;" stays "&lt;").
+  return value.replace(
+    /&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi,
+    (match, dec: string | undefined, hex: string | undefined, named: string | undefined) => {
+      if (dec !== undefined) return fromCodePoint(parseInt(dec, 10), match);
+      if (hex !== undefined) return fromCodePoint(parseInt(hex, 16), match);
+      const replacement = named ? NAMED_ENTITIES[named.toLowerCase()] : undefined;
+      return replacement ?? match;
+    },
+  );
 }
 
 // fromCodePoint, not fromCharCode: a non-BMP code point (emoji) must not be

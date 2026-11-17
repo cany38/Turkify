@@ -5,7 +5,7 @@ import Image from "next/image";
 import type { ExternalTrack, LocalTrack, MainView, Playlist, Track, YoutubeKey } from "../lib/types";
 import type { AudioFormat } from "../lib/audio-format";
 import { DEFAULT_AUDIO_FORMAT, parseAudioFormat } from "../lib/audio-format";
-import { getTimeBasedGreeting } from "../lib/i18n";
+import { getTimeBasedGreeting, type Messages } from "../lib/i18n";
 import { LIBRARY_TRACKS, formatTotalDuration, textIncludes } from "../data/tracks";
 import { useLibrary } from "../hooks/use-library";
 import { useAudioPlayer, canPlayTrack } from "../hooks/use-audio-player";
@@ -35,7 +35,7 @@ import { CodecSettings } from "./codec-settings";
 import EqSettingsPanel from "./eq-settings";
 import { YoutubeKeyPanel } from "./youtube-key-panel";
 import { useSearchSuggestions } from "../hooks/use-search-suggestions";
-import { useSearchViewport, useVirtualKeyboardOpen } from "../hooks/use-search-viewport";
+import { useSearchViewport } from "../hooks/use-search-viewport";
 import { addSearchHistoryEntry, buildSearchSuggestionItems, DISMISSED_SEARCHES_STORAGE_KEY, parseDismissedSearches, parseSearchHistory, removeSearchHistoryEntry, SEARCH_HISTORY_STORAGE_KEY } from "../lib/search-history";
 import { rankFeaturedItems } from "../lib/listening-history";
 import { SMART_RECENT_MS } from "../lib/smart-queue";
@@ -131,9 +131,9 @@ function externalStreamUrl(track: ExternalTrack, format: AudioFormat): string {
 }
 
 /** Turns an external record into a playable session track; the id stays the raw external id. */
-function externalToStreamedTrack(track: ExternalTrack, format: AudioFormat): LocalTrack {
-  const title = (track?.title && typeof track.title === "string" ? track.title : "") || "Bilinmeyen Şarkı";
-  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || "Bilinmeyen Sanatçı";
+function externalToStreamedTrack(track: ExternalTrack, format: AudioFormat, t: Messages): LocalTrack {
+  const title = (track?.title && typeof track.title === "string" ? track.title : "") || t.track.unknownTitle;
+  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || t.track.unknownArtist;
   const album = (track?.album && typeof track.album === "string" ? track.album : "") || "";
   const duration = typeof track?.duration === "number" && Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0;
   const cover = typeof track?.cover === "string" ? track.cover : "";
@@ -153,10 +153,10 @@ function externalToStreamedTrack(track: ExternalTrack, format: AudioFormat): Loc
 }
 
 /** Keeps the external id but reads the audio bytes from the downloaded local file. */
-function externalToDownloadedTrack(track: ExternalTrack, local: LocalTrack): LocalTrack {
+function externalToDownloadedTrack(track: ExternalTrack, local: LocalTrack, t: Messages): LocalTrack {
   const catalogCover = typeof track?.cover === "string" ? track.cover.trim() : "";
-  const title = (track?.title && typeof track.title === "string" ? track.title : "") || local?.title || "Bilinmeyen Şarkı";
-  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || local?.artist || "Bilinmeyen Sanatçı";
+  const title = (track?.title && typeof track.title === "string" ? track.title : "") || local?.title || t.track.unknownTitle;
+  const artist = (track?.artist && typeof track.artist === "string" ? track.artist : "") || local?.artist || t.track.unknownArtist;
   const album = (track?.album && typeof track.album === "string" ? track.album : "") || local?.album || "";
   const duration = (typeof track?.duration === "number" && Number.isFinite(track.duration) && track.duration > 0 ? track.duration : 0) || local?.duration || 0;
   const localCover = local?.cover || "";
@@ -193,6 +193,22 @@ function uniqueTracksById<T extends { id: string }>(tracks: T[]): T[] {
     seen.add(track.id);
     return true;
   });
+}
+
+/**
+ * Arrow-key movement for a WAI-ARIA tablist: the key to select next, or null
+ * when the pressed key is not a navigation key. The caller moves focus.
+ */
+function nextTabKey(event: { key: string }, keys: readonly string[], current: string): string | null {
+  const step =
+    event.key === "ArrowRight" || event.key === "ArrowDown"
+      ? 1
+      : event.key === "ArrowLeft" || event.key === "ArrowUp"
+        ? -1
+        : 0;
+  if (step === 0 || keys.length === 0) return null;
+  const index = keys.indexOf(current);
+  return keys[(index + step + keys.length) % keys.length];
 }
 
 function subscribeGreetingHour(onStoreChange: () => void): () => void {
@@ -373,9 +389,10 @@ export function TurkifyApp() {
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const suppressSearchBlurRef = useRef(false);
-  const virtualKeyboardOpen = useVirtualKeyboardOpen();
+  // One keyboard source only: useSearchViewport owns the hook, and its flag is
+  // not gated on the suggestion list so the shell can still hide its bars.
+  const { maxHeight: suggestionsMaxHeight, keyboardOpen: virtualKeyboardOpen } = useSearchViewport(suggestionsOpen, searchContainerRef);
   const mobileSearchKeyboardOpen = virtualKeyboardOpen && view === "search" && searchTab === "search";
-  const { maxHeight: suggestionsMaxHeight } = useSearchViewport(suggestionsOpen, searchContainerRef);
 
   useEffect(() => {
     if (!suggestionsOpen) return;
@@ -415,10 +432,9 @@ export function TurkifyApp() {
         document.activeElement.blur();
       }
     }
-    if (trimmed.length < 2) {
-      musicSearch.submitSearch(trimmed);
-      return;
-    }
+    // Too short to search: the tap only closes the keyboard, it must not clear
+    // the external results or run a one-letter local search.
+    if (trimmed.length < 2) return;
     const next = addSearchHistoryEntry(searchHistory, dismissedSearches, trimmed, locale);
     persistSearchHistory(next.history, next.dismissed);
     musicSearch.submitSearch(trimmed);
@@ -485,6 +501,31 @@ export function TurkifyApp() {
     currentId: string | null;
     quality?: PodcastQuality;
   }>());
+
+  // Escape or a click anywhere else closes the podcast quality menus; without
+  // this they stayed open until their own button was tapped again.
+  useEffect(() => {
+    if (!recentsQualityFor && !bulkQualityMenuOpen) return;
+    const closeQualityMenus = () => {
+      setRecentsQualityFor(null);
+      setBulkQualityMenuOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeQualityMenus();
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      // The trigger and its menu share the [data-quality-menu] wrapper, so a tap
+      // on the trigger keeps its own toggle behaviour.
+      if (event.target instanceof Element && event.target.closest("[data-quality-menu]")) return;
+      closeQualityMenus();
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [recentsQualityFor, bulkQualityMenuOpen]);
 
   // The YouTube key lives in the browser only; no writes before the read lands.
   useEffect(() => {
@@ -1226,12 +1267,12 @@ export function TurkifyApp() {
         const local = downloadedLocalByExternalId.get(track.id);
         return addToQueue(
           local
-            ? externalToDownloadedTrack(track, local)
-            : externalToStreamedTrack(track, codecPreference.audioFormat),
+            ? externalToDownloadedTrack(track, local, t)
+            : externalToStreamedTrack(track, codecPreference.audioFormat, t),
         );
       },
     }),
-    [addToQueue, codecPreference.audioFormat, downloadedLocalByExternalId],
+    [addToQueue, codecPreference.audioFormat, downloadedLocalByExternalId, t],
   );
 
   const handlePlayExternal = useCallback(
@@ -1239,8 +1280,8 @@ export function TurkifyApp() {
       rememberSearchTap(track);
       const local = downloadedLocalByExternalId.get(track.id);
       const playable = local
-        ? externalToDownloadedTrack(track, local)
-        : externalToStreamedTrack(track, codecPreference.audioFormat);
+        ? externalToDownloadedTrack(track, local, t)
+        : externalToStreamedTrack(track, codecPreference.audioFormat, t);
       player.playTracks(
         [playable],
         playable.id,
@@ -1249,7 +1290,7 @@ export function TurkifyApp() {
         true,
       );
     },
-    [player, codecPreference.audioFormat, downloadedLocalByExternalId, allTracks, rememberSearchTap],
+    [player, codecPreference.audioFormat, downloadedLocalByExternalId, allTracks, rememberSearchTap, t],
   );
 
   // The catalog id of the song in the player. The Discover feed lists catalog
@@ -1339,10 +1380,10 @@ export function TurkifyApp() {
     () => weeklyTracks.map((track) => {
       const local = downloadedLocalByExternalId.get(track.id);
       return local
-        ? externalToDownloadedTrack(track, local)
-        : externalToStreamedTrack(track, codecPreference.audioFormat);
+        ? externalToDownloadedTrack(track, local, t)
+        : externalToStreamedTrack(track, codecPreference.audioFormat, t);
     }),
-    [weeklyTracks, downloadedLocalByExternalId, codecPreference.audioFormat],
+    [weeklyTracks, downloadedLocalByExternalId, codecPreference.audioFormat, t],
   );
   const playWeeklyPick = useCallback(
     (track: ExternalTrack) => {
@@ -1464,12 +1505,12 @@ export function TurkifyApp() {
             if (!snapshot) return downloadedLocalByExternalId.get(id);
             const downloaded = downloadedLocalByExternalId.get(snapshot.id);
             return downloaded
-              ? externalToDownloadedTrack(snapshot, downloaded)
-              : externalToStreamedTrack(snapshot, codecPreference.audioFormat);
+              ? externalToDownloadedTrack(snapshot, downloaded, t)
+              : externalToStreamedTrack(snapshot, codecPreference.audioFormat, t);
           })
           .filter((t): t is Track => t !== undefined),
       );
-  }, [library.likedIds, likeAliasesById, externalSnapshotById, tracksById, codecPreference.audioFormat, downloadedLocalByExternalId]);
+  }, [library.likedIds, likeAliasesById, externalSnapshotById, tracksById, codecPreference.audioFormat, downloadedLocalByExternalId, t]);
 
   // Podcasts live apart from songs: the Podcasts page shows only them, and the
   // home Liked list never mixes them in.
@@ -1669,11 +1710,11 @@ export function TurkifyApp() {
         const external = importedTrackToExternalTrack(track);
         const downloaded = downloadedLocalByExternalId.get(external.id);
         return downloaded
-          ? externalToDownloadedTrack(external, downloaded)
-          : externalToStreamedTrack(external, codecPreference.audioFormat);
+          ? externalToDownloadedTrack(external, downloaded, t)
+          : externalToStreamedTrack(external, codecPreference.audioFormat, t);
       });
     return uniqueTracksById([...locals, ...imported]);
-  }, [tracksById, codecPreference.audioFormat, downloadedLocalByExternalId]);
+  }, [tracksById, codecPreference.audioFormat, downloadedLocalByExternalId, t]);
 
   const selectedPlaylistTracks = useMemo(() => {
     if (!selectedPlaylist) return [];
@@ -1852,7 +1893,7 @@ export function TurkifyApp() {
           {downloadRateWarning?.activeWarning && (
             <div
               role="alert"
-              className="sticky top-0 z-40 mb-4 flex items-center gap-3 rounded-lg border border-[#FF4D5E] bg-[#45121A] px-4 py-3 text-[#FFD9DD] shadow-lg"
+              className="sticky top-[calc(56px+env(safe-area-inset-top))] z-20 mb-4 flex items-center gap-3 rounded-lg border border-[#FF4D5E] bg-[#45121A] px-4 py-3 text-[#FFD9DD] shadow-lg md:top-0"
             >
               <p className="min-w-0 flex-1 text-sm font-semibold leading-5">
                 {t.download.rateWarning({ count: downloadRateWarning.activeWarning.count })}
@@ -1919,7 +1960,7 @@ export function TurkifyApp() {
                               }}
                               aria-label={player.currentTrackId === item.track.id && player.isPlaying ? t.player.pause : t.home.playTrack({ title: item.track.title })}
                               title={player.currentTrackId === item.track.id && player.isPlaying ? t.player.pause : t.home.playTrack({ title: item.track.title })}
-                              className="absolute inset-x-2 top-2 flex aspect-square items-center justify-center rounded-lg bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+                              className="absolute inset-x-2 top-2 flex aspect-square items-center justify-center rounded-lg bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
                             >
                               <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/60 text-white transition-transform hover:scale-105">
                                 {player.currentTrackId === item.track.id && player.isPlaying ? (
@@ -1977,7 +2018,7 @@ export function TurkifyApp() {
                               onClick={() => togglePlaylistPlaybackById(item.playlist.id)}
                               aria-label={activePlaylistId === item.playlist.id && player.isPlaying ? t.playlistView.pausePlaylist({ name: item.playlist.name }) : t.playlistView.playPlaylist({ name: item.playlist.name })}
                               title={activePlaylistId === item.playlist.id && player.isPlaying ? t.playlistView.pausePlaylist({ name: item.playlist.name }) : t.playlistView.playPlaylist({ name: item.playlist.name })}
-                              className="absolute inset-x-2 top-2 flex aspect-square items-center justify-center rounded-lg bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+                              className="absolute inset-x-2 top-2 flex aspect-square items-center justify-center rounded-lg bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
                             >
                               <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/60 text-white transition-transform hover:scale-105">
                                 {activePlaylistId === item.playlist.id && player.isPlaying ? (
@@ -2017,7 +2058,18 @@ export function TurkifyApp() {
                 </h2>
                 <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3">
                   {/* The sidebar's look: icon, name and count on a rounded row. */}
-                  <div role="tablist" aria-label={t.home.allTracks} className="flex flex-wrap items-center gap-2">
+                  <div
+                    role="tablist"
+                    aria-label={t.home.allTracks}
+                    className="flex flex-wrap items-center gap-2"
+                    onKeyDown={(event) => {
+                      const next = nextTabKey(event, ["liked", "all"], homeTab);
+                      if (!next) return;
+                      event.preventDefault();
+                      setHomeTab(next as HomeTab);
+                      event.currentTarget.querySelector<HTMLElement>(`[data-tab-key="${next}"]`)?.focus();
+                    }}
+                  >
                     {([
                       { key: "liked" as const, label: t.liked.title, Icon: HeartIcon, count: likedSongTracks.length },
                       { key: "all" as const, label: t.home.allTracks, Icon: LibraryIcon, count: songTracks.length },
@@ -2028,7 +2080,11 @@ export function TurkifyApp() {
                           key={tab.key}
                           type="button"
                           role="tab"
+                          id={`home-tab-${tab.key}`}
+                          aria-controls="home-tabpanel"
                           aria-selected={active}
+                          tabIndex={active ? 0 : -1}
+                          data-tab-key={tab.key}
                           onClick={() => setHomeTab(tab.key)}
                           className={`flex min-h-[44px] items-center gap-3 rounded-lg px-3 text-base font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
                             active ? "bg-[#282828] text-white" : "text-[#B3B3B3] hover:bg-[#282828] hover:text-white"
@@ -2053,11 +2109,16 @@ export function TurkifyApp() {
                       onChange={(e) => setHomeFilter(e.target.value)}
                       placeholder={t.home.filterPlaceholder}
                       autoComplete="off"
-                      className="h-9 w-full rounded-full border border-[#3E3E3E] bg-transparent pl-9 pr-3 text-sm text-white placeholder:text-[#B3B3B3]/70 focus:outline-none"
+                      className="h-9 w-full rounded-full border border-[#3E3E3E] bg-transparent pl-9 pr-3 text-sm text-white placeholder:text-[#B3B3B3]/70 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                     />
                   </div>
                 </div>
-                <div className="mt-2">
+                <div
+                  role="tabpanel"
+                  id="home-tabpanel"
+                  aria-labelledby={homeTab === "liked" ? "home-tab-liked" : "home-tab-all"}
+                  className="mt-2"
+                >
                   {/* Catalog and the user's own files in one list; no split. */}
                   <TrackList
                     tracks={homeTracks}
@@ -2089,13 +2150,26 @@ export function TurkifyApp() {
                 <h1 id="search-title" className="sr-only">
                   {t.search.title}
                 </h1>
-                <div role="tablist" aria-label={t.search.title} className="flex flex-wrap items-center gap-3">
+                <div
+                  role="tablist"
+                  aria-label={t.search.title}
+                  className="flex flex-wrap items-center gap-3"
+                  onKeyDown={(event) => {
+                    const next = nextTabKey(event, ["search", "discover"], searchTab);
+                    if (!next) return;
+                    event.preventDefault();
+                    selectSearchTab(next as SearchTab);
+                    event.currentTarget.querySelector<HTMLElement>(`[data-tab-key="${next}"]`)?.focus();
+                  }}
+                >
                   <button
                     type="button"
                     role="tab"
                     id="search-tab"
                     aria-controls="search-tabpanel"
                     aria-selected={searchTab === "search"}
+                    tabIndex={searchTab === "search" ? 0 : -1}
+                    data-tab-key="search"
                     onClick={() => selectSearchTab("search")}
                     className={`inline-flex items-center rounded-full px-4 py-1 text-3xl font-bold tracking-tight transition-[border-width,border-color,box-shadow,margin] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "search" ? "border-[3px] border-[#6A6A6A] -m-[1px] text-white shadow-[0_0_0_1px_#6A6A6A]" : "border-2 border-[#3A3A3A] text-[#8A8A8A] shadow-[0_0_0_1px_#3A3A3A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
                   >
@@ -2107,6 +2181,8 @@ export function TurkifyApp() {
                     id="discover-tab"
                     aria-controls="discover-tabpanel"
                     aria-selected={searchTab === "discover"}
+                    tabIndex={searchTab === "discover" ? 0 : -1}
+                    data-tab-key="discover"
                     onClick={() => selectSearchTab("discover")}
                     className={`inline-flex items-center rounded-full px-4 py-1 text-3xl font-bold tracking-tight transition-[border-width,border-color,box-shadow,margin] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1DB954] sm:text-4xl ${searchTab === "discover" ? "border-[3px] border-[#6A6A6A] -m-[1px] text-white shadow-[0_0_0_1px_#6A6A6A]" : "border-2 border-[#3A3A3A] text-[#8A8A8A] shadow-[0_0_0_1px_#3A3A3A] hover:border-[#6A6A6A] hover:shadow-[0_0_0_1px_#6A6A6A] hover:text-white"}`}
                   >
@@ -2160,7 +2236,7 @@ export function TurkifyApp() {
                       role="combobox"
                       aria-autocomplete="list"
                       aria-expanded={suggestionsOpen && suggestionItems.length > 0}
-                      aria-controls="search-suggestions"
+                      aria-controls={suggestionsOpen && suggestionItems.length > 0 ? "search-suggestions" : undefined}
                       aria-activedescendant={suggestionsOpen && activeSuggestion >= 0 && activeSuggestion < suggestionItems.length ? `suggestion-${activeSuggestion}` : undefined}
                       onFocus={() => { readSearchHistory(); setSuggestionsOpen(true); setActiveSuggestion(-1); }}
                       onKeyDown={(event) => {
@@ -2175,7 +2251,7 @@ export function TurkifyApp() {
                       onChange={(e) => { setQuery(e.target.value); setSuggestionsOpen(true); setActiveSuggestion(-1); }}
                       placeholder={t.search.placeholder}
                       autoComplete="off"
-                      className="min-h-[44px] min-w-0 flex-1 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus:outline-none"
+                      className="min-h-[44px] min-w-0 flex-1 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                     />
                     {query.length > 0 && (
                       <button
@@ -2449,7 +2525,7 @@ export function TurkifyApp() {
                               <PlusIcon className="h-5 w-5" />
                             </button>
                             {!isRecentsDownloaded && (
-                              <span className="relative flex h-11 shrink-0 items-center">
+                              <span className="relative flex h-11 shrink-0 items-center" data-quality-menu>
                                 <button
                                   type="button"
                                   disabled={isRecentsDownloading}
@@ -2471,11 +2547,12 @@ export function TurkifyApp() {
                                   <DownloadIcon className={`h-5 w-5 ${isRecentsDownloading ? "animate-pulse" : ""}`} />
                                 </button>
                                 {recentsQualityOpen && (
-                                  <ul className="absolute right-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
+                                  <ul role="menu" className="absolute right-0 top-full z-50 mt-1 w-44 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
                                     {PODCAST_QUALITIES.map((q) => (
-                                      <li key={q}>
+                                      <li key={q} role="none">
                                         <button
                                           type="button"
+                                          role="menuitem"
                                           onClick={() => {
                                             setRecentsQualityFor(null);
                                             handlePodcastQualityChange(q);
@@ -2793,7 +2870,18 @@ export function TurkifyApp() {
                 <p className="mt-2 text-[15px] text-[#B3B3B3]">
                   {t.podcasts.subtitle({ count: podcastTracks.length })}
                 </p>
-                <div role="tablist" aria-label={t.podcasts.title} className="mt-4 flex flex-wrap items-center gap-2">
+                <div
+                  role="tablist"
+                  aria-label={t.podcasts.title}
+                  className="mt-4 flex flex-wrap items-center gap-2"
+                  onKeyDown={(event) => {
+                    const next = nextTabKey(event, ["liked", "all"], podcastTab);
+                    if (!next) return;
+                    event.preventDefault();
+                    setPodcastTab(next as HomeTab);
+                    event.currentTarget.querySelector<HTMLElement>(`[data-tab-key="${next}"]`)?.focus();
+                  }}
+                >
                   {([
                     { key: "liked" as const, label: t.podcasts.likedTab, Icon: HeartIcon, count: likedPodcastTracks.length },
                     { key: "all" as const, label: t.podcasts.allTab, Icon: PodcastIcon, count: podcastTracks.length },
@@ -2804,7 +2892,11 @@ export function TurkifyApp() {
                         key={tab.key}
                         type="button"
                         role="tab"
+                        id={`podcasts-tab-${tab.key}`}
+                        aria-controls="podcasts-tabpanel"
                         aria-selected={active}
+                        tabIndex={active ? 0 : -1}
+                        data-tab-key={tab.key}
                         onClick={() => setPodcastTab(tab.key)}
                         className={`flex min-h-[44px] items-center gap-3 rounded-lg px-3 text-base font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5C518] ${
                           active ? "bg-[#282828] text-white" : "text-[#B3B3B3] hover:bg-[#282828] hover:text-white"
@@ -2817,7 +2909,12 @@ export function TurkifyApp() {
                     );
                   })}
                 </div>
-                <div className="mt-4">
+                <div
+                  role="tabpanel"
+                  id="podcasts-tabpanel"
+                  aria-labelledby={podcastTab === "liked" ? "podcasts-tab-liked" : "podcasts-tab-all"}
+                  className="mt-4"
+                >
                   <TrackList
                     tracks={podcastTab === "liked" ? likedPodcastTracks : podcastTracks}
                     likedIds={likedIdsWithAliases}
@@ -2894,7 +2991,7 @@ export function TurkifyApp() {
                           onClick={togglePlaylistPlayback}
                           aria-label={isPlaylistPlaying ? t.playlistView.pausePlaylist({ name: selectedPlaylist.name }) : t.playlistView.playPlaylist({ name: selectedPlaylist.name })}
                           title={isPlaylistPlaying ? t.playlistView.pausePlaylist({ name: selectedPlaylist.name }) : t.playlistView.playPlaylist({ name: selectedPlaylist.name })}
-                          className="absolute inset-0 flex items-center justify-center rounded-lg bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+                          className="absolute inset-0 flex items-center justify-center rounded-lg bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
                         >
                           <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/60 text-white transition-transform hover:scale-105">
                             {isPlaylistPlaying ? (
@@ -2950,7 +3047,7 @@ export function TurkifyApp() {
                       playlistBulkDownload?.playlistId === selectedPlaylist.id &&
                       (playlistBulkDownload.running || playlistBulkDownload.outcome === "stopped")
                     ) && (
-                    <span className="relative">
+                    <span className="relative" data-quality-menu>
                     <button
                       type="button"
                       onClick={() => {
@@ -2982,14 +3079,15 @@ export function TurkifyApp() {
                       )}
                     </button>
                     {bulkQualityMenuOpen && pendingPlaylistHasPodcast && (
-                      <div className="absolute right-0 top-full z-50 mt-1 w-56 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
-                        <p className="px-3 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-[#B3B3B3]">
+                      <div role="menu" className="absolute right-0 top-full z-50 mt-1 w-56 overflow-hidden rounded-lg border border-[#3E3E3E] bg-[#202020] py-1 shadow-xl">
+                        <p role="presentation" className="px-3 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wide text-[#B3B3B3]">
                           {t.download.bulkQualityTitle}
                         </p>
                         {PODCAST_QUALITIES.map((q) => (
                           <button
                             key={q}
                             type="button"
+                            role="menuitem"
                             onClick={() => {
                               setBulkQualityMenuOpen(false);
                               handlePodcastQualityChange(q);
@@ -3003,7 +3101,7 @@ export function TurkifyApp() {
                             )}
                           </button>
                         ))}
-                        <p className="border-t border-[#3E3E3E] px-3 pb-1 pt-2 text-[11px] leading-tight text-[#B3B3B3]">
+                        <p role="presentation" className="border-t border-[#3E3E3E] px-3 pb-1 pt-2 text-[11px] leading-tight text-[#B3B3B3]">
                           {t.download.bulkQualityNote}
                         </p>
                       </div>
@@ -3114,7 +3212,7 @@ export function TurkifyApp() {
                           placeholder={t.playlistView.searchPlaceholder}
                           aria-label={t.playlistView.searchPlaceholder}
                           autoComplete="off"
-                          className="min-h-[44px] w-full rounded-lg border border-[#282828] bg-[#181818] px-3 text-sm text-white placeholder:text-[#B3B3B3]/70 focus:outline-3 focus:outline-[#444444] focus:ring-0"
+                          className="min-h-[44px] w-full rounded-lg border border-[#282828] bg-[#181818] px-3 text-sm text-white placeholder:text-[#B3B3B3]/70 focus:outline-3 focus:outline-[#1DB954] focus:ring-0"
                         />
                       </div>
                     )}
