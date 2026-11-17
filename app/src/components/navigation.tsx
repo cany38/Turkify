@@ -18,6 +18,7 @@ interface NavigationProps {
   playablePlaylistIds: Set<string>;
   onTogglePlaylist: (playlistId: string) => void;
   playlistTotalSeconds: Map<string, number>;
+  keyboardOpen?: boolean;
 }
 
 /**
@@ -52,6 +53,7 @@ export function Navigation({
   playablePlaylistIds,
   onTogglePlaylist,
   playlistTotalSeconds,
+  keyboardOpen = false,
 }: NavigationProps) {
   const { locale, t } = useI18n();
   const mainItems: { id: MainView; label: string; mobileLabel: string; Icon: typeof HomeIcon }[] = [
@@ -172,7 +174,7 @@ export function Navigation({
       {/* Mobile bottom navigation */}
       <nav
         aria-label={t.nav.mobileNavLabel}
-        className="fixed inset-x-0 bottom-0 z-30 box-border h-[57px] border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        className={`fixed inset-x-0 bottom-0 z-30 box-border h-[57px] border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur ${keyboardOpen ? "hidden" : "md:hidden"}`}
       >
         <ul className="grid grid-cols-5">
           {mainItems.filter(({ id }) => id !== "liked").map(({ id, mobileLabel, Icon }) => {

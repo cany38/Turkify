@@ -34,7 +34,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     }
   }, []);
   const submitSearch = useCallback((q: string) => {
-    setQuery(q);
+    setQueryValue(q);
     setSubmission((previous) => ({ query: q.trim(), version: previous.version + 1 }));
   }, []);
   const [results, setResults] = useState<ExternalTrack[]>([]);
@@ -55,6 +55,10 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
   const nextYoutubePageTokenRef = useRef<string | undefined>(undefined);
   const activeQueryRef = useRef("");
   const loadingMoreRef = useRef(false);
+  const youtubeApiKeyRef = useRef(youtubeKey?.apiKey ?? "");
+  useEffect(() => {
+    youtubeApiKeyRef.current = youtubeKey?.apiKey ?? "";
+  }, [youtubeKey?.apiKey]);
 
   const runSearch = useCallback(async (q: string) => {
     const trimmed = q.trim();
@@ -95,8 +99,8 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
 
     try {
       const headers: Record<string, string> = {};
-      if (youtubeKey?.apiKey) {
-        headers["x-youtube-api-key"] = youtubeKey.apiKey;
+      if (youtubeApiKeyRef.current) {
+        headers["x-youtube-api-key"] = youtubeApiKeyRef.current;
       }
       const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}&sources=${encodeURIComponent(sources)}`, {
         signal: controller.signal,
@@ -141,7 +145,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     } finally {
       if (!controller.signal.aborted) setIsLoading(false);
     }
-  }, [youtubeKey, sources]);
+  }, [sources]);
 
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current) return;
@@ -156,8 +160,8 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     loadMoreAbortRef.current = controller;
     try {
       const headers: Record<string, string> = {};
-      if (youtubeKey?.apiKey) {
-        headers["x-youtube-api-key"] = youtubeKey.apiKey;
+      if (youtubeApiKeyRef.current) {
+        headers["x-youtube-api-key"] = youtubeApiKeyRef.current;
       }
       const params = new URLSearchParams({ q: activeQuery, sources });
       if (nextOffset !== undefined) params.set("spotifyOffset", String(nextOffset));
@@ -194,7 +198,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       loadingMoreRef.current = false;
       setIsLoadingMore(false);
     }
-  }, [youtubeKey, sources]);
+  }, [sources]);
 
   useEffect(() => {
     const trimmed = submission.query;
