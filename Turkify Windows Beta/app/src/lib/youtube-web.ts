@@ -27,7 +27,7 @@ const REQUEST_TIMEOUT_MS = 12_000;
 const FALLBACK_COVER = "/covers/demo-01.svg";
 /** InnerTube answers about twenty rows a page; a longer video is not a song. */
 const MAX_PAGE_TRACKS = 20;
-const MAX_TRACK_SECONDS = 3600;
+const MAX_TRACK_SECONDS = 1800;
 /** Podcast episodes run long; the podcast road accepts up to six hours. */
 const MAX_PODCAST_SECONDS = 6 * 3600;
 /**
@@ -265,11 +265,27 @@ function thumbnailsOf(node: unknown): string[] {
     .filter(Boolean);
 }
 
+/** Live broadcasts carry a live badge or LIVE thumbnail overlay and never play cleanly as tracks. */
+function isLiveVideo(video: Json): boolean {
+  for (const badge of asArray(video.badges)) {
+    const renderer = asObject(asObject(badge)?.metadataBadgeRenderer);
+    if (renderer?.style === "BADGE_STYLE_TYPE_LIVE_NOW") return true;
+  }
+  for (const overlay of asArray(video.thumbnailOverlays)) {
+    const renderer = asObject(asObject(overlay)?.thumbnailOverlayTimeStatusRenderer);
+    if (!renderer) continue;
+    if (renderer.style === "LIVE") return true;
+    const text = textOf(renderer.text).toUpperCase();
+    if (text === "LIVE" || text === "CANLI") return true;
+  }
+  return false;
+}
+
 /** A `videoRenderer` to the search-result shape; null for anything unusable. */
 function mapVideo(video: Json, podcast: boolean): YoutubeTrack | null {
   const videoId = typeof video.videoId === "string" ? video.videoId : "";
   const title = textOf(video.title);
-  if (!videoId || !title) return null;
+  if (!videoId || !title || isLiveVideo(video)) return null;
 
   const duration = extractVideoDuration(video);
   // The music road skips long uploads; the podcast road keeps them.

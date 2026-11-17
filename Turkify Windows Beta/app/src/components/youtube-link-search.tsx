@@ -126,8 +126,8 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
   if (!enabled) return null;
 
   return (
-    <div className="mt-4 max-w-3xl rounded-2xl border-2 border-[#932FB1] bg-[#1C1522] p-3.5 shadow-[0_0px_30px_rgba(147,47,177,0.18)]">
-      <form onSubmit={submit} className="flex min-h-[50px] items-center gap-2 rounded-xl border-2 border-[#932FB1] bg-[#241A2B] px-3 transition-colors focus-within:border-[#932FB1] focus-within:ring-2 focus-within:ring-[#932FB1]/35">
+    <div className="mt-4 max-w-3xl rounded-2xl border-2 border-[#932FB1] bg-[#121212] p-3.5">
+      <form onSubmit={submit} className="flex min-h-[50px] items-center gap-2 rounded-xl border-2 border-[#932FB1] bg-[#121212] px-3 transition-colors focus-within:border-[#932FB1]">
         <SearchIcon className="h-5 w-5 shrink-0 text-[#C981E3]" />
         <label htmlFor="youtube-link-input" className="sr-only">{t.inputLabel}</label>
         <input
@@ -137,7 +137,7 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
           onChange={(event) => { setValue(event.target.value); setError(null); setTrack(null); }}
           placeholder={t.placeholder}
           autoComplete="off"
-          className="min-h-[44px] min-w-0 flex-1 appearance-none border-0 bg-transparent text-[15px] text-white placeholder:text-[#D7A1E9]/70 focus:!border-0 focus:!outline-none focus:!ring-0"
+          className="min-h-[44px] min-w-0 flex-1 appearance-none border-0 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus:!border-0 focus:!outline-none focus:!ring-0"
         />
         {value.trim().length > 0 && (
           <button type="submit" disabled={isLoading} className="min-h-[38px] shrink-0 rounded-full bg-[#932FB1] px-4 text-xs font-bold text-white transition-transform hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50">

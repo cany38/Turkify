@@ -34,7 +34,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     }
   }, []);
   const submitSearch = useCallback((q: string) => {
-    setQuery(q);
+    setQueryValue(q);
     setSubmission((previous) => ({ query: q.trim(), version: previous.version + 1 }));
   }, []);
   const [results, setResults] = useState<ExternalTrack[]>([]);
@@ -55,6 +55,10 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
   const nextYoutubePageTokenRef = useRef<string | undefined>(undefined);
   const activeQueryRef = useRef("");
   const loadingMoreRef = useRef(false);
+  const youtubeApiKeyRef = useRef(youtubeKey?.apiKey ?? "");
+  useEffect(() => {
+    youtubeApiKeyRef.current = youtubeKey?.apiKey ?? "";
+  }, [youtubeKey?.apiKey]);
 
   const runSearch = useCallback(async (q: string) => {
     const trimmed = q.trim();
@@ -97,7 +101,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       // The backup key rides along when one is stored; the route only dials it
       // if the keyless road fails, so sending it costs nothing.
       const headers: Record<string, string> = {};
-      if (youtubeKey?.apiKey) headers["x-youtube-api-key"] = youtubeKey.apiKey;
+      if (youtubeApiKeyRef.current) headers["x-youtube-api-key"] = youtubeApiKeyRef.current;
       const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}&sources=${encodeURIComponent(sources)}`, {
         signal: controller.signal,
         headers,
@@ -141,7 +145,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     } finally {
       if (!controller.signal.aborted) setIsLoading(false);
     }
-  }, [youtubeKey, sources]);
+  }, [sources]);
 
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current) return;
@@ -161,7 +165,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       // Same backup key as the first page: a page turn must not lose the road
       // the first page fell back to.
       const headers: Record<string, string> = {};
-      if (youtubeKey?.apiKey) headers["x-youtube-api-key"] = youtubeKey.apiKey;
+      if (youtubeApiKeyRef.current) headers["x-youtube-api-key"] = youtubeApiKeyRef.current;
       const res = await fetch(`/api/search?${params.toString()}`, {
         signal: controller.signal,
         headers,
@@ -194,7 +198,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       loadingMoreRef.current = false;
       setIsLoadingMore(false);
     }
-  }, [youtubeKey, sources]);
+  }, [sources]);
 
   useEffect(() => {
     const trimmed = submission.query;

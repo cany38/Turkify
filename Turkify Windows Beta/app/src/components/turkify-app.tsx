@@ -35,7 +35,7 @@ import { CodecSettings } from "./codec-settings";
 import EqSettingsPanel from "./eq-settings";
 import { YoutubeKeyPanel } from "./youtube-key-panel";
 import { useSearchSuggestions } from "../hooks/use-search-suggestions";
-import { useSearchViewport } from "../hooks/use-search-viewport";
+import { useSearchViewport, useVirtualKeyboardOpen } from "../hooks/use-search-viewport";
 import { addSearchHistoryEntry, buildSearchSuggestionItems, DISMISSED_SEARCHES_STORAGE_KEY, parseDismissedSearches, parseSearchHistory, removeSearchHistoryEntry, SEARCH_HISTORY_STORAGE_KEY } from "../lib/search-history";
 import { rankFeaturedItems } from "../lib/listening-history";
 import { SMART_RECENT_MS } from "../lib/smart-queue";
@@ -371,6 +371,10 @@ export function TurkifyApp() {
     [searchHistory, suggestions, dismissedSearches, query, locale],
   );
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const suppressSearchBlurRef = useRef(false);
+  const virtualKeyboardOpen = useVirtualKeyboardOpen();
+  const mobileSearchKeyboardOpen = virtualKeyboardOpen && view === "search" && searchTab === "search";
   const { maxHeight: suggestionsMaxHeight } = useSearchViewport(suggestionsOpen, searchContainerRef);
 
   useEffect(() => {
@@ -403,11 +407,20 @@ export function TurkifyApp() {
   };
   const submitSearch = (value: string) => {
     const trimmed = value.trim();
-    if (trimmed.length < 2) return;
-    const next = addSearchHistoryEntry(searchHistory, dismissedSearches, trimmed, locale);
-    persistSearchHistory(next.history, next.dismissed);
     setSuggestionsOpen(false);
     setActiveSuggestion(-1);
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      searchInputRef.current?.blur();
+      if (document.activeElement instanceof HTMLElement && searchContainerRef.current?.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+    }
+    if (trimmed.length < 2) {
+      musicSearch.submitSearch(trimmed);
+      return;
+    }
+    const next = addSearchHistoryEntry(searchHistory, dismissedSearches, trimmed, locale);
+    persistSearchHistory(next.history, next.dismissed);
     musicSearch.submitSearch(trimmed);
   };
   const removeSearchHistory = (value: string) => {
@@ -1428,6 +1441,11 @@ export function TurkifyApp() {
     );
   }, [musicSearch.submittedQuery, allTracks]);
 
+  const filteredExternalResults = useMemo(
+    () => musicSearch.results.filter((track) => (track.podcast ? searchMode === "podcast" : searchSources[track.source])),
+    [musicSearch.results, searchMode, searchSources],
+  );
+
   const likedTracks = useMemo(() => {
     // A song liked under both its file and catalog id is one row.
     const shown = new Set<string>();
@@ -1808,6 +1826,7 @@ export function TurkifyApp() {
         playablePlaylistIds={playablePlaylistIds}
         onTogglePlaylist={togglePlaylistPlaybackById}
         playlistTotalSeconds={playlistTotalSeconds}
+        keyboardOpen={virtualKeyboardOpen}
                />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -1822,14 +1841,14 @@ export function TurkifyApp() {
           it belongs above the list, on the same level as the bottom nav and
           the player bar, both of which are already z-30.
         */}
-        <header className="sticky top-0 z-30 flex items-center gap-2 bg-[#121212]/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur md:hidden">
+        <header className={`sticky top-0 z-30 flex items-center gap-2 bg-[#121212]/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur ${mobileSearchKeyboardOpen ? "hidden" : "md:hidden"}`}>
           <p className="flex min-h-[56px] items-center gap-2 text-lg font-bold">
             <TurkifyLogo className="h-6 w-6 shrink-0" />
             Turkify
           </p>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 pt-4 pb-48 sm:px-6 sm:pt-8 md:pb-32">
+        <main className={`mx-auto w-full max-w-6xl min-w-0 flex-1 px-4 ${mobileSearchKeyboardOpen ? "pt-0" : "pt-4"} ${virtualKeyboardOpen ? "pb-4" : "pb-48"} sm:px-6 sm:pt-8 md:pb-32`}>
           {downloadRateWarning?.activeWarning && (
             <div
               role="alert"
@@ -2066,7 +2085,7 @@ export function TurkifyApp() {
 
           {view === "search" && (
             <div className="flex flex-col gap-6">
-              <section aria-labelledby="search-title">
+              <section aria-labelledby="search-title" className={mobileSearchKeyboardOpen ? "hidden md:block" : ""}>
                 <h1 id="search-title" className="sr-only">
                   {t.search.title}
                 </h1>
@@ -2094,8 +2113,15 @@ export function TurkifyApp() {
                     {t.search.discover}
                   </button>
                 </div>
-                {searchTab === "search" && (
-                  <>
+              </section>
+              {searchTab === "search" && (
+                <div
+                  className={`sticky z-[29] -mx-4 bg-[#121212]/95 px-4 backdrop-blur sm:-mx-6 sm:px-6 md:static md:mx-0 md:bg-transparent md:px-0 md:py-0 md:backdrop-blur-none ${
+                    mobileSearchKeyboardOpen
+                      ? "top-0 pt-[calc(env(safe-area-inset-top)+0.25rem)] pb-2"
+                      : "top-[calc(56px+env(safe-area-inset-top))] py-1.5"
+                  }`}
+                >
                   <div
                     ref={searchContainerRef}
                     role="tabpanel"
@@ -2103,22 +2129,34 @@ export function TurkifyApp() {
                     aria-labelledby="search-tab"
                     className="relative max-w-xl"
                     onBlur={(event) => {
+                      if (suppressSearchBlurRef.current) return;
                       const nextTarget = event.relatedTarget as Node | null;
                       if (nextTarget && searchContainerRef.current?.contains(nextTarget)) return;
+                      setSuggestionsOpen(false);
                     }}
                   >
                   <form
                     role="search"
                     onSubmit={(e) => { e.preventDefault(); submitSearch(suggestionItems[activeSuggestion]?.value ?? query); }}
-                    className="mt-4 flex max-w-xl items-center gap-2 rounded-full bg-[#181818] px-4"
+                    className={`flex max-w-xl items-center gap-1 rounded-full bg-[#181818] pl-2 pr-2 ${mobileSearchKeyboardOpen ? "mt-0" : "mt-1 md:mt-4"}`}
                   >
-                    <SearchIcon className="h-5 w-5 shrink-0 text-[#B3B3B3]" />
+                    <button
+                      type="submit"
+                      aria-label={t.search.inputLabel}
+                      title={t.search.inputLabel}
+                      onMouseDown={(event) => event.preventDefault()}
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                    >
+                      <SearchIcon className="h-5 w-5" />
+                    </button>
                     <label htmlFor="search-input" className="sr-only">
                       {t.search.inputLabel}
                     </label>
                     <input
+                      ref={searchInputRef}
                       id="search-input"
                       type="search"
+                      enterKeyHint="search"
                       role="combobox"
                       aria-autocomplete="list"
                       aria-expanded={suggestionsOpen && suggestionItems.length > 0}
@@ -2143,6 +2181,7 @@ export function TurkifyApp() {
                       <button
                         type="button"
                         onClick={() => setQuery("")}
+                        onMouseDown={(event) => event.preventDefault()}
                         aria-label={t.search.clearSearch}
                         className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-sm text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                       >
@@ -2156,6 +2195,12 @@ export function TurkifyApp() {
                       role="listbox"
                       aria-label={query.trim() ? t.search.suggestionsLabel : t.search.recentSearchesLabel}
                       style={suggestionsMaxHeight ? { maxHeight: `${suggestionsMaxHeight}px` } : undefined}
+                      onPointerDown={() => {
+                        suppressSearchBlurRef.current = true;
+                        window.setTimeout(() => {
+                          suppressSearchBlurRef.current = false;
+                        }, 400);
+                      }}
                       className="plk-scroll absolute inset-x-0 top-full z-40 mt-1 max-h-80 overflow-y-auto rounded-lg border border-[#383838] bg-[#202020] py-1 shadow-xl"
                     >
                       {suggestionItems.map((item, index) => (
@@ -2193,9 +2238,10 @@ export function TurkifyApp() {
                     </ul>
                   )}
                   </div>
-                  </>
-                )}
-                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-3">
+                </div>
+              )}
+              <section className="-mt-3 md:-mt-2">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
                   {searchTab === "search" && (
                     <>
                     <div
@@ -2339,7 +2385,7 @@ export function TurkifyApp() {
                 />
                 </div>
               )}
-              {searchTab === "search" && (searchSources.local || searchResults === null) && <section aria-labelledby="search-results-title">
+              {searchTab === "search" && (searchResults === null || (searchSources.local && (searchResults.length > 0 || !externalSources))) && <section aria-labelledby="search-results-title">
                 <h2 id="search-results-title" className="text-xl font-bold sm:text-2xl">
                   {searchResults === null
                     ? searchRecents.length > 0
@@ -2600,14 +2646,14 @@ export function TurkifyApp() {
                 )}
               </section>}
               {searchTab === "search" && externalSources && <section aria-live="polite">
-                {musicSearch.hasSearched && (
+                {musicSearch.hasSearched && !musicSearch.isLoading && (
                   <h2 id="search-external-title" className="text-xl font-bold sm:text-2xl">
-                    {t.search.resultsCount({ count: musicSearch.results.length })}
+                    {t.search.resultsCount({ count: filteredExternalResults.length })}
                   </h2>
                 )}
                 <div className="mt-2">
                   <ExternalResults
-                    tracks={musicSearch.results.filter((track) => track.podcast ? searchMode === "podcast" : searchSources[track.source])}
+                    tracks={filteredExternalResults}
                     isLoading={musicSearch.isLoading}
                     error={musicSearch.error}
                     warnings={musicSearch.warnings}
@@ -3341,6 +3387,7 @@ export function TurkifyApp() {
         leveler={player.leveler}
         onLeveler={player.setLeveler}
         levelerFailed={player.levelerFailed}
+        keyboardOpen={virtualKeyboardOpen}
       />
       <BackupKeyNotice />
     </div>

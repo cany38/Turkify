@@ -47,6 +47,48 @@ test("typed suggestions put matching history first, remove duplicates, and show 
     { value: "Shout", fromHistory: false },
     { value: "Show Me", fromHistory: false },
     { value: "Shadow", fromHistory: false },
+    { value: "Sugar", fromHistory: false },
+  ]);
+});
+
+test("keeps typo-corrected provider suggestions from Google Suggest", () => {
+  expect(buildSearchSuggestionItems(
+    [],
+    ["trakel", "trakela", "trakella"],
+    [],
+    "Trakella",
+    "tr",
+  )).toEqual([
+    { value: "trakel", fromHistory: false },
+    { value: "trakela", fromHistory: false },
+    { value: "trakella", fromHistory: false },
+  ]);
+});
+
+test("folds Turkish characters and ranks prefix history before substrings", () => {
+  expect(buildSearchSuggestionItems(
+    ["En İyi Şarkı", "Şarkılarım", "Güneş"],
+    ["şarkı"],
+    [],
+    "sarki",
+    "tr",
+  )).toEqual([
+    { value: "Şarkılarım", fromHistory: true },
+    { value: "En İyi Şarkı", fromHistory: true },
+    { value: "şarkı", fromHistory: false },
+  ]);
+});
+
+test("matches mid-string history terms after prefix matches", () => {
+  expect(buildSearchSuggestionItems(
+    ["Sezen Aksu", "Aksu Live", "Tarkan"],
+    [],
+    [],
+    "aksu",
+    "tr",
+  )).toEqual([
+    { value: "Aksu Live", fromHistory: true },
+    { value: "Sezen Aksu", fromHistory: true },
   ]);
 });
 
