@@ -16,9 +16,9 @@ export function extractYoutubePlaylistId(value: string): string | null {
   const text = (value ?? "").trim();
   if (!text) return null;
   const match = text.match(/[?&]list=([A-Za-z0-9_-]+)/);
-  if (match?.[1]) return match[1];
-  if (/^(?:PL|RD|OL|UU|LL|FL)[A-Za-z0-9_-]{8,}$/.test(text)) return text;
-  return null;
+  const candidate = match?.[1] ?? text;
+  // The same shape the Python reader accepts: a bad id is a 400, not a 502.
+  return /^(?:PL|RD|OL|UU|LL|FL)[A-Za-z0-9_-]{8,}$/.test(candidate) ? candidate : null;
 }
 
 /** Turns script stdout into a `FetchedPlaylist`; throws a readable error when broken. */

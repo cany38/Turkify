@@ -248,24 +248,39 @@ final class TurkifyStreamProxy {
 
     private static HttpURLConnection open(Resolved resolved, String range) throws IOException {
         URL address = new URL(resolved.url);
-        // Same cleartext rule as the transfer: plain http only inside the home
-        // network or Tailscale, never to a public address.
-        if (!"https".equals(address.getProtocol())
-                && !TurkifyTransfer.isTrustworthyCleartextHost(address.getHost())) {
-            throw new IOException("Ses adresi şifreli değil.");
+        // Redirects are followed by hand: the cleartext rule has to be checked
+        // on every hop, and an automatic follow would only ever see the first.
+        for (int hop = 0; hop <= 4; hop++) {
+            // Same cleartext rule as the transfer: plain http only inside the
+            // home network or Tailscale, never to a public address.
+            if (!"https".equals(address.getProtocol())
+                    && !TurkifyTransfer.isTrustworthyCleartextHost(address.getHost())) {
+                throw new IOException("Ses adresi şifreli değil.");
+            }
+            HttpURLConnection connection = (HttpURLConnection) address.openConnection();
+            connection.setConnectTimeout(15_000);
+            connection.setReadTimeout(30_000);
+            connection.setInstanceFollowRedirects(false);
+            for (Map.Entry<String, String> entry : resolved.headers.entrySet()) {
+                if (entry.getKey().equalsIgnoreCase("Accept-Encoding")) continue;
+                connection.setRequestProperty(entry.getKey(), entry.getValue());
+            }
+            // Compressed bodies would break Content-Length/Range for the media element.
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            if (range != null && !range.isBlank()) connection.setRequestProperty("Range", range);
+            int status = connection.getResponseCode();
+            if (status >= 300 && status < 400) {
+                String location = connection.getHeaderField("Location");
+                connection.disconnect();
+                if (location == null || location.isBlank()) {
+                    throw new IOException("Ses adresi yönlendirmesi okunamadı.");
+                }
+                address = new URL(address, location);
+                continue;
+            }
+            return connection;
         }
-        HttpURLConnection connection = (HttpURLConnection) address.openConnection();
-        connection.setConnectTimeout(15_000);
-        connection.setReadTimeout(30_000);
-        connection.setInstanceFollowRedirects(true);
-        for (Map.Entry<String, String> entry : resolved.headers.entrySet()) {
-            if (entry.getKey().equalsIgnoreCase("Accept-Encoding")) continue;
-            connection.setRequestProperty(entry.getKey(), entry.getValue());
-        }
-        // Compressed bodies would break Content-Length/Range for the media element.
-        connection.setRequestProperty("Accept-Encoding", "identity");
-        if (range != null && !range.isBlank()) connection.setRequestProperty("Range", range);
-        return connection;
+        throw new IOException("Ses adresi çok fazla yönlendirdi.");
     }
 
     private static void copyHeader(HttpURLConnection connection, Map<String, String> headers, String name) {

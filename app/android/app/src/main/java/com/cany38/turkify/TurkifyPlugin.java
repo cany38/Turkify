@@ -404,7 +404,7 @@ public class TurkifyPlugin extends Plugin {
         } catch (Throwable error) {
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
             android.util.Log.w("TurkifyPlugin", "Bridge call error on " + route + ": " + message);
-            boolean enforcement = isYoutubeEnforcement(error);
+            boolean enforcement = youtubeContext(route, body) && isYoutubeEnforcement(error);
             TurkifyYoutubeCooldown.noteFailure(error);
             JSONObject errorBody = jsonError("Android işlemi başarısız: " + truncate(message, 320));
             if (enforcement) {
@@ -478,6 +478,10 @@ public class TurkifyPlugin extends Plugin {
 
     private static final long MAX_MEDIA_UPLOAD_BYTES = 1024L * 1024L * 1024L;
     private static final int MAX_UPLOAD_CHUNKS = 2048;
+    // A web page can invent upload ids in a loop; both the map and the staging
+    // folder need a ceiling so it cannot fill memory or the disk.
+    private static final int MAX_ACTIVE_UPLOADS = 64;
+    private static final long MAX_STAGING_BYTES = 2L * MAX_MEDIA_UPLOAD_BYTES;
     private static final ConcurrentHashMap<String, Integer> UPLOAD_NEXT_CHUNK = new ConcurrentHashMap<>();
 
     private void saveMedia(PluginCall call, String requestUrl, String body, JSObject headers) throws Exception {
@@ -488,6 +492,13 @@ public class TurkifyPlugin extends Plugin {
             return;
         }
 
+        // Refuse an oversized body before it is decoded. A base64 string at the
+        // limit's size would need a second copy of the same order in memory,
+        // which an Android heap does not have.
+        if (declaredBodySize(body, headers) > MAX_MEDIA_UPLOAD_BYTES) {
+            resolveJson(call, 413, jsonError("Dosya boyutu sınırı aşıldı."));
+            return;
+        }
         byte[] bytes = decodeRequestBytes(body, headers);
         if (bytes == null || bytes.length == 0) {
             resolveJson(call, 400, jsonError("Boş medya dosyası yüklenemez."));
@@ -529,6 +540,11 @@ public class TurkifyPlugin extends Plugin {
                     return;
                 }
                 cleanupStaleUploadChunks(stagingDir);
+                if (chunkIndex == 0 && !UPLOAD_NEXT_CHUNK.containsKey(uploadId)
+                        && UPLOAD_NEXT_CHUNK.size() >= MAX_ACTIVE_UPLOADS) {
+                    resolveJson(call, 429, jsonError("Aynı anda çok fazla yükleme var."));
+                    return;
+                }
                 File partFile = new File(stagingDir, uploadId + ".part");
                 if (chunkIndex == 0) {
                     if (partFile.exists()) partFile.delete();
@@ -544,6 +560,12 @@ public class TurkifyPlugin extends Plugin {
                     partFile.delete();
                     UPLOAD_NEXT_CHUNK.remove(uploadId);
                     resolveJson(call, 413, jsonError("Dosya boyutu sınırı aşıldı."));
+                    return;
+                }
+                if (stagedBytes(stagingDir) + bytes.length > MAX_STAGING_BYTES) {
+                    partFile.delete();
+                    UPLOAD_NEXT_CHUNK.remove(uploadId);
+                    resolveJson(call, 413, jsonError("Yükleme alanı doldu."));
                     return;
                 }
                 try (FileOutputStream out = new FileOutputStream(partFile, chunkIndex > 0)) {
@@ -612,6 +634,16 @@ public class TurkifyPlugin extends Plugin {
         }
     }
 
+    /** Rough decoded size, computed from the string length before any allocation. */
+    static long declaredBodySize(String body, JSObject headers) {
+        if (body == null) return 0L;
+        if ("base64".equalsIgnoreCase(headerIgnoreCase(headers, "x-turkify-body-encoding"))) {
+            // Four base64 characters carry three bytes.
+            return (long) body.length() / 4 * 3;
+        }
+        return body.length();
+    }
+
     private static byte[] decodeRequestBytes(String body, JSObject headers) {
         if (body == null) return new byte[0];
         String encoding = headerIgnoreCase(headers, "x-turkify-body-encoding");
@@ -635,6 +667,17 @@ public class TurkifyPlugin extends Plugin {
             }
         }
         return "";
+    }
+
+    /** Bytes already staged across every in-flight upload, for the folder cap. */
+    private static long stagedBytes(File stagingDir) {
+        File[] files = stagingDir.listFiles();
+        if (files == null) return 0L;
+        long total = 0L;
+        for (File file : files) {
+            if (file.isFile()) total += file.length();
+        }
+        return total;
     }
 
     private static void cleanupStaleUploadChunks(File stagingDir) {
@@ -800,6 +843,9 @@ public class TurkifyPlugin extends Plugin {
             applyPlaybackState(body);
             resolveJson(call, 200, new JSONObject().put("ok", true));
         } catch (Exception error) {
+            // The page keeps playing either way, but a silent failure here
+            // used to hide a broken notification or service with no trace.
+            android.util.Log.w("TurkifyPlugin", "Playback state apply failed: " + error.getMessage());
             resolveJson(call, 200, new JSONObject());
         }
     }
@@ -1356,28 +1402,48 @@ public class TurkifyPlugin extends Plugin {
         if (!coverUrl.startsWith("https://")) return null;
         File target = storage.safeChild(stem + ".jpg");
         if (target == null) return null;
+        HttpURLConnection connection = null;
         try {
-            HttpURLConnection connection = (HttpURLConnection) new URL(coverUrl).openConnection();
-            connection.setConnectTimeout(8_000);
-            connection.setReadTimeout(12_000);
-            connection.setInstanceFollowRedirects(true);
-            int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) return null;
-            int total = 0;
-            byte[] buffer = new byte[16 * 1024];
-            try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(target)) {
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    total += count;
-                    if (total > 5 * 1024 * 1024) throw new IOException("Cover is too large");
-                    output.write(buffer, 0, count);
+            // Redirects are followed by hand: every hop is re-checked against
+            // the cleartext rule, which an automatic follow would skip.
+            URL address = new URL(coverUrl);
+            for (int hop = 0; hop <= 4; hop++) {
+                if (!"https".equals(address.getProtocol())
+                        && !TurkifyTransfer.isTrustworthyCleartextHost(address.getHost())) {
+                    return null;
                 }
+                connection = (HttpURLConnection) address.openConnection();
+                connection.setConnectTimeout(8_000);
+                connection.setReadTimeout(12_000);
+                connection.setInstanceFollowRedirects(false);
+                int status = connection.getResponseCode();
+                if (status >= 300 && status < 400) {
+                    String location = connection.getHeaderField("Location");
+                    connection.disconnect();
+                    connection = null;
+                    if (location == null || location.isBlank()) return null;
+                    address = new URL(address, location);
+                    continue;
+                }
+                if (status < 200 || status >= 300) return null;
+                int total = 0;
+                byte[] buffer = new byte[16 * 1024];
+                try (InputStream input = connection.getInputStream(); FileOutputStream output = new FileOutputStream(target)) {
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        total += count;
+                        if (total > 5 * 1024 * 1024) throw new IOException("Cover is too large");
+                        output.write(buffer, 0, count);
+                    }
+                }
+                return target.getName();
             }
-            connection.disconnect();
-            return target.getName();
+            return null;
         } catch (Exception error) {
             target.delete();
             return null;
+        } finally {
+            if (connection != null) connection.disconnect();
         }
     }
 
@@ -1423,6 +1489,31 @@ public class TurkifyPlugin extends Plugin {
         } catch (JSONException impossible) {
             return new JSONObject();
         }
+    }
+
+    /**
+     * Whether this route could plausibly be talking to YouTube.
+     *
+     * The bot-check and rate-limit patterns are generic enough to match an
+     * unrelated 403 or 429 (a Spotify or cover fetch, say). Pausing every
+     * download on one of those would be wrong, so the enforcement call is
+     * only made from the routes that actually reach YouTube.
+     */
+    static boolean youtubeContext(String route, String body) {
+        if (route == null) return false;
+        if (route.startsWith("/api/youtube")) return true;
+        if (route.equals("/api/stream/resolve") || route.equals("/api/format")
+                || route.equals("/api/search") || route.equals("/api/suggest")) {
+            return true;
+        }
+        if (route.equals("/api/download")) {
+            try {
+                return "youtube".equals(new JSONObject(body == null ? "{}" : body).optString("source", ""));
+            } catch (JSONException ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
     static boolean isYoutubeEnforcement(Throwable error) {

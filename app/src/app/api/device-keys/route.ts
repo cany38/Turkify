@@ -17,8 +17,10 @@ const NO_STORE = { "Cache-Control": "no-store" };
  * Settings staging for device transfer. Keys and settings live only in this
  * computer's browser, so every open Turkify page stages a validated copy here
  * (PUT, host-only) and keeps it current. GET goes through the pairing gate, so
- * only a paired device reads it, and only while sharing is open. Memory only:
- * it lasts until the server stops.
+ * only a paired device reads it. The gate is the pairing cookie, not the
+ * sharing switch: a transfer pulls from this server's own port, which stays
+ * reachable in LAN mode with the share gateway closed. Memory only: it lasts
+ * until the server stops.
  */
 const MAX_HISTORY_ENTRIES = 500;
 // Long enough for a `disk-<file name>` id (Windows file names reach 255

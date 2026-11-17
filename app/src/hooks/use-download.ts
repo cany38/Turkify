@@ -286,7 +286,7 @@ export function useDownload(audioFormat: AudioFormat) {
           }
           const msg = reason || t.download.failedGeneric;
           // Do not retry on non-transient client errors
-          if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 499) {
+          if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 413 || res.status === 499) {
             setStates((prev) => ({
               ...prev,
               [id]: {
@@ -536,16 +536,20 @@ export function useDownload(audioFormat: AudioFormat) {
    */
   const cancelDownload = useCallback((trackId: string) => {
     cancelledRef.current.add(trackId);
+    // The queue id belongs to this panel's own enqueue: cancelling it stops a
+    // task still waiting in line, before any controller exists for it.
+    const queueId = queueIdsRef.current.get(trackId);
+    if (queueId) mediaDownloadQueue.cancel(queueId);
     const ownsRun = controllersRef.current.has(trackId);
+    controllersRef.current.get(trackId)?.abort();
     if (ownsRun) {
-      const queueId = queueIdsRef.current.get(trackId);
-      if (queueId) mediaDownloadQueue.cancel(queueId);
-      controllersRef.current.get(trackId)?.abort();
       const progressId = activeProgressIds.get(trackId);
       if (progressId) {
         activeProgressIds.delete(trackId);
         sendCancel([progressId]);
       }
+    }
+    if (ownsRun || queueId) {
       clearStateEntry(trackId);
       return;
     }
@@ -576,6 +580,6 @@ export function useDownload(audioFormat: AudioFormat) {
 }
 
 function sanitizeFileStem(value: string): string {
-  const base = value.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  const base = value.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "").replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/[\x00-\x1F\x7F\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
   return base.length > 0 ? base : "parca";
 }

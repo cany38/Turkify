@@ -27,7 +27,7 @@ export function CodecBadge({
       className="inline-flex items-center gap-1 rounded-full bg-[#242424] px-2.5 py-1 text-[11px] font-semibold tracking-wide text-[#C4C4C4] ring-1 ring-inset ring-white/[0.06]"
     >
       <span>{name}</span>
-      {bitrate ? <span className="font-medium text-[#7E7E7E]">{bitrate}k</span> : null}
+      {bitrate ? <span className="font-medium text-[#9A9A9A]">{bitrate}k</span> : null}
     </span>
   );
 }

@@ -27,8 +27,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Lets this phone be the source of a transfer instead of only the receiver.
@@ -68,6 +74,14 @@ final class TurkifyLanServer {
     private static final int PORT_ATTEMPTS = 8;
     private static final int BACKLOG = 16;
     private static final int SOCKET_TIMEOUT_MS = 20_000;
+    private static final int WORKER_THREADS = 4;
+    private static final int WORKER_QUEUE = 16;
+    /**
+     * Ceiling for one whole request. setSoTimeout only covers reads; a peer
+     * that stops reading mid-copy blocks the write, and nothing else would
+     * ever free the worker. The socket is closed under it once this elapses.
+     */
+    private static final long REQUEST_BUDGET_MS = 10L * 60L * 1000L;
     private static final int MAX_REQUEST_LINE = 8 * 1024;
     private static final int MAX_HEADERS = 48;
     private static final long MAX_SERVED_BYTES = 200L * 1024 * 1024;
@@ -79,6 +93,7 @@ final class TurkifyLanServer {
 
     private static ServerSocket listener;
     private static ExecutorService workers;
+    private static ScheduledExecutorService watchdog;
     private static Thread acceptor;
     private static TurkifyStorage served;
     private static volatile String token;
@@ -102,8 +117,9 @@ final class TurkifyLanServer {
         IOException last = null;
         for (int offset = 0; offset < PORT_ATTEMPTS; offset++) {
             int candidate = PREFERRED_PORT + offset;
+            ServerSocket socket = null;
             try {
-                ServerSocket socket = new ServerSocket();
+                socket = new ServerSocket();
                 socket.setReuseAddress(true);
                 socket.bind(new InetSocketAddress((InetAddress) null, candidate), BACKLOG);
                 listener = socket;
@@ -112,6 +128,15 @@ final class TurkifyLanServer {
                 break;
             } catch (IOException error) {
                 last = error;
+                // A bind that failed still left a socket behind; without this
+                // each attempt leaks a file descriptor.
+                if (socket != null) {
+                    try {
+                        socket.close();
+                    } catch (IOException ignored) {
+                        // Discarding it anyway.
+                    }
+                }
             }
         }
         if (listener == null) {
@@ -119,11 +144,19 @@ final class TurkifyLanServer {
         }
 
         startedAt = System.currentTimeMillis();
-        workers = Executors.newFixedThreadPool(4, runnable -> {
+        // A bounded queue with an abort policy: an unbounded one would let a
+        // peer pile up open sockets faster than the four workers drain them.
+        workers = new ThreadPoolExecutor(WORKER_THREADS, WORKER_THREADS, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(WORKER_QUEUE), runnable -> {
             Thread thread = new Thread(runnable, "turkify-lan-worker");
             thread.setDaemon(true);
             thread.setUncaughtExceptionHandler((t, e) ->
                     android.util.Log.w("TurkifyLanServer", "Uncaught exception in " + t.getName() + ": " + e.getMessage()));
+            return thread;
+        }, new ThreadPoolExecutor.AbortPolicy());
+        watchdog = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "turkify-lan-watchdog");
+            thread.setDaemon(true);
             return thread;
         });
         ServerSocket bound = listener;
@@ -153,6 +186,10 @@ final class TurkifyLanServer {
         if (workers != null) {
             workers.shutdownNow();
             workers = null;
+        }
+        if (watchdog != null) {
+            watchdog.shutdownNow();
+            watchdog = null;
         }
         acceptor = null;
         served = null;
@@ -261,6 +298,15 @@ final class TurkifyLanServer {
     }
 
     private static void handle(Socket client) {
+        ScheduledExecutorService timer = watchdog;
+        ScheduledFuture<?> deadline = null;
+        if (timer != null) {
+            try {
+                deadline = timer.schedule(() -> closeQuietly(client), REQUEST_BUDGET_MS, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException ignored) {
+                // The server is stopping; stop() closes the socket anyway.
+            }
+        }
         try {
             InetAddress peer = client.getInetAddress();
             String host = peer == null ? null : peer.getHostAddress();
@@ -273,7 +319,13 @@ final class TurkifyLanServer {
             InputStream input = client.getInputStream();
             OutputStream output = new BufferedOutputStream(client.getOutputStream(), 32 * 1024);
 
-            String requestLine = readLine(input);
+            String requestLine;
+            try {
+                requestLine = readLine(input);
+            } catch (LineTooLong tooLong) {
+                writeError(output, 431, "Istek satiri cok uzun.");
+                return;
+            }
             if (requestLine == null) return;
             String[] parts = requestLine.split(" ");
             if (parts.length < 2) {
@@ -300,6 +352,7 @@ final class TurkifyLanServer {
             // One bad request must never take the worker thread with it.
             android.util.Log.w("TurkifyLanServer", "Error in lan client handler: " + error.getMessage());
         } finally {
+            if (deadline != null) deadline.cancel(false);
             closeQuietly(client);
         }
     }
@@ -590,7 +643,15 @@ final class TurkifyLanServer {
     private static Map<String, String> readHeaders(InputStream input) throws IOException {
         Map<String, String> headers = new HashMap<>();
         for (int count = 0; count <= MAX_HEADERS; count++) {
-            String line = readLine(input);
+            String line;
+            try {
+                line = readLine(input);
+            } catch (LineTooLong tooLong) {
+                // A header line past the cap is not a clean end of the block;
+                // the caller answers 431 rather than carrying on with a
+                // half-read map.
+                return null;
+            }
             if (line == null) return headers;
             if (line.isEmpty()) return headers;
             if (count == MAX_HEADERS) return null;
@@ -600,6 +661,13 @@ final class TurkifyLanServer {
                     line.substring(mark + 1).trim());
         }
         return headers;
+    }
+
+    /** A line that ran past MAX_REQUEST_LINE; distinct from a clean EOF. */
+    private static final class LineTooLong extends IOException {
+        LineTooLong() {
+            super("Satir cok uzun.");
+        }
     }
 
     /** One CRLF-terminated line, capped so a hostile peer cannot grow it without bound. */
@@ -615,7 +683,7 @@ final class TurkifyLanServer {
             }
             line.append((char) next);
         }
-        return null;
+        throw new LineTooLong();
     }
 
     private static void writeJson(OutputStream output, int status, String body, boolean bodyWanted)
@@ -647,8 +715,9 @@ final class TurkifyLanServer {
         for (Map.Entry<String, String> entry : extra.entrySet()) {
             head.append(entry.getKey()).append(": ").append(entry.getValue()).append("\r\n");
         }
-        // One request per connection: no keep-alive bookkeeping, and a stalled
-        // reader cannot hold a worker thread past its own socket timeout.
+        // One request per connection: no keep-alive bookkeeping. A peer that
+        // stops reading cannot hold a worker open forever either - the worker's
+        // own deadline closes the socket under it.
         head.append("Connection: close\r\n\r\n");
         output.write(head.toString().getBytes(StandardCharsets.UTF_8));
     }

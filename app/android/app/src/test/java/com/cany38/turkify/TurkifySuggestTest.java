@@ -86,4 +86,30 @@ public class TurkifySuggestTest {
         assertNull(TurkifySearchService.mapInnerTubeVideo(longUpload, false));
         assertNotNull(TurkifySearchService.mapInnerTubeVideo(longUpload, true));
     }
+
+    /**
+     * A duration that overflows int must not wrap into a plausible number: the
+     * wrapped value used to land in the track list as a bogus length, and a
+     * large negative one slipped past the "too long" filter entirely.
+     */
+    @Test
+    public void refusesDurationsThatWouldOverflow() throws Exception {
+        JSONObject absurd = new JSONObject()
+                .put("videoId", "absurd12345")
+                .put("title", new JSONObject().put("simpleText", "Absurd Length"))
+                .put("lengthText", new JSONObject().put("simpleText", "999999999:00:00"));
+
+        JSONObject mapped = TurkifySearchService.mapInnerTubeVideo(absurd, false);
+        assertNotNull(mapped);
+        assertEquals(0, mapped.getInt("duration"));
+
+        // The same guard on the seconds form: a value past int range reads as 0.
+        JSONObject absurdSeconds = new JSONObject()
+                .put("videoId", "absurd67890")
+                .put("title", new JSONObject().put("simpleText", "Absurd Seconds"))
+                .put("lengthSeconds", "99999999999999999999");
+        JSONObject mappedSeconds = TurkifySearchService.mapInnerTubeVideo(absurdSeconds, false);
+        assertNotNull(mappedSeconds);
+        assertEquals(0, mappedSeconds.getInt("duration"));
+    }
 }

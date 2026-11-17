@@ -1684,6 +1684,13 @@ export function useAudioPlayer(options: Options = {}) {
       setIsPlaying(false);
       setPlayerError(null);
 
+      // The restored track resolves its own remix exactly as a fresh start
+      // would; without this the general preset played instead and the saved
+      // per-track setting was silently ignored.
+      const nextRemix = readTrackRemixForTrack(track) ?? generalRemixRef.current;
+      remixRef.current = nextRemix;
+      setRemixState(nextRemix);
+
       const el = audioRef.current;
       const url = getPlayableUrl(track);
       if (!el || !url) return;
@@ -1862,7 +1869,10 @@ export function useAudioPlayer(options: Options = {}) {
   const smartInPlaylist = shuffleMode === "smart" && isListContextKey(contextKey);
   // Repeat-one restarts the same song on next/previous, so both stay enabled.
   const repeatOneActive = repeatMode === "one" && currentTrack !== null;
-  const canGoNext = repeatOneActive || hasUpcoming(playQueue) || (orderedActive
+  // Repeat-all wraps a list onto itself, a one-song list included; the ended
+  // handler restarts that song, so Next has to be able to do the same.
+  const canRepeatContext = repeatMode === "context" && listTrack !== null;
+  const canGoNext = repeatOneActive || canRepeatContext || hasUpcoming(playQueue) || (orderedActive
     ? repeatMode !== "off" || orderPos < orderIds.length - 1 || smartMayRefill
     : repeatMode === "off"
       ? (currentIndex >= 0 && currentIndex < playableQueue.length - 1) ||
@@ -1909,7 +1919,9 @@ export function useAudioPlayer(options: Options = {}) {
     }
     if (repeatModeRef.current !== "off") {
       if (restartSmartList(from)) return;
-      const first = playableQueue.find((t) => t.id !== from?.id);
+      // A one-song list wraps onto itself; `find` alone would come back empty.
+      const first = playableQueue.find((t) => t.id !== from?.id) ??
+        contextRepeatTarget(playableQueue, from?.id ?? "", standaloneContextRef.current);
       if (first) startPlayback(first, queueRef.current);
       return;
     }

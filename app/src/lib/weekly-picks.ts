@@ -227,7 +227,14 @@ export function loadWeeklyPicks(): StoredWeeklyPicks | null {
       week: raw.week,
       seeds: Array.isArray(raw.seeds) ? raw.seeds.filter((seed): seed is string => typeof seed === "string") : [],
       tracks: raw.tracks.filter(isExternalTrack),
-      past: Array.isArray(raw.past) ? raw.past.filter((entry) => typeof entry?.week === "string" && Array.isArray(entry.songs)) : [],
+      past: Array.isArray(raw.past)
+        ? raw.past.filter(
+            (entry) =>
+              typeof entry?.week === "string" &&
+              Array.isArray(entry.songs) &&
+              entry.songs.every((song) => typeof song?.title === "string" && typeof song?.artist === "string"),
+          )
+        : [],
     };
   } catch {
     return null;

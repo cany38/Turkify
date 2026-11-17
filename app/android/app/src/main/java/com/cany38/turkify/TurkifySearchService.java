@@ -587,7 +587,7 @@ final class TurkifySearchService {
     private static int durationOfText(Object node) {
         String text = textOf(node);
         if (text.isEmpty()) return 0;
-        int total = 0;
+        long total = 0;
         for (String part : text.split(":")) {
             int value;
             try {
@@ -597,8 +597,10 @@ final class TurkifySearchService {
             }
             if (value < 0) return 0;
             total = total * 60 + value;
+            // A run of absurd segments must not wrap into a plausible duration.
+            if (total > Integer.MAX_VALUE) return 0;
         }
-        return total;
+        return (int) total;
     }
 
     /** Cover URLs, largest last, as the renderer lists them. */
@@ -773,9 +775,10 @@ final class TurkifySearchService {
     private static int parseYoutubeDuration(String value) {
         Matcher matcher = YOUTUBE_DURATION.matcher(value == null ? "" : value);
         if (!matcher.matches()) return 0;
-        long hours = parseLong(matcher.group(1));
-        long minutes = parseLong(matcher.group(2));
-        long seconds = parseLong(matcher.group(3));
+        long hours = Math.min(parseLong(matcher.group(1)), 100_000L);
+        long minutes = Math.min(parseLong(matcher.group(2)), 100_000L);
+        long seconds = Math.min(parseLong(matcher.group(3)), 100_000L);
+        // Clamped fields keep the sum far inside long range, so the cast is safe.
         return (int) Math.min(Integer.MAX_VALUE, hours * 3600L + minutes * 60L + seconds);
     }
 

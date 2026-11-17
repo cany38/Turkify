@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
-    <cache-path name="my_cache_images" path="." />
+    <!-- Only the folders the app actually hands out: the notification art in
+         the cache and the music folder. A root-wide path="." would expose
+         every file under external storage or the cache to any receiver. -->
+    <cache-path name="notification_art" path="notification-art/" />
     <files-path name="musics" path="Musics" />
 </paths>

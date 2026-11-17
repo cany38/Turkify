@@ -42,7 +42,7 @@ export function YoutubeLinkSearch(p: Props) {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     setSearched(true); setTrack(null); setError(null);
-    if (!parseYoutubeVideoId(raw)) { setError(t.youtubeLink.invalidLink); return; }
+    if (!parseYoutubeVideoId(raw)) { setLoading(false); setError(t.youtubeLink.invalidLink); return; }
     setLoading(true);
     try {
       const headers: Record<string, string> = {};

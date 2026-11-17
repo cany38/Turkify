@@ -59,7 +59,9 @@ public final class TurkifyLanServerService extends Service {
         if (context == null) return;
         Context app = context.getApplicationContext();
         try {
-            app.startService(new Intent(app, TurkifyLanServerService.class).setAction(ACTION_STOP));
+            // stopService reaches the service under background restrictions too,
+            // where a startService carrying ACTION_STOP can be refused.
+            app.stopService(new Intent(app, TurkifyLanServerService.class));
         } catch (Exception error) {
             android.util.Log.e("TurkifyLanServerService", "Failed to stop lan service: " + error.getMessage(), error);
         }
@@ -92,14 +94,18 @@ public final class TurkifyLanServerService extends Service {
         }
 
         String address = intent == null ? "" : intent.getStringExtra(EXTRA_ADDRESS);
-        publishNotification(address == null ? "" : address);
+        if (!publishNotification(address == null ? "" : address)) {
+            // The service never reached foreground status; it has already asked
+            // itself to stop, and there is nothing to hold locks for.
+            return START_NOT_STICKY;
+        }
         acquireLocks();
         // Not sticky on purpose: a restart by the system would bring the
         // notification back without the listener behind it.
         return START_NOT_STICKY;
     }
 
-    private void publishNotification(String address) {
+    private boolean publishNotification(String address) {
         Notification notification = buildNotification(address);
         try {
             if (Build.VERSION.SDK_INT >= 29) {
@@ -107,8 +113,14 @@ public final class TurkifyLanServerService extends Service {
             } else {
                 startForeground(NOTIFICATION_ID, notification);
             }
+            return true;
         } catch (Exception error) {
+            // A startForegroundService'd service that misses this call is killed
+            // by the system within seconds; ending it here keeps the switch and
+            // the notification from claiming a share that is not running.
             android.util.Log.e("TurkifyLanServerService", "Failed to startForeground: " + error.getMessage(), error);
+            stopSelf();
+            return false;
         }
     }
 

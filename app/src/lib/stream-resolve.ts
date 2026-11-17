@@ -206,7 +206,8 @@ async function runResolve(
       // ignore
     }
   }
-  args.push(target);
+  // "--" separator prevents the target from being parsed as CLI options (BUG #102)
+  args.push("--", target);
 
   const result = await runCommand(
     "python",
@@ -264,7 +265,8 @@ async function runResolveAlternates(
     "--ignore-errors",
   ];
   pushCookies(args);
-  args.push(`ytsearch5:${cleaned}`);
+  // "--" separator prevents the query from being parsed as CLI options (BUG #102)
+  args.push("--", `ytsearch5:${cleaned}`);
 
   const result = await runCommand("python", args, ALTERNATE_TIMEOUT_MS, signal, "playback");
   if (result.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };

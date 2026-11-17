@@ -378,6 +378,7 @@ export interface Messages {
     addSongsSearch: string;
     addSongsAdd: (p: { count: number }) => string;
     addSongsEmpty: string;
+    showMore: (p: { count: number }) => string;
     addedBulk: (p: { name: string; count: number }) => string;
     editList: string;
     editMenuTitle: string;
@@ -456,6 +457,11 @@ export interface Messages {
     serverUnreachable: string;
     noSource: string;
     fetchFailed: string;
+    saveIncomplete: (p: { bytes: string; total: string }) => string;
+    convertFailed: (p: { format: string }) => string;
+    nothingToSave: string;
+    saveInterrupted: string;
+    serverFinishedEarly: string;
   };
   eq: {
     buttonLabel: string;
@@ -945,6 +951,7 @@ const TR: Messages = {
     addSongsSearch: "Şarkı ara…",
     addSongsAdd: (p) => `Ekle (${p.count})`,
     addSongsEmpty: "Bu aramayla eşleşen şarkı yok.",
+    showMore: (p) => `Daha fazla göster (${p.count})`,
     addedBulk: (p) => `"${p.name}" listesine ${p.count} parça eklendi.`,
     editList: "Listeyi düzenle",
     editMenuTitle: "Listeyi düzenle",
@@ -1024,6 +1031,11 @@ const TR: Messages = {
     serverUnreachable: "Sunucuya ulaşılamadı.",
     noSource: "Bu parçanın ses kaynağı yok.",
     fetchFailed: "Ses dosyası alınamadı.",
+    saveIncomplete: (p) => `Dosya eksik yazıldı (${p.bytes}/${p.total} bayt), tekrar dene.`,
+    convertFailed: (p) => `${p.format} oluşturulamadı, tekrar dene.`,
+    nothingToSave: "Kaydedilecek ses üretilemedi.",
+    saveInterrupted: "Dosya tamamlanamadı, tekrar dene.",
+    serverFinishedEarly: "Sunucu erken bitirdi, tekrar dene.",
   },
   eq: {
     buttonLabel: "Ekolayzer ayarları",
@@ -1526,6 +1538,7 @@ const EN: Messages = {
     addSongsSearch: "Search songs…",
     addSongsAdd: (p) => `Add (${p.count})`,
     addSongsEmpty: "No songs match this search.",
+    showMore: (p) => `Show more (${p.count})`,
     addedBulk: (p) => `${p.count} songs added to "${p.name}".`,
     editList: "Edit playlist",
     editMenuTitle: "Edit playlist",
@@ -1605,6 +1618,11 @@ const EN: Messages = {
     serverUnreachable: "Could not reach the server.",
     noSource: "This track has no audio source.",
     fetchFailed: "Could not fetch the audio file.",
+    saveIncomplete: (p) => `The file was written short (${p.bytes}/${p.total} bytes), try again.`,
+    convertFailed: (p) => `${p.format} could not be created, try again.`,
+    nothingToSave: "No audio was produced to save.",
+    saveInterrupted: "The file could not be completed, try again.",
+    serverFinishedEarly: "The server finished early, try again.",
   },
   eq: {
     buttonLabel: "Equalizer settings",
@@ -2094,6 +2112,7 @@ const AZ: Messages = {
     addSongsSearch: "Mahnı axtarın…",
     addSongsAdd: (p) => `Əlavə et (${p.count})`,
     addSongsEmpty: "Bu axtarışa uyğun mahnı yoxdur.",
+    showMore: (p) => `Daha çox göstər (${p.count})`,
     addedBulk: (p) => `“${p.name}” pleylistinə ${p.count} mahnı əlavə olundu.`,
     editList: "Pleylisti redaktə et",
     editMenuTitle: "Pleylisti redaktə et",
@@ -2171,6 +2190,11 @@ const AZ: Messages = {
     serverUnreachable: "Serverə çatmaq olmur.",
     noSource: "Bu mahnının audio mənbəyi yoxdur.",
     fetchFailed: "Audio faylı almaq mümkün olmadı.",
+    saveIncomplete: (p) => `Fayl natamam yazıldı (${p.bytes}/${p.total} bayt), yenidən sınayın.`,
+    convertFailed: (p) => `${p.format} yaradıla bilmədi, yenidən sınayın.`,
+    nothingToSave: "Saxlanacaq audio yaradılmadı.",
+    saveInterrupted: "Fayl tamamlana bilmədi, yenidən sınayın.",
+    serverFinishedEarly: "Server tez bitirdi, yenidən sınayın.",
   },
   eq: {
     buttonLabel: "Ekvalayzer parametrləri",

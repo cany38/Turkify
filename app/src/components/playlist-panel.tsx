@@ -36,6 +36,9 @@ export interface PlaylistPatch {
 const MAX_COVER_EDGE = 512;
 const COVER_JPEG_QUALITY = 0.82;
 
+/** Rows rendered at once in the add-songs picker; the rest load on demand. */
+const ADD_SONGS_PAGE = 50;
+
 async function readCoverAsDataUrl(file: File): Promise<string | null> {
   const original = await new Promise<string | null>((resolve) => {
     const reader = new FileReader();
@@ -225,6 +228,9 @@ export function PlaylistAddSongs({
   const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
+  // A big library must not be written to the DOM in one go: the scroll box is
+  // only 256px tall, so render the first page and let the rest be opted into.
+  const [visibleCount, setVisibleCount] = useState(ADD_SONGS_PAGE);
 
   const toggle = (trackId: string) => {
     setSelected((prev) =>
@@ -232,9 +238,11 @@ export function PlaylistAddSongs({
     );
   };
 
-  const candidates = query.trim()
+  const matches = query.trim()
     ? allTracks.filter((track) => textIncludes(`${track.title} ${track.artist}`, query))
     : allTracks;
+  const candidates = matches.slice(0, visibleCount);
+  const remaining = matches.length - candidates.length;
   const knownIds = useMemo(() => new Set(allTracks.map((track) => track.id)), [allTracks]);
 
   const commit = () => {
@@ -306,6 +314,15 @@ export function PlaylistAddSongs({
             );
           })}
         </ul>
+      )}
+      {remaining > 0 && (
+        <button
+          type="button"
+          onClick={() => setVisibleCount((count) => count + ADD_SONGS_PAGE)}
+          className="mt-2 flex min-h-[44px] w-full items-center justify-center rounded-lg text-sm font-semibold text-[#B3B3B3] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+        >
+          {t.playlistPanel.showMore({ count: remaining })}
+        </button>
       )}
       <div className="mt-2 flex gap-2">
         <button

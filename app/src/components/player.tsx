@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SmartNotice } from "../lib/smart-queue";
 import { SmartNoticeStack, useSmartNotices, useSuggestionError, type SuggestionError } from "./smart-notices";
 import Image from "next/image";
@@ -247,7 +247,14 @@ export function Player({
   // A song with no saved setting can always save the current one, normal
   // speed included, so it stops following the general preset. A saved song
   // shows the button only once the setting differs from what it saved.
-  const trackDefault = currentTrack ? readTrackRemixForTrack(currentTrack) : null;
+  // Reading the per-track remix touches localStorage and parses the whole
+  // record, so it is cached per track instead of running on every render (the
+  // player re-renders a few times a second while the time ticks).
+  const trackDefault = useMemo(
+    () => (currentTrack ? readTrackRemixForTrack(currentTrack) : null),
+    // A save rewrites the stored value, so the read has to happen again.
+    [currentTrack, remixSaveResult],
+  );
   const showSaveDefault = currentTrack !== null &&
     (trackDefault === null ||
       remix.speed !== trackDefault.speed ||
@@ -256,6 +263,9 @@ export function Player({
 
   useEffect(() => {
     if (!remixOpen) return;
+    // Opening the panel moves the focus into it; the trigger sits after it in
+    // the DOM, so Tab alone would never reach the panel's controls.
+    remixPanelRef.current?.focus({ preventScroll: true });
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -421,6 +431,7 @@ export function Player({
         <div
           ref={remixPanelRef}
           role="dialog"
+          tabIndex={-1}
           aria-labelledby="remix-title"
           className={`${
             sheetOpen

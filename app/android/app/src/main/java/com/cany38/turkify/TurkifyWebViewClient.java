@@ -10,6 +10,7 @@ import android.webkit.WebView;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeWebViewClient;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLConnection;
 import java.util.HashMap;
@@ -45,6 +46,7 @@ public class TurkifyWebViewClient extends BridgeWebViewClient {
     }
 
     private WebResourceResponse serveContentUri(Uri contentUri, WebResourceRequest request) {
+        InputStream stream = null;
         try {
             Context context = bridge.getContext();
             if (context == null) return null;
@@ -63,7 +65,7 @@ public class TurkifyWebViewClient extends BridgeWebViewClient {
                 }
             } catch (Exception ignored) {}
 
-            InputStream stream = context.getContentResolver().openInputStream(contentUri);
+            stream = context.getContentResolver().openInputStream(contentUri);
             if (stream == null) return null;
             if (totalLength <= 0) totalLength = stream.available();
 
@@ -95,6 +97,9 @@ public class TurkifyWebViewClient extends BridgeWebViewClient {
 
                 if (totalLength > 0 && (fromRange > toRange || fromRange >= totalLength)) {
                     headers.put("Content-Range", "bytes */" + totalLength);
+                    // No body goes out with a 416, so the WebView never closes
+                    // this stream: it has to be closed here.
+                    closeQuietly(stream);
                     return new WebResourceResponse(mimeType, null, 416, "Range Not Satisfiable", headers, null);
                 }
 
@@ -114,7 +119,17 @@ public class TurkifyWebViewClient extends BridgeWebViewClient {
             }
             return new WebResourceResponse(mimeType, null, 200, "OK", headers, stream);
         } catch (Exception e) {
+            closeQuietly(stream);
             return null;
+        }
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream == null) return;
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            // Nothing left to do about it.
         }
     }
 }

@@ -616,7 +616,8 @@ final class TurkifyTransfer {
         boolean idChanged = validId(oldLibraryId) && !oldLibraryId.equals(libraryId);
 
         JSONObject meta = new JSONObject();
-        String stem = fileName.substring(0, fileName.lastIndexOf('.'));
+        int dot = fileName.lastIndexOf('.');
+        String stem = dot > 0 ? fileName.substring(0, dot) : fileName;
         meta.put("title", orStem(track.optString("title", ""), stem));
         meta.put("artist", track.optString("artist", ""));
         meta.put("album", track.optString("album", ""));

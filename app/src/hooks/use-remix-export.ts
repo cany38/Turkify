@@ -6,6 +6,7 @@ import type { Track } from "../lib/types";
 import { buildRemixFileName, renderRemix } from "../lib/remix-export";
 import { getPlayableUrl } from "./use-audio-player";
 import { useI18n } from "../components/locale-provider";
+import type { Messages } from "../lib/i18n";
 
 export type RemixExportStatus =
   | { phase: "idle" }
@@ -22,7 +23,7 @@ export interface RemixDirInfo {
   problem: string | null;
 }
 
-async function readError(response: Response): Promise<string> {
+async function readError(response: Response, t: Messages): Promise<string> {
   try {
     const data: unknown = await response.json();
     if (typeof data === "object" && data !== null) {
@@ -32,7 +33,7 @@ async function readError(response: Response): Promise<string> {
   } catch {
     // Body is not JSON; fall through to the generic text below.
   }
-  return `Sunucu ${response.status} döndü.`;
+  return t.remixExport.serverError({ status: response.status });
 }
 
 /**
@@ -79,7 +80,7 @@ export function useRemixExport() {
     } catch {
       return t.remixExport.serverUnreachable;
     }
-    if (!response.ok) return t.remixExport.serverError({ status: response.status });
+    if (!response.ok) return await readError(response, t);
     const data: unknown = await response.json().catch(() => null);
     const dir =
       typeof data === "object" && data !== null && typeof (data as Record<string, unknown>).dir === "string"
@@ -112,7 +113,7 @@ export function useRemixExport() {
           headers: { "Content-Type": "audio/wav" },
           body: blob,
         });
-        if (!saved.ok) throw new Error(t.remixExport.serverError({ status: saved.status }));
+        if (!saved.ok) throw new Error(await readError(saved, t));
         const data: unknown = await saved.json();
         const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
         const savedName = typeof record.name === "string" ? record.name : name;
@@ -127,7 +128,10 @@ export function useRemixExport() {
     [dirInfo, t],
   );
 
-  const resetStatus = useCallback(() => setStatus({ phase: "idle" }), []);
+  const resetStatus = useCallback(() => {
+    if (runningRef.current) return;
+    setStatus({ phase: "idle" });
+  }, []);
 
   return { dirInfo, status, changeDir, exportRemix, resetStatus };
 }
