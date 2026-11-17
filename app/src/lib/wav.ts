@@ -9,6 +9,8 @@
  */
 
 export const WAV_HEADER_BYTES = 44;
+/** Maximum byte size allowed in a standard 32-bit RIFF chunk (4 GiB - 1). */
+export const MAX_WAV_DATA_BYTES = 0xffffffff - 36;
 
 /** File size from frame count; for pre-checks and tests. */
 export function wavByteLength(frames: number, channelCount: number): number {
@@ -53,6 +55,9 @@ export function encodeWav(channels: Float32Array[], sampleRate: number): ArrayBu
 
   const scale = peakScale(channels);
   const dataBytes = frames * channelCount * 2;
+  if (dataBytes > MAX_WAV_DATA_BYTES || dataBytes < 0) {
+    throw new Error("Audio data exceeds 4GB WAV format limit.");
+  }
   const buffer = new ArrayBuffer(WAV_HEADER_BYTES + dataBytes);
   const view = new DataView(buffer);
 

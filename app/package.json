@@ -7,8 +7,12 @@
     "build": "next build",
     "start": "next start --hostname 127.0.0.1 --port 3403",
     "lint": "eslint",
-    "test": "playwright test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "playwright test --project=unit --project=unit-isolated",
+    "test:e2e": "playwright test --project=e2e",
+    "test:all": "playwright test",
+    "test:codec": "playwright test tests/audio-format.spec.ts tests/library-identity.spec.ts --workers=1",
+    "test:codec-ui": "playwright test tests/codec-settings.e2e.spec.ts --workers=1"
   },
   "dependencies": {
     "next": "16.4.3",

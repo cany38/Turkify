@@ -22,6 +22,8 @@ export interface LanServerStatus {
   /** The whole line to hand over: origin plus the pairing token. */
   pairingUrl: string | null;
   uptimeSeconds: number;
+  /** Why the last start attempt failed; null when it did not. */
+  error?: string | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -52,6 +54,9 @@ export function parseLanServerStatus(value: unknown): LanServerStatus | null {
       typeof value.uptimeSeconds === "number" && Number.isFinite(value.uptimeSeconds)
         ? Math.max(0, Math.floor(value.uptimeSeconds))
         : 0,
+    // Carried through so the settings screen can show why the last start
+    // failed (port clash, firewall) instead of a bare "off".
+    error: optionalString(value.error),
   };
 }
 

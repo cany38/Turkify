@@ -401,8 +401,10 @@ def systemd_unit_path():
 def systemd_unit_content(root, lan=False):
     venv_python = root / '.venv/bin/python3'
     launcher = root / 'scripts/launcher.py'
-    cmd_start = f'{venv_python} {launcher} start' + (' --lan' if lan else '')
-    cmd_stop = f'{venv_python} {launcher} stop'
+    # systemd splits ExecStart/ExecStop on whitespace, so a path with a space
+    # has to be quoted or the unit runs "/home/can/My" instead of the launcher.
+    cmd_start = f'"{venv_python}" "{launcher}" start' + (' --lan' if lan else '')
+    cmd_stop = f'"{venv_python}" "{launcher}" stop'
     return f"""[Unit]
 Description=Turkify Music Server
 Documentation=https://github.com/canyi/Turkify

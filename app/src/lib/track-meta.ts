@@ -129,7 +129,7 @@ export async function readTrackMeta(dir: string = MUSICS_DIR): Promise<TrackMeta
     if (!isRecord(parsed)) return {};
     const out: TrackMetaMap = {};
     for (const [key, value] of Object.entries(parsed)) {
-      if (!key || key.startsWith(".") || path.basename(key) !== key) continue;
+      if (!key || key.startsWith(".") || path.basename(key) !== key || /[\x00-\x1F\x7F]/.test(key)) continue;
       if (isMetaEntry(value)) out[key] = value;
     }
     return out;
@@ -210,7 +210,7 @@ export async function readTrackMetaRaw(
   if (!isRecord(parsed)) return { ok: false, record: {} };
   const record: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(parsed)) {
-    if (!key || key.startsWith(".") || path.basename(key) !== key) continue;
+    if (!key || key.startsWith(".") || path.basename(key) !== key || /[\x00-\x1F\x7F]/.test(key)) continue;
     record[key] = value;
   }
   return { ok: true, record };

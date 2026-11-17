@@ -29,7 +29,7 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
   const { t } = useI18n();
   const [preview, setPreview] = useState<number | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef<number | null>(null);
+  const draggingRef = useRef<Map<number, number>>(new Map());
   const eqRef = useRef(eq);
   // Wheel events can outrun a commit; reading the latest bands from here
   // keeps two quick steps from landing on the same starting value.
@@ -61,19 +61,19 @@ export default function EqSettingsPanel({ eq, onEq }: EqSettingsPanelProps) {
 
   const onPointerDown = (index: number) => (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
-    draggingRef.current = index;
+    draggingRef.current.set(event.pointerId, index);
     event.currentTarget.setPointerCapture(event.pointerId);
     setBand(index, valueFromClientY(event.clientY));
   };
 
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    const index = draggingRef.current;
-    if (index === null) return;
+    const index = draggingRef.current.get(event.pointerId);
+    if (index === undefined) return;
     setBand(index, valueFromClientY(event.clientY));
   };
 
   const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    draggingRef.current = null;
+    draggingRef.current.delete(event.pointerId);
     try {
       event.currentTarget.releasePointerCapture(event.pointerId);
     } catch {

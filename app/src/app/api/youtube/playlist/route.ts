@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => null)) as { url?: string; podcast?: boolean } | null;
-  const id = body?.url ? extractYoutubePlaylistId(body.url) : null;
+  const id = typeof body?.url === "string" ? extractYoutubePlaylistId(body.url) : null;
   if (!id) {
     return NextResponse.json(
       { error: "Geçerli bir YouTube playlist bağlantısı yapıştır." },

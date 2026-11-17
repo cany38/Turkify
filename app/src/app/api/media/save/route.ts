@@ -18,13 +18,18 @@ export const maxDuration = 120;
 const MAX_BYTES = MAX_MEDIA_UPLOAD_BYTES;
 const ALLOWED_EXT = ALLOWED_MEDIA_EXTENSIONS;
 const MAX_UPLOAD_CHUNKS = 2048;
+// A page can invent upload ids in a loop; both the order map and the staging
+// folder need a ceiling so it cannot fill memory or the disk. Mirrors the
+// Android bridge's limits.
+const MAX_ACTIVE_UPLOADS = 64;
+const MAX_STAGING_BYTES = 2 * MAX_BYTES;
 
 const chunkStateStore = globalThis as typeof globalThis & {
-  __turkifyMediaChunkNext?: Map<string, number>;
+  __turkifyMediaChunkNext?: Map<string, { next: number; touchedAt: number }>;
 };
 const nextChunkByUpload =
   chunkStateStore.__turkifyMediaChunkNext ??
-  (chunkStateStore.__turkifyMediaChunkNext = new Map<string, number>());
+  (chunkStateStore.__turkifyMediaChunkNext = new Map<string, { next: number; touchedAt: number }>());
 
 /**
  * Derives title/artist/album from a file name when no info record exists.
@@ -73,6 +78,14 @@ function parseFilenameMetadataFallback(fileName: string): {
 /** Raised while the body streams past MAX_BYTES; the route answers 413. */
 class BodyTooLargeError extends Error {}
 
+/** The body size the client declared, or null when it sent no Content-Length. */
+function declaredBodyBytes(request: NextRequest): number | null {
+  const raw = request.headers.get("content-length");
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 /**
  * Streams the request body into an open file handle, counting bytes as they
  * land. Past MAX_BYTES the source is destroyed, so an oversized upload never
@@ -93,29 +106,36 @@ async function streamBodyToFile(
   return written;
 }
 
-async function cleanupStaleChunks(stagingDir: string, keepUploadId?: string) {
+/** Clears stale parts and answers the bytes still sitting in the folder. */
+async function cleanupStaleChunks(stagingDir: string, keepUploadId?: string): Promise<number> {
   const entries = await fs.promises.readdir(stagingDir).catch(() => [] as string[]);
   const cutoff = Date.now() - 30 * 60 * 1000;
   const liveUploadIds = new Set<string>();
-  await Promise.all(
+  const sizes = await Promise.all(
     entries.map(async (entry) => {
       const fullPath = path.join(stagingDir, entry);
       const stat = await fs.promises.stat(fullPath).catch(() => null);
-      if (!stat || !stat.isFile()) return;
+      if (!stat || !stat.isFile()) return 0;
       const uploadId = entry.endsWith(".part") ? entry.slice(0, -".part".length) : null;
       if (stat.mtimeMs < cutoff) {
         if (uploadId) nextChunkByUpload.delete(uploadId);
         await fs.promises.rm(fullPath, { force: true }).catch(() => undefined);
-        return;
+        return 0;
       }
       if (uploadId) liveUploadIds.add(uploadId);
+      return stat.size;
     }),
   );
-  // The order map mirrors the staging folder: an upload whose part file is
-  // gone has no pending order to remember, so its entry goes with it.
-  for (const id of nextChunkByUpload.keys()) {
-    if (id !== keepUploadId && !liveUploadIds.has(id)) nextChunkByUpload.delete(id);
+  // A sibling upload's part file may not exist yet while its first chunk is
+  // still being written, so an id missing from the staging folder is only
+  // dropped once it has gone untouched past the cutoff. Dropping it sooner
+  // deleted a live upload's order and made its next chunk answer 409.
+  for (const [id, entry] of nextChunkByUpload) {
+    if (id !== keepUploadId && !liveUploadIds.has(id) && Date.now() - entry.touchedAt > cutoff) {
+      nextChunkByUpload.delete(id);
+    }
   }
+  return sizes.reduce((total, size) => total + size, 0);
 }
 
 async function finalizeUploadedTarget(
@@ -193,6 +213,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Dosya içeriği okunamadı." }, { status: 400 });
   }
 
+  // Refuse an oversized body before a byte is streamed. The writer enforces
+  // the cap again as bytes land, but a declared size answers at once.
+  const declaredBytes = declaredBodyBytes(request);
+  if (declaredBytes !== null && declaredBytes > MAX_BYTES) {
+    return NextResponse.json({ error: "Dosya çok büyük." }, { status: 413 });
+  }
+
   const isVideoHint = request.nextUrl.searchParams.get("video") === "1";
   const uploadId = request.nextUrl.searchParams.get("uploadId")?.trim() ?? "";
 
@@ -222,22 +249,43 @@ export async function POST(request: NextRequest) {
       // The order map is kept in step with the staging folder on every chunk,
       // so an upload abandoned after its part file was removed leaves no
       // entry behind.
-      await cleanupStaleChunks(stagingDir, uploadId);
+      const liveBytes = await cleanupStaleChunks(stagingDir, uploadId);
+      // A page can open upload ids in a loop; the order map gets a ceiling too.
+      if (
+        chunkIndex === 0 &&
+        !nextChunkByUpload.has(uploadId) &&
+        nextChunkByUpload.size >= MAX_ACTIVE_UPLOADS
+      ) {
+        return NextResponse.json({ error: "Aynı anda çok fazla yükleme var." }, { status: 429 });
+      }
+      // A fresh first chunk replaces whatever was staged before, so its old
+      // bytes must not count against the folder cap.
+      const replacedBytes =
+        chunkIndex === 0 ? ((await fs.promises.stat(partPath).catch(() => null))?.size ?? 0) : 0;
       if (chunkIndex === 0) {
         await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
-        nextChunkByUpload.set(uploadId, 0);
+        nextChunkByUpload.set(uploadId, { next: 0, touchedAt: Date.now() });
       }
-      if (nextChunkByUpload.get(uploadId) !== chunkIndex) {
+      if (nextChunkByUpload.get(uploadId)?.next !== chunkIndex) {
         return NextResponse.json({ error: "Parça sırası uyuşmuyor." }, { status: 409 });
       }
       const existingPart = await fs.promises.stat(partPath).catch(() => null);
       const existingBytes = existingPart?.isFile() ? existingPart.size : 0;
 
+      // The staging folder is shared scratch space; refuse a chunk that would
+      // push it past the cap instead of letting uploads fill the disk.
+      if (declaredBytes !== null && liveBytes - replacedBytes + declaredBytes > MAX_STAGING_BYTES) {
+        nextChunkByUpload.delete(uploadId);
+        await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
+        return NextResponse.json({ error: "Yükleme alanı doldu." }, { status: 413 });
+      }
+
       const appendStream = fs.createWriteStream(partPath, {
         flags: chunkIndex === 0 ? "w" : "a",
       });
+      let written = 0;
       try {
-        await streamBodyToFile(body, appendStream, existingBytes);
+        written = await streamBodyToFile(body, appendStream, existingBytes);
       } catch (err) {
         nextChunkByUpload.delete(uploadId);
         await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
@@ -246,9 +294,16 @@ export async function POST(request: NextRequest) {
         }
         throw err;
       }
+      // A streaming client sends no Content-Length; enforce the cap on the
+      // bytes that actually landed.
+      if (declaredBytes === null && liveBytes - replacedBytes + written > MAX_STAGING_BYTES) {
+        nextChunkByUpload.delete(uploadId);
+        await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
+        return NextResponse.json({ error: "Yükleme alanı doldu." }, { status: 413 });
+      }
 
       if (chunkIndex + 1 < totalChunks) {
-        nextChunkByUpload.set(uploadId, chunkIndex + 1);
+        nextChunkByUpload.set(uploadId, { next: chunkIndex + 1, touchedAt: Date.now() });
         return NextResponse.json({ saved: false, skipped: false, partial: true, chunkIndex });
       }
 

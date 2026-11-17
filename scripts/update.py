@@ -79,7 +79,7 @@ def read_version(root):
     try:
         data = json.loads((Path(root) / 'turkify-version.json').read_text(encoding='utf-8'))
         return data.get('platform'), str(data.get('version') or 'eski')
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         pass
     for platform, launcher in LAUNCHERS.items():
         if (Path(root) / launcher).is_file():
