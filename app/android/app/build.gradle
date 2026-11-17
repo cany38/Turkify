@@ -43,6 +43,13 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
     }
+    applicationVariants.all { variant ->
+        variant.outputs.all { output ->
+            if (variant.buildType.name == "release" && android.defaultConfig.versionName) {
+                output.outputFileName = "Turkify-Android-Release-v${android.defaultConfig.versionName}.apk"
+            }
+        }
+    }
 }
 
 chaquopy {
