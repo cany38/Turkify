@@ -168,7 +168,14 @@ export async function writeFileClaimingName(
  * "(Sped Up 1.2x)" into "(Sped U", an unbalanced leftover.
  */
 export function sanitizeMusicFileName(value: string, maxLength = 80): string {
-  const cleaned = stripTrailingDots(value.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim());
+  const cleaned = stripTrailingDots(
+    value
+      .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "")
+      .replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(/[\x00-\x1F\x7F\\/:*?"<>|]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  ).replace(/^[. ]+/, "");
   if (Array.from(cleaned).length <= maxLength) {
     if (cleaned.length === 0) return "parca";
     return escapeReservedStem(cleaned);

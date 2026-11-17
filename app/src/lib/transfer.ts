@@ -103,20 +103,32 @@ async function writeResponseToFile(response: Response, target: string, maxBytes:
   const body = response.body;
   if (!body) throw new Error("Bos dosya.");
   const stream = createWriteStream(target);
+  // A write failure (disk full, locked file, folder gone) destroys the
+  // stream and emits 'error'. Without a listener that is an uncaught event,
+  // and the 'drain' wait below never settles, so the transfer hangs forever.
+  let streamError: Error | null = null;
+  stream.on("error", (err) => {
+    streamError = err instanceof Error ? err : new Error(String(err));
+  });
   let written = 0;
   try {
     for await (const chunk of Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0])) {
       const buffer = chunk as Buffer;
       written += buffer.byteLength;
       if (written > maxBytes) throw new Error("Dosya cok buyuk.");
+      if (streamError) throw streamError;
       if (!stream.write(buffer)) {
-        await new Promise<void>((resolve) => stream.once("drain", resolve));
+        await new Promise<void>((resolve, reject) => {
+          stream.once("drain", resolve);
+          stream.once("error", reject);
+        });
       }
     }
     await new Promise<void>((resolve, reject) => {
       stream.end(() => resolve());
-      stream.on("error", reject);
+      stream.once("error", reject);
     });
+    if (streamError) throw streamError;
   } catch (error) {
     stream.destroy();
     throw error;
@@ -334,6 +346,32 @@ export function cancelTransfer(id: string): boolean {
   if (!controller) return false;
   controller.abort();
   return true;
+}
+
+/** How long a finished transfer stays listable for the progress row. */
+const FINISHED_JOB_TTL_MS = 10 * 60 * 1000;
+/** And how many of them: the row only ever shows the newest. */
+const MAX_FINISHED_JOBS = 8;
+
+/**
+ * Drops finished transfers: the map is keyed by a fresh uuid per run, so
+ * without this every transfer ever started stays in memory for the life of
+ * the server process.
+ */
+function sweepFinishedJobs(): void {
+  const finished = [...transferJobs.values()].filter((job) => job.state !== "running");
+  const newest = finished
+    .slice()
+    .sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0))
+    .slice(0, MAX_FINISHED_JOBS);
+  const keep = new Set(newest.map((job) => job.id));
+  for (const job of finished) {
+    const expired = job.finishedAt !== null && Date.now() - job.finishedAt > FINISHED_JOB_TTL_MS;
+    if (expired || !keep.has(job.id)) {
+      transferJobs.delete(job.id);
+      transferAborts.delete(job.id);
+    }
+  }
 }
 
 function authHeaders(token: string | undefined): Record<string, string> {
@@ -1176,6 +1214,9 @@ export function startTransfer(
       job.currentFile = null;
       job.finishedAt = Date.now();
       transferAborts.delete(id);
+      // The map is keyed by a fresh uuid per run, so without this every
+      // transfer ever started stays in memory for the life of the process.
+      sweepFinishedJobs();
     }
   })();
 

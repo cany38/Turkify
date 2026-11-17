@@ -46,7 +46,7 @@ const stripExtensionAttrs = `(function(){var n=["bis_skin_checked","bis_register
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
-      lang="en"
+      lang="tr"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
       <head>

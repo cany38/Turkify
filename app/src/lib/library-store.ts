@@ -70,7 +70,7 @@ function cleanPlaylist(value: unknown): Playlist | null {
   const cleaned: Playlist = {
     id: value.id.trim(),
     name,
-    trackIds: cleanIdList(value.trackIds, MAX_TRACK_IDS_PER_PLAYLIST),
+    trackIds: cleanIdList(value.trackIds, Number.MAX_SAFE_INTEGER).slice(-MAX_TRACK_IDS_PER_PLAYLIST),
     createdAt,
   };
   if (Array.isArray(value.importedTracks)) {
@@ -113,9 +113,9 @@ function cleanPlaylist(value: unknown): Playlist | null {
           ...(typeof item.localTrackId === "string" ? { localTrackId: item.localTrackId } : {}),
         });
       }
-      if (importedTracks.length >= MAX_TRACK_IDS_PER_PLAYLIST) break;
     }
-    if (importedTracks.length) cleaned.importedTracks = importedTracks;
+    // Imported tracks are appended too: past the cap the oldest go.
+    if (importedTracks.length) cleaned.importedTracks = importedTracks.slice(-MAX_TRACK_IDS_PER_PLAYLIST);
   }
   if (typeof value.spotifyId === "string" && value.spotifyId.length <= MAX_ID_LENGTH) cleaned.spotifyId = value.spotifyId;
   if (typeof value.youtubeId === "string" && value.youtubeId.length <= MAX_ID_LENGTH) cleaned.youtubeId = value.youtubeId;
@@ -144,12 +144,12 @@ export function sanitizeLibraryState(input: unknown): LibraryState | null {
   for (const item of input.playlists) {
     const cleaned = cleanPlaylist(item);
     if (cleaned) playlists.push(cleaned);
-    if (playlists.length >= MAX_PLAYLISTS) break;
   }
   return {
     // Likes are appended, so past the cap the oldest go, never the newest.
     likedIds: cleanIdList(input.likedIds, Number.MAX_SAFE_INTEGER).slice(-MAX_LIKED_IDS),
-    playlists,
+    // Lists are appended too, so the same rule applies here.
+    playlists: playlists.slice(-MAX_PLAYLISTS),
     // Removals are appended too (see removeLibraryTrack), so the same rule
     // applies: past the cap the oldest go, never the newest.
     removedTrackIds: cleanIdList(input.removedTrackIds, Number.MAX_SAFE_INTEGER).slice(

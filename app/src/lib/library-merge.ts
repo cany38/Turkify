@@ -1,4 +1,4 @@
-import type { ExternalTrack, LibraryState, Playlist } from "./types";
+import type { ExternalTrack, ImportedPlaylistTrack, LibraryState, Playlist } from "./types";
 import { remapLibraryState } from "./library-identity";
 
 /**
@@ -32,6 +32,7 @@ export function mergeLibraryChanges(
       origin.externalTracks ?? [],
       mine.externalTracks ?? [],
       theirs.externalTracks ?? [],
+      sameExternalTrack,
     ),
   };
 }
@@ -58,22 +59,44 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
  * cover or artist corrected on one side must read as a change, or the
  * server copy silently overwrites the correction.
  */
+function sameExternalTrack(a: ExternalTrack, b: ExternalTrack): boolean {
+  return (
+    a.id === b.id &&
+    a.source === b.source &&
+    a.title === b.title &&
+    a.artist === b.artist &&
+    a.album === b.album &&
+    a.duration === b.duration &&
+    a.cover === b.cover
+  );
+}
+
 function sameExternalTracks(a: readonly ExternalTrack[], b: readonly ExternalTrack[]): boolean {
   return (
     a.length === b.length &&
     a.every((track, index) => {
       const other = b[index];
-      return (
-        other !== undefined &&
-        track.id === other.id &&
-        track.source === other.source &&
-        track.title === other.title &&
-        track.artist === other.artist &&
-        track.album === other.album &&
-        track.duration === other.duration &&
-        track.cover === other.cover
-      );
+      return other !== undefined && sameExternalTrack(track, other);
     })
+  );
+}
+
+/** The same field-level rule for a list's imported tracks. */
+function sameImportedTrack(a: ImportedPlaylistTrack, b: ImportedPlaylistTrack): boolean {
+  return (
+    a.id === b.id &&
+    a.title === b.title &&
+    a.artist === b.artist &&
+    a.album === b.album &&
+    a.duration === b.duration &&
+    a.cover === b.cover &&
+    a.source === b.source &&
+    a.spotifyId === b.spotifyId &&
+    a.spotifyUrl === b.spotifyUrl &&
+    a.youtubeId === b.youtubeId &&
+    a.youtubeUrl === b.youtubeUrl &&
+    a.localTrackId === b.localTrackId &&
+    a.podcast === b.podcast
   );
 }
 
@@ -132,15 +155,37 @@ function reorderedShared(
   return baseShared.some((id, index) => id !== mineShared[index]);
 }
 
-function mergeById<T extends { id: string }>(base: readonly T[], mine: readonly T[], theirs: readonly T[]): T[] {
-  const before = new Set(base.map((item) => item.id));
+/**
+ * Merges two id-keyed lists against their shared base.
+ *
+ * `same` decides whether this side's copy of a base id is unchanged; when it
+ * is not, this side's version replaces the other side's, so a metadata fix
+ * made here is not overwritten by the older server copy.
+ */
+function mergeById<T extends { id: string }>(
+  base: readonly T[],
+  mine: readonly T[],
+  theirs: readonly T[],
+  same: (a: T, b: T) => boolean = (a, b) => a.id === b.id,
+): T[] {
+  const before = new Map(base.map((item) => [item.id, item]));
   const now = new Set(mine.map((item) => item.id));
   const out = theirs.filter((item) => !before.has(item.id) || now.has(item.id));
   const seen = new Set(out.map((item) => item.id));
   for (const item of mine) {
-    if (before.has(item.id) || seen.has(item.id)) continue;
-    seen.add(item.id);
-    out.push(item);
+    const original = before.get(item.id);
+    if (original === undefined) {
+      // Added here since the last sync.
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+      continue;
+    }
+    // Changed here since the last sync: this side's copy wins.
+    if (!same(original, item)) {
+      const index = out.findIndex((entry) => entry.id === item.id);
+      if (index >= 0) out[index] = item;
+    }
   }
   return out;
 }
@@ -184,7 +229,12 @@ function mergePlaylist(before: Playlist | null, own: Playlist, their: Playlist):
     if (value === undefined) delete merged[key];
     else merged[key] = value;
   }
-  const imported = mergeById(before?.importedTracks ?? [], own.importedTracks ?? [], their.importedTracks ?? []);
+  const imported = mergeById(
+    before?.importedTracks ?? [],
+    own.importedTracks ?? [],
+    their.importedTracks ?? [],
+    sameImportedTrack,
+  );
   if (imported.length > 0) merged.importedTracks = imported;
   else delete merged.importedTracks;
   return merged;

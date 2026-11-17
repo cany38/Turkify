@@ -19,7 +19,7 @@ export function YoutubeLinkSearch(p: Props) {
   const requestIdRef = useRef(0);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); const raw = value.trim(); const requestId = requestIdRef.current + 1; requestIdRef.current = requestId; setSearched(true); setTrack(null); setError(null);
-    if (!parseYoutubeVideoId(raw)) { setError(strings.invalidLink); return; }
+    if (!parseYoutubeVideoId(raw)) { setLoading(false); setError(strings.invalidLink); return; }
     setLoading(true);
     try { const headers: Record<string, string> = {}; if (p.youtubeKey?.apiKey) headers["x-youtube-api-key"] = p.youtubeKey.apiKey; const res = await fetch(`/api/youtube/link?url=${encodeURIComponent(raw)}`, { headers }); const data = await res.json().catch(() => ({})) as { track?: ExternalTrack; usedBackupKey?: boolean }; if (requestIdRef.current !== requestId) return; reportBackupKey(data.usedBackupKey === true); if (!res.ok || !data.track || data.track.source !== "youtube") throw new Error(strings.fetchError); setTrack(p.podcast ? { ...data.track, podcast: true } : data.track); } catch { if (requestIdRef.current !== requestId) return; setError(strings.fetchError); } finally { if (requestIdRef.current === requestId) setLoading(false); }
   };

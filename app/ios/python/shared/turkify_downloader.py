@@ -410,6 +410,7 @@ def _download_video(
     progress: Any = None,
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
     default_search: str | None = None,
+    search_query: str | None = None,
 ) -> dict[str, Any]:
     if ydl_factory is None:
         from yt_dlp import YoutubeDL
@@ -486,7 +487,7 @@ def _download_video(
         attempt = 0
         used_fallback = False
         used_alternate = False
-        alternate_query = target if default_search else title
+        alternate_query = search_query if search_query is not None else title
         while True:
             try:
                 with ydl_factory(v_options) as downloader:
@@ -651,6 +652,7 @@ def _download(
     default_search: str | None = None,
     audio_format: str = "aac",
     video_height: int = 0,
+    search_query: str | None = None,
 ) -> dict[str, Any]:
     root = Path(music_directory).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -673,6 +675,7 @@ def _download(
             progress=progress,
             ydl_factory=ydl_factory,
             default_search=default_search,
+            search_query=search_query,
         )
 
     output_template = str(root / f"{file_id}.%(ext)s")
@@ -705,9 +708,11 @@ def _download(
         attempt = 0
         used_fallback = False
         used_alternate = False
-        # What to search with when the video itself is walled: the query for a
-        # search download, otherwise the track title the caller passed.
-        alternate_query = target if default_search else title
+        # What to search with when the video itself is walled: the plain query
+        # for a search download, otherwise the track title the caller passed.
+        # Never `target`: in a search download it is already "ytsearch1:<query>"
+        # and wrapping it again asks yt-dlp to search for that literal string.
+        alternate_query = search_query if search_query is not None else title
         while True:
             try:
                 with ydl_factory(options) as downloader:
@@ -841,7 +846,7 @@ def download_search(
             # fallback has nothing to add - and would turn that URL into a
             # "search query" the moment an age gate asks for another upload.
             search_fallback = None
-    return _download(target, title, music_directory, progress, ydl_factory, search_fallback, audio_format, video_height)
+    return _download(target, title, music_directory, progress, ydl_factory, search_fallback, audio_format, video_height, search_query=cleaned)
 
 
 def download_search_json(

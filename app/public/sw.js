@@ -1,4 +1,4 @@
-const CACHE_NAME = "turkify-pwa-shell-v1";
+const CACHE_NAME = "turkify-pwa-shell-v2";
 const APP_SHELL = [
   "/pwa",
   "/manifest.webmanifest",
@@ -70,6 +70,8 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
     return;
   }
+  // The manifest is generated per request and carries the LAN token.
+  if (url.pathname === "/manifest.webmanifest") return;
 
   // BUG #028: Range requests (audio/video streaming) must bypass Cache API directly to network
   // to prevent TypeError and enable browser native range/seek handling.

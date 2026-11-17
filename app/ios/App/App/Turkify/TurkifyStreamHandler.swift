@@ -78,11 +78,11 @@ final class TurkifyStreamHandler: NSObject, WKURLSchemeHandler {
     private func startLocal(_ state: StreamState, url: URL) {
         let query = url.query ?? ""
         if let cached = TurkifyStreamCache.take(query) {
-            guard let upstream = URL(string: cached) else {
+            guard let upstream = URL(string: cached.url) else {
                 state.fail(with: URLError(.badURL))
                 return
             }
-            proxy(state, upstream: upstream, cookie: nil)
+            proxy(state, upstream: upstream, cookie: nil, headers: cached.headers)
             return
         }
 
@@ -133,23 +133,31 @@ final class TurkifyStreamHandler: NSObject, WKURLSchemeHandler {
                     state.fail(with: URLError(.cannotFindHost))
                     return
                 }
-                TurkifyStreamCache.store(query, url: address)
+                let headers = TurkifyStreamHandler.headerDictionary(resolved["headers"])
+                TurkifyStreamCache.store(query, url: address, headers: headers)
 
                 // Return result to main thread callback
                 DispatchQueue.main.async { [weak self, weak state] in
                     guard let self = self, let state = state else { return }
                     guard !state.isStopped, !state.isFinished else { return }
-                    self.proxy(state, upstream: upstream, cookie: nil)
+                    self.proxy(state, upstream: upstream, cookie: nil, headers: headers)
                 }
             }
         }
     }
 
     /// Streams an upstream address through to WebKit, Range included.
-    private func proxy(_ state: StreamState, upstream: URL, cookie: String?) {
+    private func proxy(_ state: StreamState, upstream: URL, cookie: String?,
+                       headers: [String: String] = [:]) {
         guard !state.isStopped, !state.isFinished else { return }
 
         var request = URLRequest(url: upstream)
+        // The resolver's own headers first (User-Agent, Accept, ...): the
+        // source rejects a request that arrives with URLSession's defaults.
+        // Range, If-Range and the pairing cookie are set below and win.
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         if let cookie = cookie {
             request.setValue(cookie, forHTTPHeaderField: "Cookie")
             if let token = TurkifyLanServer.cookieValue(cookie, name: "turkify_lan") {
@@ -171,8 +179,22 @@ final class TurkifyStreamHandler: NSObject, WKURLSchemeHandler {
 
         let task = session.dataTask(with: request)
         state.urlSessionTask = task
+        state.recordUpstreamHeaders(Array(headers.keys))
         streamDelegate.bind(state, to: task)
         task.resume()
+    }
+
+    /// The resolver's upstream headers as a plain dictionary; anything that is
+    /// not a string-to-string map is ignored.
+    private static func headerDictionary(_ value: Any?) -> [String: String] {
+        guard let raw = value as? [String: Any] else { return [:] }
+        var headers: [String: String] = [:]
+        for (key, item) in raw {
+            if let text = item as? String, !text.isEmpty {
+                headers[key] = text
+            }
+        }
+        return headers
     }
 
     /// Query parameter from a raw query string, percent-decoded.
@@ -210,9 +232,25 @@ private final class StreamState {
     private let lock = NSLock()
     private(set) var isStopped = false
     private(set) var isFinished = false
+    private var upstreamHeaderNames: [String] = []
 
     init(task: WKURLSchemeTask) {
         self.schemeTask = task
+    }
+
+    /// The header names the resolver supplied for the original upstream host.
+    /// A redirect to another host has to drop them, the way the pairing
+    /// headers are dropped.
+    func recordUpstreamHeaders(_ names: [String]) {
+        lock.lock()
+        upstreamHeaderNames = names
+        lock.unlock()
+    }
+
+    func recordedUpstreamHeaders() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return upstreamHeaderNames
     }
 
     func stop() {
@@ -235,7 +273,10 @@ private final class StreamState {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.lock.lock()
-            guard !self.isStopped, !self.isFinished else {
+            // BUG-6-A9-02: only isStopped is checked here. finish() sets
+            // isFinished on the URLSession delegate queue, so a block queued
+            // before the finish block would see it set and drop the response.
+            guard !self.isStopped else {
                 self.lock.unlock()
                 return
             }
@@ -256,7 +297,9 @@ private final class StreamState {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             self.lock.lock()
-            guard !self.isStopped, !self.isFinished else {
+            // BUG-6-A9-02: the finish block is queued after this one, so a
+            // set isFinished must not make this block drop the last bytes.
+            guard !self.isStopped else {
                 self.lock.unlock()
                 return
             }
@@ -424,15 +467,38 @@ private final class StreamDelegate: NSObject, URLSessionDataDelegate {
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
+        // SEC-03: the cleartext rule holds on every hop, not only on the first
+        // address. A redirect to plain http outside the trusted ranges is
+        // refused, the way Android's proxy re-checks each hop by hand.
+        let st = state(for: task)
+        guard let target = request.url, let targetScheme = target.scheme?.lowercased() else {
+            st?.fail(with: URLError(.badURL))
+            completionHandler(nil)
+            return
+        }
+        if targetScheme != "https" {
+            guard targetScheme == "http", let host = target.host,
+                  TurkifySupport.isTrustworthyCleartextHost(host) else {
+                st?.fail(with: URLError(.appTransportSecurityRequiresSecureConnection))
+                completionHandler(nil)
+                return
+            }
+        }
+
         // BUG #025: CDN and YouTube streams redirect (HTTP 302/307). Follow them.
         var newReq = request
         if newReq.url?.host != response.url?.host {
             newReq.setValue(nil, forHTTPHeaderField: "Cookie")
             newReq.setValue(nil, forHTTPHeaderField: "Authorization")
             newReq.setValue(nil, forHTTPHeaderField: "X-Turkify-Token")
+            // BUG-6-A9-01: the resolver's headers were minted for the original
+            // host; a different host gets a clean request instead.
+            for name in st?.recordedUpstreamHeaders() ?? [] {
+                newReq.setValue(nil, forHTTPHeaderField: name)
+            }
         }
         // BUG #154: Carry Range header across redirects so seeking works seamlessly.
-        if let st = state(for: task) {
+        if let st = st {
             if let range = st.schemeTask.request.value(forHTTPHeaderField: "Range") {
                 newReq.setValue(range, forHTTPHeaderField: "Range")
             } else if let headers = st.schemeTask.request.allHTTPHeaderFields {

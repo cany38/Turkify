@@ -9,6 +9,7 @@ import type { DiscoverSide, DiscoverState } from "../hooks/use-discover";
 import type { AudioFormat } from "../lib/audio-format";
 import { buildDiscoverBlocks, type DiscoverBlock } from "../lib/discover";
 import { decodeHtmlEntities } from "../lib/html-entities";
+import { sanitizeDownloadStem } from "../lib/media-formats";
 import { DEFAULT_PODCAST_QUALITY, PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
 import type { ExternalTrack } from "../lib/types";
 import { useStableHandler } from "../lib/use-stable-handler";
@@ -49,11 +50,10 @@ let shownByFeed: { builtAt: number; shown: number } | null = null;
  * song downloaded under another source id still reads as downloaded.
  */
 function trackStemKey(track: ExternalTrack): string {
-  const title = decodeHtmlEntities(track.title);
-  const artist = decodeHtmlEntities(track.artist);
-  const joined = [title, artist].filter(Boolean).join(" - ").slice(0, 80);
-  const cleaned = joined.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return (cleaned || "parca").toLowerCase();
+  const joined = [decodeHtmlEntities(track.title), decodeHtmlEntities(track.artist)]
+    .filter(Boolean)
+    .join(" - ");
+  return sanitizeDownloadStem(joined).toLowerCase();
 }
 
 interface DiscoverProps {

@@ -195,7 +195,8 @@ async function runResolve(
     // while the embedded player cannot solve YouTube's challenge without it.
     pushJsRuntimeArgs(args);
   }
-  args.push(target);
+  // "--" separator prevents the target from being parsed as CLI options (BUG #102)
+  args.push("--", target);
 
   const result = await runCommand(
     process.env.TURKIFY_PYTHON || "python3",
@@ -253,7 +254,8 @@ async function runResolveAlternates(
     "--ignore-errors",
   ];
   pushCookies(args);
-  args.push(`ytsearch5:${cleaned}`);
+  // "--" separator prevents the query from being parsed as CLI options (BUG #102)
+  args.push("--", `ytsearch5:${cleaned}`);
 
   const result = await runCommand(
     process.env.TURKIFY_PYTHON || "python3",

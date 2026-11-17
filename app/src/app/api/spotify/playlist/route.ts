@@ -44,7 +44,7 @@ function mapPlaylistTrack(track: SpotifyApiPlaylistTrack): ImportedPlaylistTrack
 
 export async function POST(request: NextRequest) {
   const body = (await request.json().catch(() => null)) as { url?: string } | null;
-  const id = body?.url ? extractPlaylistId(body.url) : null;
+  const id = typeof body?.url === "string" ? extractPlaylistId(body.url) : null;
   if (!id) {
     return NextResponse.json(
       { error: "Geçerli bir Spotify playlist bağlantısı yapıştır." },

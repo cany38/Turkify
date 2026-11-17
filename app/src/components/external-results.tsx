@@ -11,6 +11,7 @@ import { useI18n } from "./locale-provider";
 import type { DownloadState } from "../hooks/use-download";
 import { useFormatInfo } from "../hooks/use-format-info";
 import { decodeHtmlEntities } from "../lib/html-entities";
+import { sanitizeDownloadStem } from "../lib/media-formats";
 import type { AudioFormat } from "../lib/audio-format";
 import type { FormatInfo } from "../lib/format-info-cache";
 import { PODCAST_QUALITIES, DEFAULT_PODCAST_QUALITY, type PodcastQuality } from "../lib/podcast";
@@ -99,11 +100,10 @@ const PAGE_SIZE = 10;
  * lowercase. Matches old downloads already in the folder.
  */
 function candidateStem(track: ExternalTrack): string {
-  const title = decodeHtmlEntities(track.title);
-  const artist = decodeHtmlEntities(track.artist);
-  const joined = [title, artist].filter(Boolean).join(" - ").slice(0, 80);
-  const cleaned = joined.replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  return (cleaned || "parca").toLowerCase();
+  const joined = [decodeHtmlEntities(track.title), decodeHtmlEntities(track.artist)]
+    .filter(Boolean)
+    .join(" - ");
+  return sanitizeDownloadStem(joined).toLowerCase();
 }
 
 /**

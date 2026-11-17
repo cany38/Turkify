@@ -748,6 +748,29 @@ function buildImpulseResponse(ctx: BaseAudioContext): AudioBuffer {
   return buffer;
 }
 
+/**
+ * Safe bounds for BiquadFilterNode parameters.
+ * Exceeding Nyquist or setting Q <= 0 or Q >> 50 causes filter instability / NaN bursts.
+ */
+export function clampFilterFrequency(freq: number, sampleRate = 44100): number {
+  if (!Number.isFinite(freq)) return 1000;
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 44100;
+  const nyquist = safeRate / 2;
+  // Keep strictly within [10 Hz, Nyquist - 10 Hz]
+  return Math.max(10, Math.min(Math.max(10, nyquist - 10), freq));
+}
+
+export function clampFilterQ(q: number): number {
+  if (!Number.isFinite(q)) return 1;
+  // Keep Q in stable audible resonance range [0.001, 30]
+  return Math.max(0.001, Math.min(30, q));
+}
+
+export function clampFilterGain(gain: number): number {
+  if (!Number.isFinite(gain)) return 0;
+  return Math.max(-40, Math.min(40, gain));
+}
+
 export interface RemixChain {
   input: AudioNode;
   output: AudioNode;
@@ -777,8 +800,8 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     if (index === 0) filter.type = "lowshelf";
     else if (index === EQ_FREQUENCIES.length - 1) filter.type = "highshelf";
     else filter.type = "peaking";
-    filter.frequency.value = frequency;
-    if (filter.type === "peaking") filter.Q.value = 1.1;
+    filter.frequency.value = clampFilterFrequency(frequency, ctx.sampleRate);
+    if (filter.type === "peaking") filter.Q.value = clampFilterQ(1.1);
     filter.gain.value = 0;
     return filter;
   });
@@ -787,6 +810,16 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
   const preFx = ctx.createGain();
   const eqHead = eqFilters[0];
   const eqTail = eqFilters[eqFilters.length - 1];
+
+  // Limiter at the equalizer output: prevents bass boosts or stacked band gains
+  // from exceeding 0 dBFS and clipping / distorting at the output.
+  const eqLimiter = ctx.createDynamicsCompressor();
+  eqLimiter.threshold.value = -1;
+  eqLimiter.knee.value = 0;
+  eqLimiter.ratio.value = 20;
+  eqLimiter.attack.value = 0.003;
+  eqLimiter.release.value = 0.12;
+
   if (eqHead && eqTail) {
     input.connect(eqHead);
     for (let i = 0; i < eqFilters.length - 1; i += 1) {
@@ -794,14 +827,15 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       const next = eqFilters[i + 1];
       if (current && next) current.connect(next);
     }
-    eqTail.connect(preFx);
+    eqTail.connect(eqLimiter);
+    eqLimiter.connect(preFx);
   } else {
     input.connect(preFx);
   }
 
   const bassFilter = ctx.createBiquadFilter();
   bassFilter.type = "lowshelf";
-  bassFilter.frequency.value = 120;
+  bassFilter.frequency.value = clampFilterFrequency(120, ctx.sampleRate);
 
   const dryGain = ctx.createGain();
   const wetGain = ctx.createGain();
@@ -828,11 +862,11 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
   convolver.normalize = false;
   convolver.buffer = buildImpulseResponse(ctx);
   wetHighPass.type = "highpass";
-  wetHighPass.frequency.value = 180;
-  wetHighPass.Q.value = 0.7;
+  wetHighPass.frequency.value = clampFilterFrequency(180, ctx.sampleRate);
+  wetHighPass.Q.value = clampFilterQ(0.7);
   wetLowPass.type = "lowpass";
-  wetLowPass.frequency.value = 7_600;
-  wetLowPass.Q.value = 0.7;
+  wetLowPass.frequency.value = clampFilterFrequency(7_600, ctx.sampleRate);
+  wetLowPass.Q.value = clampFilterQ(0.7);
 
   dryGain.gain.value = 1;
   wetGain.gain.value = 0;
@@ -953,7 +987,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     if (wantWet) linkWet(true);
     if (wantLeveler) linkLeveler(true);
     if (firstApply) {
-      bassFilter.gain.setValueAtTime(bassDb, now);
+      bassFilter.gain.setValueAtTime(clampFilterGain(bassDb), now);
       dryGain.gain.setValueAtTime(dry, now);
       wetGain.gain.setValueAtTime(wet, now);
       masterGain.gain.setValueAtTime(master, now);
@@ -967,7 +1001,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       linkWet(wantWet);
       linkLeveler(wantLeveler);
     } else {
-      bassFilter.gain.setTargetAtTime(bassDb, now, SMOOTHING_TIME);
+      bassFilter.gain.setTargetAtTime(clampFilterGain(bassDb), now, SMOOTHING_TIME);
       dryGain.gain.setTargetAtTime(dry, now, SMOOTHING_TIME);
       wetGain.gain.setTargetAtTime(wet, now, SMOOTHING_TIME);
       masterGain.gain.setTargetAtTime(master, now, SMOOTHING_TIME);
@@ -993,7 +1027,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     const now = ctx.currentTime;
     for (let i = 0; i < eqFilters.length; i += 1) {
       const filter = eqFilters[i];
-      if (filter) filter.gain.setTargetAtTime(next[i] ?? 0, now, SMOOTHING_TIME);
+      if (filter) filter.gain.setTargetAtTime(clampFilterGain(next[i] ?? 0), now, SMOOTHING_TIME);
     }
   }
 
@@ -1028,6 +1062,11 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
       } catch {
         // ignore
       }
+    }
+    try {
+      eqLimiter.disconnect();
+    } catch {
+      // ignore
     }
     try {
       preFx.disconnect();

@@ -48,7 +48,9 @@ const MAX_EXTERNAL_TRACKS = 2_000;
 const MAX_ID_LENGTH = 512;
 const MAX_TEXT_LENGTH = 200;
 
-const AUDIO_TYPES: Record<string, string> = {
+// The archive carries video podcasts too, so the map covers both containers.
+// `.webm` is listed once as audio (it plays either way).
+const MEDIA_TYPES: Record<string, string> = {
   ".mp3": "audio/mpeg",
   ".m4a": "audio/mp4",
   ".aac": "audio/aac",
@@ -58,6 +60,10 @@ const AUDIO_TYPES: Record<string, string> = {
   ".webm": "audio/webm",
   ".wav": "audio/wav",
   ".flac": "audio/flac",
+  ".mp4": "video/mp4",
+  ".m4v": "video/x-m4v",
+  ".mkv": "video/x-matroska",
+  ".mov": "video/quicktime",
 };
 const COVER_TYPES: Record<string, string> = {
   ".jpg": "image/jpeg",
@@ -247,7 +253,7 @@ function cleanManifest(value: unknown): TransferManifest {
   for (const item of value.tracks) {
     if (!isRecord(item) || typeof item.entry !== "string") continue;
     const fileName = item.fileName;
-    if (!isPlainName(fileName, AUDIO_TYPES)) continue;
+    if (!isPlainName(fileName, MEDIA_TYPES)) continue;
     const rawCover = isRecord(item.cover) ? item.cover : null;
     const coverName = rawCover?.fileName;
     const cover = rawCover && typeof rawCover.entry === "string" && isPlainName(coverName, COVER_TYPES)
@@ -476,7 +482,7 @@ export async function importTransferArchive(
         : {
             id: createStableId(),
             fileName: track.fileName,
-            blob: archive.slice(audio.offset, audio.offset + audio.size, AUDIO_TYPES[extensionOf(track.fileName)]),
+            blob: archive.slice(audio.offset, audio.offset + audio.size, MEDIA_TYPES[extensionOf(track.fileName)]),
             size: audio.size,
             modifiedAt: stamp,
             meta: track.meta,

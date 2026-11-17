@@ -7,8 +7,10 @@
     "build": "next build --webpack",
     "start": "next start --hostname 127.0.0.1 --port 3404",
     "lint": "eslint",
-    "test": "playwright test",
     "typecheck": "tsc --noEmit",
+    "test": "playwright test --project=unit",
+    "test:all": "playwright test",
+    "test:codec": "playwright test tests/audio-format.spec.ts tests/library-identity.spec.ts --workers=1",
     "test:unit": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/*.spec.mjs",
     "mobile:build": "vite build --config vite.mobile.config.mts",
     "mobile:sync": "npm run mobile:build && cap sync ios"

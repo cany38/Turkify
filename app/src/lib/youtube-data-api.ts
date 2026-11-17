@@ -1,6 +1,6 @@
 import type { YoutubeTrack } from "./types";
 import { decodeHtmlEntities } from "./html-entities";
-import { searchYoutube, lookupYoutubeVideo, trendingYoutube, tagYoutubePageToken, parseYoutubePageToken } from "./youtube-web";
+import { searchYoutube, lookupYoutubeVideo, trendingYoutube, tagYoutubePageToken, parseYoutubePageToken, MAX_TRACK_SECONDS, MAX_PODCAST_SECONDS } from "./youtube-web";
 
 /**
  * YouTube through the official Data API v3: the backup road.
@@ -57,6 +57,7 @@ interface YoutubeSearchItem {
   snippet?: {
     title?: string;
     channelTitle?: string;
+    liveBroadcastContent?: string;
     thumbnails?: YoutubeThumbnails;
   };
 }
@@ -84,6 +85,10 @@ function mapSearchItem(item: YoutubeSearchItem, duration: number, podcast: boole
   const videoId = item.id?.videoId;
   const title = decodeHtmlEntities(item.snippet?.title ?? "").trim();
   if (!videoId || !title) return null;
+  // A live broadcast has no fixed length and does not play back like a song.
+  if (item.snippet?.liveBroadcastContent === "live") return null;
+  const maxSeconds = podcast ? MAX_PODCAST_SECONDS : MAX_TRACK_SECONDS;
+  if (duration > 0 && duration > maxSeconds) return null;
   return {
     id: `youtube-${videoId}`,
     title,

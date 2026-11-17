@@ -152,7 +152,14 @@ final class TurkifyLanServer {
         startedAt = nil
         storage = nil
         lock.unlock()
-        if fd >= 0 { close(fd) }
+        if fd >= 0 {
+            // BUG-6-A9-04: wake the thread parked in accept() before the
+            // descriptor goes away. A bare close() on a socket another thread
+            // is accepting on is undefined, and the loop can stay parked on a
+            // number a later start() hands out again.
+            shutdown(fd, SHUT_RDWR)
+            close(fd)
+        }
     }
 
     /// Binds and listens on one port; throws when it is taken.
@@ -186,6 +193,14 @@ final class TurkifyLanServer {
 
     private func acceptLoop(_ fd: Int32) {
         while true {
+            // BUG-6-A9-04: a later start() may have replaced the listener. This
+            // loop's descriptor is stale then, and accepting on it would serve
+            // the new socket from two loops.
+            lock.lock()
+            let current = listenFD
+            lock.unlock()
+            if current != fd { return }
+
             var clientAddr = sockaddr_in()
             var length = socklen_t(MemoryLayout<sockaddr_in>.size)
             let client = withUnsafeMutablePointer(to: &clientAddr) {
@@ -194,6 +209,7 @@ final class TurkifyLanServer {
                 }
             }
             if client < 0 {
+                if errno == EINTR { continue }
                 // Closed by stop(), or the interface went away.
                 return
             }

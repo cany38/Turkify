@@ -50,6 +50,23 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
+        // BUG-6-A9-03: the routes that reach the network run on a global queue.
+        // A serial work queue would hold every other bridge call (playback
+        // state, library, download progress) behind their 12-20 s timeouts.
+        // The lazy services are resolved here, on the serial queue, so two
+        // concurrent network calls cannot race their initialisation.
+        if TurkifyPlugin.isNetworkRoute(route, method: method) {
+            let search = searchService
+            let verify = verifyService
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self = self else { return }
+                self.dispatchNetwork(call, route: route, url: url, method: method,
+                                     body: body, headers: headers,
+                                     search: search, verify: verify)
+            }
+            return
+        }
+
         // Binary uploads (the Files page) arrive base64-encoded; decode once
         // here so the media route can write raw bytes.
         var bodyData = body.map { Data($0.utf8) }
@@ -73,12 +90,6 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 ])
             case ("/api/system-insets", "GET"):
                 systemInsets(call)
-            case ("/api/search", "GET"):
-                let result = searchService.search(url, headers)
-                resolve(call, result.status, result.body, nil)
-            case ("/api/youtube/link", "GET"):
-                let result = searchService.youtubeLink(url, headers)
-                resolve(call, result.status, result.body, nil)
             case ("/api/suggest", "GET"):
                 // Fires on nearly every keystroke; off the serial queue so a
                 // slow answer never holds up search or library calls.
@@ -89,8 +100,6 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                     let result = service.suggest(url)
                     self.resolve(call, result.status, result.body, nil)
                 }
-            case ("/api/format", "GET"):
-                formatProbe(call, requestUrl: url)
             case ("/api/library", "GET"):
                 resolveJson(call, 200, TurkifyStorage.shared.readLibraryResponse())
             case ("/api/library", "PUT"):
@@ -114,8 +123,6 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 startDownload(call, body)
             case ("/api/download/cancel", "POST"):
                 resolveJson(call, 200, ["cancelled": cancelDownloads(body)])
-            case ("/api/devices", "GET"):
-                devicesGet(call)
             case ("/api/devices", "PUT"):
                 _ = try TurkifyDeviceStore.shared.write(body)
                 devicesGet(call)
@@ -124,20 +131,6 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 resolveJson(call, 200, ["job": job?.toJson() ?? NSNull()])
             case ("/api/transfer", "POST"):
                 transferPost(call, body)
-            case ("/api/youtube/verify", "POST"):
-                resolve(call, 200, verifyService.verifyYoutube(body),
-                        ["Content-Type": "application/x-ndjson; charset=utf-8"])
-            case ("/api/spotify/playlist", "POST"):
-                playlistRoute(call, body, youtube: false)
-            case ("/api/spotify/similar", "GET"):
-                similarRoute(call, requestUrl: url)
-            case ("/api/youtube/trending", "GET"):
-                let result = searchService.trending(url)
-                resolve(call, result.status, result.body, nil)
-            case ("/api/youtube/playlist", "POST"):
-                playlistRoute(call, body, youtube: true)
-            case ("/api/stream/resolve", "GET"):
-                streamResolve(call, requestUrl: url)
             case ("/api/codec-migration", "GET"):
                 migrationGet(call)
             case ("/api/codec-migration", "POST"):
@@ -176,6 +169,61 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             resolveJson(call, 500, TurkifySupport.jsonError("iOS işlemi başarısız: \(error.localizedDescription)"))
         } catch {
             resolveJson(call, 500, TurkifySupport.jsonError("iOS işlemi başarısız: \(error.localizedDescription)"))
+        }
+    }
+
+    /// The routes whose handlers block on the network or on a Python run.
+    /// Everything else stays on the serial work queue, where its lazy services
+    /// and storage locks are safe.
+    private static func isNetworkRoute(_ route: String, method: String) -> Bool {
+        switch (route, method) {
+        case ("/api/search", "GET"),
+             ("/api/youtube/link", "GET"),
+             ("/api/youtube/trending", "GET"),
+             ("/api/format", "GET"),
+             ("/api/devices", "GET"),
+             ("/api/stream/resolve", "GET"),
+             ("/api/spotify/similar", "GET"),
+             ("/api/youtube/verify", "POST"),
+             ("/api/spotify/playlist", "POST"),
+             ("/api/youtube/playlist", "POST"):
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// BUG-6-A9-03: the network half of `dispatch`, run on a global queue.
+    private func dispatchNetwork(_ call: CAPPluginCall, route: String, url: String,
+                                 method: String, body: String?, headers: JSObject,
+                                 search: TurkifySearchService, verify: TurkifyVerify) {
+        switch (route, method) {
+        case ("/api/search", "GET"):
+            let result = search.search(url, headers)
+            resolve(call, result.status, result.body, nil)
+        case ("/api/youtube/link", "GET"):
+            let result = search.youtubeLink(url, headers)
+            resolve(call, result.status, result.body, nil)
+        case ("/api/youtube/trending", "GET"):
+            let result = search.trending(url)
+            resolve(call, result.status, result.body, nil)
+        case ("/api/format", "GET"):
+            formatProbe(call, requestUrl: url)
+        case ("/api/devices", "GET"):
+            devicesGet(call)
+        case ("/api/stream/resolve", "GET"):
+            streamResolve(call, requestUrl: url)
+        case ("/api/spotify/similar", "GET"):
+            similarRoute(call, requestUrl: url)
+        case ("/api/youtube/verify", "POST"):
+            resolve(call, 200, verify.verifyYoutube(body),
+                    ["Content-Type": "application/x-ndjson; charset=utf-8"])
+        case ("/api/spotify/playlist", "POST"):
+            playlistRoute(call, body, youtube: false)
+        case ("/api/youtube/playlist", "POST"):
+            playlistRoute(call, body, youtube: true)
+        default:
+            resolveJson(call, 501, TurkifySupport.jsonError("Bu özellik iOS paketine henüz bağlanmadı."))
         }
     }
 
@@ -593,7 +641,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
         var coverFile: String?
         do {
             let stem = String(safeName[..<(safeName.lastIndex(of: ".") ?? safeName.endIndex)])
-            coverFile = saveCover(payload["cover"] as? String ?? "", stem: stem)
+            coverFile = saveCover(payload["cover"] as? String ?? "", stem: stem, libraryId: libraryId)
             try TurkifyStorage.shared.saveTrackMetadata(safeName, payload, coverFile, libraryId)
             // BUG #150: Exclude downloaded audio and cover from iCloud backup
             TurkifyStorage.excludeFromBackup(audio)
@@ -684,9 +732,15 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func finishDownload(_ progressId: String) {
         downloadLock.lock()
-        downloadProgressPaths.removeValue(forKey: progressId)
+        let path = downloadProgressPaths.removeValue(forKey: progressId)
         downloadCancelled.remove(progressId)
         downloadLock.unlock()
+        // BUG-6-A9-05: the progress and cancel files are per-download scratch;
+        // nothing removes them once the id is dropped, so they pile up in tmp.
+        if let path = path {
+            try? FileManager.default.removeItem(atPath: path)
+            try? FileManager.default.removeItem(atPath: path + ".cancel")
+        }
     }
 
     private func isCancelled(_ progressId: String) -> Bool {
@@ -813,18 +867,44 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 resolveJson(call, 502, TurkifySupport.jsonError(resolved["error"] as? String ?? "Akış bulunamadı."))
                 return
             }
-            TurkifyStreamCache.store(query, url: url)
+            // BUG-6-A9-01: the resolver's headers ride along with the address,
+            // so the scheme handler can replay them on the upstream request.
+            var headers: [String: String] = [:]
+            if let raw = resolved["headers"] as? [String: Any] {
+                for (name, value) in raw {
+                    if let text = value as? String, !text.isEmpty {
+                        headers[name] = text
+                    }
+                }
+            }
+            TurkifyStreamCache.store(query, url: url, headers: headers)
             resolveJson(call, 200, ["ok": true])
         }
     }
 
     // MARK: - Small helpers
 
+    /// Cover downloads get their own session so the redirect guard can refuse
+    /// a hop that drops to plain http outside the trusted ranges; the shared
+    /// session follows redirects without asking.
+    private static let coverSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 12
+        configuration.timeoutIntervalForResource = 30
+        return URLSession(configuration: configuration,
+                          delegate: CoverRedirectGuard(),
+                          delegateQueue: nil)
+    }()
+
     /// Downloads a cover next to its track. Only https, only images, capped
     /// at 5 MB; anything else leaves the track with the default artwork.
-    private func saveCover(_ coverUrl: String, stem: String) -> String? {
+    ///
+    /// BUG-6-A9-06: the name carries the track's library id, so two tracks
+    /// whose audio names share a stem (song.m4a and song.mp3) no longer fight
+    /// over one cover file.
+    private func saveCover(_ coverUrl: String, stem: String, libraryId: String) -> String? {
         guard coverUrl.hasPrefix("https://"),
-              let target = TurkifyStorage.shared.safeChild(stem + ".jpg"),
+              let target = TurkifyStorage.shared.safeChild("\(stem)-\(libraryId).jpg"),
               let url = URL(string: coverUrl) else {
             return nil
         }
@@ -833,7 +913,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
 
         let semaphore = DispatchSemaphore(value: 0)
         let outcome = CoverOutcome()
-        let task = URLSession.shared.downloadTask(with: request) { location, response, _ in
+        let task = TurkifyPlugin.coverSession.downloadTask(with: request) { location, response, _ in
             defer { semaphore.signal() }
             guard let location = location,
                   let status = (response as? HTTPURLResponse)?.statusCode,
@@ -1101,15 +1181,16 @@ enum TurkifyStreamCache {
 
     private static let lock = NSLock()
     private static let maxEntries = 256
-    private static var entries: [String: (url: String, expires: Date)] = [:]
+    private static var entries: [String: (url: String, headers: [String: String], expires: Date)] = [:]
 
     /// Addresses expire the way YouTube's own signed URLs do; four hours is
     /// comfortably inside the shortest lifetime seen.
-    static func store(_ key: String, url: String, ttl: TimeInterval = 4 * 3600) {
+    static func store(_ key: String, url: String, headers: [String: String] = [:],
+                      ttl: TimeInterval = 4 * 3600) {
         lock.lock()
         defer { lock.unlock() }
         let now = Date()
-        entries[key] = (url, now.addingTimeInterval(ttl))
+        entries[key] = (url, headers, now.addingTimeInterval(ttl))
         if entries.count > 64 {
             entries = entries.filter { $0.value.expires > now }
         }
@@ -1122,11 +1203,12 @@ enum TurkifyStreamCache {
         }
     }
 
-    static func take(_ key: String) -> String? {
+    /// The cached address and the upstream headers the resolver minted for it.
+    static func take(_ key: String) -> (url: String, headers: [String: String])? {
         lock.lock()
         defer { lock.unlock() }
         guard let entry = entries[key], entry.expires > Date() else { return nil }
-        return entry.url
+        return (entry.url, entry.headers)
     }
 }
 
@@ -1137,4 +1219,32 @@ private final class CoverOutcome {
     let lock = NSLock()
     var written = false
     var timedOut = false
+}
+
+/// SEC-02: refuses a cover redirect that leaves https for a host the cleartext
+/// rule does not trust. Android's `saveCover` follows redirects by hand and
+/// re-checks every hop; URLSession follows on its own, so the check lives in
+/// the delegate. A refused hop leaves the 3xx response as the final one, which
+/// the caller's 2xx guard turns into "no artwork".
+private final class CoverRedirectGuard: NSObject, URLSessionTaskDelegate {
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let url = request.url, let scheme = url.scheme?.lowercased() else {
+            completionHandler(nil)
+            return
+        }
+        if scheme == "https" {
+            completionHandler(request)
+            return
+        }
+        if scheme == "http", let host = url.host,
+           TurkifySupport.isTrustworthyCleartextHost(host) {
+            completionHandler(request)
+            return
+        }
+        completionHandler(nil)
+    }
 }
