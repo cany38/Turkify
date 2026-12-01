@@ -1,10 +1,12 @@
 # Turkify
 
-Turkify is my personal music app. It works in the browser and its fully local app, your data remains safe.
+Turkify is my personal music app for Windows, Linux and Android. It runs on your own computer or phone, and your library, likes and settings stay there.
 
-Note: This is the public showcase. The full app is shared separately by invite.
+[![Windows Download](https://img.shields.io/badge/Windows_Download-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZmZmZiI%2BPHBhdGggZD0iTTIgMmg5LjV2OS41SDJWMnptMTAuNSAwSDIydjkuNWgtOS41VjJ6TTIgMTIuNWg5LjVWMjJIMnYtOS41em0xMC41IDBIMjJWMjJoLTkuNXYtOS41eiIvPjwvc3ZnPg%3D%3D)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-Windows-Setup.exe) [![Android Download](https://img.shields.io/badge/Android_Download-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-Android.apk)
 
-Supporting plartforms: MacOS, Windows, Linux, Android, IOS(Limited).
+[![Linux Download](https://img.shields.io/badge/Linux_Download_(.deb)-333333?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.deb) [![Linux AppImage](https://img.shields.io/badge/Linux_AppImage-555555?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.AppImage)
+
+macOS and iPhone builds aren't ready yet.
 
 ## What it looks like
 
@@ -12,7 +14,7 @@ Supporting plartforms: MacOS, Windows, Linux, Android, IOS(Limited).
 
 Home collects your most played playlists and your liked songs, with the player bar pinned to the bottom on every page.
 
-### Equalizer
+### Search
 
 ![Search](docs/screenshots/02-search-results.png)
 
@@ -52,22 +54,26 @@ Paste a public playlist link. Turkify keeps the name, the cover and the track li
 
 Note: Private lists are invisible to the app, so make them public first.
 
-## Setup
+## Install
 
-Short version. Details live in the folder READMEs:
+Grab the file for your system from the buttons above or from the [Releases](https://github.com/cany38/Turkify/releases) page. Everything Turkify needs (FFmpeg, yt-dlp and the rest) comes inside, so there's nothing else to install.
 
-- Windows (`Turkify windows/`): install Node.js 22+, Python 3.12, FFmpeg and Deno, then `python -m pip install "yt-dlp[default]" spotdl spotapi`. Double-click `Launcher.bat`, the browser opens at `http://localhost:3400`.
-- macOS (`turkify mac/`): run `bash Setup.command`, then open `Turkify.app`. The browser opens at `http://127.0.0.1:3401`.
+- Windows 10 or 11: run `Turkify-Windows-Setup.exe`. It installs for your user only and doesn't ask for admin rights. The installer isn't signed, so Windows SmartScreen may stop it the first time; click "More info", then "Run anyway". You can remove Turkify later from the Windows Apps list.
+- Linux: on Ubuntu or Debian install the package with `sudo apt install ./Turkify-linux-x64.deb`. On anything else, make the AppImage executable with `chmod +x Turkify-linux-x64.AppImage` and run it.
+- Android 8 or newer (64 bit ARM phones): open `Turkify-Android.apk` and let your browser or file manager install apps when Android asks.
+
+The first time Turkify opens, it asks for a password. If you don't have it, ask me.
+
+Your songs live in `Music\Turkify` on Windows and in `~/.local/share/Turkify` on Linux. App data sits in `%APPDATA%\Turkify` on Windows. Installing a newer version over the old one keeps all of it. There's no in-app updater yet, so new versions show up on the Releases page and you install them by hand for now.
 
 ## Warnings
 
 - Personal use only. No DRM bypass in here, so only pull down stuff you actually have the right to use.
-- Closing the tab doesn't stop the server. Windows: `Durdur.bat`, or the stop button under Settings, Server. macOS: `Stop.command`.
-- Search and downloads phone third-party services, which is how a Spotify match can resolve to YouTube audio.
-- The mac app is unsigned and not notarized, so right-click, Open on first launch, and only if you trust where it came from.
-- Keys and preferences live in browser storage. No vault there.
+- Closing the window closes Turkify completely. Nothing keeps running in the background.
+- Search and downloads phone third party services, which is how a Spotify match can resolve to YouTube audio.
+- Keys and preferences live in the app's own storage. No vault there.
 - Screenshots show a sample library, not a real collection.
 
 ## License
 
-Shared license in the root `LICENSE` file.
+Turkify is free for personal, noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE). Selling it or using it to make money isn't allowed.
