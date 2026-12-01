@@ -8,7 +8,8 @@ Turkify is my personal music app for Windows, Linux and Android. It runs on your
 
 macOS and iPhone builds aren't ready yet.
 
-You'll need a password to use Turkify. If you want to try it, email me at [canyildizted2@gmail.com](mailto:canyildizted2@gmail.com) and I'll send it to you.
+> [!NOTE]
+> You'll need a password to use Turkify. If you want to try it, email me at [canyildizted2@gmail.com](mailto:canyildizted2@gmail.com) and I'll send it to you.
 
 ## What it looks like
 
