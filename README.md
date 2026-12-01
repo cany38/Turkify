@@ -8,6 +8,8 @@ Turkify is my personal music app for Windows, Linux and Android. It runs on your
 
 macOS and iPhone builds aren't ready yet.
 
+You'll need a password to use Turkify. If you want to try it, email me at [canyildizted2@gmail.com](mailto:canyildizted2@gmail.com) and I'll send it to you.
+
 ## What it looks like
 
 ![Home](docs/screenshots/01-home-most-played.png)
@@ -62,7 +64,7 @@ Grab the file for your system from the buttons above or from the [Releases](http
 - Linux: on Ubuntu or Debian install the package with `sudo apt install ./Turkify-linux-x64.deb`. On anything else, make the AppImage executable with `chmod +x Turkify-linux-x64.AppImage` and run it.
 - Android 8 or newer (64 bit ARM phones): open `Turkify-Android.apk` and let your browser or file manager install apps when Android asks.
 
-The first time Turkify opens, it asks for a password. If you don't have it, ask me.
+The first time Turkify opens, it asks for that password. You only enter it once.
 
 Your songs live in `Music\Turkify` on Windows and in `~/.local/share/Turkify` on Linux. App data sits in `%APPDATA%\Turkify` on Windows. Installing a newer version over the old one keeps all of it. There's no in-app updater yet, so new versions show up on the Releases page and you install them by hand for now.
 
