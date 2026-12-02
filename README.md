@@ -1,12 +1,14 @@
 # Turkify
 
-Turkify is my personal music app for Windows, Linux and Android. It runs on your own computer or phone, and your library, likes and settings stay there.
+Turkify is my personal music app for Windows, macOS, Linux and Android. It runs on your own computer or phone, and your library, likes and settings stay there.
 
 [![Windows Download](https://img.shields.io/badge/Windows_Download-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZmZmZiI%2BPHBhdGggZD0iTTIgMmg5LjV2OS41SDJWMnptMTAuNSAwSDIydjkuNWgtOS41VjJ6TTIgMTIuNWg5LjVWMjJIMnYtOS41em0xMC41IDBIMjJWMjJoLTkuNXYtOS41eiIvPjwvc3ZnPg%3D%3D)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-Windows-Setup.exe) [![Android Download](https://img.shields.io/badge/Android_Download-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-Android.apk)
 
 [![Linux Download](https://img.shields.io/badge/Linux_Download_(.deb)-333333?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.deb) [![Linux AppImage](https://img.shields.io/badge/Linux_AppImage-555555?style=for-the-badge&logo=linux&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.AppImage)
 
-macOS and iPhone builds aren't ready yet.
+[![macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-arm64.dmg) [![macOS Intel](https://img.shields.io/badge/macOS_Intel-555555?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-x64.dmg)
+
+iPhone build isn't ready yet.
 
 > [!NOTE]
 > You'll need a password to use Turkify. If you want to try it, email me at [canyildizted2@gmail.com](mailto:canyildizted2@gmail.com) and I'll send it to you.
@@ -62,12 +64,13 @@ Note: Private lists are invisible to the app, so make them public first.
 Grab the file for your system from the buttons above or from the [Releases](https://github.com/cany38/Turkify/releases) page. Everything Turkify needs (FFmpeg, yt-dlp and the rest) comes inside, so there's nothing else to install.
 
 - Windows 10 or 11: run `Turkify-Windows-Setup.exe`. It installs for your user only and doesn't ask for admin rights. The installer isn't signed, so Windows SmartScreen may stop it the first time; click "More info", then "Run anyway". You can remove Turkify later from the Windows Apps list.
+- macOS: download `Turkify-macos-arm64.dmg` (Apple Silicon M1–M4) or `Turkify-macos-x64.dmg` (Intel), open it and drag `Turkify.app` to Applications. The app isn't signed with a paid Apple Developer certificate, so if macOS blocks the first launch, run `xattr -cr /Applications/Turkify.app` in Terminal and open it normally.
 - Linux: on Ubuntu or Debian install the package with `sudo apt install ./Turkify-linux-x64.deb`. On anything else, make the AppImage executable with `chmod +x Turkify-linux-x64.AppImage` and run it.
 - Android 8 or newer (64 bit ARM phones): open `Turkify-Android.apk` and let your browser or file manager install apps when Android asks.
 
 The first time Turkify opens, it asks for that password. You only enter it once.
 
-Your songs live in `Music\Turkify` on Windows and in `~/.local/share/Turkify` on Linux. App data sits in `%APPDATA%\Turkify` on Windows. Installing a newer version over the old one keeps all of it. There's no in-app updater yet, so new versions show up on the Releases page and you install them by hand for now.
+Your songs live in `Music\Turkify` on Windows, `~/Music/Turkify` on macOS and `~/.local/share/Turkify` on Linux. App data sits in `%APPDATA%\Turkify` on Windows and `~/Library/Application Support/Turkify` on macOS. Installing a newer version over the old one keeps all of it, and desktop builds include a signed in-app updater under Settings.
 
 ## Warnings
 
