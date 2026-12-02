@@ -1,6 +1,6 @@
 # Turkify
 
-Turkify is my personal music app for Windows, macOS, Linux and Android. It runs on your own computer or phone, and your library, likes and settings stay there.
+Turkify is my personal music app for Windows, macOS, Linux, Android and iPhone. It runs on your own computer or phone, and your library, likes and settings stay there.
 
 [![Windows Download](https://img.shields.io/badge/Windows_Download-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZmZmZiI%2BPHBhdGggZD0iTTIgMmg5LjV2OS41SDJWMnptMTAuNSAwSDIydjkuNWgtOS41VjJ6TTIgMTIuNWg5LjVWMjJIMnYtOS41em0xMC41IDBIMjJWMjJoLTkuNXYtOS41eiIvPjwvc3ZnPg%3D%3D)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-Windows-Setup.exe) [![Android Download](https://img.shields.io/badge/Android_Download-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-Android.apk)
 
@@ -8,7 +8,7 @@ Turkify is my personal music app for Windows, macOS, Linux and Android. It runs 
 
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-arm64.dmg) [![macOS Intel](https://img.shields.io/badge/macOS_Intel-555555?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-x64.dmg)
 
-iPhone build isn't ready yet.
+[![iPhone Download (.ipa)](https://img.shields.io/badge/iPhone_Download_(.ipa)-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-iOS-unsigned.ipa) [![SideStore / AltStore Source](https://img.shields.io/badge/SideStore_%2F_AltStore_Source-1DB954?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/source.json)
 
 > [!NOTE]
 > You'll need a password to use Turkify. If you want to try it, email me at [canyildizted2@gmail.com](mailto:canyildizted2@gmail.com) and I'll send it to you.
@@ -67,6 +67,7 @@ Grab the file for your system from the buttons above or from the [Releases](http
 - macOS: download `Turkify-macos-arm64.dmg` (Apple Silicon M1–M4) or `Turkify-macos-x64.dmg` (Intel), open it and drag `Turkify.app` to Applications. The app isn't signed with a paid Apple Developer certificate, so if macOS blocks the first launch, run `xattr -cr /Applications/Turkify.app` in Terminal and open it normally.
 - Linux: on Ubuntu or Debian install the package with `sudo apt install ./Turkify-linux-x64.deb`. On anything else, make the AppImage executable with `chmod +x Turkify-linux-x64.AppImage` and run it.
 - Android 8 or newer (64 bit ARM phones): open `Turkify-Android.apk` and let your browser or file manager install apps when Android asks.
+- iPhone (iOS 15 or newer, free sideload): add the SideStore / AltStore source URL `https://github.com/cany38/Turkify/releases/latest/download/source.json` in SideStore or AltStore and tap Install (or download `Turkify-iOS-unsigned.ipa` and install over USB with Sideloadly using your own Apple ID).
 
 The first time Turkify opens, it asks for that password. You only enter it once.
 
