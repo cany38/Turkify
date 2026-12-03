@@ -17,47 +17,53 @@ Turkify is my personal music app for Windows, macOS, Linux, Android and iPhone. 
 
 ![Home](docs/screenshots/01-home-most-played.png)
 
-Home collects your most played playlists and your liked songs, with the player bar pinned to the bottom on every page.
+Home puts your most played playlists and liked songs in one place, with the player bar pinned to the bottom on every page.
+
+### Turkify Wrapped
+
+![Wrapped: Listening Age](docs/screenshots/02-wrapped-age.png)
+
+![Wrapped: No. 1 Artist](docs/screenshots/03-wrapped-artist.png)
+
+![Wrapped: 2026 Recap](docs/screenshots/04-wrapped-summary.png)
+
+Every December, Turkify Wrapped opens on its own from the listening history saved on your device. It turns the year into six story cards: your listening age, your number one artist on a 3D foil card, your top three and the full recap. Each card saves as a 9:16 PNG story, and on the phone it goes straight to the gallery.
 
 ### Search
 
-![Search](docs/screenshots/02-search-results.png)
+![Search](docs/screenshots/05-search-results.png)
 
-That search page searches your local files, YouTube and Spotify at the same time. Each row wears a badge showing where it came from with its sound quality badge, and each song downloads on its own to your local. 
-
-### Equalizer
-
-![Equalizer](docs/screenshots/03-settings-equalizer.png)
-
-You can set your own eqo with 8 bands, 60 Hz to 12 kHz. Presets cover the usual suspects: Flat, Bass Boost, Vocal, Treble, plus one called Pastel Ghost. Drag a band down to cut, up to boost. App will remember your eqo and apply to every song.
-
-### Remix
-
-![Remix](docs/screenshots/04-remix-slowed-reverb.png)
-
-There's 3 quick remix profiles: "Normal" "Slowed + Reverb" "Sped Up" with three sliders underneath for speed, reverb and bass boost. Remix won't lower the quality of the music so you can set freely. Reset button keep it as that song's default, and download button downloads the remix version to your local device.
-
-Another good thing is, if you set a remix to a song and click to "Set as default" button, app will always use that remix when that music opens.
+One search hits your local files, YouTube and Spotify at the same time. Every row shows its source and quality badge, and a song downloads to your library on its own.
 
 ### Playlist
 
-![Playlist](docs/screenshots/05-playlist-detail.png)
+![Playlist](docs/screenshots/06-playlist-detail.png)
 
-Cover up top, song count and total runtime next to it, a search box when the list gets long. Rows you already downloaded carry their codec and bitrate.
+Cover on top, song count and total runtime beside it, plus a search box once the list gets long. Rows you already downloaded show their codec and bitrate.
+
+### Remix
+
+![Remix](docs/screenshots/07-remix-slowed-reverb.png)
+
+Three quick profiles: Normal, Slowed + Reverb and Sped Up, with speed, reverb and bass sliders underneath. Set as default keeps that remix for the song, and Download remix saves a copy to your device.
+
+### Equalizer
+
+![Equalizer](docs/screenshots/08-settings-equalizer.png)
+
+Eight bands from 60 Hz to 12 kHz. Presets include Flat, Bass Boost, Vocal, Treble and Pastel Ghost. Drag a band down to cut or up to boost, and Turkify remembers the curve for every song.
 
 ### Language and audio format
 
-![Settings](docs/screenshots/06-settings-language-audio.png)
+![Settings](docs/screenshots/09-settings-language-audio.png)
 
-You can choose 3 languages to use the app: Turkish, Azerbaijani, English. Same page decides the codec for playback and future downloads, Opus packing more quality into the same file size while AAC is better on iPhones.
+Pick Turkish, Azerbaijani or English. The same page sets the codec for playback and future downloads: Opus packs more quality into the same file size, while AAC is the safer choice on iPhones.
 
 ### Import from Spotify and YouTube
 
-![Import](docs/screenshots/07-import-playlist.png)
+![Import](docs/screenshots/10-import-playlist.png)
 
-Paste a public playlist link. Turkify keeps the name, the cover and the track list, no login on either side. Files don't come down by themselves. You grab them row by row, later, whenever. 
-
-Note: Private lists are invisible to the app, so make them public first.
+Paste a public playlist link. Turkify keeps the name, cover and track list without a login on either side. Files do not download by themselves, so grab them row by row whenever you want. Private lists stay invisible, so make them public first.
 
 ## Install
 
