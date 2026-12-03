@@ -11,7 +11,7 @@ Turkify is my personal music app for Windows, macOS, Linux, Android and iPhone. 
 [![iPhone Download (.ipa)](https://img.shields.io/badge/iPhone_Download_(.ipa)-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-iOS-unsigned.ipa) [![SideStore / AltStore Source](https://img.shields.io/badge/SideStore_%2F_AltStore_Source-1C1C1E?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/source.json)
 
 > [!NOTE]
-> You'll need a password to use Turkify. If you want to try it, email me at [canyildizted2@gmail.com](mailto:canyildizted2@gmail.com) and I'll send it to you.
+> You'll need a password to use Turkify. If you want to try it, email me at [canyildizted2@gmail.com](mailto:canyildizted2@gmail.com) and I'll send access to you.
 
 ## What it looks like
 
