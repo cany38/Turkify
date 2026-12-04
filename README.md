@@ -17,7 +17,7 @@ Turkify is my personal music app for Windows, macOS, Linux, Android and iPhone. 
 
 ![Home](docs/screenshots/01-home-most-played.png)
 
-Home puts your most played playlists and liked songs in one place, with the player bar pinned to the bottom on every page.
+Home puts your most played playlists, Weekly Picks and liked songs on one screen, with the player bar pinned to the bottom across every tab.
 
 ### Turkify Wrapped
 
@@ -35,33 +35,39 @@ Every December, Turkify Wrapped opens on its own from the listening history save
 
 One search hits your local files, YouTube and Spotify at the same time. Every row shows its source and quality badge, and a song downloads to your library on its own.
 
+### Discover
+
+![Discover](docs/screenshots/06-discover.png)
+
+Discover pulls together music, podcasts and video picks without leaving the app. Play anything straight from a card, save it to your likes or download a copy to your local library.
+
 ### Playlist
 
-![Playlist](docs/screenshots/06-playlist-detail.png)
+![Playlist](docs/screenshots/07-playlist-detail.png)
 
 Cover on top, song count and total runtime beside it, plus a search box once the list gets long. Rows you already downloaded show their codec and bitrate.
 
 ### Remix
 
-![Remix](docs/screenshots/07-remix-slowed-reverb.png)
+![Remix](docs/screenshots/08-remix-slowed-reverb.png)
 
 Three quick profiles: Normal, Slowed + Reverb and Sped Up, with speed, reverb and bass sliders underneath. Set as default keeps that remix for the song, and Download remix saves a copy to your device.
 
 ### Equalizer
 
-![Equalizer](docs/screenshots/08-settings-equalizer.png)
+![Equalizer](docs/screenshots/09-settings-equalizer.png)
 
 Eight bands from 60 Hz to 12 kHz. Presets include Flat, Bass Boost, Vocal, Treble and Pastel Ghost. Drag a band down to cut or up to boost, and Turkify remembers the curve for every song.
 
 ### Language and audio format
 
-![Settings](docs/screenshots/09-settings-language-audio.png)
+![Settings](docs/screenshots/10-settings-language-audio.png)
 
 Pick Turkish, Azerbaijani or English. The same page sets the codec for playback and future downloads: Opus packs more quality into the same file size, while AAC is the safer choice on iPhones.
 
 ### Import from Spotify and YouTube
 
-![Import](docs/screenshots/10-import-playlist.png)
+![Import](docs/screenshots/11-import-playlist.png)
 
 Paste a public playlist link. Turkify keeps the name, cover and track list without a login on either side. Files do not download by themselves, so grab them row by row whenever you want. Private lists stay invisible, so make them public first.
 
