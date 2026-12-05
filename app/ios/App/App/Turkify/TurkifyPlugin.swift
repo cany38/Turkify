@@ -1,6 +1,8 @@
 import Foundation
 import AVFoundation
 import Capacitor
+import Photos
+import UIKit
 
 /// The single native bridge the page talks to. One `request` method, the
 /// same contract Android's `TurkifyPlugin` serves: a relative /api/ path in,
@@ -13,6 +15,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "Turkify"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "request", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "saveWrappedImage", returnType: CAPPluginReturnPromise),
     ]
 
     private let workQueue = DispatchQueue(label: "turkify.plugin", qos: .userInitiated)
@@ -23,6 +26,35 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Python side is told where `cookies.txt` lives up front.
     public override func load() {
         TurkifyPython.setMusicDirectory(TurkifyStorage.shared.musicDirectory.path)
+    }
+
+    /// Saves a Wrapped story PNG straight into the iPhone photo library.
+    @objc func saveWrappedImage(_ call: CAPPluginCall) {
+        guard let encoded = call.getString("data"),
+              let data = Data(base64Encoded: encoded),
+              UIImage(data: data) != nil else {
+            call.reject("Görsel verisi okunamadı.")
+            return
+        }
+        let fileName = call.getString("fileName") ?? "turkify-wrapped.png"
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                call.reject("Galeriye kaydetmek için fotoğraf izni gerekiyor.")
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                let request = PHAssetCreationRequest.forAsset()
+                let options = PHAssetResourceCreationOptions()
+                options.originalFilename = fileName
+                request.addResource(with: .photo, data: data, options: options)
+            }, completionHandler: { success, error in
+                if success {
+                    call.resolve(["saved": true])
+                } else {
+                    call.reject("Galeriye kaydedilemedi: \(error?.localizedDescription ?? "bilinmeyen hata")")
+                }
+            })
+        }
     }
 
     /// One entry per running download: where the Python side writes its
@@ -84,10 +116,26 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             case ("/api/server", "GET"):
                 resolveJson(call, 200, [
                     "running": true,
-                    "version": "0.1.0-ios",
+                    "version": "1.5.5-ios",
                     "accessMode": "local",
                     "platform": "ios",
                 ])
+            case ("/api/ui/status", "GET"):
+                resolve(call, 200, TurkifyUiVault.statusJson(), nil)
+            case ("/api/ui/unlock", "POST"):
+                let payload = TurkifySupport.parseObject(body)
+                let key = payload["keyBase64"] as? String ?? ""
+                do {
+                    let path = try TurkifyUiVault.unlock(keyBase64: key)
+                    DispatchQueue.main.async { [weak self] in
+                        self?.bridge?.setServerBasePath(path)
+                    }
+                    resolveJson(call, 200, ["ok": true])
+                } catch TurkifyUiCrypto.CryptoError.wrongPassword {
+                    resolveJson(call, 403, TurkifySupport.jsonError("Şifre yanlış."))
+                } catch {
+                    resolveJson(call, 400, TurkifySupport.jsonError(error.localizedDescription))
+                }
             case ("/api/system-insets", "GET"):
                 systemInsets(call)
             case ("/api/suggest", "GET"):
@@ -314,7 +362,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
                 name = portName.isEmpty ? "Bluetooth" : portName
                 type = "bluetooth"
-            case .headphones, .headset:
+            case .headphones, .lineOut:
                 name = portName.isEmpty ? "Kulaklık" : portName
                 type = "wired"
             case .usbAudio:
