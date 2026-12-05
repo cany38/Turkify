@@ -14,8 +14,8 @@ android {
         applicationId "com.cany38.turkify"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 142
-        versionName "1.1.97"
+        versionCode 156
+        versionName "1.5.5"
         ndk {
             abiFilters "arm64-v8a"
         }
@@ -45,8 +45,9 @@ android {
     }
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
-            if (variant.buildType.name == "release" && android.defaultConfig.versionName) {
-                output.outputFileName = "Turkify-Android-Release-v${android.defaultConfig.versionName}.apk"
+            if (variant.buildType.name == "release") {
+                // Build number v<N> = versionCode - 74 (v63 = 137, v67 = 141).
+                output.outputFileName = "Turkify-Android-arm64-v${android.defaultConfig.versionCode - 74}.apk"
             }
         }
     }
