@@ -62,7 +62,7 @@ test("sparse yearly records do not erase 17,000 minutes of current-year history"
   expect(stats.topTracks.map((row) => row.id)).toEqual(["legacy", "recent"]);
 });
 
-test("yearly seconds and current-year history never double count the same track", () => {
+test("yearly seconds and earlier current-year plays combine without double counting", () => {
   const source = track("song", "Aylin", "Night", 180);
   const yearly = countedYearly("song", 120, at(2026), source);
   const stats = computeWrappedStats({
@@ -72,8 +72,41 @@ test("yearly seconds and current-year history never double count the same track"
     yearly,
   });
 
-  expect(stats.totalSeconds).toBe(120);
-  expect(stats.totalPlays).toBe(1);
+  // One measured play is already inside the ten legacy plays. Only the nine
+  // earlier plays are added; the recent play is never counted twice.
+  expect(stats.totalSeconds).toBe(1_740);
+  expect(stats.totalPlays).toBe(10);
+});
+
+test("a partial yearly record restores earlier current-year plays for the original Tetoris", () => {
+  const downloaded = {
+    ...track("download-tetoris-original", "柊マグネタイト", "YouTube", 142.58),
+    title: "テトリス / 重音テトSV",
+    externalId: "youtube-Soy4jGPHr3g",
+  };
+  const streamed = {
+    ...track("youtube-Soy4jGPHr3g", "柊マグネタイト", "YouTube", 142.58),
+    title: "テトリス / 重音テトSV",
+  };
+  const yearly = countedYearly(downloaded.id, 6_367, at(2026), downloaded);
+  yearly["2026"].tracks[downloaded.id].plays = 47;
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks: [downloaded, streamed],
+    history: {
+      [downloaded.id]: { count: 238, lastPlayed: at(2026) },
+      [streamed.id]: { count: 20, lastPlayed: at(2026) },
+    },
+    yearly,
+  });
+
+  expect(stats.topTracks[0]).toMatchObject({
+    id: downloaded.id,
+    title: "テトリス / 重音テトSV",
+    plays: 258,
+    seconds: 36_451.38,
+    minutes: 608,
+  });
 });
 
 test("previous-year history stays out even when the new year has no measured record", () => {

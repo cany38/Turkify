@@ -576,11 +576,24 @@ function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
       // A counted play is never displayed as zero time: an unknown duration
       // falls back to the minimum 30-second listen the counter enforces.
       const baseSeconds = finiteDuration(sourceTrack.duration) || finiteDuration(track.duration) || 30;
-      plays += stored?.entry.plays ?? historical?.entry.count ?? 0;
-      seconds += stored
-        ? (stored.entry.seconds > 0 ? stored.entry.seconds : baseSeconds * Math.max(1, stored.entry.plays))
-        : baseSeconds * (historical?.entry.count ?? 0);
-      lastPlayed = Math.max(lastPlayed, stored?.entry.lastPlayed ?? historical?.entry.lastPlayed ?? 0);
+      if (stored) {
+        const measuredSeconds = stored.entry.seconds > 0
+          ? stored.entry.seconds
+          : baseSeconds * Math.max(1, stored.entry.plays);
+        // The yearly counter started after the legacy history. Its plays are
+        // already included there, so only the earlier difference is restored;
+        // adding both whole records would count the recent plays twice.
+        const earlierPlays = historical && isCurrentYearHistory(historical.entry.lastPlayed)
+          ? Math.max(0, historical.entry.count - stored.entry.plays)
+          : 0;
+        plays += stored.entry.plays + earlierPlays;
+        seconds += measuredSeconds + earlierPlays * baseSeconds;
+        lastPlayed = Math.max(lastPlayed, stored.entry.lastPlayed, historical?.entry.lastPlayed ?? 0);
+      } else {
+        plays += historical?.entry.count ?? 0;
+        seconds += baseSeconds * (historical?.entry.count ?? 0);
+        lastPlayed = Math.max(lastPlayed, historical?.entry.lastPlayed ?? 0);
+      }
     }
     if (plays <= 0 && seconds <= 0) continue;
     // Old history can retain a removed download's UUID without retaining its

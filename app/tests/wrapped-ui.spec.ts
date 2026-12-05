@@ -40,6 +40,7 @@ function mediaList() {
 async function mockLibrary(page: Page) {
   await page.route("**/api/media/list", (route) => route.fulfill({ status: 200, json: mediaList() }));
   await page.route("**/api/media?f=*.mp3", (route) => route.fulfill({ status: 204 }));
+  await page.route("**/api/device-keys?pulled=1", (route) => route.fulfill({ status: 200, json: { bundle: null } }));
   await page.route("**/api/library", async (route) => {
     if (route.request().method() === "GET") {
       await route.fulfill({
@@ -67,7 +68,7 @@ async function mockLibrary(page: Page) {
           primaryGenreName: term.includes("Bora") ? "Rock" : term.includes("Ceren") ? "Pop" : "Turkish Pop",
           releaseDate: term.includes("Bora") ? "1985-03-01T00:00:00Z" : term.includes("Ceren") ? "2003-06-01T00:00:00Z" : "1998-04-01T00:00:00Z",
           collectionName: term,
-          artworkUrl100: "https://is1.mzstatic.com/image/100x100bb.jpg",
+          artworkUrl100: `https://is1.mzstatic.com/image/${encodeURIComponent(term)}/100x100bb.jpg`,
         }],
       },
     });
@@ -186,16 +187,17 @@ test("the story advances through six cards, saves a real PNG and switches langua
       );
       expect(new Set(starts).size).toBe(1);
       await expect(page.locator(".wrapped-collage__tag")).toHaveText(["Sanatçı", "Şarkı", "Albüm"]);
-      await expect(page.locator(".wrapped-collage__artist")).toHaveCount(0);
-      await expect(page.locator(".wrapped-collage__artist-photo")).toHaveCount(1);
+      // Here the artist's top track is also the top song, so the artist gets a
+      // typographic disc instead of repeating the song's cover.
+      await expect(page.locator(".wrapped-collage__artist")).toHaveCount(1);
+      await expect(page.locator(".wrapped-collage__artist-photo")).toHaveCount(0);
       await expect(page.locator(".wrapped-collage__album")).toHaveCount(1);
-      await expect(page.locator(".wrapped-collage__cover")).toHaveCount(2);
+      await expect(page.locator(".wrapped-collage__cover")).toHaveCount(1);
       await expect(page.locator(".wrapped-collage__album-label")).toHaveCount(1);
       const collageCovers = await page.locator(".wrapped-collage img").evaluateAll((nodes) =>
         nodes.map((node) => (node as HTMLImageElement).src),
       );
-      // Artist and song can legitimately share the same real artwork.
-      expect(collageCovers).toHaveLength(2);
+      expect(collageCovers).toHaveLength(1);
       expect(collageCovers.every((src) => src.includes("600x600bb"))).toBe(true);
       const cards = await page.locator(".wrapped-collage__card").evaluateAll((nodes) =>
         nodes.map((node) => node.getBoundingClientRect().bottom),
@@ -258,13 +260,31 @@ test("the story advances through six cards, saves a real PNG and switches langua
 });
 
 test("Top 3 shows the available artist artwork instead of a blank initial", async ({ page }) => {
-  await prepare(page);
+  const custom = {
+    ...HISTORY,
+    "disk-sokak.mp3": { count: 60, lastPlayed: new Date(2026, 11, 10, 21).getTime() },
+    "disk-kule.mp3": { count: 30, lastPlayed: new Date(2026, 11, 9, 21).getTime() },
+  };
+  await prepare(page, DECEMBER, custom);
   await openWrapped(page);
   await page.getByRole("button", { name: "5. kart" }).click();
   const artistCard = page.locator(".wrapped-collage__card--artist");
   await expect(artistCard.locator("img")).toBeVisible();
   await expect(artistCard.locator("img")).toHaveAttribute("src", /600x600bb/);
   await expect(artistCard.locator(".wrapped-collage__artist")).toHaveCount(0);
+  const artistSrc = await artistCard.locator("img").getAttribute("src");
+  const songSrc = await page.locator(".wrapped-collage__card--song img").getAttribute("src");
+  expect(artistSrc).not.toBe(songSrc);
+});
+
+test("Top 3 never repeats the top song artwork on the artist card", async ({ page }) => {
+  await prepare(page);
+  await openWrapped(page);
+  await page.getByRole("button", { name: "5. kart" }).click();
+  const artistCard = page.locator(".wrapped-collage__card--artist");
+  await expect(artistCard.locator(".wrapped-collage__artist")).toBeVisible();
+  await expect(artistCard.locator("img")).toHaveCount(0);
+  await expect(page.locator(".wrapped-collage__card--song img")).toBeVisible();
 });
 
 test("save as story asks where to write the PNG", async ({ page }) => {

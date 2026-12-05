@@ -203,6 +203,11 @@ function Top3Slide(props: SlideProps) {
   // artwork. Repeating it on the vinyl label reads as a duplicate; the record
   // then shows a typographic label instead.
   const albumRepeatsSong = album !== null && songCover !== undefined && album.cover === songCover;
+  // The artist's cover comes from their top track. When that is also the top
+  // song, repeating the same image makes two cards look identical; use the
+  // artist's typographic disc instead and leave the photo to the song card.
+  const artistRepeatsSong = stats.topArtists[0]?.cover !== undefined
+    && stats.topArtists[0]?.cover === songCover;
   const cards = [
     stats.topArtists[0]
       ? { kind: "artist" as const, cover: stats.topArtists[0].cover, label: stats.topArtists[0].name, tag: t.wrapped.top3ArtistTag }
@@ -226,7 +231,7 @@ function Top3Slide(props: SlideProps) {
               className={`wrapped-collage__card wrapped-collage__card--${index + 1} wrapped-collage__card--${card.kind}`}
             >
               {card.kind === "artist" ? (
-                isPlaceholderCover(card.cover) ? (
+                artistRepeatsSong || isPlaceholderCover(card.cover) ? (
                   <span className="wrapped-collage__artist" aria-hidden="true">{initials(card.label) || "♪"}</span>
                 ) : (
                   <Cover src={card.cover} alt={card.label} className="wrapped-collage__cover wrapped-collage__artist-photo" />
