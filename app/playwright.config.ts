@@ -1,5 +1,9 @@
 import { defineConfig } from "@playwright/test";
 
+const testPort = process.env.TURKIFY_TEST_PORT ?? "3400";
+process.env.NEXT_PUBLIC_TURKIFY_ACCESS_GATE_TEST = "1";
+process.env.TURKIFY_ACCESS_GATE_URL = `http://localhost:${testPort}/?access-gate-e2e=1`;
+
 /**
  * Testler iki gruba ayrilir:
  *
@@ -19,19 +23,24 @@ export default defineConfig({
   testDir: "tests",
   workers: 1,
   reporter: "line",
+  use: { baseURL: `http://localhost:${testPort}` },
   projects: [
     // share-gateway.spec.ts points the data folder at a throwaway one, which
     // only works in a worker that has not loaded the Musics path yet; in the
     // shared unit worker an earlier spec had, so it failed depending on order.
-    { name: "unit", testMatch: /(?<!\.e2e)\.spec\.ts$/, testIgnore: /share-gateway\.spec\.ts$/ },
+    {
+      name: "unit",
+      testMatch: [/(?<!\.e2e)\.spec\.ts$/, /wrapped\.spec\.mjs$/],
+      testIgnore: [/share-gateway\.spec\.ts$/, /wrapped-ui\.spec\.ts$/],
+    },
     { name: "unit-isolated", testMatch: /share-gateway\.spec\.ts$/ },
-    { name: "e2e", testMatch: /\.e2e\.spec\.ts$/ },
+    { name: "e2e", testMatch: /(\.e2e\.spec\.ts|wrapped-ui\.spec\.ts)$/ },
   ],
   // `.e2e.spec.ts` dosyalari calisan bir dev sunucusuna karsi kosar; asagidaki
   // `webServer` onu kendisi baslatir (zaten acik bir sunucu varsa onu kullanir).
   webServer: {
-    command: "npm run dev",
-    url: "http://localhost:3400",
+    command: `npx next dev --webpack --hostname 127.0.0.1 --port ${testPort}`,
+    url: `http://localhost:${testPort}`,
     reuseExistingServer: true,
     timeout: 120_000,
   },

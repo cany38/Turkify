@@ -4,9 +4,10 @@ import { Readable } from "node:stream";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
-import { readTrackMeta, saveTrackMetaEntry, type TrackMetaEntry } from "./track-meta";
+import { readTrackMeta, saveTrackMetaEntry, updateTrackMetaEntry, type TrackMetaEntry } from "./track-meta";
 import { readLibraryFile, withLibraryLock, writeLibraryFile } from "./library-store";
 import { stableDownloadTrackId } from "./library-identity";
+import { withFileLock } from "./file-lock";
 
 /**
  * Pulling music from the main device onto this one.
@@ -432,6 +433,18 @@ export function cancelTransfer(id: string): boolean {
   return true;
 }
 
+/**
+ * "HTTP 413: Dosya cok buyuk." rather than a bare status: the source says
+ * why it refused, and "HTTP 404" alone sent the user guessing.
+ */
+async function httpError(response: Response): Promise<Error> {
+  const reason = await response
+    .json()
+    .then((body: unknown) => (isRecordLike(body) && typeof body.error === "string" ? body.error.trim() : ""))
+    .catch(() => "");
+  return new Error(reason ? `HTTP ${response.status}: ${reason}` : `HTTP ${response.status}`);
+}
+
 function authHeaders(token: string | undefined): Record<string, string> {
   return token ? { Cookie: `turkify_lan=${token}` } : {};
 }
@@ -600,7 +613,7 @@ async function copyOne(
     `${deviceUrl}/api/media?f=${encodeURIComponent(track.fileName)}`,
     { headers: authHeaders(token), cache: "no-store", signal },
   );
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw await httpError(response);
   const limit = maxBytesFor(track.fileName);
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) {
@@ -657,12 +670,13 @@ async function healMissingCovers(
     if (!record || record.coverFile) continue;
     const coverFile = await pullCover(deviceUrl, token, track.coverFile, deps, signal);
     if (!coverFile) continue;
-    await saveTrackMetaEntry(
+    if (await updateTrackMetaEntry(
       track.fileName,
-      { ...record, coverFile, updatedAt: Date.now() },
+      (current) => ({ ...current, coverFile, updatedAt: Date.now() }),
       deps.musicsDir,
-    );
-    healed += 1;
+    )) {
+      healed += 1;
+    }
   }
   return healed;
 }
@@ -946,9 +960,9 @@ export async function alignTrackIds(
         claimedLocal.add(track.fileName);
         continue;
       }
-      await saveTrackMetaEntry(
+      await updateTrackMetaEntry(
         track.fileName,
-        { ...record, libraryId: track.libraryId, ...formerLibraryIds(record), updatedAt: Date.now() },
+        (current) => ({ ...current, libraryId: track.libraryId, ...formerLibraryIds(current), updatedAt: Date.now() }),
         musicsDir,
       );
       mapping[previous] = next;
@@ -979,9 +993,9 @@ export async function alignTrackIds(
       claimedLocal.add(localFile);
       continue;
     }
-    await saveTrackMetaEntry(
+    await updateTrackMetaEntry(
       localFile,
-      { ...localRecord, libraryId: track.libraryId, ...formerLibraryIds(localRecord), updatedAt: Date.now() },
+      (current) => ({ ...current, libraryId: track.libraryId, ...formerLibraryIds(current), updatedAt: Date.now() }),
       musicsDir,
     );
     mapping[previous] = next;
@@ -1061,6 +1075,11 @@ export async function readSharedSettings(musicsDir: string): Promise<unknown> {
 }
 
 async function writeSharedSettings(bundle: unknown, musicsDir: string): Promise<void> {
+  const target = path.join(musicsDir, SHARED_SETTINGS_FILE);
+  return withFileLock(target, "node", () => writeSharedSettingsUnlocked(bundle, musicsDir));
+}
+
+async function writeSharedSettingsUnlocked(bundle: unknown, musicsDir: string): Promise<void> {
   await fs.mkdir(musicsDir, { recursive: true });
   const target = path.join(musicsDir, SHARED_SETTINGS_FILE);
   const temporary = path.join(
@@ -1108,7 +1127,7 @@ async function pullLibraryAndSettings(
           sourceLibraryIdSet(remote),
         );
         await writeLibraryFile(merged, deps.musicsDir);
-      });
+      }, deps.musicsDir);
       job.libraryMerged = true;
     } else {
       job.syncError = "Cihaz liste vermedi. Sarkilar duruyor.";

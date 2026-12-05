@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 const workspaceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const platforms = [
   "Turkify windows/app",
-  "Turkify windows/Turkify Windows Beta/app",
   "turkify mac/app",
   "turkify linux/app",
   "turkify android/app",

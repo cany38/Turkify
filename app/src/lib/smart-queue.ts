@@ -56,29 +56,165 @@ export function isListContextKey(contextKey: string): boolean {
 }
 
 /**
- * Queue a restored session continues with. A session stored only the playing
- * track, so inside a list the queue came back one track long: the track ended,
- * the queue was empty, and playback dropped out of the list into the library
- * fallback. Rebuilding the list's own tracks in order keeps the restored
- * session inside the list. Anywhere else the single track, as before.
+ * Contexts that can grow from a persisted current track back into a list.
+ * Search, streams and `local:<file>` are intentionally standalone.
+ */
+export function isExpandableContextKey(contextKey: string): boolean {
+  return contextKey === "liked"
+    || contextKey === "home:liked"
+    || contextKey === "all"
+    || contextKey === "local"
+    || contextKey.startsWith(PLAYLIST_HISTORY_PREFIX);
+}
+
+export interface RestoreQueueOptions {
+  likedIds?: string[];
+  /** `disk-<file>` -> `download-<id>` renames. */
+  idMapping?: Record<string, string>;
+  /** App-side resolver that reuses the live playlist/liked/all/local builder. */
+  resolveContextTracks?: (contextKey: string) => Track[];
+}
+
+function uniqueTracks(tracks: Track[]): Track[] {
+  const seen = new Set<string>();
+  return tracks.filter((track) => {
+    if (seen.has(track.id)) return false;
+    seen.add(track.id);
+    return true;
+  });
+}
+
+function idsForRestore(id: string, idMapping?: Record<string, string>): string[] {
+  const ids = new Set<string>([id]);
+  const mapped = idMapping?.[id];
+  if (mapped) ids.add(mapped);
+  for (const [from, to] of Object.entries(idMapping ?? {})) {
+    if (to === id) ids.add(from);
+  }
+  return [...ids];
+}
+
+function findRestoredTrackByIds(
+  ids: string[],
+  pool: Track[],
+): Track | undefined {
+  const byId = new Map(pool.map((entry) => [entry.id, entry]));
+  const byExternal = new Map<string, Track>();
+  for (const entry of pool) {
+    if (entry.externalId) byExternal.set(entry.externalId, entry);
+  }
+  for (const id of ids) {
+    const hit = byId.get(id) ?? byExternal.get(id);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function resolveStoredId(
+  id: string,
+  track: Track,
+  pool: Track[],
+  idMapping?: Record<string, string>,
+): Track | undefined {
+  if (idsForRestore(track.id, idMapping).includes(id)) return track;
+  if (track.externalId && idsForRestore(track.externalId, idMapping).includes(id)) {
+    return track;
+  }
+  // A different id resolves only through its own mapping: the restored
+  // track's external/file identity must not leak into another song's lookup.
+  return findRestoredTrackByIds(idsForRestore(id, idMapping), pool);
+}
+
+function alignRestoredQueue(
+  context: Track[],
+  track: Track,
+  options: RestoreQueueOptions,
+  prependWhenMissing: boolean,
+): Track[] {
+  const cleaned = uniqueTracks(context);
+  if (cleaned.length === 0) return [track];
+  const byFile = track.source === "local" && track.fileName
+    ? cleaned.findIndex((entry) => entry.source === "local" && entry.fileName === track.fileName)
+    : -1;
+  const trackIds = idsForRestore(track.id, options.idMapping);
+  const externalIds = track.externalId
+    ? idsForRestore(track.externalId, options.idMapping)
+    : [];
+  const index = cleaned.findIndex((entry) =>
+    trackIds.includes(entry.id)
+    || (entry.externalId !== undefined && trackIds.includes(entry.externalId))
+    || externalIds.includes(entry.id)
+    || (entry.externalId !== undefined && externalIds.includes(entry.externalId)),
+  );
+  const slot = index >= 0 ? index : byFile;
+  if (slot >= 0) {
+    const next = [...cleaned];
+    next[slot] = track;
+    return uniqueTracks(next);
+  }
+  return prependWhenMissing ? uniqueTracks([track, ...cleaned]) : [track];
+}
+
+/**
+ * Queue a restored session continues with. A session stores only the playing
+ * track, so the list is rebuilt from the live resolver first and from the
+ * playlist/liked/all/local records second. Catalog ids (`spotify-*`,
+ * `youtube-*`), legacy `disk-*` ids and imported playlist rows all resolve to
+ * the restored playable track, so the first track ending advances to the next
+ * list song instead of looping it.
  */
 export function restoreQueueForContext(
   track: Track,
   storedContextKey: string,
   pool: Track[],
   playlists: Playlist[],
+  options: RestoreQueueOptions = {},
 ): Track[] {
+  const resolved = options.resolveContextTracks?.(storedContextKey) ?? [];
+  if (resolved.length > 0) {
+    return alignRestoredQueue(resolved, track, options, true);
+  }
+
+  if (storedContextKey === "all") {
+    return alignRestoredQueue(pool, track, options, true);
+  }
+  if (storedContextKey === "local") {
+    return alignRestoredQueue(pool.filter((entry) => entry.source === "local"), track, options, true);
+  }
+  if (storedContextKey === "liked" || storedContextKey === "home:liked") {
+    const liked = (options.likedIds ?? [])
+      .map((id) => resolveStoredId(id, track, pool, options.idMapping))
+      .filter((entry): entry is Track => entry !== undefined);
+    return alignRestoredQueue(liked, track, options, true);
+  }
   if (!isListContextKey(storedContextKey)) return [track];
+
   const playlistId = storedContextKey.slice(PLAYLIST_HISTORY_PREFIX.length);
   const playlist = playlists.find((entry) => entry.id === playlistId);
   if (!playlist) return [track];
-  const byId = new Map(pool.map((entry) => [entry.id, entry]));
-  // The restored track wins over the pool copy: it carries the resolved
-  // source the session was actually playing.
-  const tracks = playlist.trackIds
-    .map((id) => (id === track.id ? track : byId.get(id)))
-    .filter((entry): entry is Track => entry !== undefined);
-  return tracks.some((entry) => entry.id === track.id) ? tracks : [track];
+
+  const tracks: Track[] = [];
+  for (const id of playlist.trackIds) {
+    const hit = resolveStoredId(id, track, pool, options.idMapping);
+    if (hit) tracks.push(hit);
+  }
+  for (const imported of playlist.importedTracks ?? []) {
+    const candidates = [
+      imported.localTrackId,
+      imported.id,
+      imported.spotifyId,
+      imported.youtubeId,
+      imported.externalId,
+    ].filter((value): value is string => typeof value === "string" && value.length > 0);
+    for (const id of candidates) {
+      const hit = resolveStoredId(id, track, pool, options.idMapping);
+      if (hit) {
+        tracks.push(hit);
+        break;
+      }
+    }
+  }
+  return alignRestoredQueue(tracks, track, options, false);
 }
 
 /** Short notices the player bar shows above the shuffle/repeat buttons. */
@@ -170,7 +306,7 @@ const DESCRIPTOR_WORDS = new Set([
   "single", "mono", "stereo", "bonus", "track", "deluxe", "edition", "anniversary", "expanded", "the",
   "mixed", "explicit", "clean", "session", "take",
 ]);
-const SEGMENT_SPLIT = /\s+[-–—|:~]\s+/;
+const SEGMENT_SPLIT = /\s+[-–\u2014|:~]\s+/;
 
 function foldTitle(value: string): string {
   return ensureWellFormed(value)

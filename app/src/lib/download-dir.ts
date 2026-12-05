@@ -3,6 +3,7 @@ import os from "os";
 import path from "path";
 import { randomUUID } from "crypto";
 import { resolveDataDir } from "./data-dir";
+import { withFileLock } from "./file-lock";
 
 /**
  * Folder where remix downloads are written.
@@ -96,6 +97,10 @@ export async function checkDownloadDir(dir: string): Promise<string | null> {
 }
 
 export async function writeDownloadDir(dir: string): Promise<void> {
+  return withFileLock(CONFIG_FILE, "node", () => writeDownloadDirUnlocked(dir));
+}
+
+async function writeDownloadDirUnlocked(dir: string): Promise<void> {
   // Write-then-rename: a reader never sees a half-written file, and a crash
   // mid-write leaves the previous choice intact.
   const temporary = `${CONFIG_FILE}.tmp-${process.pid}-${randomUUID()}`;

@@ -6,6 +6,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ImportedPlaylistTrack, LibraryState, Playlist } from "./types";
 import { cleanExternalTracks } from "./library-identity";
 import { sanitizePlaylistName } from "./playlist-name";
+import { withFileLock } from "./file-lock";
+import { MUSICS_DIR } from "./musics-dir";
 
 /**
  * Library state (likes, lists, removals) lives on the server:
@@ -175,20 +177,34 @@ export async function readLibraryFile(dir: string): Promise<LibraryState | null>
       return null;
     }
     if (err instanceof SyntaxError) {
-      try {
-        const bakRaw = await fs.readFile(backup, "utf8");
-        const bakTrimmed = bakRaw.replace(/^\uFEFF/, "").trim();
-        if (bakTrimmed.length > 0) {
-          const state = sanitizeLibraryState(JSON.parse(bakTrimmed));
-          if (state) {
-            console.warn("Bozuk kutuphane dosyasi (.bak dosyasindan kurtarildi).");
-            await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
-            return state;
+      return withLibraryLock(async () => {
+        try {
+          const freshRaw = await fs.readFile(target, "utf8");
+          const freshTrimmed = freshRaw.replace(/^\uFEFF/, "").trim();
+          if (freshTrimmed.length > 0) {
+            return sanitizeLibraryState(JSON.parse(freshTrimmed));
+          }
+        } catch (freshError) {
+          if ((freshError as NodeJS.ErrnoException)?.code !== "ENOENT" && !(freshError instanceof SyntaxError)) {
+            throw freshError;
           }
         }
-      } catch {
-        // backup missing or corrupt
-      }
+        try {
+          const bakRaw = await fs.readFile(backup, "utf8");
+          const bakTrimmed = bakRaw.replace(/^\uFEFF/, "").trim();
+          if (bakTrimmed.length > 0) {
+            const state = sanitizeLibraryState(JSON.parse(bakTrimmed));
+            if (state) {
+              console.warn("Bozuk kutuphane dosyasi (.bak dosyasindan kurtarildi).");
+              await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
+              return state;
+            }
+          }
+        } catch {
+          // backup missing or corrupt
+        }
+        return null;
+      }, dir);
     }
     return null;
   }
@@ -225,28 +241,46 @@ export async function readLibraryRecord(
       return { state: null, revision: 0 };
     }
     if (err instanceof SyntaxError) {
-      // Auto-recovery from .bak if valid
-      try {
-        const bakRaw = await fs.readFile(backup, "utf8");
-        const bakTrimmed = bakRaw.replace(/^\uFEFF/, "").trim();
-        if (bakTrimmed.length > 0) {
-          const parsed: unknown = JSON.parse(bakTrimmed);
-          const state = sanitizeLibraryState(parsed);
-          if (state) {
-            const revision =
-              isRecord(parsed) && typeof parsed.revision === "number" &&
-              Number.isSafeInteger(parsed.revision) && parsed.revision >= 0
-                ? parsed.revision
-                : 1;
-            console.warn("Bozuk kutuphane kaydi (.bak dosyasindan kurtarildi).");
-            await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
-            return { state, revision };
+      return withLibraryLock(async () => {
+        try {
+          const freshRaw = await fs.readFile(target, "utf8");
+          const freshTrimmed = freshRaw.replace(/^\uFEFF/, "").trim();
+          if (freshTrimmed.length > 0) {
+            const freshParsed: unknown = JSON.parse(freshTrimmed);
+            const freshRevision =
+              isRecord(freshParsed) && typeof freshParsed.revision === "number" &&
+              Number.isSafeInteger(freshParsed.revision) && freshParsed.revision >= 0
+                ? freshParsed.revision
+                : 0;
+            return { state: sanitizeLibraryState(freshParsed), revision: freshRevision };
+          }
+        } catch (freshError) {
+          if ((freshError as NodeJS.ErrnoException)?.code !== "ENOENT" && !(freshError instanceof SyntaxError)) {
+            throw freshError;
           }
         }
-      } catch {
-        // backup missing or corrupt
-      }
-      return { state: null, revision: 0 };
+        try {
+          const bakRaw = await fs.readFile(backup, "utf8");
+          const bakTrimmed = bakRaw.replace(/^\uFEFF/, "").trim();
+          if (bakTrimmed.length > 0) {
+            const parsed: unknown = JSON.parse(bakTrimmed);
+            const state = sanitizeLibraryState(parsed);
+            if (state) {
+              const revision =
+                isRecord(parsed) && typeof parsed.revision === "number" &&
+                Number.isSafeInteger(parsed.revision) && parsed.revision >= 0
+                  ? parsed.revision
+                  : 1;
+              console.warn("Bozuk kutuphane kaydi (.bak dosyasindan kurtarildi).");
+              await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
+              return { state, revision };
+            }
+          }
+        } catch {
+          // backup missing or corrupt
+        }
+        return { state: null, revision: 0 };
+      }, dir);
     }
     throw err;
   }
@@ -254,24 +288,38 @@ export async function readLibraryRecord(
 
 // Kept on globalThis: dev-server HMR reloads this module, and two copies of
 // the lock would let a save and a transfer's merge interleave again.
-const libraryLock = globalThis as typeof globalThis & { __turkifyLibraryLock?: Promise<void> };
-const libraryLockContext = new AsyncLocalStorage<boolean>();
+const libraryLocks = globalThis as typeof globalThis & { __turkifyLibraryLocks?: Map<string, Promise<void>> };
+const libraryLockContext = new AsyncLocalStorage<string>();
+
+function libraryLockKey(dir: string): string {
+  const target = path.resolve(dir, LIBRARY_STORE_FILE);
+  return process.platform === "win32" ? target.toLowerCase() : target;
+}
 
 /**
  * One read-check-write over the library file at a time. Reentrant so nested
  * calls within the same async flow never deadlock.
  */
-export function withLibraryLock<T>(run: () => Promise<T>): Promise<T> {
-  if (libraryLockContext.getStore()) {
+export function withLibraryLock<T>(run: () => Promise<T>, dir: string = MUSICS_DIR): Promise<T> {
+  const key = libraryLockKey(dir);
+  if (libraryLockContext.getStore() === key) {
     return run();
   }
-  const previous = libraryLock.__turkifyLibraryLock ?? Promise.resolve();
-  const execute = () => libraryLockContext.run(true, run);
+  const locks = (libraryLocks.__turkifyLibraryLocks ??= new Map());
+  const previous = locks.get(key) ?? Promise.resolve();
+  const execute = () =>
+    libraryLockContext.run(key, () =>
+      withFileLock(path.join(dir, LIBRARY_STORE_FILE), "node", run),
+    );
   const result = previous.then(execute, execute);
-  libraryLock.__turkifyLibraryLock = result.then(
+  const tail = result.then(
     () => undefined,
     () => undefined,
   );
+  locks.set(key, tail);
+  void tail.then(() => {
+    if (locks.get(key) === tail) locks.delete(key);
+  });
   return result;
 }
 
@@ -320,7 +368,7 @@ export async function writeLibraryFile(input: unknown, dir: string): Promise<Lib
       await fs.unlink(temporary).catch(() => undefined);
     }
     return cleaned;
-  });
+  }, dir);
 }
 
 /**

@@ -150,3 +150,10 @@ export const SONG_SPEED_MAX = 1.5;
  * only the sound's own limits apply; the song ceiling above stays as it was.
  */
 export const VIDEO_SPEED_MAX = 2;
+
+/** Applies the music speed ceiling at track start; videos keep their own rate. */
+export function capSongPlaybackSpeed<T extends { speed: number }>(remix: T, track: unknown): T {
+  return isVideoTrack(track) || remix.speed <= SONG_SPEED_MAX
+    ? remix
+    : { ...remix, speed: SONG_SPEED_MAX };
+}

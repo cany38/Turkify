@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
 // React hydrate olmuyor ve hicbir tiklama islemiyor. localhost ile sorun yok.
 const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3400";
 
-test.use({ channel: "msedge" });
+test.use({ channel: "chromium" });
 
 /**
  * Ayarlar'i acar ve gercekten acildigini dogrular.

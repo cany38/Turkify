@@ -438,7 +438,7 @@ export function ExternalResults({
                 className="pointer-events-none relative z-10 h-12 w-12 shrink-0 rounded object-cover"
               />
               <span className="pointer-events-none relative z-10 flex min-w-0 flex-1 flex-col text-left">
-                <span className="truncate text-[15px] font-medium text-white">{track.title || "—"}</span>
+                <span className="truncate text-[15px] font-medium text-white">{track.title || "?"}</span>
                 <span className="truncate text-sm text-[#B3B3B3]">
                   {track.artist || ""}{track.album ? ` • ${track.album}` : ""}
                 </span>

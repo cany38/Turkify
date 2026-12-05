@@ -37,8 +37,12 @@ dev.err
 # yerel cihaz kayit yedekleri
 .turkify-devices.json.bak*
 
-# Windows Beta derleme/yerel ciktilari (takip edilmez)
-Turkify Windows Beta/app/node_modules/
-Turkify Windows Beta/app/.next/
-Turkify Windows Beta/app/next-env.d.ts
-Turkify Windows Beta/app/tsconfig.tsbuildinfo
+# Tauri masaustu kabugu ve paketleme ciktilari
+desktop/target/
+desktop/node_modules/
+desktop/payload/
+desktop/pathcheck.exe
+desktop/pathcheck.pdb
+app/dist-desktop/
+.release-test/
+/Turkify.exe

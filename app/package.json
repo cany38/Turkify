@@ -1,6 +1,6 @@
 {
   "name": "app",
-  "version": "0.1.0",
+  "version": "1.5.4",
   "private": true,
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1 --port 3400",
@@ -9,13 +9,15 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "playwright test --project=unit --project=unit-isolated",
+    "test:unit": "playwright test --project=unit --project=unit-isolated",
     "test:e2e": "playwright test --project=e2e",
     "test:all": "playwright test",
     "test:codec": "playwright test tests/audio-format.spec.ts tests/library-identity.spec.ts --workers=1",
-    "test:codec-ui": "playwright test tests/codec-settings.e2e.spec.ts --workers=1"
+    "test:codec-ui": "playwright test tests/codec-settings.e2e.spec.ts --workers=1",
+    "desktop:build": "vite build --config vite.desktop.config.mts"
   },
   "dependencies": {
-    "next": "16.4.3",
+    "next": "16.4.6",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
@@ -25,9 +27,11 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "6.1.1",
     "eslint": "^9",
-    "eslint-config-next": "16.4.3",
+    "eslint-config-next": "16.4.6",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "vite": "8.3.5"
   }
 }

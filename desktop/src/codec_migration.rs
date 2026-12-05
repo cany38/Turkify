@@ -1,0 +1,886 @@
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use http_body_util::BodyExt;
+use hyper::{Request, Response, StatusCode};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use tauri::AppHandle;
+use tokio::sync::watch;
+
+use crate::download_api::{error, host_only_rejection, response, DownloadShared};
+use crate::download_support::{
+    download_tracked_audio, embed_cover_in_m4a, inspect_audio_file, remove_dir_with_retry,
+    YOUTUBE_RATE_LIMITED,
+};
+use crate::media::{is_meta_entry, ResponseBody};
+use crate::playback_api::{matches_audio_format, parse_audio_format, AudioFormat};
+use crate::remote_error::now_ms;
+use crate::track_meta::{read_track_meta, read_track_meta_raw, write_track_meta};
+
+const JOB_FILE: &str = ".turkify-codec-migration.json";
+const MIN_BYTES: u64 = 1024;
+const MAX_BYTES: u64 = 80 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Track {
+    library_id: String,
+    title: String,
+    origin: String,
+    external_id: String,
+    old_file_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement_file_name: Option<String>,
+    state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<Value>,
+}
+
+#[derive(Clone, Debug)]
+struct Job {
+    id: String,
+    format: AudioFormat,
+    state: String,
+    created_at: u64,
+    updated_at: u64,
+    manual_count: u64,
+    tracks: Vec<Track>,
+    current_title: Option<String>,
+}
+
+fn terminal(track: &Track) -> bool {
+    matches!(track.state.as_str(), "completed" | "skipped" | "failed")
+}
+
+fn failures(job: &Job) -> Vec<Value> {
+    job.tracks
+        .iter()
+        .filter_map(|track| track.error.clone())
+        .collect()
+}
+
+fn progress_value(job: &Job) -> Value {
+    let completed = job.tracks.iter().filter(|track| terminal(track)).count();
+    let succeeded = job
+        .tracks
+        .iter()
+        .filter(|track| track.state == "completed")
+        .count();
+    let skipped = job
+        .tracks
+        .iter()
+        .filter(|track| track.state == "skipped")
+        .count();
+    let failures = failures(job);
+    let mut value = Map::new();
+    value.insert("version".into(), json!(1));
+    value.insert("id".into(), json!(job.id));
+    value.insert("format".into(), json!(job.format.as_str()));
+    value.insert("state".into(), json!(job.state));
+    value.insert("createdAt".into(), json!(job.created_at));
+    value.insert("updatedAt".into(), json!(job.updated_at));
+    value.insert("manualCount".into(), json!(job.manual_count));
+    value.insert("tracks".into(), json!(job.tracks));
+    value.insert("total".into(), json!(job.tracks.len()));
+    value.insert("completed".into(), json!(completed));
+    value.insert("succeeded".into(), json!(succeeded));
+    value.insert("skipped".into(), json!(skipped));
+    value.insert("failed".into(), json!(failures.len()));
+    value.insert(
+        "percent".into(),
+        json!(if job.tracks.is_empty() {
+            100
+        } else {
+            completed * 100 / job.tracks.len()
+        }),
+    );
+    if let Some(title) = &job.current_title {
+        value.insert("currentTitle".into(), json!(title));
+    }
+    value.insert("failures".into(), Value::Array(failures));
+    Value::Object(value)
+}
+
+fn public_status(job: Option<&Job>) -> Value {
+    let Some(job) = job else { return Value::Null };
+    let full = progress_value(job);
+    let object = full.as_object().unwrap();
+    let mut value = Map::new();
+    for key in [
+        "id",
+        "format",
+        "state",
+        "total",
+        "completed",
+        "succeeded",
+        "skipped",
+        "failed",
+        "percent",
+        "currentTitle",
+        "manualCount",
+        "failures",
+    ] {
+        if let Some(item) = object.get(key) {
+            value.insert(key.into(), item.clone());
+        }
+    }
+    Value::Object(value)
+}
+
+fn save(musics: &Path, job: &mut Job) -> Result<Value, String> {
+    job.updated_at = now_ms();
+    let normalized = progress_value(job);
+    fs::create_dir_all(musics).map_err(|_| "invalid".to_string())?;
+    let target = musics.join(JOB_FILE);
+    let temporary = musics.join(format!(
+        "{JOB_FILE}.tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let result = fs::write(&temporary, serde_json::to_vec(&normalized).unwrap())
+        .and_then(|_| fs::rename(&temporary, &target));
+    let _ = fs::remove_file(&temporary);
+    result.map_err(|_| "invalid".to_string())?;
+    Ok(normalized)
+}
+
+fn get_status(musics: &Path) -> Result<Option<Job>, String> {
+    let text = match fs::read_to_string(musics.join(JOB_FILE)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("invalid".into()),
+    };
+    let value: Value = serde_json::from_str(&text).map_err(|_| "invalid".to_string())?;
+    let object = value.as_object().ok_or("invalid")?;
+    if object.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err("invalid".into());
+    }
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("invalid")?
+        .to_string();
+    let format = parse_audio_format(
+        object
+            .get("format")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    )
+    .map_err(|_| "invalid")?;
+    let state = object
+        .get("state")
+        .and_then(Value::as_str)
+        .filter(|state| matches!(*state, "running" | "completed"))
+        .ok_or("invalid")?
+        .to_string();
+    let tracks = object
+        .get("tracks")
+        .and_then(Value::as_array)
+        .ok_or("invalid")?;
+    let tracks = tracks
+        .iter()
+        .map(|value| {
+            let track: Track =
+                serde_json::from_value(value.clone()).map_err(|_| "invalid".to_string())?;
+            if Path::new(&track.old_file_name)
+                .file_name()
+                .and_then(|name| name.to_str())
+                != Some(track.old_file_name.as_str())
+                || !matches!(
+                    track.state.as_str(),
+                    "pending"
+                        | "downloading"
+                        | "replacement_ready"
+                        | "metadata_committed"
+                        | "completed"
+                        | "skipped"
+                        | "failed"
+                )
+                || !matches!(track.origin.as_str(), "spotify" | "youtube")
+            {
+                return Err("invalid".to_string());
+            }
+            if track.replacement_file_name.as_ref().is_some_and(|name| {
+                Path::new(name).file_name().and_then(|part| part.to_str()) != Some(name.as_str())
+            }) {
+                return Err("invalid".to_string());
+            }
+            Ok(track)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let created_at = object.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
+    let updated_at = object
+        .get("updatedAt")
+        .and_then(Value::as_u64)
+        .unwrap_or(created_at);
+    let manual_count = object
+        .get("manualCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let current_title = object
+        .get("currentTitle")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok(Some(Job {
+        id,
+        format,
+        state,
+        created_at,
+        updated_at,
+        manual_count,
+        tracks,
+        current_title,
+    }))
+}
+
+pub(crate) fn ensure_library_ids(musics: &Path) -> Map<String, Value> {
+    let _guard = crate::file_lock::acquire_file_lock(
+        &musics.join(".turkify-meta.json"),
+        crate::file_lock::LockOwner::Rust,
+        Duration::from_secs(10),
+    );
+    let Some(mut record) = read_track_meta_raw(musics) else {
+        return Map::new();
+    };
+    let mut changed = false;
+    for value in record.values_mut() {
+        if !is_meta_entry(value)
+            || value.get("libraryId").is_some()
+            || value.get("origin").is_none()
+            || value.get("externalId").is_none()
+        {
+            continue;
+        }
+        value
+            .as_object_mut()
+            .unwrap()
+            .insert("libraryId".into(), json!(uuid::Uuid::new_v4().to_string()));
+        changed = true;
+    }
+    if changed {
+        let _ = write_track_meta(musics, &record);
+    }
+    read_track_meta(musics)
+}
+
+fn safe_failure(track: &Track, code: &str) -> Value {
+    let message = match code {
+        "download_failed" => "Kaynak indirilemedi.",
+        "invalid_replacement" => "İndirilen yeni dosya doğrulanamadı.",
+        "metadata_failed" => "Şarkı bilgileri güvenli biçimde güncellenemedi.",
+        _ => "Eski dosya güvenli biçimde kaldırılamadı.",
+    };
+    json!({"libraryId":track.library_id,"title":track.title,"code":code,"message":message})
+}
+
+fn fail_track(musics: &Path, job: &mut Job, index: usize, code: &str) -> Result<(), String> {
+    job.tracks[index].state = "failed".into();
+    job.tracks[index].error = Some(safe_failure(&job.tracks[index], code));
+    job.current_title = None;
+    save(musics, job).map(|_| ())
+}
+
+async fn finish_metadata_committed(
+    _app: &AppHandle,
+    _shared: &Arc<DownloadShared>,
+    musics: &Path,
+    job: &mut Job,
+    index: usize,
+) -> Result<(), String> {
+    let Some(replacement) = job.tracks[index].replacement_file_name.clone() else {
+        return fail_track(musics, job, index, "metadata_failed");
+    };
+    let valid = read_track_meta_raw(musics)
+        .and_then(|record| record.get(&replacement).cloned())
+        .filter(|entry| is_meta_entry(entry))
+        .and_then(|entry| {
+            entry
+                .get("libraryId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        == Some(job.tracks[index].library_id.clone());
+    if !valid {
+        return fail_track(musics, job, index, "metadata_failed");
+    }
+    match fs::remove_file(musics.join(&job.tracks[index].old_file_name)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return fail_track(musics, job, index, "cleanup_failed"),
+    }
+    job.tracks[index].state = "completed".into();
+    job.tracks[index].error = None;
+    job.current_title = None;
+    save(musics, job).map(|_| ())
+}
+
+async fn commit_replacement(
+    app: &AppHandle,
+    shared: &Arc<DownloadShared>,
+    musics: &Path,
+    job: &mut Job,
+    index: usize,
+) -> Result<(), String> {
+    let Some(replacement) = job.tracks[index].replacement_file_name.clone() else {
+        return fail_track(musics, job, index, "metadata_failed");
+    };
+    let path = musics.join(&replacement);
+    let valid = fs::metadata(&path)
+        .map(|stat| stat.is_file() && (MIN_BYTES..=MAX_BYTES).contains(&stat.len()))
+        .unwrap_or(false)
+        && inspect_audio_file(app, &shared.coordinator, &path)
+            .await
+            .map(|info| matches_audio_format(job.format, &info.codec, &info.ext))
+            .unwrap_or(false);
+    if !valid {
+        let _ = fs::remove_file(&path);
+        job.tracks[index].replacement_file_name = None;
+        return fail_track(musics, job, index, "invalid_replacement");
+    }
+    let committed = (|| {
+        let _guard = crate::file_lock::acquire_file_lock(
+            &musics.join(".turkify-meta.json"),
+            crate::file_lock::LockOwner::Rust,
+            Duration::from_secs(10),
+        )
+        .ok()?;
+        let mut record = read_track_meta_raw(musics)?;
+        if record
+            .get(&replacement)
+            .filter(|entry| is_meta_entry(entry))
+            .and_then(|entry| entry.get("libraryId"))
+            .and_then(Value::as_str)
+            == Some(job.tracks[index].library_id.as_str())
+        {
+            return Some(true);
+        }
+        let old = record
+            .get(&job.tracks[index].old_file_name)
+            .filter(|entry| is_meta_entry(entry))?
+            .clone();
+        if old.get("libraryId").and_then(Value::as_str)
+            != Some(job.tracks[index].library_id.as_str())
+        {
+            return Some(false);
+        }
+        let mut updated = old.as_object().unwrap().clone();
+        let mut previous = old
+            .get("previousFileNames")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let old_name = Value::String(job.tracks[index].old_file_name.clone());
+        if !previous.contains(&old_name) {
+            previous.push(old_name);
+        }
+        updated.insert("previousFileNames".into(), Value::Array(previous));
+        updated.insert("updatedAt".into(), json!(now_ms()));
+        record.insert(replacement.clone(), Value::Object(updated));
+        record.remove(&job.tracks[index].old_file_name);
+        write_track_meta(musics, &record).ok()?;
+        Some(true)
+    })();
+    if committed != Some(true) {
+        let _ = fs::remove_file(&path);
+        job.tracks[index].replacement_file_name = None;
+        return fail_track(musics, job, index, "metadata_failed");
+    }
+    job.tracks[index].state = "metadata_committed".into();
+    save(musics, job).map(|_| ())
+}
+
+fn choose_replacement_name(musics: &Path, old_name: &str, extension: &str) -> Option<String> {
+    let extension = if extension.starts_with('.') {
+        extension.to_lowercase()
+    } else {
+        format!(".{}", extension.to_lowercase())
+    };
+    let old_path = Path::new(old_name);
+    let stem = old_path.file_stem().and_then(|value| value.to_str())?;
+    for index in 0..10_000 {
+        let suffix = if index == 0 {
+            String::new()
+        } else {
+            format!(" ({})", index + 1)
+        };
+        let candidate = format!("{stem}{suffix}{extension}");
+        if candidate != old_name && !musics.join(&candidate).exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+async fn process_track(
+    app: &AppHandle,
+    shared: &Arc<DownloadShared>,
+    musics: &Path,
+    job: &mut Job,
+    index: usize,
+) -> Result<(), String> {
+    if job.tracks[index].state == "metadata_committed" {
+        return finish_metadata_committed(app, shared, musics, job, index).await;
+    }
+    if job.tracks[index].state == "replacement_ready" {
+        commit_replacement(app, shared, musics, job, index).await?;
+        if job.tracks[index].state == "metadata_committed" {
+            return finish_metadata_committed(app, shared, musics, job, index).await;
+        }
+        return Ok(());
+    }
+    if let Some(record) = read_track_meta_raw(musics) {
+        let valid = record
+            .get(&job.tracks[index].old_file_name)
+            .filter(|entry| is_meta_entry(entry))
+            .and_then(|entry| entry.get("libraryId"))
+            .and_then(Value::as_str)
+            == Some(job.tracks[index].library_id.as_str());
+        if !valid {
+            job.tracks[index].state = "skipped".into();
+            job.tracks[index].error = None;
+            job.current_title = None;
+            return save(musics, job).map(|_| ());
+        }
+    }
+    let old_path = musics.join(&job.tracks[index].old_file_name);
+    match inspect_audio_file(app, &shared.coordinator, &old_path).await {
+        Ok(info) if matches_audio_format(job.format, &info.codec, &info.ext) => {
+            job.tracks[index].state = "skipped".into();
+            job.tracks[index].error = None;
+            job.current_title = None;
+            return save(musics, job).map(|_| ());
+        }
+        Ok(_) => {}
+        Err(_) => return fail_track(musics, job, index, "invalid_replacement"),
+    }
+    let staging = musics
+        .join(".turkify-codec-staging")
+        .join(&job.id)
+        .join(&job.tracks[index].library_id);
+    if let Some(replacement) = job.tracks[index].replacement_file_name.clone() {
+        let orphan = musics.join(&replacement);
+        let recovered = fs::metadata(&orphan)
+            .map(|stat| stat.is_file() && (MIN_BYTES..=MAX_BYTES).contains(&stat.len()))
+            .unwrap_or(false)
+            && inspect_audio_file(app, &shared.coordinator, &orphan)
+                .await
+                .map(|info| matches_audio_format(job.format, &info.codec, &info.ext))
+                .unwrap_or(false);
+        if recovered {
+            job.tracks[index].state = "replacement_ready".into();
+            job.current_title = Some(job.tracks[index].title.clone());
+            save(musics, job)?;
+            remove_dir_with_retry(&staging);
+            commit_replacement(app, shared, musics, job, index).await?;
+            if job.tracks[index].state == "metadata_committed" {
+                return finish_metadata_committed(app, shared, musics, job, index).await;
+            }
+            return Ok(());
+        }
+        job.tracks[index].replacement_file_name = None;
+    }
+    job.tracks[index].state = "downloading".into();
+    job.tracks[index].error = None;
+    job.current_title = Some(job.tracks[index].title.clone());
+    save(musics, job)?;
+    remove_dir_with_retry(&staging);
+    fs::create_dir_all(&staging).map_err(|_| "invalid".to_string())?;
+    let track = job.tracks[index].clone();
+    let downloaded = async {
+        let (_cancel, cancel) = watch::channel(false);
+        let permit = shared
+            .queue
+            .acquire(true, cancel)
+            .await
+            .map_err(|_| "provider download failed".to_string())?;
+        let result = download_tracked_audio(
+            app,
+            &shared.coordinator,
+            &crate::playback_api::data_dir(&shared_root(musics)),
+            &shared.python_cache,
+            &track.origin,
+            &track.external_id,
+            &track.title,
+            job.format,
+            &staging,
+        )
+        .await;
+        drop(permit);
+        if result
+            .as_ref()
+            .is_err_and(|error| error == YOUTUBE_RATE_LIMITED)
+        {
+            shared.queue.pause_for(60_000);
+        }
+        result
+    }
+    .await;
+    let downloaded = match downloaded {
+        Ok(path) => path,
+        Err(_) => {
+            remove_dir_with_retry(&staging);
+            return fail_track(musics, job, index, "download_failed");
+        }
+    };
+    if !downloaded.starts_with(&staging) {
+        return fail_track(musics, job, index, "download_failed");
+    }
+    let mut downloaded = downloaded;
+    if job.format == AudioFormat::Aac {
+        if let Some(cover) = read_track_meta_raw(musics)
+            .and_then(|record| record.get(&track.old_file_name).cloned())
+            .and_then(|entry| {
+                entry
+                    .get("coverFile")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+        {
+            let cover = musics.join(cover);
+            if cover.is_file() {
+                match embed_cover_in_m4a(app, &shared.coordinator, &downloaded, &cover).await {
+                    Ok(embedded) => {
+                        if !embedded.starts_with(&staging) {
+                            return fail_track(musics, job, index, "download_failed");
+                        }
+                        downloaded = embedded;
+                    }
+                    Err(_) => {
+                        remove_dir_with_retry(&staging);
+                        return fail_track(musics, job, index, "invalid_replacement");
+                    }
+                }
+            }
+        }
+    }
+    let valid = fs::metadata(&downloaded)
+        .map(|stat| stat.is_file() && (MIN_BYTES..=MAX_BYTES).contains(&stat.len()))
+        .unwrap_or(false)
+        && inspect_audio_file(app, &shared.coordinator, &downloaded)
+            .await
+            .map(|info| matches_audio_format(job.format, &info.codec, &info.ext))
+            .unwrap_or(false);
+    if !valid {
+        remove_dir_with_retry(&staging);
+        return fail_track(musics, job, index, "invalid_replacement");
+    }
+    let extension = downloaded
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let Some(replacement) = choose_replacement_name(musics, &track.old_file_name, extension) else {
+        return fail_track(musics, job, index, "invalid_replacement");
+    };
+    job.tracks[index].replacement_file_name = Some(replacement.clone());
+    if save(musics, job).is_err() {
+        return fail_track(musics, job, index, "invalid_replacement");
+    }
+    if fs::rename(&downloaded, musics.join(&replacement)).is_err() {
+        job.tracks[index].replacement_file_name = None;
+        remove_dir_with_retry(&staging);
+        return fail_track(musics, job, index, "invalid_replacement");
+    }
+    job.tracks[index].state = "replacement_ready".into();
+    save(musics, job)?;
+    commit_replacement(app, shared, musics, job, index).await?;
+    if job.tracks[index].state == "metadata_committed" {
+        return finish_metadata_committed(app, shared, musics, job, index).await;
+    }
+    Ok(())
+}
+
+fn shared_root(musics: &Path) -> PathBuf {
+    if let Some(data) = std::env::var_os("TURKIFY_DATA_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return data;
+    }
+    musics.parent().unwrap_or(musics).to_path_buf()
+}
+
+async fn finish(musics: &Path, id: Option<&str>) -> Result<Option<Job>, String> {
+    let Some(mut job) = get_status(musics)? else {
+        return Ok(None);
+    };
+    if id.is_some_and(|id| id != job.id) {
+        return Ok(None);
+    }
+    job.state = "completed".into();
+    job.current_title = None;
+    save(musics, &mut job)?;
+    remove_dir_with_retry(&musics.join(".turkify-codec-staging").join(&job.id));
+    Ok(Some(job))
+}
+
+async fn run_job(app: AppHandle, shared: Arc<DownloadShared>, root: PathBuf, id: String) {
+    let musics = crate::media::musics_dir(&root);
+    let result = async {
+        let mut job = get_status(&musics)?.ok_or("invalid".to_string())?;
+        if job.id != id {
+            return Err("invalid".to_string());
+        }
+        for index in 0..job.tracks.len() {
+            if terminal(&job.tracks[index]) {
+                continue;
+            }
+            process_track(&app, &shared, &musics, &mut job, index).await?;
+        }
+        finish(&musics, Some(&id)).await?;
+        Ok::<(), String>(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = finish(&musics, Some(&id)).await;
+    }
+    shared.codec_runs.lock().unwrap().remove(&id);
+}
+
+fn ensure_running(app: &AppHandle, shared: &Arc<DownloadShared>, root: &Path, id: &str) {
+    if !shared.codec_runs.lock().unwrap().insert(id.to_string()) {
+        return;
+    }
+    let app = app.clone();
+    let shared = shared.clone();
+    let root = root.to_path_buf();
+    let id = id.to_string();
+    tauri::async_runtime::spawn(run_job(app, shared, root, id));
+}
+
+pub async fn handle_codec_migration_request(
+    request: Request<hyper::body::Incoming>,
+    app: &AppHandle,
+    shared: &Arc<DownloadShared>,
+    root: &Path,
+) -> Option<Response<ResponseBody>> {
+    if request.uri().path() != "/api/codec-migration" {
+        return None;
+    }
+    let musics = crate::media::musics_dir(root);
+    if request.method() == hyper::Method::GET {
+        return Some(match get_status(&musics) {
+            Ok(job) => {
+                if let Some(job) = &job {
+                    if job.state == "running" {
+                        ensure_running(app, shared, root, &job.id);
+                    }
+                }
+                let mut response =
+                    response(StatusCode::OK, json!({"job":public_status(job.as_ref())}));
+                response.headers_mut().insert(
+                    http::header::CACHE_CONTROL,
+                    http::HeaderValue::from_static("no-store"),
+                );
+                response
+            }
+            Err(_) => error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Dönüştürme kaydı okunamadı; hiçbir dosyaya dokunulmadı.",
+            ),
+        });
+    }
+    if request.method() != hyper::Method::POST {
+        return None;
+    }
+    if let Some(rejection) = host_only_rejection(&request) {
+        return Some(rejection);
+    }
+    let Ok(bytes) = request
+        .into_body()
+        .collect()
+        .await
+        .map(|body| body.to_bytes())
+    else {
+        return Some(error(StatusCode::BAD_REQUEST, "Geçersiz istek gövdesi."));
+    };
+    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+        return Some(error(StatusCode::BAD_REQUEST, "Geçersiz istek gövdesi."));
+    };
+    let action = body
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if action == "start" {
+        let Ok(format) = parse_audio_format(
+            body.get("format")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        ) else {
+            return Some(error(StatusCode::BAD_REQUEST, "Geçersiz ses formatı."));
+        };
+        return Some(match get_status(&musics) {
+            Ok(Some(job)) if job.state == "running" => error(
+                StatusCode::CONFLICT,
+                "Başka bir format dönüştürme işlemi zaten devam ediyor.",
+            ),
+            Ok(_) => {
+                let meta = ensure_library_ids(&musics);
+                let files = fs::read_dir(&musics)
+                    .map(|entries| {
+                        entries
+                            .filter_map(Result::ok)
+                            .filter(|entry| {
+                                entry
+                                    .file_type()
+                                    .map(|kind| kind.is_file())
+                                    .unwrap_or(false)
+                            })
+                            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                            .filter(|name| {
+                                matches!(
+                                    Path::new(name)
+                                        .extension()
+                                        .and_then(|value| value.to_str())
+                                        .map(|value| value.to_lowercase())
+                                        .unwrap_or_default()
+                                        .as_str(),
+                                    "mp3"
+                                        | "m4a"
+                                        | "aac"
+                                        | "opus"
+                                        | "ogg"
+                                        | "oga"
+                                        | "webm"
+                                        | "wav"
+                                        | "flac"
+                                )
+                            })
+                            .collect::<HashSet<_>>()
+                    })
+                    .unwrap_or_default();
+                let tracks = meta
+                    .iter()
+                    .filter(|(name, entry)| {
+                        files.contains(*name)
+                            && entry.get("videoHeight").is_none()
+                            && entry.get("libraryId").is_some()
+                            && entry.get("origin").is_some()
+                            && entry.get("externalId").is_some()
+                    })
+                    .map(|(name, entry)| Track {
+                        library_id: entry
+                            .get("libraryId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .into(),
+                        title: entry
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .into(),
+                        origin: entry
+                            .get("origin")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .into(),
+                        external_id: entry
+                            .get("externalId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .into(),
+                        old_file_name: name.clone(),
+                        replacement_file_name: None,
+                        state: "pending".into(),
+                        error: None,
+                    })
+                    .collect::<Vec<_>>();
+                let manual_count = files.len().saturating_sub(tracks.len()) as u64;
+                let mut job = Job {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    format,
+                    state: "running".into(),
+                    created_at: now_ms(),
+                    updated_at: now_ms(),
+                    manual_count,
+                    tracks,
+                    current_title: None,
+                };
+                match save(&musics, &mut job) {
+                    Ok(_) => {
+                        ensure_running(app, shared, root, &job.id);
+                        response(
+                            StatusCode::ACCEPTED,
+                            json!({"job":public_status(Some(&job))}),
+                        )
+                    }
+                    Err(_) => error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Dönüştürme başlatılamadı.",
+                    ),
+                }
+            }
+            Err(_) => error(StatusCode::CONFLICT, "Format dönüştürme kaydı okunamadı."),
+        });
+    }
+    let id = body.get("id").and_then(Value::as_str).unwrap_or_default();
+    if action == "retry" && !id.is_empty() {
+        return Some(match get_status(&musics) {
+            Ok(Some(mut job)) if job.id == id && job.state != "running" => {
+                for track in &mut job.tracks {
+                    if track.state == "failed" {
+                        track.state = if track
+                            .error
+                            .as_ref()
+                            .and_then(|error| error.get("code"))
+                            .and_then(Value::as_str)
+                            == Some("cleanup_failed")
+                        {
+                            "metadata_committed".into()
+                        } else {
+                            "pending".into()
+                        };
+                        track.error = None;
+                    }
+                }
+                job.state = "running".into();
+                job.current_title = None;
+                match save(&musics, &mut job) {
+                    Ok(_) => {
+                        ensure_running(app, shared, root, id);
+                        response(
+                            StatusCode::ACCEPTED,
+                            json!({"job":public_status(Some(&job))}),
+                        )
+                    }
+                    Err(_) => error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Dönüştürme başlatılamadı.",
+                    ),
+                }
+            }
+            Ok(Some(job)) if job.id == id => error(
+                StatusCode::CONFLICT,
+                "Başka bir format dönüştürme işlemi zaten devam ediyor.",
+            ),
+            _ => error(StatusCode::CONFLICT, "Format dönüştürme kaydı okunamadı."),
+        });
+    }
+    if action == "dismiss" && !id.is_empty() {
+        return Some(match get_status(&musics) {
+            Ok(Some(job)) if job.id == id && job.state == "running" => error(
+                StatusCode::CONFLICT,
+                "Başka bir format dönüştürme işlemi zaten devam ediyor.",
+            ),
+            Ok(Some(job)) if job.id == id => {
+                remove_dir_with_retry(&musics.join(".turkify-codec-staging").join(job.id));
+                let _ = fs::remove_file(musics.join(JOB_FILE));
+                response(StatusCode::OK, json!({"job":null}))
+            }
+            _ => error(StatusCode::CONFLICT, "Format dönüştürme kaydı okunamadı."),
+        });
+    }
+    if action == "finish" && !id.is_empty() {
+        return Some(match finish(&musics, Some(id)).await {
+            Ok(job) => response(StatusCode::OK, json!({"job":public_status(job.as_ref())})),
+            Err(_) => error(StatusCode::CONFLICT, "Format dönüştürme kaydı okunamadı."),
+        });
+    }
+    Some(error(
+        StatusCode::BAD_REQUEST,
+        "Geçersiz dönüştürme işlemi.",
+    ))
+}

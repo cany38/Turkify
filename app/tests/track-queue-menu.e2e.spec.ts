@@ -7,7 +7,7 @@ const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://localhost:3400";
 const SHOTS = process.env.TURKIFY_E2E_SHOTS;
 
 // Headless hides scrollbars by default; the queue panel's own one is part of what is checked.
-test.use({ channel: "msedge", serviceWorkers: "block", launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
+test.use({ channel: "chromium", serviceWorkers: "block", launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
 
 const files = ["Alpha", "Bravo", "Charlie", "Delta"].map((title, index) => ({
   fileName: `${title}.m4a`,

@@ -15,7 +15,7 @@ import { expect, test } from "@playwright/test";
  */
 const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3400";
 
-test.use({ channel: "msedge" });
+test.use({ channel: "chromium" });
 
 test("the pulled bundle is never shadowed by this device's own staging", async ({ request }) => {
   // Stage something recognisable, as every open page does on its own.

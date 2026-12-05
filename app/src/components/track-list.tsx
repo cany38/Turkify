@@ -358,7 +358,7 @@ export function TrackList({
               />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="flex min-w-0 items-center gap-2 text-[15px] font-medium text-white">
-                  <span className="min-w-0 truncate">{track.title || "—"}</span>
+                  <span className="min-w-0 truncate">{track.title || "?"}</span>
                   {track.source === "local" && track.podcast && (
                     <span className="shrink-0" role="img" aria-label={t.trackList.badgePodcast}>
                       <PodcastBadge className="h-4 w-4" />

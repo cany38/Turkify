@@ -29,7 +29,7 @@ const TRACK = {
   modifiedAt: 1,
 };
 
-test.use({ channel: "msedge", viewport: { width: 412, height: 915 } });
+test.use({ channel: "chromium", viewport: { width: 412, height: 915 } });
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {

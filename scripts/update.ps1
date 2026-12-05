@@ -11,13 +11,15 @@ param(
 # Kurulum adimi basarisiz olursa degisen kod dosyalari yedekten geri yuklenir.
 
 $ErrorActionPreference = 'Stop'
+$OutputEncoding = [Text.Encoding]::UTF8
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $ProgressPreference = 'SilentlyContinue'
 
 $Source = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot)).TrimEnd('\')
 # Bu adlardan birini iceren her yol veri ya da yeniden uretilen dosyadir, kopyalanmaz.
-$ProtectedDirs = @('Musics', '.runtime', '.git', '.venv', 'node_modules', '.next', '.claude', 'test-results', 'playwright-report', 'Turkify Windows Beta')
+$ProtectedDirs = @('Musics', '.runtime', '.git', '.venv', 'node_modules', '.next', '.claude', 'test-results', 'playwright-report', 'target')
 # Veri yuruyusunde icine girilmeyen, yeniden uretilen klasorler.
-$SkipWalk = @('node_modules', '.next', '.git', '.venv', 'update-backup', 'Turkify Windows Beta')
+$SkipWalk = @('node_modules', '.next', '.git', '.venv', 'update-backup', 'target')
 
 function Say($Text) { Write-Host "  $Text" }
 function Step($Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan }
@@ -68,7 +70,6 @@ function Get-Platform([string]$Root) {
     }
     $launcher = Join-Path $Root 'Launcher.bat'
     if (Test-Path -LiteralPath $launcher) {
-        if ((Get-Content -LiteralPath $launcher -Raw) -match '\.\.\\native') { return 'windows-beta' }
         return 'windows'
     }
     return $null
@@ -146,13 +147,22 @@ function Confirm-Step([string]$Question) {
     return $answer -notmatch '^[hHnN]'
 }
 
+function Test-TargetShellRunning([string]$Root) {
+    $expected = [IO.Path]::GetFullPath((Join-Path $Root $ShellExeName))
+    foreach ($process in Get-CimInstance Win32_Process -Filter "Name='$ShellExeName'" -ErrorAction SilentlyContinue) {
+        try {
+            if ([IO.Path]::GetFullPath($process.ExecutablePath) -ieq $expected) { return $true }
+        } catch { }
+    }
+    return $false
+}
+
 # Yalnizca bu kuruluma ait surecleri kapatir; ayni porttaki baska bir kopyaya dokunmaz.
 function Stop-TargetProcesses([string]$Root) {
     $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
     $byId = @{}
     foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
     $needle = $Root + '\'
-    $betaNeedle = (Join-Path $Root 'Turkify Windows Beta') + '\'
     $roots = @{}
     # yt-dlp ve ffprobe de indirme/donusturme sirasinda dosyalari acik tutar;
     # kapatilmazsa kopyalama sirasinda EBUSY olusur.
@@ -163,10 +173,6 @@ function Stop-TargetProcesses([string]$Root) {
         $exe = [string]$p.ExecutablePath
         if (-not ($cmd.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
                   $exe.StartsWith($needle, [StringComparison]::OrdinalIgnoreCase))) { continue }
-        if ($SourcePlatform -ne 'windows-beta') {
-            if ($cmd.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-                $exe.StartsWith($betaNeedle, [StringComparison]::OrdinalIgnoreCase)) { continue }
-        }
         $top = $p
         while ($true) {
             $parent = $byId[[int]$top.ParentProcessId]
@@ -245,6 +251,7 @@ function Invoke-Npm([string]$AppDir) {
 Write-Host 'Turkify guncelleyici' -ForegroundColor Green
 $SourcePlatform = Get-Platform $Source
 $SourceVersion = Get-Version $Source
+$ShellExeName = 'Turkify.exe'
 if (-not $SourcePlatform -or -not (Test-Path -LiteralPath (Join-Path $Source 'app\package.json'))) {
     Write-Host 'HATA: Bu betik yeni Turkify paketinin icinde degil.' -ForegroundColor Red
     exit 1
@@ -288,6 +295,10 @@ if ($TargetPlatform -ne $SourcePlatform) {
 $TargetVersion = Get-Version $TargetRoot
 Say "Kurulum: $TargetRoot"
 Say "Surum:   $TargetVersion -> $SourceVersion"
+if (Test-TargetShellRunning $TargetRoot) {
+    Write-Host 'Turkify açık. Kapatıp güncellemeyi tekrar çalıştırın.' -ForegroundColor Red
+    exit 1
+}
 
 # 2. Onay
 if ($TargetVersion -ne 'eski' -and $TargetVersion -eq $SourceVersion) {
@@ -331,6 +342,7 @@ try {
     # Hicbir sey yazilmadan once net bir hata ile dur.
     $lockProbe = @(
         (Join-Path $TargetRoot 'Launcher.bat'),
+        (Join-Path $TargetRoot $ShellExeName),
         (Join-Path $TargetRoot 'turkify-version.json'),
         (Join-Path $TargetRoot 'app\package.json'),
         (Join-Path $TargetRoot 'app\next.config.ts'),
@@ -363,7 +375,6 @@ try {
     # Eski surumden kalan kaynak dosyalari derlemeyi bozmasin diye app\src aynalanir.
     foreach ($rel in Get-RelativeFiles $TargetRoot $ProtectedDirs) {
         if ($rel -notmatch '(^|\\)app\\src\\') { continue }
-        if ($rel -match '(^|\\)Turkify Windows Beta\\') { continue }
         if ($sourceSet.Contains($rel) -or (Test-Protected $rel)) { continue }
         $srcDir = Join-Path $Source ($rel.Substring(0, $rel.IndexOf('app\src\') + 7))
         if (-not (Test-Path -LiteralPath $srcDir)) { continue }
@@ -392,7 +403,6 @@ try {
     }
     $apps = @(Join-Path $TargetRoot 'app')
     foreach ($nested in Get-ChildItem -LiteralPath $TargetRoot -Directory -Force) {
-        if ($nested.Name -ieq 'Turkify Windows Beta') { continue }
         $nestedApp = Join-Path $nested.FullName 'app'
         if ((Test-Path -LiteralPath (Join-Path $nestedApp 'node_modules')) -and (Test-Path -LiteralPath (Join-Path $nestedApp 'package.json'))) { $apps += $nestedApp }
     }

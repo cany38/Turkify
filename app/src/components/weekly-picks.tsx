@@ -214,7 +214,7 @@ export function WeeklyPicks({
                       </span>
                     </span>
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className={`block truncate text-[15px] text-white ${current ? "font-bold" : "font-medium"}`}>{title || "—"}</span>
+                      <span className={`block truncate text-[15px] text-white ${current ? "font-bold" : "font-medium"}`}>{title || "?"}</span>
                       {/* The buttons sit on this line, so the title keeps the full width. */}
                       <span className={`block truncate text-[13px] text-[#B3B3B3] ${touch ? "" : downloadsEnabled ? "pr-[5.25rem]" : "pr-11"}`}>{artist || ""}</span>
                     </span>

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://127.0.0.1:3400";
 
-test.use({ channel: "msedge", serviceWorkers: "block" });
+test.use({ channel: "chromium", serviceWorkers: "block" });
 
 // No catalog ships with the app (`LIBRARY_TRACKS` is empty): the library is
 // whatever the Musics folder holds. Seed the disk read so "Next" has a library

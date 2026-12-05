@@ -174,7 +174,7 @@ const DiscoverCard = memo(function DiscoverCard({
 }: CardProps) {
   const { t } = useI18n();
   const video = kind === "video";
-  const title = decodeHtmlEntities(track.title) || "—";
+  const title = decodeHtmlEntities(track.title) || "?";
   const artist = decodeHtmlEntities(track.artist);
   const done = downloaded || downloadState?.stage === "done";
   const downloading = downloadState?.stage === "downloading" || downloadState?.stage === "queued";
@@ -338,7 +338,7 @@ const DiscoverCard = memo(function DiscoverCard({
         {canLike && (
           <button
             type="button"
-            onClick={() => onToggleLike(track)}
+            onClick={() => onToggleLike(video ? { ...track, podcast: true } : track)}
             aria-pressed={liked}
             aria-label={liked ? t.trackList.unlikeTrack({ title }) : t.trackList.likeTrack({ title })}
             title={liked ? t.trackList.unlikeTrack({ title }) : t.trackList.likeTrack({ title })}

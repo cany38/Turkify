@@ -518,3 +518,41 @@ test("a run stopped by refused tracks says why and still brings the lists", asyn
 
   transferJobs.clear();
 });
+
+test("a refused track carries the source's reason, not a bare status", async () => {
+  // A 671 MB video on the phone came back as "HTTP 404" and nothing else:
+  // a missing file and one too big for the source looked the same.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "turkify-reason-"));
+  const list = [
+    { fileName: "small.mp3", title: "Small", libraryId: "lib-small" },
+    { fileName: "huge.mp4", title: "Huge", libraryId: "lib-huge", video: true },
+  ];
+  const serve: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes("/api/media/list")) return new Response(JSON.stringify(list), { status: 200 });
+    if (url.includes("/api/library")) {
+      return new Response(
+        JSON.stringify({ state: { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [] } }),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/api/device-keys")) return new Response(JSON.stringify({ bundle: null }), { status: 200 });
+    if (decodeURIComponent(url).includes("huge.mp4")) {
+      return new Response(JSON.stringify({ error: "Dosya cok buyuk." }), { status: 413 });
+    }
+    if (url.includes("/api/media")) return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    return new Response("{}", { status: 200 });
+  };
+
+  transferJobs.clear();
+  const id = reserveTransfer("http://phone:3401");
+  const job = startTransfer(id!, "http://phone:3401", "tok", { musicsDir: dir, fetchImpl: serve });
+  await expect.poll(() => job.finishedAt, { timeout: 15_000 }).not.toBeNull();
+
+  expect(job.state).toBe("done");
+  expect(job.copied).toBe(1);
+  expect(job.failed).toBe(1);
+  expect(job.lastError).toBe("HTTP 413: Dosya cok buyuk.");
+
+  transferJobs.clear();
+});

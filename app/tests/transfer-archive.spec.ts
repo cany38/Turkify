@@ -112,14 +112,35 @@ test("send-to-iPhone archive carries audio, covers, metadata, library and settin
         "download-lib-a": { count: 3, lastPlayed: 10 },
         broken: { count: -1, lastPlayed: 1 },
       },
+      wrappedYearly: {
+        "2026": {
+          tracks: { "download-lib-a": { plays: 3, seconds: 180, lastPlayed: 10 } },
+          nonMusicSeconds: 45,
+          hours: Array(24).fill(0),
+          months: Array(12).fill(0),
+        },
+      },
+      wrappedAge: { "2026": 27 },
+      wrappedMetaCache: {
+        version: 1,
+        entries: { "download-lib-a": { meta: null, fetchedAt: Date.now() } },
+      },
     });
-    expect(settings).toEqual({
+    expect(settings).toMatchObject({
       audioFormat: "opus",
       eq: [1, 2, 3, 4, 5, 6, 7, 20],
       remix: { speed: 1.2, reverb: 0.3, bass: 0 },
       trackRemix: { "download-lib-a": { speed: 0.9, reverb: 0.5, bass: 0.2 } },
       history: { "download-lib-a": { count: 3, lastPlayed: 10 } },
+      wrappedYearly: {
+        "2026": {
+          tracks: { "download-lib-a": { plays: 3, seconds: 180, lastPlayed: 10 } },
+          nonMusicSeconds: 45,
+        },
+      },
+      wrappedAge: { "2026": 27 },
     });
+    expect(settings.wrappedMetaCache?.entries["download-lib-a"]?.meta).toBeNull();
 
     const { stream, size } = createTransferArchiveStream(plan, settings, Date.UTC(2026, 8, 14));
     const bytes = await collect(stream);

@@ -65,7 +65,7 @@ export async function syncMusicsLibraryWithDisk(
     };
 
     await writeLibraryFile(nextState, dir);
-  });
+  }, dir);
 
   return {
     remappedCount: Object.keys(remapped).length,

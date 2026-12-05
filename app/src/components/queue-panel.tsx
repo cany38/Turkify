@@ -149,7 +149,7 @@ export function QueuePanel({ queue }: { queue?: QueueState<Track> | null }) {
                 <Cover track={entry.track} className="h-10 w-10 shrink-0 rounded object-cover" />
                 <div className="min-w-0 flex-1">
                   <p className={`truncate text-sm text-white ${status === "playing" ? "font-bold" : ""}`}>
-                    {entry.track?.title ?? "—"}
+                    {entry.track?.title ?? "?"}
                   </p>
                   <p className="truncate text-xs text-[#B3B3B3]">{entry.track?.artist ?? ""}</p>
                 </div>

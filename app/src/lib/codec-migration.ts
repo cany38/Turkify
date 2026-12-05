@@ -430,7 +430,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
         return false;
       }
       return true;
-    });
+    }, deps.musicsDir);
     if (!committed) {
       await fs.unlink(replacementPath).catch(() => undefined);
       track.replacementFileName = undefined;

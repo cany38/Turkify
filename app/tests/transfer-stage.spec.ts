@@ -1,5 +1,61 @@
 import { expect, test } from "@playwright/test";
 
+test("Wrapped yearly, age and meta cache ride along with the staged snapshot", async () => {
+  const stageModule = await import("../src/lib/transfer-stage");
+  const now = Date.now();
+  const values = new Map<string, string>([
+    ["turkify:wrapped-yearly:v1", JSON.stringify({
+      "2026": {
+        tracks: { "download-a": { plays: 2, seconds: 90, lastPlayed: now } },
+        nonMusicSeconds: 45,
+        hours: Array(24).fill(0),
+        months: Array(12).fill(0),
+      },
+    })],
+    ["turkify:wrapped-age:v1", JSON.stringify({ "2026": 27 })],
+    ["turkify:wrapped-meta-cache:v1", JSON.stringify({
+      version: 1,
+      entries: { "download-a": { meta: null, fetchedAt: now } },
+    })],
+  ]);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { localStorage: {
+      getItem(key: string) { return values.get(key) ?? null; },
+    } },
+  });
+  let body = "";
+  try {
+    await stageModule.stageTransferSnapshot(
+      {
+        youtube: null,
+        audioFormat: "aac",
+        eq: [0, 0, 0, 0, 0, 0, 0, 0],
+        remix: { speed: 1, reverb: 0, bass: 0 },
+        trackRemix: {},
+      },
+      {},
+      (async (_input, init) => {
+        body = String(init?.body ?? "");
+        return new Response(JSON.stringify({ staged: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch,
+    );
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+
+  const state = JSON.parse(body).state;
+  expect(state.wrappedYearly["2026"].nonMusicSeconds).toBe(45);
+  expect(state.wrappedYearly["2026"].tracks["download-a"].plays).toBe(2);
+  expect(state.wrappedAge).toEqual({ "2026": 27 });
+  expect(state.wrappedMetaCache.entries["download-a"].meta).toBeNull();
+});
+
 test("history and audio settings are staged even when API keys are absent", async () => {
   const stageModule = await import("../src/lib/transfer-stage").catch(() => null);
   expect(stageModule, "automatic transfer staging helper must exist").not.toBeNull();

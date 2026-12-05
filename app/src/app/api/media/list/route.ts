@@ -18,6 +18,7 @@ import {
   VIDEO_MEDIA_EXTENSIONS,
 } from "../../../../lib/media-formats";
 import { randomUUID } from "node:crypto";
+import { withFileLock } from "../../../../lib/file-lock";
 
 export const dynamic = "force-dynamic";
 
@@ -81,6 +82,7 @@ export async function GET() {
     modifiedAt: number;
   }[] = [];
   const cachePath = path.join(MUSICS_DIR, ".turkify-durations.json");
+  await withFileLock(cachePath, "node", async () => {
   let cached: Record<string, { size: number; modifiedAt: number; duration: number }> = {};
   try {
     const parsed = JSON.parse(await fs.promises.readFile(cachePath, "utf8"));
@@ -194,5 +196,6 @@ export async function GET() {
       await fs.promises.unlink(temporary).catch(() => undefined);
     }
   }
+  });
   return NextResponse.json(items);
 }

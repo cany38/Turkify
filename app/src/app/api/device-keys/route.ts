@@ -8,6 +8,7 @@ import { MUSICS_DIR } from "../../../lib/musics-dir";
 import { clearStagedSettings, stageSettings, stagedSettings, type StagedBundle } from "../../../lib/staged-settings";
 import { readSharedSettings } from "../../../lib/transfer";
 import { isValidYoutubeKey } from "../../../lib/youtube-key";
+import { cleanWrappedTransferFields } from "../../../lib/wrapped-transfer";
 
 export const dynamic = "force-dynamic";
 
@@ -22,7 +23,7 @@ const NO_STORE = { "Cache-Control": "no-store" };
  * reachable in LAN mode with the share gateway closed. Memory only: it lasts
  * until the server stops.
  */
-const MAX_HISTORY_ENTRIES = 500;
+const MAX_HISTORY_ENTRIES = 5_000;
 // Long enough for a `disk-<file name>` id (Windows file names reach 255
 // characters); a lower cap silently dropped long-named tracks.
 const MAX_ID_LENGTH = 512;
@@ -122,6 +123,7 @@ export async function PUT(request: NextRequest) {
   if (Object.keys(trackRemix).length > 0) bundle.trackRemix = trackRemix;
   const history = cleanHistory(source.history);
   if (history && Object.keys(history).length > 0) bundle.history = history;
+  Object.assign(bundle, cleanWrappedTransferFields(source));
 
   // Everything at its default and no key: there is nothing to hand over, which
   // is not an error. The earlier bundle goes too - it used to linger, so a key

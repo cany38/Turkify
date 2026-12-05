@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 const APP_URL = process.env.TURKIFY_E2E_URL ?? process.env.TURKIFY_TEST_URL ?? "http://127.0.0.1:3400";
 
 test.use({
-  channel: "msedge",
+  channel: "chromium",
   serviceWorkers: "block",
   viewport: { width: 390, height: 844 },
 });

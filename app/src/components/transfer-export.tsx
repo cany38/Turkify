@@ -7,6 +7,7 @@ import { readStoredAudioFormat } from "../lib/audio-format";
 import { readStoredEq, readStoredRemix, TRACK_REMIX_STORAGE_KEY } from "../lib/audio-effects";
 import { loadListeningHistory } from "../lib/listening-history";
 import { loadYoutubeKey } from "../lib/youtube-key";
+import { readWrappedTransferFields } from "../lib/wrapped-transfer";
 
 interface TransferSummary {
   tracks: number;
@@ -37,6 +38,7 @@ function collectBrowserSettings() {
     remix: readStoredRemix(),
     trackRemix: readTrackRemixMap(),
     history: loadListeningHistory(),
+    ...readWrappedTransferFields(window.localStorage),
   };
 }
 

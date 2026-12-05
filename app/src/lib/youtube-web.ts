@@ -380,8 +380,8 @@ export async function searchYoutube(
  * the WEB, MWEB and TVHTML5 clients all answer HTTP 400 for it now, with or
  * without the "most popular" params, so that road is a forward-compatibility
  * probe only. The source that still works is InnerTube's own search sorted by
- * view count and limited to the last week — the filter the site's "This week" +
- * "Sort by view count" chips apply — pinned to Turkey with `gl: TR` / `hl: tr`.
+ * view count and limited to the last week - the filter the site's "This week" +
+ * "Sort by view count" chips apply - pinned to Turkey with `gl: TR` / `hl: tr`.
  * Each seed is broad, so the sort rather than the topic decides the list.
  *
  * Only the retired feed's 400 is treated as expected; a real network or HTTP

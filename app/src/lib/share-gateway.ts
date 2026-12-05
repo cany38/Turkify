@@ -326,8 +326,12 @@ async function serveFile(
   const limit = VIDEO_EXTENSIONS.has(path.extname(fileName).toLowerCase())
     ? MAX_SERVED_VIDEO_BYTES
     : MAX_SERVED_BYTES;
-  if (size <= 0 || size > limit) {
+  if (size <= 0) {
     jsonError(response, 404, "Dosya okunamadi.");
+    return;
+  }
+  if (size > limit) {
+    jsonError(response, 413, "Dosya cok buyuk.");
     return;
   }
   const headers: Record<string, string> = {

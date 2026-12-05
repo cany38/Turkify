@@ -219,7 +219,7 @@ export function readStoredFormatInfo(now = Date.now()): Record<string, FormatInf
 
 export function storeFormatInfo(key: string, info: FormatInfo, now = Date.now()): boolean {
   try {
-    if (typeof window === "undefined" || !("localStorage" in window) || !isFormatInfo(info)) return false;
+    if (typeof window === "undefined" || !("localStorage" in window) || info.bitrate === null || !isFormatInfo(info)) return false;
     const entries = readEntries(now);
     entries[key] = { info, savedAt: now };
     // Batched: one write per burst instead of a full parse/sort/stringify per
@@ -230,4 +230,27 @@ export function storeFormatInfo(key: string, info: FormatInfo, now = Date.now())
   } catch {
     return false;
   }
+}
+
+export function knownFormatKeys(infoByKey: Record<string, FormatInfo | null>): string[] {
+  return Object.entries(infoByKey)
+    .filter(([, info]) => info !== null && info.bitrate !== null)
+    .map(([key]) => key);
+}
+
+export function shouldProbeFormatKey(
+  key: string,
+  knownKeys: ReadonlySet<string>,
+  remembered: FormatInfo | null | undefined,
+): boolean {
+  return !knownKeys.has(key) && (remembered === undefined || remembered === null || remembered.bitrate === null);
+}
+
+export function mergeFormatInfo(
+  previous: Record<string, FormatInfo | null>,
+  key: string,
+  info: FormatInfo | null,
+): Record<string, FormatInfo | null> {
+  if ((info === null || info.bitrate === null) && key in previous) return previous;
+  return { ...previous, [key]: info };
 }

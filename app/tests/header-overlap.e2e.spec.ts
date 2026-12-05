@@ -14,7 +14,7 @@ import { expect, test } from "@playwright/test";
  */
 const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3400";
 
-test.use({ channel: "msedge", viewport: { width: 412, height: 915 } });
+test.use({ channel: "chromium", viewport: { width: 412, height: 915 } });
 
 test("list buttons never paint over the mobile top bar", async ({ page }) => {
   await page.goto(APP_URL);

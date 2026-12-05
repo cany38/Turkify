@@ -621,7 +621,7 @@ export function sanitizeSearchTitle(title: string): string {
 
   // 3. Remove trailing " - Remastered...", " - Live at...", " - Acoustic...", " - Single Version", etc.
   clean = clean.replace(
-    /\s*[-–—|]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|live(?:\s+(?:at|from|in)\b[^-–—|]*)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|expanded(?:\s+edition)?|single\s+version|album\s+version|acoustic(?:\s+version)?|radio\s+edit|original\s+mix|instrumental|karaoke|official\s+video|official\s+audio)\s*$/i,
+    /\s*[-–\u2014|]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|live(?:\s+(?:at|from|in)\b[^-–\u2014|]*)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|expanded(?:\s+edition)?|single\s+version|album\s+version|acoustic(?:\s+version)?|radio\s+edit|original\s+mix|instrumental|karaoke|official\s+video|official\s+audio)\s*$/i,
     "",
   );
 

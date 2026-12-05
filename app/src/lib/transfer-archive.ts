@@ -10,6 +10,7 @@ import { readLibraryFile } from "./library-store";
 import { ensureTrackLibraryIds } from "./track-meta";
 import type { LibraryState, Track, YoutubeKey } from "./types";
 import { isValidYoutubeKey } from "./youtube-key";
+import { cleanWrappedTransferFields, type WrappedTransferFields } from "./wrapped-transfer";
 
 /**
  * The "Send to iPhone" file: one plain tar holding the whole `Musics` library
@@ -43,6 +44,7 @@ export const TRANSFER_MAX_VIDEO_BYTES = 4096 * 1024 * 1024;
 
 const MAX_COVER_BYTES = 5 * 1024 * 1024;
 const MAX_SETTINGS_ENTRIES = 500;
+const MAX_HISTORY_ENTRIES = 5_000;
 const MAX_ID_LENGTH = 512;
 const BLOCK = 512;
 const READ_CHUNK = 256 * 1024;
@@ -55,7 +57,7 @@ const VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".webm", ".mkv", ".mov"]);
 const TRANSFERABLE_EXTENSIONS = new Set([...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]);
 const COVER_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 
-export interface TransferSettings {
+export interface TransferSettings extends WrappedTransferFields {
   youtube?: YoutubeKey;
   audioFormat?: "aac" | "opus";
   eq?: number[];
@@ -304,10 +306,11 @@ export function cleanTransferSettings(input: unknown): TransferSettings {
     entries.sort((a, b) => b.count - a.count || b.lastPlayed - a.lastPlayed);
     if (entries.length > 0) {
       out.history = Object.fromEntries(
-        entries.slice(0, MAX_SETTINGS_ENTRIES).map((entry) => [entry.id, { count: entry.count, lastPlayed: entry.lastPlayed }]),
+        entries.slice(0, MAX_HISTORY_ENTRIES).map((entry) => [entry.id, { count: entry.count, lastPlayed: entry.lastPlayed }]),
       );
     }
   }
+  Object.assign(out, cleanWrappedTransferFields(input));
   return out;
 }
 

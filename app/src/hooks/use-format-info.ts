@@ -6,6 +6,9 @@ import { buildFormatCacheKey } from "../lib/audio-format";
 import type { AudioFormat } from "../lib/audio-format";
 import {
   readStoredFormatInfo,
+  knownFormatKeys,
+  shouldProbeFormatKey,
+  mergeFormatInfo,
   type FormatInfo,
 } from "../lib/format-info-cache";
 import {
@@ -58,7 +61,7 @@ export function useFormatInfo(
   // re-running the effect after every finished probe pushed one more waiter
   // for every row still in flight, and the queue is module level, so those
   // waiters piled up for the whole session. Delivered keys are added here.
-  const [knownKeys] = useState(() => new Set(Object.keys(infoByKey)));
+  const [knownKeys] = useState(() => new Set(knownFormatKeys(infoByKey)));
   // Bumped once a probe batch is fully answered, so the effect asks for the
   // next batch; without it the effect never re-runs (knownKeys is a stable
   // Set) and rows past the first batch keep their optimistic badge all session.
@@ -75,7 +78,7 @@ export function useFormatInfo(
     const stored = readStoredFormatInfo();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the format cache lives in localStorage; merge the stored entries after render so the badges pick up the newly selected format.
     setInfoByKey((prev) => ({ ...stored, ...prev }));
-    for (const key of Object.keys(stored)) {
+    for (const key of knownFormatKeys(stored)) {
       knownKeys.add(key);
     }
   }, [audioFormat, knownKeys]);
@@ -85,7 +88,7 @@ export function useFormatInfo(
     // A row the queue already answered - but this hook never heard back from -
     // is not asked again; the badge reads it straight from the queue.
     const pending = targets.filter(
-      ({ key }) => !knownKeys.has(key) && readFormatQueueResult(key) === undefined,
+      ({ key }) => shouldProbeFormatKey(key, knownKeys, readFormatQueueResult(key)),
     );
     if (pending.length === 0) return;
 
@@ -106,7 +109,7 @@ export function useFormatInfo(
       audioFormat,
       (key, info) => {
         knownKeys.add(key);
-        setInfoByKey((prev) => (key in prev ? prev : { ...prev, [key]: info }));
+        setInfoByKey((prev) => mergeFormatInfo(prev, key, info));
         for (const batchKey of batchKeys) {
           if (!knownKeys.has(batchKey)) return;
         }

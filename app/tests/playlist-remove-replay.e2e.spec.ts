@@ -5,7 +5,7 @@ import type { ImportedPlaylistTrack, LibraryState } from "../src/lib/types";
 // localhost: the dev server serves its client code to localhost only.
 const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://localhost:3400";
 
-test.use({ channel: "msedge", serviceWorkers: "block" });
+test.use({ channel: "chromium", serviceWorkers: "block" });
 
 function listTrack(id: string, title: string): ImportedPlaylistTrack {
   return {

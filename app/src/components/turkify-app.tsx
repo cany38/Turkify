@@ -4,12 +4,16 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import Image from "next/image";
 import type { ExternalTrack, LocalTrack, MainView, Playlist, Track, YoutubeKey } from "../lib/types";
 import type { AudioFormat } from "../lib/audio-format";
-import { DEFAULT_AUDIO_FORMAT, parseAudioFormat } from "../lib/audio-format";
+import { parseAudioFormat, readStoredAudioFormat } from "../lib/audio-format";
 import { getTimeBasedGreeting, type Messages } from "../lib/i18n";
 import { LIBRARY_TRACKS, formatTotalDuration, textIncludes } from "../data/tracks";
 import { useLibrary } from "../hooks/use-library";
 import { useAudioPlayer, canPlayTrack } from "../hooks/use-audio-player";
 import { LocaleSwitcher, useI18n } from "./locale-provider";
+import { WrappedEntry } from "./wrapped-entry";
+import { WrappedStory } from "./wrapped-story";
+import { computeWrappedStats, loadWrappedYearly, resolveWrappedVisibility } from "../lib/wrapped";
+import { buildWrappedAudioSlots, primeWrappedAudio } from "../lib/wrapped-audio";
 import { CountBadge, Navigation } from "./navigation";
 import { TrackList } from "./track-list";
 import { TrackActionMenu, TrackQueueContext, useTrackActionMenu, type TrackQueueActions } from "./track-action-menu";
@@ -19,6 +23,8 @@ import { ConfirmDialog } from "./confirm-dialog";
 import { Player } from "./player";
 import { PodcastVideoDock } from "./podcast-video-dock";
 import { BackupKeyNotice } from "./backup-key-notice";
+import { UpdateNotice } from "./update-notice";
+import { UpdateSettings } from "./update-settings";
 import { LibrarySaveNotice } from "./library-save-notice";
 import { QueuePanel } from "./queue-panel";
 import { PlaylistAddSongs, PlaylistEditForm, PlaylistPanel } from "./playlist-panel";
@@ -42,14 +48,16 @@ import { SMART_RECENT_MS } from "../lib/smart-queue";
 import { pushSearchRecent, readSearchRecents, removeSearchRecent } from "../lib/search-recents";
 import { resolveTrackLikeState } from "../lib/library-identity";
 import { loadListeningHistory } from "../lib/listening-history";
-import { DEFAULT_REMIX, isDefaultEq, isDefaultRemix, loadTrackRemixMap, readAdoptedTrackRemix, readStoredRemix, readTrackRemix, remapTrackRemixKeys, removeTrackRemix, sanitizeEq, sanitizeRemix, syncTrackRemixMap, writeAdoptedTrackRemix, writeTrackRemix } from "../lib/audio-effects";
+import { DEFAULT_REMIX, loadTrackRemixMap, readAdoptedTrackRemix, readStoredEq, readStoredRemix, readTrackRemix, remapTrackRemixKeys, removeTrackRemix, sanitizeEq, sanitizeRemix, syncTrackRemixMap, writeAdoptedTrackRemix, writeTrackRemix } from "../lib/audio-effects";
+import { markPulledSettingsAdopted, planPulledSettingsAdoption, pulledSettingsReady, readPulledSettingsFingerprint } from "../lib/pulled-settings";
 import { stageTransferSnapshot } from "../lib/transfer-stage";
+import { adoptWrappedTransferFields, readWrappedTransferFields } from "../lib/wrapped-transfer";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import { SpotifyPlaylistImport } from "./spotify-playlist-import";
 import { YoutubePlaylistImport } from "./youtube-playlist-import";
 import { DeviceSettings } from "./device-settings";
 import { ShareServerSettings } from "./share-server-settings";
-import { ServerSettings } from "./server-settings";
+import { DataDeleteSettings } from "./data-delete-settings";
 import { useDownload } from "../hooks/use-download";
 import { useWeeklyPicks } from "../hooks/use-weekly-picks";
 import { WeeklyPicks } from "./weekly-picks";
@@ -73,6 +81,7 @@ import { MEDIA_EXT_PATTERN, MEDIA_FILE_ACCEPT } from "../lib/media-formats";
 import { inferDownloadedFormatInfo, type FormatInfo } from "../lib/format-info-cache";
 import { DEFAULT_PODCAST_QUALITY, DEFAULT_STREAM_VIDEO_HEIGHT, PODCAST_QUALITIES, isVideoFileName, isVideoTrack, readStoredPodcastQuality, writeStoredPodcastQuality, type PodcastQuality } from "../lib/podcast";
 import { DEFAULT_SEARCH_SOURCES, getSearchSettingsServerSnapshot, getSearchSettingsSnapshot, readStoredDiscoverSources, subscribeSearchSettings, writeStoredDiscoverSources, writeStoredSearchMode, writeStoredSearchSources, writeStoredSearchTab, type SearchMode, type SearchSources, type SearchTab } from "../lib/search-mode";
+import { startAppHandoffExport } from "../lib/app-handoff";
 
 interface PlaylistBulkDownloadState {
   playlistId: string;
@@ -269,7 +278,25 @@ const DISCOVER_CLOCK = typeof window === "undefined" ? 0 : Date.now();
 
 export function TurkifyApp() {
   const { locale, t } = useI18n();
+  const [wrappedSeason, setWrappedSeason] = useState<{ visible: boolean; year: number } | null>(null);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
+  const wrappedResumeRef = useRef(false);
+  useEffect(() => startAppHandoffExport(), []);
+  // The season gate reads the device clock and an explicit query override only
+  // after hydration, so a December render never differs from the server pass.
+  useEffect(() => {
+    const refresh = () => {
+      setWrappedSeason(resolveWrappedVisibility(new Date(), window.location.search));
+    };
+    const first = window.setTimeout(refresh, 0);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, []);
   const [view, setView] = useState<MainView>("home");
+  const [updateFocusToken, setUpdateFocusToken] = useState(0);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   // The home page defaults to the liked view; the user may switch to the whole library.
   const [homeTab, setHomeTab] = useState<HomeTab>("liked");
@@ -325,7 +352,7 @@ export function TurkifyApp() {
   // The video window is open by default; the PiP close or the bar's video
   // button hides it, and a new track brings it back.
   const [videoDockOpen, setVideoDockOpen] = useState(true);
-  // Songs tapped in search results (played or downloaded), newest first —
+  // Songs tapped in search results (played or downloaded), newest first -
   // the search tab shows these before anything is typed.
   const [searchRecents, setSearchRecents] = useState<ExternalTrack[]>([]);
   const [recentsPickerFor, setRecentsPickerFor] = useState<string | null>(null);
@@ -640,6 +667,12 @@ export function TurkifyApp() {
     [visibleLibraryTracks, localTracks],
   );
 
+  const resolveContextTracksRef = useRef<(contextKey: string) => Track[]>(() => []);
+  const resolveContextTracks = useCallback(
+    (contextKey: string) => resolveContextTracksRef.current(contextKey),
+    [],
+  );
+
   const player = useAudioPlayer({
     onLocalDuration: handleLocalDuration,
     likedIds: library.likedIds,
@@ -648,6 +681,7 @@ export function TurkifyApp() {
     similarFormat: codecPreference.audioFormat,
     restoreReady: libraryHydrated && !diskLibrary.isLoading,
     idMapping: diskLibrary.legacyIdMapping,
+    resolveContextTracks,
   });
 
   /**
@@ -658,25 +692,24 @@ export function TurkifyApp() {
    * a phone brought the songs and left the account behind: search stayed dead
    * until the keys were typed in again by hand.
    *
-   * Blanks only, never an overwrite. Anything already set on this device
-   * wins, so adopting can never undo a choice made here - which is also why
-   * no "already adopted" bookkeeping is needed: a value that is no longer
-   * blank is simply skipped next time.
+   * A new pulled packet fills only settings that have no stored record on
+   * this device. A stored flat EQ or default preset is still a user choice.
+   * The packet fingerprint stops the same transfer from being adopted again
+   * on every launch. Per-song remix and history keep their own sync rules.
    *
-   * Runs once the keys have been read from storage, and again after every
-   * finished transfer.
-   *
-   * The values compared against are read when a bundle arrives, not when the
-   * effect was set up. The effect is armed once, so its closure used to keep
-   * the codec, EQ and id mapping of that first render: an EQ set later still
-   * looked "default" and the source's EQ was written over it.
+   * Runs after all three stores have hydrated, and again after every finished
+   * transfer. Inputs are read when a bundle arrives, not captured at mount.
    */
   const adoptInputsRef = useRef({ codecPreference, player, legacyIdMapping: diskLibrary.legacyIdMapping });
   useEffect(() => {
     adoptInputsRef.current = { codecPreference, player, legacyIdMapping: diskLibrary.legacyIdMapping };
   });
   useEffect(() => {
-    if (!keysReady) return;
+    if (!pulledSettingsReady({
+      keysReady,
+      formatHydrated: codecPreference.hydrated,
+      playerHydrated: player.settingsHydrated,
+    })) return;
     let cancelled = false;
     const adopt = () => {
       void (async () => {
@@ -688,28 +721,41 @@ export function TurkifyApp() {
           const bundle = ((await res.json()) as { bundle?: Record<string, unknown> | null }).bundle;
           if (!bundle || typeof bundle !== "object" || cancelled) return;
           const { codecPreference, player, legacyIdMapping } = adoptInputsRef.current;
+          const plan = planPulledSettingsAdoption(
+            bundle,
+            readPulledSettingsFingerprint(),
+            {
+              youtube: loadYoutubeKey() !== null,
+              audioFormat: readStoredAudioFormat() !== null,
+              eq: readStoredEq() !== null,
+              remix: readStoredRemix() !== null,
+            },
+          );
 
-          if (!loadYoutubeKey() && isValidYoutubeKey(bundle.youtube)) {
+          let storageComplete = true;
+          if (plan.apply.youtube && isValidYoutubeKey(bundle.youtube)) {
             if (saveYoutubeKey(bundle.youtube)) setYoutubeKey({ ...bundle.youtube });
+            else storageComplete = false;
           }
           const parsedFormat = parseAudioFormat(bundle.audioFormat);
-          if (
-            parsedFormat.ok &&
-            codecPreference.audioFormat === DEFAULT_AUDIO_FORMAT &&
-            parsedFormat.value !== codecPreference.audioFormat
-          ) {
-            codecPreference.setAudioFormat(parsedFormat.value);
+          if (plan.apply.audioFormat && typeof bundle.audioFormat === "string" && parsedFormat.ok) {
+            storageComplete = codecPreference.setAudioFormat(parsedFormat.value) && storageComplete;
           }
-          if (Array.isArray(bundle.eq)) {
-            const eq = sanitizeEq(bundle.eq);
-            if (isDefaultEq(player.eq) && !isDefaultEq(eq)) player.setEq(eq);
+          if (plan.apply.eq && Array.isArray(bundle.eq)) {
+            player.setEq(sanitizeEq(bundle.eq));
+            storageComplete = readStoredEq() !== null && storageComplete;
           }
-          if (bundle.remix && typeof bundle.remix === "object") {
-            // The general preset was staged and sent but never read here, so
-            // only per-song remixes ever arrived. Blank-only, like the rest.
-            const remix = sanitizeRemix(bundle.remix);
-            const stored = readStoredRemix();
-            if ((!stored || isDefaultRemix(stored)) && !isDefaultRemix(remix)) player.adoptGeneralRemix(remix);
+          if (plan.apply.remix && bundle.remix && typeof bundle.remix === "object") {
+            player.adoptGeneralRemix(sanitizeRemix(bundle.remix));
+            storageComplete = readStoredRemix() !== null && storageComplete;
+          }
+          storageComplete = adoptWrappedTransferFields(
+            bundle,
+            window.localStorage,
+            { mapping: legacyIdMapping },
+          ) && storageComplete;
+          if (plan.isNew && plan.fingerprint && storageComplete) {
+            markPulledSettingsAdopted(plan.fingerprint);
           }
           {
             // Per-song remix profiles. The source's value wins for every song
@@ -751,9 +797,8 @@ export function TurkifyApp() {
       clearTimeout(timer);
       window.removeEventListener("turkify-library-updated", adopt);
     };
-    // Everything else is read from `adoptInputsRef` when a bundle arrives; the
-    // effect re-arms when the keys become readable, which is all it needs.
-  }, [keysReady]);
+    // Re-arm only when the three stores become readable; live inputs stay in the ref.
+  }, [keysReady, codecPreference.hydrated, player.settingsHydrated]);
 
   /**
    * This device's keys, audio settings and listening history, staged for a
@@ -777,6 +822,8 @@ export function TurkifyApp() {
           trackRemix: loadTrackRemixMap(),
         },
         loadListeningHistory(),
+        fetch,
+        readWrappedTransferFields(window.localStorage),
       ).then(
         () => setStageError(null),
         (err: unknown) => setStageError(err instanceof Error ? err.message : String(err)),
@@ -930,6 +977,11 @@ export function TurkifyApp() {
     setPlaylistViewFeedback(null);
     setPlaylistSearch("");
   }, []);
+
+  const openUpdateSettings = useCallback(() => {
+    handleNavigate("settings");
+    setUpdateFocusToken((value) => value + 1);
+  }, [handleNavigate]);
 
   // Picking from library rows opens the full list view; panels close.
   const handleSelectPlaylist = useCallback((playlistId: string | null) => {
@@ -1333,6 +1385,35 @@ export function TurkifyApp() {
     ],
     [allTracks, recentDownloadedTracks, library.externalTracks, library.playlists],
   );
+  const wrappedMusicTracks = useMemo(
+    () => ownedSongs.filter((track) => !isVideoTrack(track)),
+    [ownedSongs],
+  );
+  const openWrapped = useCallback(() => {
+    wrappedResumeRef.current = player.isPlaying;
+    // Flush before the pause fade and before the story reads its first stats.
+    player.flushListeningMetrics();
+    if (player.isPlaying) player.toggle();
+    const preview = computeWrappedStats({
+      year: wrappedSeason?.year ?? new Date().getFullYear(),
+      tracks: wrappedMusicTracks,
+      history: player.listeningHistory,
+      yearly: loadWrappedYearly(),
+    });
+    if (preview.hasData) {
+      const first = buildWrappedAudioSlots(preview, wrappedMusicTracks)[0];
+      if (first) primeWrappedAudio(first);
+    }
+    setWrappedOpen(true);
+  }, [player, wrappedSeason?.year, wrappedMusicTracks]);
+  const closeWrapped = useCallback(() => {
+    setWrappedOpen(false);
+    if (wrappedResumeRef.current) {
+      wrappedResumeRef.current = false;
+      // The story's soundbed fades for 550 ms; do not overlap the main player.
+      window.setTimeout(() => player.toggle(), 600);
+    }
+  }, [player]);
   const weekly = useWeeklyPicks({ ready: featuredReady, tracks: ownedSongs, history: player.listeningHistory });
   // `pickDiscoverSeeds` weighs plays by how recently they happened, so it wants
   // a clock reading. It is taken once when the module loads on the client, so
@@ -1513,7 +1594,7 @@ export function TurkifyApp() {
   // Podcasts live apart from songs: the Podcasts page shows only them, and the
   // home Liked list never mixes them in.
   const likedSongTracks = useMemo(
-    () => likedTracks.filter((track) => !track.podcast),
+    () => likedTracks.filter((track) => !isVideoTrack(track)),
     [likedTracks],
   );
   const songTracks = useMemo(
@@ -1719,6 +1800,21 @@ export function TurkifyApp() {
     return resolvePlaylistTracks(selectedPlaylist);
   }, [selectedPlaylist, resolvePlaylistTracks]);
 
+  // The exact same resolver the live playlist view uses. Passing it into the
+  // player keeps a cold-restored session from rebuilding a one-track queue
+  // when the list uses imported tracks or catalog ids downloaded to disk.
+  resolveContextTracksRef.current = (contextKey) => {
+    if (contextKey.startsWith("playlist:")) {
+      const id = contextKey.slice("playlist:".length);
+      const playlist = library.playlists.find((entry) => entry.id === id);
+      return playlist ? resolvePlaylistTracks(playlist) : [];
+    }
+    if (contextKey === "liked" || contextKey === "home:liked") return likedSongTracks;
+    if (contextKey === "all") return allTracks;
+    if (contextKey === "local") return localTracks;
+    return [];
+  };
+
   const selectedPlaylistSeconds = useMemo(
     () => selectedPlaylistTracks.reduce((sum, track) => sum + (track.duration || 0), 0),
     [selectedPlaylistTracks],
@@ -1917,12 +2013,17 @@ export function TurkifyApp() {
           {view === "home" && (
             <div className="flex flex-col gap-8">
               <section aria-labelledby="home-title">
-                <h1
-                  id="home-title"
-                  className="text-3xl font-bold tracking-tight sm:text-4xl"
-                >
-                  {greeting}
-                </h1>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h1
+                    id="home-title"
+                    className="text-2xl font-bold tracking-tight sm:text-4xl"
+                  >
+                    {greeting}
+                  </h1>
+                  {wrappedSeason?.visible && (
+                    <WrappedEntry year={wrappedSeason.year} onOpen={openWrapped} />
+                  )}
+                </div>
                 <h2 className="mt-6 text-xl font-bold sm:text-2xl">{t.home.featured}</h2>
                 <ul className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
                   {featuredItems.map((item) =>
@@ -2249,7 +2350,7 @@ export function TurkifyApp() {
                       onChange={(e) => { setQuery(e.target.value); setSuggestionsOpen(true); setActiveSuggestion(-1); }}
                       placeholder={t.search.placeholder}
                       autoComplete="off"
-                      className="min-h-[44px] min-w-0 flex-1 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+                      className="min-h-[44px] min-w-0 flex-1 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus:!outline-none focus:!ring-0"
                     />
                     {query.length > 0 && (
                       <button
@@ -3374,7 +3475,9 @@ export function TurkifyApp() {
                   />
                 )}
 
-                <ServerSettings />
+                <UpdateSettings focusToken={updateFocusToken} />
+
+                <DataDeleteSettings />
 
             </div>
           )}
@@ -3486,6 +3589,15 @@ export function TurkifyApp() {
         keyboardOpen={virtualKeyboardOpen}
       />
       <BackupKeyNotice />
+      {view === "home" && <UpdateNotice onOpenSettings={openUpdateSettings} />}
+      {wrappedOpen && wrappedSeason && (
+        <WrappedStory
+          year={wrappedSeason.year}
+          tracks={wrappedMusicTracks}
+          history={player.listeningHistory}
+          onClose={closeWrapped}
+        />
+      )}
     </div>
     </TrackQueueContext.Provider>
   );

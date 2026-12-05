@@ -60,6 +60,13 @@ export interface Messages {
     english: string;
     azerbaijani: string;
   };
+  accessGate: {
+    title: string;
+    passwordLabel: string;
+    open: string;
+    checking: string;
+    wrong: string;
+  };
   nav: {
     home: string;
     search: string;
@@ -98,6 +105,68 @@ export interface Messages {
     openPlaylist: (p: { name: string }) => string;
     playlistBadge: string;
     playlistCoverAlt: (p: { name: string }) => string;
+  };
+  wrapped: {
+    entryBadge: (p: { year: number }) => string;
+    entryTitle: string;
+    entryAria: (p: { year: number }) => string;
+    storyAria: string;
+    slideAria: (p: { index: number }) => string;
+    close: string;
+    previous: string;
+    next: string;
+    mute: string;
+    unmute: string;
+    saveStory: string;
+    saving: string;
+    saveError: string;
+    emptyTitle: (p: { year: number }) => string;
+    emptyBody: string;
+    introEyebrow: (p: { year: number }) => string;
+    introKicker: string;
+    minutes: string;
+    tracksLabel: string;
+    artistsLabel: string;
+    ageTitle: string;
+    ageUnit: string;
+    ageContext: (p: { age: number | null; delta: number | null }) => string;
+    topArtistTitle: string;
+    foilLabel: (p: { year: number }) => string;
+    shareLabel: string;
+    playsLabel: string;
+    minutesLabel: string;
+    personaTitle: string;
+    personaAge: string;
+    personaStatus: string;
+    personaPlace: string;
+    top3Title: string;
+    top3Artist: string;
+    top3Song: string;
+    top3Album: string;
+    top3ArtistTag: string;
+    top3SongTag: string;
+    top3AlbumTag: string;
+    playsCount: (p: { count: number }) => string;
+    minutesCount: (p: { count: number }) => string;
+    daysCount: (p: { count: number }) => string;
+    summaryTitle: (p: { year: number }) => string;
+    summaryArtists: string;
+    summarySongs: string;
+    summaryMinutes: string;
+    summaryGenre: string;
+    footer: (p: { year: number }) => string;
+    mixedGenre: string;
+    status: {
+      married: string;
+      devoted: string;
+      wanderer: string;
+    };
+    places: {
+      afterHours: string;
+      firstLight: string;
+      daylight: string;
+      evening: string;
+    };
   };
   search: {
     title: string;
@@ -166,6 +235,32 @@ export interface Messages {
     title: string;
     subtitle: (p: { count: number }) => string;
     empty: string;
+  };
+  updates: {
+    title: string;
+    description: string;
+    currentVersion: string;
+    check: string;
+    checking: string;
+    upToDate: string;
+    availableTitle: (p: { version: string }) => string;
+    notesLabel: string;
+    dateLabel: string;
+    install: string;
+    installing: string;
+    downloadProgress: (p: { percent: number }) => string;
+    progressLabel: string;
+    installDone: string;
+    unsupportedTitle: string;
+    unsupportedDescription: string;
+    openReleases: string;
+    checkFailed: string;
+    installFailed: string;
+    noticeTitle: string;
+    noticeBody: (p: { version: string }) => string;
+    noticeOpen: string;
+    noticeDismiss: string;
+    close: string;
   };
   settings: {
     title: string;
@@ -258,24 +353,6 @@ export interface Messages {
     transferExportSteps: string;
     transferExportKeysWarning: string;
     transferExportUnavailable: string;
-    serverTitle: string;
-    serverDescription: string;
-    serverRunning: string;
-    serverStopped: string;
-    serverAddress: string;
-    serverUptime: string;
-    serverVersion: (p: { version: string }) => string;
-    serverStop: string;
-    serverStopTitle: string;
-    serverStopMessage: string;
-    serverStopConfirm: string;
-    serverCancel: string;
-    serverStopping: string;
-    serverUnreachable: string;
-    serverJustNow: string;
-    serverUptimeMinutes: (p: { count: number }) => string;
-    serverUptimeHours: (p: { count: number }) => string;
-    serverUptimeDays: (p: { count: number }) => string;
   };
   playlistView: {
     fallbackTitle: string;
@@ -591,6 +668,13 @@ const TR: Messages = {
     english: "İngilizce",
     azerbaijani: "Azerbaycan Türkçesi",
   },
+  accessGate: {
+    title: "Turkify’ı aç",
+    passwordLabel: "Şifre",
+    open: "Aç",
+    checking: "Kontrol ediliyor…",
+    wrong: "Şifre yanlış",
+  },
   nav: {
     home: "Ana Sayfa",
     search: "Ara",
@@ -629,6 +713,76 @@ const TR: Messages = {
     openPlaylist: (p) => `${p.name} listesini aç`,
     playlistBadge: "Liste",
     playlistCoverAlt: (p) => `${p.name} liste kapağı`,
+  },
+  wrapped: {
+    entryBadge: (p) => `${p.year} WRAPPED`,
+    entryTitle: "Yıllık özetin hazır",
+    entryAria: (p) => `${p.year} Wrapped yıllık özetini aç`,
+    storyAria: "Turkify Wrapped yıllık özeti",
+    slideAria: (p) => `${p.index}. kart`,
+    close: "Wrapped’ı kapat",
+    previous: "Önceki kart",
+    next: "Sonraki kart",
+    mute: "Sesi kapat",
+    unmute: "Sesi aç",
+    saveStory: "Hikaye Olarak Kaydet",
+    saving: "Hazırlanıyor…",
+    saveError: "Görsel oluşturulamadı. Tekrar dene.",
+    emptyTitle: (p) => `${p.year} özetin için birkaç şarkı dinle`,
+    emptyBody: "Wrapped, bu cihazda dinlediğin şarkılardan oluşur. İlk şarkını açtığında burası dolmaya başlar.",
+    introEyebrow: (p) => `TURKIFY WRAPPED ${p.year}`,
+    introKicker: "BU YILIN SESİ",
+    minutes: "dakika",
+    tracksLabel: "farklı şarkı",
+    artistsLabel: "sanatçı",
+    ageTitle: "Dinleme Yaşın",
+    ageUnit: "yaş",
+    ageContext: (p) => p.age === null
+      ? "Dinleme yaşını hesaplamak için yeterli çıkış yılı bilgisi yok."
+      : p.delta === null
+      ? `Ortalama çıkış yılı kütüphaneni ${p.age} yaşında bir dinleyici gibi gösteriyor.`
+      : p.delta === 0
+        ? `Geçen yılla aynı yaştasın; zevkin ${p.age} yaşında sabitlenmiş.`
+        : p.delta > 0
+          ? `Geçen yıla göre ${p.delta} yaş daha eskiye uzandın.`
+          : `Geçen yıla göre ${Math.abs(p.delta)} yaş daha yeniye açıldın.`,
+    topArtistTitle: "1 Numaralı Sanatçın",
+    foilLabel: (p) => `${p.year} WRAPPED · 1ST TOP ARTIST`,
+    shareLabel: "dinleme payı",
+    playsLabel: "çalma",
+    minutesLabel: "dakika",
+    personaTitle: "Müzik Kimliğin",
+    personaAge: "Dinleme Yaşı",
+    personaStatus: "Müzik Durumu",
+    personaPlace: "Dinleme Mekanı",
+    top3Title: "Zirvedeki 3’lü",
+    top3Artist: "En Çok Dinlenen Sanatçı",
+    top3Song: "En Çok Dinlenen Şarkı",
+    top3Album: "En Çok Dinlenen Albüm",
+    top3ArtistTag: "Sanatçı",
+    top3SongTag: "Şarkı",
+    top3AlbumTag: "Albüm",
+    playsCount: (p) => `${p.count} kez çalındı`,
+    minutesCount: (p) => `${p.count} dakika`,
+    daysCount: (p) => `≈ ${p.count} gün`,
+    summaryTitle: (p) => `${p.year} Özetin`,
+    summaryArtists: "En Çok Dinlenen Sanatçılar",
+    summarySongs: "En Çok Dinlenen Şarkılar",
+    summaryMinutes: "Dinlenen Dakika",
+    summaryGenre: "En Çok Dinlenen Tür",
+    footer: (p) => `TURKIFY WRAPPED ${p.year}`,
+    mixedGenre: "Karma / Mix",
+    status: {
+      married: "Evli",
+      devoted: "Sadık",
+      wanderer: "Gezgin",
+    },
+    places: {
+      afterHours: "Gece yarısından sonra, şehrin ışıkları sönerken.",
+      firstLight: "Gün doğarken, henüz kimse uyanmamışken.",
+      daylight: "Günün ortasında, kulaklıkların açıkken.",
+      evening: "Akşamüstü, günün yavaşladığı saatlerde.",
+    },
   },
   search: {
     title: "Ara",
@@ -699,6 +853,34 @@ const TR: Messages = {
     title: "Beğendiklerim",
     subtitle: (p) => `${p.count} parça • beğeniler bu cihazda saklanır`,
     empty: "Henüz beğendiğin parça yok. Kalp simgesine dokunarak ekle.",
+  },
+  updates: {
+    title: "Güncellemeler",
+    description:
+      "Yeni sürüm burada görünür. Güncelleme yalnız uygulama dosyalarını değiştirir; müzikler, listeler ve ayarlar olduğu gibi kalır.",
+    currentVersion: "Mevcut sürüm",
+    check: "Güncellemeyi kontrol et",
+    checking: "Kontrol ediliyor…",
+    upToDate: "Sürümün güncel. Keyfine bak.",
+    availableTitle: (p) => `Yeni sürüm hazır: ${p.version}`,
+    notesLabel: "Sürüm notu",
+    dateLabel: "Yayın tarihi",
+    install: "Güncelle",
+    installing: "Kuruluyor…",
+    downloadProgress: (p) => `İndiriliyor… %${p.percent}`,
+    progressLabel: "Güncelleme ilerlemesi",
+    installDone: "Kurulum başladı. Uygulama birazdan yeniden açılacak.",
+    unsupportedTitle: "Bu platformda uygulama içi güncelleme yok.",
+    unsupportedDescription:
+      "Yeni sürümü Releases sayfasından indirip kurabilirsin. Müziklerin ve ayarların korunur.",
+    openReleases: "Releases sayfasını aç",
+    checkFailed: "Güncelleme denetlenemedi:",
+    installFailed: "Güncelleme kurulamadı:",
+    noticeTitle: "Güncelleme var",
+    noticeBody: (p) => `Turkify ${p.version} çıktı.`,
+    noticeOpen: "Güncellemeye git",
+    noticeDismiss: "Bildirimi kapat",
+    close: "Kapat",
   },
   settings: {
     title: "Ayarlar",
@@ -803,26 +985,6 @@ const TR: Messages = {
       "Dosyayı AirDrop, iCloud Drive ya da başka bir yolla iPhone'a gönderip Dosyalar'a kaydet. Sonra iPhone'daki Turkify'da Ayarlar → Cihazlar → Bilgisayardan içe aktar'ı seç.",
     transferExportKeysWarning: "Dosyada API anahtarların açık olarak durur. Kimseyle paylaşma, içe aktardıktan sonra sil.",
     transferExportUnavailable: "Aktarım bilgisi alınamadı.",
-    serverTitle: "Sunucu",
-    serverDescription:
-      "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
-    serverRunning: "Çalışıyor",
-    serverStopped: "Durdu",
-    serverAddress: "Adres",
-    serverUptime: "Çalışma süresi",
-    serverVersion: (p) => `Sürüm ${p.version}`,
-    serverStop: "Sunucuyu durdur",
-    serverStopTitle: "Sunucu durdurulsun mu?",
-    serverStopMessage:
-      "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
-    serverStopConfirm: "Evet, durdur",
-    serverCancel: "Vazgeç",
-    serverStopping: "Durduruluyor…",
-    serverUnreachable: "Sunucuya ulaşılamıyor",
-    serverJustNow: "az önce başladı",
-    serverUptimeMinutes: (p) => `${p.count} dk`,
-    serverUptimeHours: (p) => `${p.count} sa`,
-    serverUptimeDays: (p) => `${p.count} gün`,
   },
   playlistView: {
     fallbackTitle: "Liste",
@@ -1141,6 +1303,13 @@ const EN: Messages = {
     english: "English",
     azerbaijani: "Azerbaijani",
   },
+  accessGate: {
+    title: "Open Turkify",
+    passwordLabel: "Password",
+    open: "Open",
+    checking: "Checking…",
+    wrong: "Wrong password",
+  },
   nav: {
     home: "Home",
     search: "Search",
@@ -1179,6 +1348,76 @@ const EN: Messages = {
     openPlaylist: (p) => `Open ${p.name} playlist`,
     playlistBadge: "Playlist",
     playlistCoverAlt: (p) => `${p.name} playlist cover`,
+  },
+  wrapped: {
+    entryBadge: (p) => `${p.year} WRAPPED`,
+    entryTitle: "Your year in sound is ready",
+    entryAria: (p) => `Open your ${p.year} Wrapped`,
+    storyAria: "Turkify Wrapped year in review",
+    slideAria: (p) => `Card ${p.index}`,
+    close: "Close Wrapped",
+    previous: "Previous card",
+    next: "Next card",
+    mute: "Mute sound",
+    unmute: "Unmute sound",
+    saveStory: "Save as Story",
+    saving: "Preparing…",
+    saveError: "Could not create the image. Try again.",
+    emptyTitle: (p) => `Play a few songs for your ${p.year} recap`,
+    emptyBody: "Wrapped is built from the music played on this device. Start your first song and this space fills itself.",
+    introEyebrow: (p) => `TURKIFY WRAPPED ${p.year}`,
+    introKicker: "THE SOUND OF YOUR YEAR",
+    minutes: "minutes",
+    tracksLabel: "different songs",
+    artistsLabel: "artists",
+    ageTitle: "Your Listening Age",
+    ageUnit: "years old",
+    ageContext: (p) => p.age === null
+      ? "There is not enough release-year data to estimate a listening age."
+      : p.delta === null
+      ? `Your average release year makes the library sound ${p.age} years old.`
+      : p.delta === 0
+        ? `Same age as last year; your taste is anchored at ${p.age}.`
+        : p.delta > 0
+          ? `You reached ${p.delta} years further back than last year.`
+          : `You opened ${Math.abs(p.delta)} years newer than last year.`,
+    topArtistTitle: "Your No. 1 Artist",
+    foilLabel: (p) => `${p.year} WRAPPED · 1ST TOP ARTIST`,
+    shareLabel: "listening share",
+    playsLabel: "plays",
+    minutesLabel: "minutes",
+    personaTitle: "Your Music Identity",
+    personaAge: "Listening Age",
+    personaStatus: "Sound Status",
+    personaPlace: "Listening Place",
+    top3Title: "Your Top 3",
+    top3Artist: "Top Artist",
+    top3Song: "Top Song",
+    top3Album: "Top Album",
+    top3ArtistTag: "Artist",
+    top3SongTag: "Song",
+    top3AlbumTag: "Album",
+    playsCount: (p) => `${p.count} ${p.count === 1 ? "play" : "plays"}`,
+    minutesCount: (p) => `${p.count} ${p.count === 1 ? "minute" : "minutes"}`,
+    daysCount: (p) => `≈ ${p.count} ${p.count === 1 ? "day" : "days"}`,
+    summaryTitle: (p) => `Your ${p.year} Recap`,
+    summaryArtists: "Top Artists",
+    summarySongs: "Top Songs",
+    summaryMinutes: "Minutes Listened",
+    summaryGenre: "Top Genre",
+    footer: (p) => `TURKIFY WRAPPED ${p.year}`,
+    mixedGenre: "Mixed / Mix",
+    status: {
+      married: "Married",
+      devoted: "Devoted",
+      wanderer: "Wanderer",
+    },
+    places: {
+      afterHours: "After midnight, when the city lights go quiet.",
+      firstLight: "At first light, before anyone else wakes.",
+      daylight: "In the middle of the day, headphones on.",
+      evening: "In the slowing hours of the evening.",
+    },
   },
   search: {
     title: "Search",
@@ -1255,6 +1494,34 @@ const EN: Messages = {
         ? "1 song • likes are stored on this device"
         : `${p.count} songs • likes are stored on this device`,
     empty: "No liked songs yet. Tap the heart icon to add some.",
+  },
+  updates: {
+    title: "Updates",
+    description:
+      "New versions show up here. An update changes only the app files; your music, playlists and settings stay as they are.",
+    currentVersion: "Current version",
+    check: "Check for update",
+    checking: "Checking…",
+    upToDate: "You're on the latest. Enjoy the music.",
+    availableTitle: (p) => `New version ready: ${p.version}`,
+    notesLabel: "Release notes",
+    dateLabel: "Released",
+    install: "Update",
+    installing: "Installing…",
+    downloadProgress: (p) => `Downloading… ${p.percent}%`,
+    progressLabel: "Update progress",
+    installDone: "Installation started. The app will reopen in a moment.",
+    unsupportedTitle: "In-app updates aren't available on this platform.",
+    unsupportedDescription:
+      "Download the new version from the Releases page and install it. Your music and settings are kept.",
+    openReleases: "Open the Releases page",
+    checkFailed: "Could not check for updates:",
+    installFailed: "Could not install the update:",
+    noticeTitle: "Update available",
+    noticeBody: (p) => `Turkify ${p.version} is out.`,
+    noticeOpen: "Go to update",
+    noticeDismiss: "Dismiss notification",
+    close: "Close",
   },
   settings: {
     title: "Settings",
@@ -1360,26 +1627,6 @@ const EN: Messages = {
       "Send the file to the iPhone with AirDrop, iCloud Drive or any other route and save it in Files. Then in Turkify on the iPhone choose Settings → Devices → Import from computer.",
     transferExportKeysWarning: "The file holds your API keys in plain text. Do not share it, and delete it after importing.",
     transferExportUnavailable: "Could not read transfer details.",
-    serverTitle: "Server",
-    serverDescription:
-      "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
-    serverRunning: "Running",
-    serverStopped: "Stopped",
-    serverAddress: "Address",
-    serverUptime: "Uptime",
-    serverVersion: (p) => `Version ${p.version}`,
-    serverStop: "Stop the server",
-    serverStopTitle: "Stop the server?",
-    serverStopMessage:
-      "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
-    serverStopConfirm: "Yes, stop",
-    serverCancel: "Cancel",
-    serverStopping: "Stopping…",
-    serverUnreachable: "Cannot reach the server",
-    serverJustNow: "just started",
-    serverUptimeMinutes: (p) => `${p.count} min`,
-    serverUptimeHours: (p) => `${p.count} h`,
-    serverUptimeDays: (p) => `${p.count} d`,
   },
   playlistView: {
     fallbackTitle: "Playlist",
@@ -1698,6 +1945,13 @@ const AZ: Messages = {
     english: "İngiliscə",
     azerbaijani: "Azərbaycanca",
   },
+  accessGate: {
+    title: "Turkify-ı aç",
+    passwordLabel: "Şifrə",
+    open: "Aç",
+    checking: "Yoxlanılır…",
+    wrong: "Şifrə yanlışdır",
+  },
   nav: {
     home: "Ana səhifə",
     search: "Axtar",
@@ -1736,6 +1990,76 @@ const AZ: Messages = {
     openPlaylist: (p) => `${p.name} pleylistini aç`,
     playlistBadge: "Pleylist",
     playlistCoverAlt: (p) => `${p.name} pleylistinin üz qabığı`,
+  },
+  wrapped: {
+    entryBadge: (p) => `${p.year} WRAPPED`,
+    entryTitle: "İllik xülasən hazırdır",
+    entryAria: (p) => `${p.year} Wrapped illik xülasəsini aç`,
+    storyAria: "Turkify Wrapped illik xülasəsi",
+    slideAria: (p) => `${p.index}-ci kart`,
+    close: "Wrapped-ı bağla",
+    previous: "Əvvəlki kart",
+    next: "Növbəti kart",
+    mute: "Səsi bağla",
+    unmute: "Səsi aç",
+    saveStory: "Hekayə kimi saxla",
+    saving: "Hazırlanır…",
+    saveError: "Şəkil yaradıla bilmədi. Yenidən cəhd et.",
+    emptyTitle: (p) => `${p.year} xülasən üçün bir neçə mahnı dinlə`,
+    emptyBody: "Wrapped bu cihazda dinlədiyin mahnılardan yaranır. İlk mahnını açanda burası dolmağa başlayar.",
+    introEyebrow: (p) => `TURKIFY WRAPPED ${p.year}`,
+    introKicker: "İLİN SƏSİ",
+    minutes: "dəqiqə",
+    tracksLabel: "fərqli mahnı",
+    artistsLabel: "ifaçı",
+    ageTitle: "Dinləmə Yaşın",
+    ageUnit: "yaşında",
+    ageContext: (p) => p.age === null
+      ? "Dinləmə yaşını hesablamaq üçün kifayət qədər buraxılış ili məlumatı yoxdur."
+      : p.delta === null
+      ? `Orta buraxılış ili kitabxananı ${p.age} yaşında bir dinləyici kimi göstərir.`
+      : p.delta === 0
+        ? `Keçən illə eyni yaşdasan; zövqün ${p.age} yaşında sabitlənib.`
+        : p.delta > 0
+          ? `Keçən ilə nisbətən ${p.delta} yaş daha köhnəyə uzandın.`
+          : `Keçən ilə nisbətən ${Math.abs(p.delta)} yaş daha yeniyə açıldın.`,
+    topArtistTitle: "1 Nömrəli İfaçın",
+    foilLabel: (p) => `${p.year} WRAPPED · 1ST TOP ARTIST`,
+    shareLabel: "dinləmə payı",
+    playsLabel: "çalma",
+    minutesLabel: "dəqiqə",
+    personaTitle: "Musiqi Kimliyin",
+    personaAge: "Dinləmə Yaşı",
+    personaStatus: "Musiqi Vəziyyəti",
+    personaPlace: "Dinləmə Məkanı",
+    top3Title: "Zirvədəki 3-lük",
+    top3Artist: "Ən Çox Dinlənən İfaçı",
+    top3Song: "Ən Çox Dinlənən Mahnı",
+    top3Album: "Ən Çox Dinlənən Albom",
+    top3ArtistTag: "İfaçı",
+    top3SongTag: "Mahnı",
+    top3AlbumTag: "Albom",
+    playsCount: (p) => `${p.count} dəfə çalındı`,
+    minutesCount: (p) => `${p.count} dəqiqə`,
+    daysCount: (p) => `≈ ${p.count} gün`,
+    summaryTitle: (p) => `${p.year} Xülasən`,
+    summaryArtists: "Ən Çox Dinlənən İfaçılar",
+    summarySongs: "Ən Çox Dinlənən Mahnılar",
+    summaryMinutes: "Dinlənən Dəqiqə",
+    summaryGenre: "Ən Çox Dinlənən Janr",
+    footer: (p) => `TURKIFY WRAPPED ${p.year}`,
+    mixedGenre: "Qarışıq / Mix",
+    status: {
+      married: "Evli",
+      devoted: "Sadiq",
+      wanderer: "Səyyah",
+    },
+    places: {
+      afterHours: "Gecə yarısından sonra, şəhərin işıqları sönərkən.",
+      firstLight: "Gün doğarkən, hələ heç kim oyanmamışken.",
+      daylight: "Günün ortasında, qulaqlıqlar açıqken.",
+      evening: "Axşamüstü, günün yavaşladığı saatlarda.",
+    },
   },
   search: {
     title: "Axtar",
@@ -1805,6 +2129,34 @@ const AZ: Messages = {
     title: "Bəyəndiklərim",
     subtitle: (p) => `${p.count} mahnı • bəyənmələr bu cihazda saxlanılır`,
     empty: "Hələ bəyəndiyiniz mahnı yoxdur. Ürək işarəsinə toxunaraq əlavə edin.",
+  },
+  updates: {
+    title: "Yeniləmələr",
+    description:
+      "Yeni versiya burada görünür. Yeniləmə yalnız tətbiq fayllarını dəyişir; musiqilər, siyahılar və parametrlər olduğu kimi qalır.",
+    currentVersion: "Cari versiya",
+    check: "Yeniləməni yoxla",
+    checking: "Yoxlanılır…",
+    upToDate: "Versiyanız günceldir. Musiqinin dadını çıxarın.",
+    availableTitle: (p) => `Yeni versiya hazırdır: ${p.version}`,
+    notesLabel: "Versiya qeydləri",
+    dateLabel: "Buraxılıb",
+    install: "Yenilə",
+    installing: "Quraşdırılır…",
+    downloadProgress: (p) => `Endirilir… %${p.percent}`,
+    progressLabel: "Yeniləmə gedişatı",
+    installDone: "Quraşdırma başladı. Tətbiq bir azdan yenidən açılacaq.",
+    unsupportedTitle: "Bu platformada tətbiq daxili yeniləmə yoxdur.",
+    unsupportedDescription:
+      "Yeni versiyanı Releases səhifəsindən endirib quraşdıra bilərsən. Musiqilərin və parametrlərin qorunur.",
+    openReleases: "Releases səhifəsini aç",
+    checkFailed: "Yeniləmə yoxlanıla bilmədi:",
+    installFailed: "Yeniləmə quraşdırıla bilmədi:",
+    noticeTitle: "Yeniləmə var",
+    noticeBody: (p) => `Turkify ${p.version} çıxdı.`,
+    noticeOpen: "Yeniləməyə get",
+    noticeDismiss: "Bildirişi bağla",
+    close: "Bağla",
   },
   settings: {
     title: "Parametrlər",
@@ -1905,26 +2257,6 @@ const AZ: Messages = {
       "Faylı AirDrop, iCloud Drive və ya başqa yolla iPhone-a göndərib Fayllar-da saxlayın. Sonra iPhone-dakı Turkify-da Ayarlar → Cihazlar → Kompyuterdən idxal et seçin.",
     transferExportKeysWarning: "Faylda API açarlarınız açıq şəkildə saxlanılır. Heç kimlə paylaşmayın, idxaldan sonra silin.",
     transferExportUnavailable: "Köçürmə məlumatı alına bilmədi.",
-    serverTitle: "Server",
-    serverDescription:
-      "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
-    serverRunning: "İşləyir",
-    serverStopped: "Dayanıb",
-    serverAddress: "Ünvan",
-    serverUptime: "İşləmə müddəti",
-    serverVersion: (p) => `Versiya ${p.version}`,
-    serverStop: "Serveri dayandır",
-    serverStopTitle: "Server dayandırılsın?",
-    serverStopMessage:
-      "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
-    serverStopConfirm: "Bəli, dayandır",
-    serverCancel: "Ləğv et",
-    serverStopping: "Dayandırılır…",
-    serverUnreachable: "Serverə çatmaq olmur",
-    serverJustNow: "indi başlayıb",
-    serverUptimeMinutes: (p) => `${p.count} dəq`,
-    serverUptimeHours: (p) => `${p.count} saat`,
-    serverUptimeDays: (p) => `${p.count} gün`,
   },
   playlistView: {
     fallbackTitle: "Pleylist",

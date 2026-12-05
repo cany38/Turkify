@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3400";
 const STORAGE_KEY = "turkify:download-rate-warning:v1";
 
-test.use({ channel: "msedge", viewport: { width: 900, height: 700 } });
+test.use({ channel: "chromium", viewport: { width: 900, height: 700 } });
 
 test("shows the saved rate warning and closes it without a second warning", async ({ page }) => {
   await page.addInitScript(({ key }) => {

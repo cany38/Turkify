@@ -13,7 +13,7 @@ import { expect, test } from "@playwright/test";
  */
 const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3400";
 
-test.use({ channel: "msedge", viewport: { width: 1280, height: 900 } });
+test.use({ channel: "chromium", viewport: { width: 1280, height: 900 } });
 
 test("the track list is re-read while a transfer is running", async ({ page }) => {
   let copied = 0;

@@ -172,7 +172,7 @@ function normalizeTitle(title: string): string {
  * Song" then folds like Spotify's "Song" by "A, B".
  */
 function stripArtistPrefix(title: string, names: string[]): string {
-  const segment = title.match(/^(.*?)\s+[-–—]\s+(.+)$/);
+  const segment = title.match(/^(.*?)\s+[-–\u2014]\s+(.+)$/);
   if (!segment) return title;
   const head = segment[1] ?? "";
   const rest = segment[2] ?? "";

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { resolveDataDir } from "./data-dir";
+import { withFileLock } from "./file-lock";
 import {
   isValidPairingToken,
   normalizeDeviceUrl,
@@ -140,7 +141,9 @@ chainGlobal.__turkifyDeviceWriteChain ??= Promise.resolve();
  * names.
  */
 export function writeDevices(input: unknown): Promise<DeviceFile> {
-  const run = (chainGlobal.__turkifyDeviceWriteChain ?? Promise.resolve()).then(() => writeDevicesUnlocked(input));
+  const run = (chainGlobal.__turkifyDeviceWriteChain ?? Promise.resolve()).then(() =>
+    withFileLock(configPath(), "node", () => writeDevicesUnlocked(input)),
+  );
   chainGlobal.__turkifyDeviceWriteChain = run.catch(() => undefined);
   return run;
 }

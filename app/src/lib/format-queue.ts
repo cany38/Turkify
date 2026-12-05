@@ -47,6 +47,8 @@ interface QueueState {
    */
   pausedUntil: number;
   resumeTimer: ReturnType<typeof setTimeout> | null;
+  /** A remembered unknown result gets one fresh probe per session, never two. */
+  retriedKeys: Set<string>;
 }
 
 /** When the server names no wait, and the bounds on the one it names. */
@@ -66,6 +68,7 @@ const state: QueueState = {
   subscribers: new Map<string, Subscriber[]>(),
   pausedUntil: 0,
   resumeTimer: null,
+  retriedKeys: new Set<string>(),
 };
 
 function notifySubscribers(key: string, info: FormatInfo | null): void {
@@ -221,10 +224,22 @@ export function enqueueFormatProbes(
     const key = buildFormatCacheKey(format, target);
 
     if (state.results.has(key)) {
-      // Answered already: a waiter registered here could never be called, so
-      // it would only be another dead entry in the map below.
-      queuedKeys.add(key);
-      continue;
+      const remembered = state.results.get(key)!;
+      if (remembered !== null && remembered.bitrate !== null) {
+        // A measured answer stays answered: replying again would only spend quota.
+        queuedKeys.add(key);
+        continue;
+      }
+      if (state.retriedKeys.has(key)) {
+        // One retry per session is enough even when the value stays unknown.
+        // Deliver it synchronously so the batch cannot wait forever.
+        queuedKeys.add(key);
+        onResult(key, remembered);
+        continue;
+      }
+      // Unknown answers are retried once, unlike measured answers.
+      state.retriedKeys.add(key);
+      state.results.delete(key);
     }
 
     const subscriber: Subscriber = { onResult };
@@ -341,6 +356,7 @@ export function resetFormatQueue(): void {
   state.running = false;
   state.currentKey = null;
   state.results.clear();
+  state.retriedKeys.clear();
   state.subscribers.clear();
 }
 

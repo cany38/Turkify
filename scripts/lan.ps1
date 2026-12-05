@@ -29,11 +29,11 @@ if (-not (Test-Path $app)) { throw "app folder not found next to this script: $a
 #
 # Two separate faults used to live in these few lines.
 #
-# The process on the port is not automatically Turkify. The Beta copy sits
-# inside the stable folder and both use 3400, and any other program may hold it
-# too, so ownership is decided the way update.ps1 decides it: the installation
-# path has to appear in the command line or the executable path. Nothing that
-# fails that test is touched, and the caller is told the port is not ours.
+# The process on the port is not automatically Turkify; any other program may
+# hold it too, so ownership is decided the way update.ps1 decides it: the
+# installation path has to appear in the command line or the executable path.
+# Nothing that fails that test is touched, and the caller is told the port is
+# not ours.
 #
 # Killing the listener alone also leaves its children behind. A download runs
 # python/yt-dlp/ffmpeg as the server's own descendants, so the server looked
@@ -94,8 +94,6 @@ function Stop-Turkify {
 
     $needle = (Join-Path $root 'app') + '\'
     $rootNeedle = $root + '\'
-    $betaNeedle = (Join-Path $root 'Turkify Windows Beta') + '\'
-    $isBeta = ($root -match 'Turkify Windows Beta')
 
     $roots = @{}
     $foreign = @()
@@ -106,14 +104,6 @@ function Stop-Turkify {
         while ($cursor) {
             $line = [string]$cursor.CommandLine
             $exe = [string]$cursor.ExecutablePath
-
-            if (-not $isBeta) {
-                if ($line.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-                    $exe.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                    $cursor = $null
-                    break
-                }
-            }
 
             if ($line.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
                 $exe.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
@@ -137,13 +127,6 @@ function Stop-Turkify {
         if ($orphans -notcontains $p.Name) { continue }
         $line = [string]$p.CommandLine
         $exe = [string]$p.ExecutablePath
-
-        if (-not $isBeta) {
-            if ($line.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-                $exe.IndexOf($betaNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
-                continue
-            }
-        }
 
         if ($line.IndexOf($rootNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
             $exe.IndexOf($rootNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {

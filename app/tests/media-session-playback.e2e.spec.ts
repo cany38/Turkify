@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3400";
 
-test.use({ channel: "msedge" });
+test.use({ channel: "chromium" });
 
 // No catalog ships with the app (`LIBRARY_TRACKS` is empty): the library is
 // whatever the Musics folder holds, so the disk read is seeded with the track

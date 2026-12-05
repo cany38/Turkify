@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import {
   SONG_SPEED_MAX,
   VIDEO_SPEED_MAX,
+  capSongPlaybackSpeed,
   isVideoFileName,
   isVideoQuality,
   isVideoTrack,
@@ -62,8 +63,8 @@ test("a song never inherits a video's 2x from the shared preset", () => {
   // The per-track clamp the player applies on track start: a video plays at
   // whatever it was set to, a song tops out at its own ceiling.
   const shared = { ...DEFAULT_REMIX, speed: 2 };
-  const forVideo = shared;
-  const forSong = SONG_SPEED_MAX < shared.speed ? { ...shared, speed: SONG_SPEED_MAX } : shared;
+  const forVideo = capSongPlaybackSpeed(shared, { podcast: true });
+  const forSong = capSongPlaybackSpeed(shared, { source: "local" });
   expect(forSong.speed).toBe(1.5);
   expect(forVideo.speed).toBe(2);
 });
@@ -74,11 +75,10 @@ test("a video quality is anything above audio", () => {
   expect(isVideoQuality("1080")).toBe(true);
 });
 
-test("all 6 platform players preserve pitch dynamically for video tracks and disable AAC fallback on video downloads", () => {
+test("all 5 platform players preserve pitch dynamically for video tracks and disable AAC fallback on video downloads", () => {
   const repoRoot = findRepoRoot(process.cwd());
   const platforms = [
     path.join(repoRoot, "Turkify windows", "app"),
-    path.join(repoRoot, "Turkify windows", "Turkify Windows Beta", "app"),
     path.join(repoRoot, "turkify android", "app"),
     path.join(repoRoot, "turkify ios", "app"),
     path.join(repoRoot, "turkify linux", "app"),
@@ -92,9 +92,7 @@ test("all 6 platform players preserve pitch dynamically for video tracks and dis
     expect(playerSource).toContain("ensureAudioGraph(isVideoTrack(track))");
 
     const dlPath = path.join(appDir, "src", "hooks", "use-download.ts");
-    if (!appDir.includes("Turkify Windows Beta")) {
-      const dlSource = fs.readFileSync(dlPath, "utf8");
-      expect(dlSource).toContain('const allowAacFallback = !videoMode && requestedFormat === "opus";');
-    }
+    const dlSource = fs.readFileSync(dlPath, "utf8");
+    expect(dlSource).toContain('const allowAacFallback = !videoMode && requestedFormat === "opus";');
   }
 });

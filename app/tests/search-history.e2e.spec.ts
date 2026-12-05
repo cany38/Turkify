@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://localhost:3400";
 
-test.use({ channel: "msedge", serviceWorkers: "block" });
+test.use({ channel: "chromium", serviceWorkers: "block" });
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
