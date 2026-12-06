@@ -49,21 +49,24 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
-/** During migration, the old id -> file name mapping comes from here. */
+/**
+ * During migration, the old id -> file name mapping comes from here.
+ *
+ * A failed read must stay distinguishable from a genuinely empty database:
+ * the caller only writes its completion flag after this resolves. Swallowing
+ * an IndexedDB error as `[]` made the migration look successful and skipped
+ * it forever, leaving old library ids pointing at nothing.
+ */
 export async function getAllTracksFromDB(): Promise<StoredAudioTrack[]> {
-  try {
-    const db = await openDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readonly");
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        resolve(req.result || []);
-      };
-      req.onerror = () => reject(req.error);
-    });
-  } catch (err) {
-    console.error("Failed to read audio tracks from IndexedDB", err);
-    return [];
-  }
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, "readonly");
+    const store = tx.objectStore(STORE_NAME);
+    const req = store.getAll();
+    req.onsuccess = () => {
+      resolve(req.result || []);
+    };
+    req.onerror = () => reject(req.error);
+    tx.onabort = () => reject(tx.error ?? req.error);
+  });
 }
