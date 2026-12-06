@@ -89,3 +89,33 @@ test("gecici blob parcasi dosya kimligi de yoksa kalici kayda girmez", () => {
   expect(parsePlaybackSession("{broken")).toBeNull();
   expect(parsePlaybackSession(JSON.stringify({ version: 1, trackId: "x", position: -1 }))).toBeNull();
 });
+
+test("yeniden adlandirilan parcasi id eslemesiyle geri bulunur", () => {
+  const before: LocalTrack = {
+    id: "disk-old-name.webm",
+    title: "Renamed",
+    artist: "Local",
+    album: "Files",
+    duration: 90,
+    cover: "/covers/demo-02.svg",
+    source: "local",
+    objectUrl: "/api/media?f=old-name.webm",
+    fileName: "old-name.webm",
+  };
+  const after: LocalTrack = {
+    ...before,
+    id: "download-42",
+    objectUrl: "/api/media?f=new-name.m4a",
+    fileName: "new-name.m4a",
+  };
+  const stored = buildPlaybackSession(before, "library", 22, 1234);
+  const mapping = { "disk-old-name.webm": "download-42" };
+
+  expect(resolvePlaybackTrack(stored!, [after])).toBeNull();
+  expect(resolvePlaybackTrack(stored!, [after], mapping)).toEqual(after);
+  // The reverse direction also resolves: a session saved with the new id can
+  // still find the old record if the mapping is all we have.
+  const reverse = buildPlaybackSession(after, "library", 22, 1234);
+  expect(resolvePlaybackTrack(reverse!, [before], mapping)).toEqual(before);
+  expect(resolvePlaybackTrack(stored!, [after], { "disk-old-name.webm": "other" })).toBeNull();
+});
