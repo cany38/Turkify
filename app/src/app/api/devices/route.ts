@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { isThisMachine, probeDevice, readDevices, writeDevices } from "../../../lib/device-store";
+import { InvalidDevicePayloadError, isThisMachine, probeDevice, readDevices, writeDevices } from "../../../lib/device-store";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { SERVER_PORT } from "../../../lib/server-status";
 import { isSameOrigin, type DeviceStatus } from "../../../lib/devices";
@@ -57,7 +57,22 @@ export async function PUT(request: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Gecersiz istek govdesi." }, { status: 400 });
   }
-  await writeDevices(body);
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    Array.isArray(body) ||
+    !Array.isArray((body as Record<string, unknown>).devices)
+  ) {
+    return NextResponse.json({ error: "Gecersiz cihaz listesi." }, { status: 400 });
+  }
+  try {
+    await writeDevices(body);
+  } catch (error) {
+    if (error instanceof InvalidDevicePayloadError) {
+      return NextResponse.json({ error: "Gecersiz cihaz listesi." }, { status: 400 });
+    }
+    throw error;
+  }
   return NextResponse.json(
     { devices: await withStatus(request), origin: pageOrigin(request) },
     { headers: NO_STORE },
