@@ -21,13 +21,19 @@ function methodBody(source: string, signature: string): string {
 
 test("launch configures the audio category without stealing audio focus", () => {
   expect(appDelegate).toContain("setCategory(.playback");
-  expect(appDelegate).not.toMatch(/setActive\(true\)/);
+  expect(appDelegate).not.toMatch(/setActive\(/);
 
   const attach = methodBody(nowPlaying, "func attach(bridge:");
   expect(attach).not.toBe("");
-  expect(attach).not.toContain("activateSessionLocked");
+  expect(attach).not.toMatch(/\bactivateSessionLocked\b/);
 });
 
 test("the session is activated only once playback really starts", () => {
-  expect(nowPlaying).toMatch(/if playing \{\s*activateSessionLocked\(\)/);
+  const apply = methodBody(nowPlaying, "func apply(");
+  expect(apply).not.toBe("");
+  expect(apply).toMatch(/if playing \{\s*activateSessionLocked\(\)/);
+  expect(apply.match(/\bactivateSessionLocked\(\)/g) ?? []).toHaveLength(1);
+
+  const activate = methodBody(nowPlaying, "private func activateSessionLocked()");
+  expect(activate).toMatch(/setActive\(true\)/);
 });

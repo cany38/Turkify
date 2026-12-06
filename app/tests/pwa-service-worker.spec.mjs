@@ -73,6 +73,16 @@ test("cache version is stable, application-sensitive and newline-insensitive", (
   const root = versionFixture();
   const other = versionFixture();
   try {
+    const textFiles = {
+      "src/a.ts": "export const a = 1;\n",
+      "src/style.css": "a{b:c}\n",
+      "public/data.json": "{\"a\":1}\n",
+    };
+    for (const [name, contents] of Object.entries(textFiles)) {
+      fs.writeFileSync(path.join(root, name), contents);
+      fs.writeFileSync(path.join(other, name), contents);
+    }
+
     const first = versionFor(root);
     assert.equal(first, versionFor(root));
     fs.writeFileSync(path.join(root, "public/sw.js"), "one");
@@ -80,10 +90,12 @@ test("cache version is stable, application-sensitive and newline-insensitive", (
     fs.writeFileSync(path.join(root, "public/sw.js"), "two");
     assert.equal(versionFor(root), first);
 
-    fs.writeFileSync(path.join(other, "src/a.ts"), "export const a = 1;\r\n");
-    assert.equal(versionFor(other), first);
-    fs.writeFileSync(path.join(other, "src/a.ts"), "export const a = 1;\n");
-    assert.equal(versionFor(other), first);
+    for (const [name, contents] of Object.entries(textFiles)) {
+      fs.writeFileSync(path.join(other, name), contents.replace(/\n/g, "\r\n"));
+      assert.equal(versionFor(other), first, `${name} CRLF must hash like LF`);
+      fs.writeFileSync(path.join(other, name), contents);
+    }
+
     fs.writeFileSync(path.join(other, "src/a.ts"), "export const a = 2;\n");
     assert.notEqual(versionFor(other), first);
   } finally {
@@ -93,14 +105,17 @@ test("cache version is stable, application-sensitive and newline-insensitive", (
 });
 
 test("cache version changes when binary bytes differ only by CR/LF", () => {
-  const root = versionFixture();
-  try {
-    fs.writeFileSync(path.join(root, "public/icon.png"), Buffer.from([0x89, 0x50, 0x0d, 0x0a, 0x00]));
-    const first = versionFor(root);
-    fs.writeFileSync(path.join(root, "public/icon.png"), Buffer.from([0x89, 0x50, 0x0a, 0x00]));
-    assert.notEqual(versionFor(root), first);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+  for (const extension of ["png", "woff", "woff2", "ico"]) {
+    const root = versionFixture();
+    try {
+      const file = path.join(root, `public/icon.${extension}`);
+      fs.writeFileSync(file, Buffer.from([0x00, 0x0d, 0x0a, 0xff]));
+      const first = versionFor(root);
+      fs.writeFileSync(file, Buffer.from([0x00, 0x0a, 0x0d, 0xff]));
+      assert.notEqual(versionFor(root), first, `${extension} must hash raw bytes`);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   }
 });
 
