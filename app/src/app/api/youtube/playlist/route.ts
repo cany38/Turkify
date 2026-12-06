@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readBodyWithinLimit } from "../../../../lib/body-limit";
 import {
+  classifyYoutubePlaylistError,
   extractYoutubePlaylistId,
   fetchYoutubePlaylist,
   mapFetchedYoutubeTracks,
@@ -7,8 +9,19 @@ import {
 
 export const dynamic = "force-dynamic";
 
+const MAX_BODY_BYTES = 64 * 1024;
+
 export async function POST(request: NextRequest) {
-  const body = (await request.json().catch(() => null)) as { url?: string; podcast?: boolean } | null;
+  const raw = await readBodyWithinLimit(request, MAX_BODY_BYTES);
+  if (raw === null) {
+    return NextResponse.json({ error: "Istek govdesi cok buyuk." }, { status: 413 });
+  }
+  let body: { url?: string; podcast?: boolean } | null = null;
+  try {
+    body = JSON.parse(raw) as { url?: string; podcast?: boolean };
+  } catch {
+    body = null;
+  }
   const id = typeof body?.url === "string" ? extractYoutubePlaylistId(body.url) : null;
   if (!id) {
     return NextResponse.json(
@@ -19,9 +32,9 @@ export async function POST(request: NextRequest) {
   try {
     // The list reads via yt-dlp; no user key needed, and the script pages
     // internally.
-    const fetched = await fetchYoutubePlaylist(id);
+    const fetched = await fetchYoutubePlaylist(id, request.signal);
     const tracks = mapFetchedYoutubeTracks(fetched.tracks, fetched.cover, body?.podcast === true);
-    const skipped = fetched.tracks.length - tracks.length;
+    const skipped = Math.max(0, (fetched.skipped ?? 0) + (fetched.tracks.length - tracks.length));
     return NextResponse.json({
       id,
       name: fetched.name || "YouTube playlist",
@@ -31,15 +44,14 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "YouTube playlist okunamadı.";
-    // A yt-dlp "not found" means a private/wrong id; the body stays fixed.
-    const temporary = /geçici|gecici|timeout|zaman aşımı|zaman asimi|429|too many requests|503|rate limit|econnreset|etimedout|unavailable/i.test(message);
-    if (temporary) {
+    const kind = classifyYoutubePlaylistError(message);
+    if (kind === "temporary") {
       return NextResponse.json(
         { error: "YouTube şu anda yanıt vermiyor. Biraz sonra tekrar dene." },
         { status: 503 },
       );
     }
-    if (/bulunamad[ıi]|not found|404|gizli|private/i.test(message)) {
+    if (kind === "missing") {
       return NextResponse.json(
         { error: "Liste bulunamadı ya da gizli. Herkese açık olduğundan emin ol." },
         { status: 404 },

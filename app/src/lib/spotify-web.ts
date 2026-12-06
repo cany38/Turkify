@@ -310,9 +310,12 @@ export async function searchSpotifyTracks(
   const page = data.searchV2?.tracksV2;
   const tracks = compact((page?.items ?? []).map((entry) => mapPathfinderTrack(entry?.item?.data)));
   const cursor = page?.pagingInfo?.nextOffset;
-  const next = typeof cursor === "number" && cursor > offset ? cursor : offset + limit;
+  // Spotify's cursor is the only safe way to ask for the next page. A missing
+  // or stale cursor means the end; inventing `offset + limit` can request a
+  // page the upstream never issued and loop or repeat results.
+  const next = typeof cursor === "number" && cursor > offset ? cursor : undefined;
   const total = typeof page?.totalCount === "number" ? page.totalCount : 0;
-  return { tracks, nextOffset: tracks.length > 0 && next < total ? next : undefined };
+  return { tracks, nextOffset: tracks.length > 0 && next !== undefined && next < total ? next : undefined };
 }
 
 function normalizeName(value: unknown): string {
@@ -448,6 +451,11 @@ export async function fetchSpotifyPlaylistWeb(
       : playlistId.replace(/^spotify:playlist:/, "").replace(/\?.*$/, "").trim()
   );
   const uri = `spotify:playlist:${cleanId}`;
+  const requestedPageSize =
+    Number.isFinite(limitPerPage) && limitPerPage > 0 ? Math.floor(limitPerPage) : 100;
+  // Spotify caps a page at 100 rows even when more is requested. Comparing
+  // against the caller's number would mistake that cap for the last page.
+  const pageLimit = Math.min(requestedPageSize, 100);
 
   let offset = 0;
   let playlistName = "Spotify playlist";
@@ -464,7 +472,7 @@ export async function fetchSpotifyPlaylistWeb(
         images?: { items?: Array<{ sources?: PathfinderImage[] } | null> };
         content?: {
           totalCount?: unknown;
-          pagingInfo?: { offset?: unknown; limit?: unknown };
+          pagingInfo?: { offset?: unknown; limit?: unknown; nextOffset?: unknown };
           items?: Array<{
             itemV2?: {
               __typename?: string;
@@ -474,7 +482,7 @@ export async function fetchSpotifyPlaylistWeb(
           } | null>;
         };
       };
-    }>("fetchPlaylist", { uri, offset, limit: limitPerPage, enableWatchFeedEntrypoint: false });
+    }>("fetchPlaylist", { uri, offset, limit: requestedPageSize, enableWatchFeedEntrypoint: false });
 
     const pl = data.playlistV2;
     if (!pl) break;
@@ -512,12 +520,17 @@ export async function fetchSpotifyPlaylistWeb(
       typeof pl.content?.totalCount === "number" ? pl.content.totalCount : totalCount;
     if (reportedTotal > totalCount) totalCount = reportedTotal;
 
-    offset += items.length;
-
-    // Terminate when all items are fetched, no new items were added, or end reached
-    if ((totalCount > 0 && offset >= totalCount) || !addedAny || items.length < limitPerPage) {
-      break;
+    const nextOffset = pl.content?.pagingInfo?.nextOffset;
+    if (typeof nextOffset === "number" && nextOffset > offset) {
+      offset = nextOffset;
+    } else {
+      offset += items.length;
     }
+
+    // A full page can have more behind it even when totalCount is missing or
+    // wrong; only a short page proves the end. `!addedAny` also stops an
+    // upstream that ignores the offset and repeats the same page forever.
+    if (!addedAny || items.length < pageLimit) break;
   }
 
   return {
