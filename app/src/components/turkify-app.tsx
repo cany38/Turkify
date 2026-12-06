@@ -42,7 +42,7 @@ import EqSettingsPanel from "./eq-settings";
 import { YoutubeKeyPanel } from "./youtube-key-panel";
 import { useSearchSuggestions } from "../hooks/use-search-suggestions";
 import { useSearchViewport } from "../hooks/use-search-viewport";
-import { addSearchHistoryEntry, buildSearchSuggestionItems, DISMISSED_SEARCHES_STORAGE_KEY, parseDismissedSearches, parseSearchHistory, removeSearchHistoryEntry, SEARCH_HISTORY_STORAGE_KEY } from "../lib/search-history";
+import { addSearchHistoryEntry, buildSearchSuggestionItems, DISMISSED_SEARCHES_STORAGE_KEY, filterSearchHistoryEntries, hasNewSearchHistoryEntries, mergeSearchHistoryEntries, mergeSearchHistorySnapshots, parseDismissedSearches, parseSearchHistory, removeSearchHistoryEntry, SEARCH_HISTORY_STORAGE_KEY } from "../lib/search-history";
 import { rankFeaturedItems } from "../lib/listening-history";
 import { SMART_RECENT_MS } from "../lib/smart-queue";
 import { pushSearchRecent, readSearchRecents, removeSearchRecent } from "../lib/search-recents";
@@ -58,6 +58,7 @@ import { YoutubePlaylistImport } from "./youtube-playlist-import";
 import { DeviceSettings } from "./device-settings";
 import { ShareServerSettings } from "./share-server-settings";
 import { DataDeleteSettings } from "./data-delete-settings";
+import { WrappedMetaSettings } from "./wrapped-meta-settings";
 import { useDownload } from "../hooks/use-download";
 import { useWeeklyPicks } from "../hooks/use-weekly-picks";
 import { WeeklyPicks } from "./weekly-picks";
@@ -202,6 +203,32 @@ function uniqueTracksById<T extends { id: string }>(tracks: T[]): T[] {
     seen.add(track.id);
     return true;
   });
+}
+
+type AliasTrack = {
+  id: string;
+  fileName?: string;
+  externalId?: string;
+  previousFileNames?: string[];
+  previousLibraryIds?: string[];
+};
+
+function addAlias(set: Set<string>, value: string | null | undefined) {
+  if (value) set.add(value);
+}
+
+function addPrefixedAlias(set: Set<string>, prefix: string, value: string) {
+  addAlias(set, value);
+  if (!value.startsWith(prefix)) addAlias(set, `${prefix}${value}`);
+}
+
+function addTrackIdentityAliases(set: Set<string>, track: AliasTrack | null | undefined) {
+  if (!track) return;
+  addAlias(set, track.id);
+  addAlias(set, track.externalId);
+  if (track.fileName) addPrefixedAlias(set, "disk-", track.fileName);
+  for (const fileName of track.previousFileNames ?? []) addPrefixedAlias(set, "disk-", fileName);
+  for (const libraryId of track.previousLibraryIds ?? []) addPrefixedAlias(set, "download-", libraryId);
 }
 
 /**
@@ -408,6 +435,14 @@ export function TurkifyApp() {
   // The ticked services for the open tab: Discover keeps its own set.
   const activeSources = searchTab === "discover" ? discoverSources : searchSources;
   const [dismissedSearches, setDismissedSearches] = useState<string[]>([]);
+  const searchHistoryRef = useRef<string[]>([]);
+  const dismissedSearchesRef = useRef<string[]>([]);
+  const applySearchHistory = (history: string[], dismissed: string[]) => {
+    searchHistoryRef.current = history;
+    dismissedSearchesRef.current = dismissed;
+    setSearchHistory(history);
+    setDismissedSearches(dismissed);
+  };
   const suggestions = useSearchSuggestions(query, suggestionsOpen);
   const suggestionItems = useMemo(
     () => buildSearchSuggestionItems(searchHistory, suggestions, dismissedSearches, query, locale),
@@ -432,23 +467,106 @@ export function TurkifyApp() {
     document.addEventListener("pointerdown", handleOutsidePointer);
     return () => document.removeEventListener("pointerdown", handleOutsidePointer);
   }, [suggestionsOpen]);
-  const persistSearchHistory = (history: string[], dismissed: string[]) => {
-    setSearchHistory(history);
-    setDismissedSearches(dismissed);
+  const persistSearchHistory = (history: string[], dismissed: string[], reactivate?: string) => {
+    let next = { history, dismissed };
     try {
-      localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(history));
-      localStorage.setItem(DISMISSED_SEARCHES_STORAGE_KEY, JSON.stringify(dismissed));
+      next = mergeSearchHistorySnapshots(
+        { history, dismissed },
+        {
+          history: parseSearchHistory(localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY), locale),
+          dismissed: parseDismissedSearches(localStorage.getItem(DISMISSED_SEARCHES_STORAGE_KEY), locale),
+        },
+        locale,
+        reactivate,
+      );
+    } catch { /* Keep the in-memory merge. */ }
+    applySearchHistory(next.history, next.dismissed);
+    try {
+      localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(next.history));
+      localStorage.setItem(DISMISSED_SEARCHES_STORAGE_KEY, JSON.stringify(next.dismissed));
     } catch { /* Keep session history. */ }
   };
   const readSearchHistory = () => {
     try {
-      setSearchHistory(parseSearchHistory(localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY), locale));
-      setDismissedSearches(parseDismissedSearches(localStorage.getItem(DISMISSED_SEARCHES_STORAGE_KEY), locale));
+      const storedHistory = parseSearchHistory(localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY), locale);
+      const storedDismissed = parseDismissedSearches(localStorage.getItem(DISMISSED_SEARCHES_STORAGE_KEY), locale);
+      const dismissed = mergeSearchHistoryEntries(storedDismissed, dismissedSearchesRef.current, locale);
+      const history = filterSearchHistoryEntries(
+        mergeSearchHistoryEntries(storedHistory, searchHistoryRef.current, locale),
+        dismissed,
+        locale,
+      );
+      applySearchHistory(history, dismissed);
     } catch {
-      setSearchHistory([]);
-      setDismissedSearches([]);
+      applySearchHistory([], []);
     }
   };
+  // Another tab's search must not overwrite this tab's history. Storage events
+  // carry one key at a time, so each side is merged and the new entries are
+  // written back only when the stored snapshot is missing them.
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (event.key === null) {
+        applySearchHistory([], []);
+        return;
+      }
+      if (event.key !== SEARCH_HISTORY_STORAGE_KEY && event.key !== DISMISSED_SEARCHES_STORAGE_KEY) return;
+      try {
+        if (event.key === SEARCH_HISTORY_STORAGE_KEY) {
+          if (event.newValue === null) {
+            applySearchHistory([], dismissedSearchesRef.current);
+            return;
+          }
+          const incoming = parseSearchHistory(event.newValue, locale);
+          const storedDismissed = parseDismissedSearches(localStorage.getItem(DISMISSED_SEARCHES_STORAGE_KEY), locale);
+          const dismissed = filterSearchHistoryEntries(
+            mergeSearchHistoryEntries(storedDismissed, dismissedSearchesRef.current, locale),
+            incoming,
+            locale,
+          );
+          const history = filterSearchHistoryEntries(
+            mergeSearchHistoryEntries(incoming, searchHistoryRef.current, locale),
+            dismissed,
+            locale,
+          );
+          applySearchHistory(history, dismissed);
+          const storedHistory = parseSearchHistory(localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY), locale);
+          if (hasNewSearchHistoryEntries(history, storedHistory, locale)) {
+            localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(history));
+          }
+          if (hasNewSearchHistoryEntries(dismissed, storedDismissed, locale)) {
+            localStorage.setItem(DISMISSED_SEARCHES_STORAGE_KEY, JSON.stringify(dismissed));
+          }
+          return;
+        }
+        if (event.newValue === null) {
+          applySearchHistory(searchHistoryRef.current, []);
+          return;
+        }
+        const incomingDismissed = parseDismissedSearches(event.newValue, locale);
+        const storedHistory = parseSearchHistory(localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY), locale);
+        const dismissed = mergeSearchHistoryEntries(incomingDismissed, dismissedSearchesRef.current, locale);
+        const history = filterSearchHistoryEntries(
+          mergeSearchHistoryEntries(storedHistory, searchHistoryRef.current, locale),
+          dismissed,
+          locale,
+        );
+        applySearchHistory(history, dismissed);
+        if (hasNewSearchHistoryEntries(history, storedHistory, locale)) {
+          localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(history));
+        }
+        const storedDismissed = parseDismissedSearches(localStorage.getItem(DISMISSED_SEARCHES_STORAGE_KEY), locale);
+        if (hasNewSearchHistoryEntries(dismissed, storedDismissed, locale)) {
+          localStorage.setItem(DISMISSED_SEARCHES_STORAGE_KEY, JSON.stringify(dismissed));
+        }
+      } catch {
+        // Storage can be unavailable; the in-memory merge still stands.
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [locale]);
   const submitSearch = (value: string) => {
     const trimmed = value.trim();
     setSuggestionsOpen(false);
@@ -463,7 +581,7 @@ export function TurkifyApp() {
     // the external results or run a one-letter local search.
     if (trimmed.length < 2) return;
     const next = addSearchHistoryEntry(searchHistory, dismissedSearches, trimmed, locale);
-    persistSearchHistory(next.history, next.dismissed);
+    persistSearchHistory(next.history, next.dismissed, trimmed);
     musicSearch.submitSearch(trimmed);
   };
   const removeSearchHistory = (value: string) => {
@@ -511,7 +629,22 @@ export function TurkifyApp() {
   const [playlistSearch, setPlaylistSearch] = useState("");
   const [playlistAddOpen, setPlaylistAddOpen] = useState(false);
   const [playlistViewFeedback, setPlaylistViewFeedback] = useState<string | null>(null);
-  const [playlistBulkDownload, setPlaylistBulkDownload] = useState<PlaylistBulkDownloadState | null>(null);
+  const [playlistBulkDownloads, setPlaylistBulkDownloads] = useState<Record<string, PlaylistBulkDownloadState>>({});
+  const updatePlaylistBulk = useCallback(
+    (
+      playlistId: string,
+      recipe: (previous: PlaylistBulkDownloadState | undefined) => PlaylistBulkDownloadState | null,
+    ) => {
+      setPlaylistBulkDownloads((previous) => {
+        const next = recipe(previous[playlistId]);
+        const copy = { ...previous };
+        if (next) copy[playlistId] = next;
+        else delete copy[playlistId];
+        return copy;
+      });
+    },
+    [],
+  );
   // The bulk button opens a quality menu when the list holds videos.
   const [bulkQualityMenuOpen, setBulkQualityMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -570,8 +703,10 @@ export function TurkifyApp() {
   }, []);
 
   // The backup key is optional: saving or clearing it never blocks a search.
-  const handleSaveYoutubeKey = useCallback((key: YoutubeKey) => {
-    if (saveYoutubeKey(key)) setYoutubeKey(key);
+  const handleSaveYoutubeKey = useCallback((key: YoutubeKey): boolean => {
+    const saved = saveYoutubeKey(key);
+    if (saved) setYoutubeKey(key);
+    return saved;
   }, []);
 
   const handleRemoveYoutubeKey = useCallback(() => {
@@ -636,20 +771,20 @@ export function TurkifyApp() {
 
   /** Stop: the current download finishes, the queue halts. Restart resumes where it left off. */
   const handleStopBulkDownload = useCallback(() => {
-    const playlistId = playlistBulkDownload?.playlistId;
+    const playlistId = selectedPlaylistId;
     if (!playlistId) return;
     const control = bulkControlsRef.current.get(`playlist:${playlistId}`);
     if (!control) return;
     control.stopRequested = true;
     playlistDownloader.stopBatch(control.batchId);
-    setPlaylistBulkDownload((previous) =>
-      previous?.running ? { ...previous, stopRequested: true } : previous,
+    updatePlaylistBulk(playlistId, (previous) =>
+      previous?.running ? { ...previous, stopRequested: true } : previous ?? null,
     );
-  }, [playlistBulkDownload, playlistDownloader]);
+  }, [playlistDownloader, selectedPlaylistId, updatePlaylistBulk]);
 
   /** Cancel (confirmed): the current download stops, the half file is deleted, finished ones stay. */
   const handleCancelBulkDownload = useCallback(() => {
-    const playlistId = playlistBulkDownload?.playlistId;
+    const playlistId = selectedPlaylistId;
     if (!playlistId) return;
     const control = bulkControlsRef.current.get(`playlist:${playlistId}`);
     if (!control) return;
@@ -657,7 +792,7 @@ export function TurkifyApp() {
     if (control.currentId) playlistDownloader.cancelDownload(control.currentId);
     playlistDownloader.stopBatch(control.batchId);
     setPendingBulkCancel(false);
-  }, [playlistBulkDownload, playlistDownloader]);
+  }, [playlistDownloader, selectedPlaylistId]);
 
   // Duration is learned while playing; never stored permanently with the disk list.
   const handleLocalDuration = useCallback(() => {}, []);
@@ -810,8 +945,17 @@ export function TurkifyApp() {
    * else would tell the user that their key stayed behind.
    */
   const stageSettingsNow = useCallback(
-    () =>
-      stageTransferSnapshot(
+    () => {
+      if (
+        !pulledSettingsReady({
+          keysReady,
+          formatHydrated: codecPreference.hydrated,
+          playerHydrated: player.settingsHydrated,
+        })
+      ) {
+        return Promise.resolve();
+      }
+      return stageTransferSnapshot(
         {
           youtube: youtubeKey,
           audioFormat: codecPreference.audioFormat,
@@ -827,12 +971,21 @@ export function TurkifyApp() {
       ).then(
         () => setStageError(null),
         (err: unknown) => setStageError(err instanceof Error ? err.message : String(err)),
-      ),
-    [youtubeKey, codecPreference.audioFormat, player.eq],
+      );
+    },
+    [keysReady, youtubeKey, codecPreference.audioFormat, codecPreference.hydrated, player.eq, player.settingsHydrated],
   );
 
   useEffect(() => {
-    if (!keysReady) return;
+    if (
+      !pulledSettingsReady({
+        keysReady,
+        formatHydrated: codecPreference.hydrated,
+        playerHydrated: player.settingsHydrated,
+      })
+    ) {
+      return;
+    }
     let disposed = false;
     const stage = () => {
       if (disposed) return;
@@ -847,7 +1000,7 @@ export function TurkifyApp() {
       window.clearInterval(refresh);
       window.removeEventListener("turkify-track-remix-saved", stage);
     };
-  }, [keysReady, stageSettingsNow, player.remix]);
+  }, [keysReady, codecPreference.hydrated, player.settingsHydrated, stageSettingsNow, player.remix]);
 
   const tracksById = useMemo(() => {
     const map = new Map<string, Track>();
@@ -1059,70 +1212,6 @@ export function TurkifyApp() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   }, [t, reloadDisk, localTracks.length]);
 
-  const handleRemoveLocal = useCallback(
-    async (trackId: string, explicitFileName?: string) => {
-      setRemoveError(null);
-      // Single source folder: dropping a track from the list must delete the file too.
-      const removed =
-        localTracks.find((t) => t.id === trackId) ?? downloadedLocalByExternalId.get(trackId);
-      const resolvedLocalId = removed?.id ?? trackId;
-      const fileName = removed?.fileName ?? explicitFileName;
-      if (fileName) {
-        try {
-          const response = await fetch("/api/media/delete", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ fileName }),
-          });
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          player.removeTrack(trackId);
-          library.detachTrackEverywhere(trackId);
-          if (resolvedLocalId !== trackId) {
-            player.removeTrack(resolvedLocalId);
-            library.detachTrackEverywhere(resolvedLocalId);
-          }
-          // The freshly downloaded copy is remembered separately so it shows
-          // without a reload; the file is gone now, so that memory goes too,
-          // or the next play would point at a deleted file and read as corrupt.
-          setRecentDownloadedTracks((previous) => {
-            const next = { ...previous };
-            for (const [key, value] of Object.entries(next)) {
-              if (value.fileName === fileName || value.id === trackId || value.id === resolvedLocalId) delete next[key];
-            }
-            return next;
-          });
-          // A like under the catalog id with no stream copy behind it would
-          // stay invisible once the file is gone; it goes with the file.
-          const externalId = removed?.externalId;
-          const keptAsStream =
-            externalId !== undefined &&
-            (library.externalTracks.some((track) => track.id === externalId) ||
-              library.playlists.some((playlist) =>
-                (playlist.importedTracks ?? []).some((track) => track.id === externalId),
-              ));
-          if (externalId && !keptAsStream) library.detachTrackEverywhere(externalId);
-          await reloadDisk();
-        } catch {
-          const title = removed?.title ?? fileName;
-          setRemoveError(t.files.removeFailed({ title }));
-        }
-      }
-    },
-    [downloadedLocalByExternalId, library, player, localTracks, reloadDisk, t],
-  );
-
-  const handleRemoveTrack = useCallback(
-    (track: Track) => {
-      if (track.source === "local") {
-        void handleRemoveLocal(track.id, track.fileName);
-        return;
-      }
-      player.removeTrack(track.id);
-      library.removeLibraryTrack(track.id);
-    },
-    [handleRemoveLocal, library, player],
-  );
-
   // The playing song was taken out of the list it plays in. It keeps playing,
   // but the list's own button no longer pauses it: Play starts the list again.
   const [removedCurrent, setRemovedCurrent] = useState<{ playlistId: string; trackId: string } | null>(null);
@@ -1184,6 +1273,150 @@ export function TurkifyApp() {
     return map;
   }, [downloadedLocalByExternalId]);
 
+  const collectTrackAliases = useCallback(
+    (track: AliasTrack, local?: AliasTrack | null, snapshot?: AliasTrack | null) => {
+      const aliases = new Set<string>();
+      addTrackIdentityAliases(aliases, track);
+      addTrackIdentityAliases(aliases, local);
+      addTrackIdentityAliases(aliases, snapshot);
+      const expand = (id: string) => {
+        const linkedLocal = downloadedLocalByExternalId.get(id);
+        if (linkedLocal) addTrackIdentityAliases(aliases, linkedLocal);
+        for (const [externalId, localTrack] of downloadedLocalByExternalId) {
+          if (localTrack.id !== id) continue;
+          addAlias(aliases, externalId);
+          addTrackIdentityAliases(aliases, localTrack);
+        }
+        for (const alias of likeAliasesById.get(id) ?? []) addAlias(aliases, alias);
+        const mapped = diskLibrary.legacyIdMapping[id];
+        if (mapped) addAlias(aliases, mapped);
+        for (const [from, to] of Object.entries(diskLibrary.legacyIdMapping)) {
+          if (to === id) addAlias(aliases, from);
+        }
+        const linkedSnapshot = externalSnapshotById.get(id);
+        if (linkedSnapshot) addTrackIdentityAliases(aliases, linkedSnapshot);
+      };
+      // Two passes pick up aliases of aliases (legacy map -> file id -> catalog id).
+      for (const id of [...aliases]) expand(id);
+      for (const id of [...aliases]) expand(id);
+      return [...aliases];
+    },
+    [downloadedLocalByExternalId, diskLibrary.legacyIdMapping, externalSnapshotById, likeAliasesById],
+  );
+
+  const purgeTrackEverywhere = useCallback(
+    (aliases: string[]) => {
+      const unique = [...new Set(aliases.filter(Boolean))];
+      if (unique.length === 0) return;
+      const api = (library as unknown as {
+        purgeTrackEverywhere?: (ids: string[]) => void;
+      }).purgeTrackEverywhere;
+      if (typeof api === "function") {
+        api.call(library, unique);
+        return;
+      }
+      // The library agent's atomic purge is the source of truth; this keeps
+      // older copies from leaving the row behind until that API lands.
+      for (const id of unique) {
+        library.detachTrackEverywhere(id);
+        library.removeLibraryTrack(id);
+      }
+    },
+    [library],
+  );
+
+  const removeRecentAliases = useCallback((aliases: string[]) => {
+    const ids = new Set(aliases);
+    setRecentDownloadedTracks((previous) => {
+      const next = { ...previous };
+      for (const [key, value] of Object.entries(next)) {
+        const valueAliases = new Set<string>();
+        addTrackIdentityAliases(valueAliases, value);
+        if (ids.has(key) || [...valueAliases].some((id) => ids.has(id))) delete next[key];
+      }
+      return next;
+    });
+  }, []);
+
+  const handleRemoveLocal = useCallback(
+    async (trackId: string, explicitFileName?: string) => {
+      setRemoveError(null);
+      // Single source folder: dropping a track from the list must delete the file too.
+      const removed =
+        localTracks.find((t) => t.id === trackId) ?? downloadedLocalByExternalId.get(trackId);
+      const fileName = removed?.fileName ?? explicitFileName;
+      if (!fileName) return;
+      try {
+        const response = await fetch("/api/media/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fileName }),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const aliases = collectTrackAliases(
+          removed ?? { id: trackId, fileName },
+          removed,
+          externalSnapshotById.get(trackId),
+        );
+        purgeTrackEverywhere(aliases);
+        for (const id of aliases) player.removeTrack(id);
+        removeRecentAliases(aliases);
+        await reloadDisk();
+      } catch {
+        const title = removed?.title ?? fileName;
+        setRemoveError(t.files.removeFailed({ title }));
+      }
+    },
+    [
+      collectTrackAliases,
+      downloadedLocalByExternalId,
+      externalSnapshotById,
+      localTracks,
+      player,
+      purgeTrackEverywhere,
+      reloadDisk,
+      removeRecentAliases,
+      t,
+    ],
+  );
+
+  const handleRemoveTrack = useCallback(
+    (track: Track) => {
+      const local =
+        localTracks.find((candidate) => candidate.id === track.id) ??
+        downloadedLocalByExternalId.get(track.id);
+      if (isVideoTrack(track)) {
+        const fileName = local?.fileName ?? (track.source === "local" ? track.fileName : undefined);
+        if (fileName) {
+          void handleRemoveLocal(local?.id ?? track.id, fileName);
+          return;
+        }
+        const aliases = collectTrackAliases(track, local, externalSnapshotById.get(track.id));
+        purgeTrackEverywhere(aliases);
+        for (const id of aliases) player.removeTrack(id);
+        removeRecentAliases(aliases);
+        return;
+      }
+      if (track.source === "local") {
+        void handleRemoveLocal(track.id, track.fileName);
+        return;
+      }
+      player.removeTrack(track.id);
+      library.removeLibraryTrack(track.id);
+    },
+    [
+      collectTrackAliases,
+      downloadedLocalByExternalId,
+      externalSnapshotById,
+      handleRemoveLocal,
+      library,
+      localTracks,
+      player,
+      purgeTrackEverywhere,
+      removeRecentAliases,
+    ],
+  );
+
   const likedIdsWithAliases = useMemo(() => {
     const ids = new Set(library.likedIds);
     for (const id of library.likedIds) {
@@ -1232,6 +1465,30 @@ export function TurkifyApp() {
    */
   const handleRemoveLiked = useCallback(
     (track: Track) => {
+      const local =
+        localTracks.find((candidate) => candidate.id === track.id) ??
+        downloadedLocalByExternalId.get(track.id);
+      if (isVideoTrack(track)) {
+        const fileName = local?.fileName ?? (track.source === "local" ? track.fileName : undefined);
+        if (fileName) {
+          void handleRemoveLocal(local?.id ?? track.id, fileName);
+          return;
+        }
+        const aliases = collectTrackAliases(track, local, externalSnapshotById.get(track.id));
+        purgeTrackEverywhere(aliases);
+        for (const id of aliases) player.removeTrack(id);
+        removeRecentAliases(aliases);
+        return;
+      }
+      const downloaded = track.source === "local" && track.fileName
+        ? track
+        : downloadedLocalByExternalId.get(track.id);
+      if (downloaded?.fileName) {
+        // The liked row is also a real file: remove the like and delete it.
+        unlikeWithAliases(track.id);
+        void handleRemoveLocal(track.id, downloaded.fileName);
+        return;
+      }
       if (externalSnapshotById.has(track.id)) {
         player.removeTrack(track.id);
         // Its file id may hold the like too; the row only leaves with both.
@@ -1240,7 +1497,18 @@ export function TurkifyApp() {
       }
       handleRemoveTrack(track);
     },
-    [externalSnapshotById, handleRemoveTrack, player, unlikeWithAliases],
+    [
+      collectTrackAliases,
+      downloadedLocalByExternalId,
+      externalSnapshotById,
+      handleRemoveLocal,
+      handleRemoveTrack,
+      localTracks,
+      player,
+      purgeTrackEverywhere,
+      removeRecentAliases,
+      unlikeWithAliases,
+    ],
   );
 
 
@@ -1328,8 +1596,8 @@ export function TurkifyApp() {
   );
 
   const handlePlayExternal = useCallback(
-    (track: ExternalTrack) => {
-      rememberSearchTap(track);
+    (track: ExternalTrack, remember = true) => {
+      if (remember) rememberSearchTap(track);
       const local = downloadedLocalByExternalId.get(track.id);
       const playable = local
         ? externalToDownloadedTrack(track, local, t)
@@ -1355,22 +1623,31 @@ export function TurkifyApp() {
     return likeAliasesById.get(id)?.find((alias) => downloadedLocalByExternalId.has(alias)) ?? id;
   }, [player.currentTrackId, downloadedLocalByExternalId, likeAliasesById]);
 
+  const isCurrentTrack = useCallback(
+    (id: string | null | undefined) => {
+      const currentId = player.currentTrackId;
+      if (!id || !currentId) return false;
+      if (currentId === id || currentCatalogId === id) return true;
+      return (
+        (likeAliasesById.get(id)?.includes(currentId) ?? false) ||
+        (likeAliasesById.get(currentId)?.includes(id) ?? false)
+      );
+    },
+    [player.currentTrackId, currentCatalogId, likeAliasesById],
+  );
+
   // Tapping the card that is already playing pauses it instead of starting over.
   const handleDiscoverPlay = useCallback(
     (track: ExternalTrack) => {
-      const currentId = player.currentTrackId;
-      const isCurrent =
-        currentId !== null &&
-        (currentId === track.id ||
-          (likeAliasesById.get(track.id)?.includes(currentId) ?? false) ||
-          (likeAliasesById.get(currentId)?.includes(track.id) ?? false));
-      if (isCurrent) {
+      if (isCurrentTrack(track.id)) {
         player.toggle();
         return;
       }
-      handlePlayExternal(track);
+      // Discover is not a search: playing from it must not add the track to
+      // the search tab's recent searches.
+      handlePlayExternal(track, false);
     },
-    [player, handlePlayExternal, likeAliasesById],
+    [player, handlePlayExternal, isCurrentTrack],
   );
 
   // Everything already in hand, matched by name: files on disk (and ones
@@ -1443,7 +1720,10 @@ export function TurkifyApp() {
   const discoverOnToggleLike = useStableHandler(handleToggleExternalLike);
   const discoverDownload = useStableHandler((track: ExternalTrack, quality?: PodcastQuality) => {
     // A track whose Opus stream is missing asks for AAC on the second tap.
-    const needsAac = searchDownloader.states[track.id]?.stage === "needs-aac-confirmation";
+    const downloadState = searchDownloader.states[track.id];
+    const needsAac =
+      downloadState?.stage === "needs-aac-confirmation" ||
+      (downloadState?.stage === "error" && downloadState.aacRetryAvailable === true);
     void searchDownloader.download(track, handleDownloaded, needsAac ? "aac" : undefined, quality ? { quality, podcast: true } : undefined);
   });
   const discoverMore = useMemo(
@@ -1466,22 +1746,22 @@ export function TurkifyApp() {
   );
   const playWeeklyPick = useCallback(
     (track: ExternalTrack) => {
-      if (player.currentTrackId === track.id) {
+      if (isCurrentTrack(track.id)) {
         player.toggle();
         return;
       }
       const playable = weeklyPlayable.find((candidate) => candidate.id === track.id);
       if (playable) playInContext(weeklyPlayable, playable, "weekly-picks");
     },
-    [player, weeklyPlayable, playInContext],
+    [player, weeklyPlayable, playInContext, isCurrentTrack],
   );
   const playAllWeeklyPicks = useCallback(() => {
-    if (player.currentTrackId && weeklyPlayable.some((track) => track.id === player.currentTrackId)) {
+    if (player.currentTrackId && weeklyPlayable.some((track) => isCurrentTrack(track.id))) {
       player.toggle();
       return;
     }
     if (weeklyPlayable[0]) playInContext(weeklyPlayable, weeklyPlayable[0], "weekly-picks");
-  }, [player, weeklyPlayable, playInContext]);
+  }, [player, weeklyPlayable, playInContext, isCurrentTrack]);
 
   /**
    * The list picker toggles: tapping a list that already holds the song (the
@@ -1491,18 +1771,31 @@ export function TurkifyApp() {
     (playlistId: string, trackId: string): string | null => {
       const playlist = library.playlists.find((p) => p.id === playlistId);
       if (!playlist) return null;
-      // Only an entry the list can show counts: a raw external id in
-      // trackIds (an older add from the player bar) is invisible, so the tap
-      // adds the song properly instead of "removing" nothing.
-      const listed =
-        (playlist.trackIds.includes(trackId) &&
-          (tracksById.has(trackId) || downloadedLocalByExternalId.has(trackId))) ||
-        (playlist.importedTracks ?? []).some((item) => item.id === trackId);
-      if (!listed) return null;
-      handleRemoveFromPlaylist(playlistId, trackId);
+      const aliases = new Set<string>([trackId]);
+      const local = tracksById.get(trackId) ?? downloadedLocalByExternalId.get(trackId);
+      if (local?.externalId) aliases.add(local.externalId);
+      for (const alias of likeAliasesById.get(trackId) ?? []) aliases.add(alias);
+      for (const alias of [...aliases]) {
+        for (const linked of likeAliasesById.get(alias) ?? []) aliases.add(linked);
+      }
+      // An imported row is always visible; a bare trackIds entry only counts
+      // when it resolves to a file the list can actually show.
+      const imported = (playlist.importedTracks ?? []).find(
+        (item) =>
+          aliases.has(item.id) ||
+          (item.localTrackId !== undefined && aliases.has(item.localTrackId)),
+      );
+      const visibleTrackId = [...aliases].find(
+        (id) =>
+          playlist.trackIds.includes(id) &&
+          (tracksById.has(id) || downloadedLocalByExternalId.has(id)),
+      );
+      const toggleId = imported?.id ?? visibleTrackId;
+      if (!toggleId) return null;
+      handleRemoveFromPlaylist(playlistId, toggleId);
       return t.playlists.removedFromList({ name: playlist.name });
     },
-    [downloadedLocalByExternalId, handleRemoveFromPlaylist, library.playlists, t, tracksById],
+    [downloadedLocalByExternalId, handleRemoveFromPlaylist, library.playlists, likeAliasesById, t, tracksById],
   );
 
   const addExternalToPlaylistMessage = useCallback(
@@ -1598,15 +1891,15 @@ export function TurkifyApp() {
     [likedTracks],
   );
   const songTracks = useMemo(
-    () => allTracks.filter((track) => !track.podcast),
+    () => allTracks.filter((track) => !isVideoTrack(track)),
     [allTracks],
   );
   const likedPodcastTracks = useMemo(
-    () => likedTracks.filter((track) => track.podcast),
+    () => likedTracks.filter((track) => isVideoTrack(track)),
     [likedTracks],
   );
   const podcastTracks = useMemo(
-    () => localTracks.filter((track) => track.podcast),
+    () => localTracks.filter((track) => isVideoTrack(track)),
     [localTracks],
   );
 
@@ -1629,6 +1922,9 @@ export function TurkifyApp() {
     () => library.playlists.find((p) => p.id === selectedPlaylistId) ?? null,
     [library.playlists, selectedPlaylistId],
   );
+  const playlistBulkDownload = selectedPlaylist
+    ? playlistBulkDownloads[selectedPlaylist.id] ?? null
+    : null;
 
   const playlistDownloadTracks = useMemo(
     () => (selectedPlaylist?.importedTracks ?? []).map(importedTrackToExternalTrack),
@@ -1696,7 +1992,7 @@ export function TurkifyApp() {
     control.completed = completed;
     control.failed = failed;
     setPlaylistViewFeedback(null);
-    setPlaylistBulkDownload({
+    updatePlaylistBulk(selectedPlaylist.id, () => ({
       playlistId: selectedPlaylist.id,
       running: true,
       stopRequested: false,
@@ -1705,7 +2001,7 @@ export function TurkifyApp() {
       failed,
       outcome: "done",
       currentTitle: queue[control.nextIndex]?.title,
-    });
+    }));
 
     try {
       const queuedTracks = queue.slice(control.nextIndex);
@@ -1714,10 +2010,8 @@ export function TurkifyApp() {
           const track = queue.find((candidate) => candidate.id === trackId);
           if (!track) return;
           control.currentId = track.id;
-          setPlaylistBulkDownload((previous) =>
-            previous && previous.playlistId === selectedPlaylist.id
-              ? { ...previous, currentTitle: track.title }
-              : previous,
+          updatePlaylistBulk(selectedPlaylist.id, (previous) =>
+            previous ? { ...previous, currentTitle: track.title } : null,
           );
         },
         onTaskSettled: (trackId, result) => {
@@ -1729,8 +2023,8 @@ export function TurkifyApp() {
           control.failed = failed;
           const index = queue.findIndex((candidate) => candidate.id === trackId);
           if (index >= 0) control.nextIndex = Math.max(control.nextIndex, index + 1);
-          setPlaylistBulkDownload((previous) =>
-            previous && previous.playlistId === selectedPlaylist.id
+          updatePlaylistBulk(selectedPlaylist.id, (previous) =>
+            previous
               ? {
                   ...previous,
                   completed,
@@ -1738,7 +2032,7 @@ export function TurkifyApp() {
                   stopRequested: control.stopRequested,
                   currentTitle: queue[control.nextIndex]?.title,
                 }
-              : previous,
+              : null,
           );
         },
       }, (track) => (track.podcast && control.quality ? { quality: control.quality, podcast: true } : undefined));
@@ -1746,8 +2040,8 @@ export function TurkifyApp() {
       control.currentId = null;
       const outcome = control.cancelRequested ? "cancelled" : control.stopRequested ? "stopped" : "done";
       if (outcome !== "stopped") bulkControlsRef.current.delete(batchId);
-      setPlaylistBulkDownload((previous) =>
-        previous && previous.playlistId === selectedPlaylist.id
+      updatePlaylistBulk(selectedPlaylist.id, (previous) =>
+        previous
           ? {
               playlistId: selectedPlaylist.id,
               running: false,
@@ -1757,7 +2051,7 @@ export function TurkifyApp() {
               failed,
               outcome,
             }
-          : previous,
+          : null,
       );
     }
   }, [
@@ -1767,6 +2061,7 @@ export function TurkifyApp() {
     playlistDownloader,
     handleDownloaded,
     t,
+    updatePlaylistBulk,
   ]);
 
   // A playlist's playable tracks: the header cover, Most played and the menu
@@ -1792,7 +2087,24 @@ export function TurkifyApp() {
           ? externalToDownloadedTrack(external, downloaded, t)
           : externalToStreamedTrack(external, codecPreference.audioFormat, t);
       });
-    return uniqueTracksById([...locals, ...imported]);
+    // A local file and its imported catalog copy are one song even though
+    // their ids differ. Deduplicate by every identity they share.
+    const seen = new Set<string>();
+    const resolved: Track[] = [];
+    for (const track of [...locals, ...imported]) {
+      const aliases = new Set<string>([track.id]);
+      if (track.externalId) aliases.add(track.externalId);
+      const direct = downloadedLocalByExternalId.get(track.id);
+      if (direct) aliases.add(direct.id);
+      if (track.externalId) {
+        const byExternal = downloadedLocalByExternalId.get(track.externalId);
+        if (byExternal) aliases.add(byExternal.id);
+      }
+      if ([...aliases].some((alias) => seen.has(alias))) continue;
+      for (const alias of aliases) seen.add(alias);
+      resolved.push(track);
+    }
+    return resolved;
   }, [tracksById, codecPreference.audioFormat, downloadedLocalByExternalId, t]);
 
   const selectedPlaylistTracks = useMemo(() => {
@@ -1810,8 +2122,12 @@ export function TurkifyApp() {
       return playlist ? resolvePlaylistTracks(playlist) : [];
     }
     if (contextKey === "liked" || contextKey === "home:liked") return likedSongTracks;
-    if (contextKey === "all") return allTracks;
+    if (contextKey === "all") return songTracks;
     if (contextKey === "local") return localTracks;
+    if (contextKey === "podcasts:liked") return likedPodcastTracks;
+    if (contextKey === "podcasts:all") return podcastTracks;
+    if (contextKey === "featured") return featuredTracks;
+    if (contextKey === "weekly-picks") return weeklyPlayable;
     return [];
   };
 
@@ -2054,15 +2370,15 @@ export function TurkifyApp() {
                             <button
                               type="button"
                               onClick={() => {
-                                if (player.currentTrackId === item.track.id) player.toggle();
+                                if (isCurrentTrack(item.track.id)) player.toggle();
                                 else playInContext(featuredTracks, item.track, "featured");
                               }}
-                              aria-label={player.currentTrackId === item.track.id && player.isPlaying ? t.player.pause : t.home.playTrack({ title: item.track.title })}
-                              title={player.currentTrackId === item.track.id && player.isPlaying ? t.player.pause : t.home.playTrack({ title: item.track.title })}
+                              aria-label={isCurrentTrack(item.track.id) && player.isPlaying ? t.player.pause : t.home.playTrack({ title: item.track.title })}
+                              title={isCurrentTrack(item.track.id) && player.isPlaying ? t.player.pause : t.home.playTrack({ title: item.track.title })}
                               className="absolute inset-x-2 top-2 flex aspect-square items-center justify-center rounded-lg bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
                             >
                               <span className="flex h-14 w-14 items-center justify-center rounded-full bg-black/60 text-white transition-transform hover:scale-105">
-                                {player.currentTrackId === item.track.id && player.isPlaying ? (
+                                {isCurrentTrack(item.track.id) && player.isPlaying ? (
                                   <PauseIcon className="h-6 w-6" />
                                 ) : (
                                   <PlayIcon className="h-6 w-6" />
@@ -2138,7 +2454,7 @@ export function TurkifyApp() {
               <WeeklyPicks
                 state={weekly.state}
                 onRetry={weekly.retry}
-                playingId={player.currentTrackId}
+                playingId={currentCatalogId}
                 isPlaying={player.isPlaying}
                 likedIds={likedIdsWithAliases}
                 downloadedIds={diskLibrary.downloadedExternalIds}
@@ -2840,6 +3156,7 @@ export function TurkifyApp() {
                     onPlay={handlePlayExternal}
                     onLoadMore={musicSearch.loadMore}
                     isLoadingMore={musicSearch.isLoadingMore}
+                    loadMoreError={musicSearch.loadMoreError}
                     hasMore={musicSearch.hasMore}
                     downloadedIds={diskLibrary.downloadedExternalIds}
                     downloadedStems={diskLibrary.downloadedStems}
@@ -2863,11 +3180,6 @@ export function TurkifyApp() {
                     onClearDownloadTrackError={searchDownloader.clearError}
                   />
                 </div>
-                {downloadFeedback && (
-                  <p role="status" className="mt-2 rounded-lg bg-[#1DB954] px-4 py-2 text-sm font-medium text-black">
-                    {downloadFeedback}
-                  </p>
-                )}
               </section>}
             </div>
           )}
@@ -3432,6 +3744,8 @@ export function TurkifyApp() {
                 </div>
               </section>
 
+              <WrappedMetaSettings />
+
               <CodecSettings
                 audioFormat={codecPreference.audioFormat}
                 hydrated={codecPreference.hydrated}
@@ -3551,7 +3865,13 @@ export function TurkifyApp() {
         navKey={view}
         isLiked={player.currentTrackId !== null && likedIdsWithAliases.includes(player.currentTrackId)}
         onToggleLike={() => {
-          if (player.currentTrackId) handleToggleLike(player.currentTrackId);
+          if (!player.currentTrackId) return;
+          const snapshot = menuSnapshot ?? streamedTrackToExternal(player.currentTrack);
+          if (snapshot) {
+            handleToggleExternalLike(snapshot);
+            return;
+          }
+          handleToggleLike(player.currentTrackId);
         }}
         menuPlaylists={library.playlists}
         playlistDurations={playlistTotalSeconds}
@@ -3589,6 +3909,13 @@ export function TurkifyApp() {
         keyboardOpen={virtualKeyboardOpen}
       />
       <BackupKeyNotice />
+      {downloadFeedback && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-24 z-40 flex justify-center px-4">
+          <p role="status" className="pointer-events-auto rounded-full bg-[#1DB954] px-4 py-2 text-sm font-medium text-black shadow-lg">
+            {downloadFeedback}
+          </p>
+        </div>
+      )}
       {view === "home" && <UpdateNotice onOpenSettings={openUpdateSettings} />}
       {wrappedOpen && wrappedSeason && (
         <WrappedStory
