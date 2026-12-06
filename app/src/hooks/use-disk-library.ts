@@ -162,6 +162,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
         source: "local",
         objectUrl: `/api/media?f=${encodeURIComponent(item.fileName)}`,
         fileName: item.fileName,
+        ...(item.previousFileNames?.length ? { previousFileNames: item.previousFileNames } : {}),
+        ...(item.previousLibraryIds?.length ? { previousLibraryIds: item.previousLibraryIds } : {}),
         fileSize: item.size,
         ...(item.origin ? { origin: item.origin } : {}),
         ...(item.externalId ? { externalId: item.externalId } : {}),

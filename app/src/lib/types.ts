@@ -90,6 +90,10 @@ export interface LocalTrack extends BaseTrack {
   objectUrl?: string;
   /** Name of the uploaded file (local only). */
   fileName?: string;
+  /** Names this track had before codec or transfer renames. */
+  previousFileNames?: string[];
+  /** Stable library ids from before a transfer remapped the track. */
+  previousLibraryIds?: string[];
   /** Local file size in bytes; for average bitrate math. */
   fileSize?: number;
   /**

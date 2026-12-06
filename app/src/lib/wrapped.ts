@@ -342,6 +342,9 @@ export interface WrappedSourceTrack {
   cover: string;
   duration: number;
   externalId?: string;
+  fileName?: string;
+  previousFileNames?: string[];
+  previousLibraryIds?: string[];
 }
 
 /** Demo art, logo art and inline SVG are not a photo of the music. */
@@ -384,7 +387,9 @@ export interface WrappedArtistStat {
   minutes: number;
   sharePercent: number;
   cover: string;
+  alternateCover?: string;
   topTrack: WrappedTrackStat | null;
+  rankedTrackIds?: string[];
 }
 
 export interface WrappedAlbumStat {
@@ -443,10 +448,14 @@ function storedSourceTrack(id: string, stored: WrappedYearlyTrack): WrappedSourc
   };
 }
 
-function historySourceTrack(id: string): WrappedSourceTrack {
+function sourceTitleCandidate(id: string): string {
   const extension = /\.[a-z0-9]{1,6}$/i.exec(id)?.[0] ?? "";
   const stem = extension ? id.slice(0, -extension.length) : id;
-  const candidate = stem.replace(/^(?:disk|download|youtube|spotify)[-:]/i, "").trim();
+  return stem.replace(/^(?:disk|download|youtube|spotify)[-:]/i, "").trim();
+}
+
+function historySourceTrack(id: string): WrappedSourceTrack {
+  const candidate = sourceTitleCandidate(id);
   // An opaque library uuid is not a title; show the play without pretending
   // the id is a song name.
   const title = !candidate || /^[0-9a-f-]{20,}$/i.test(candidate) ? "?" : candidate;
@@ -458,6 +467,17 @@ function historySourceTrack(id: string): WrappedSourceTrack {
     cover: "",
     duration: 0,
   };
+}
+
+function isUnidentifiableOpaqueTrack(track: WrappedSourceTrack): boolean {
+  if (track.artist.trim()) return false;
+  const title = track.title.trim();
+  if (!title || title === "?") return true;
+  if (!/^(?:download-[0-9a-f-]{20,}|disk-[0-9a-f-]{20,}\.[a-z0-9]{1,6}|local-\d+-[a-z0-9]+|spotify-[a-z0-9]{22}|youtube-[a-z0-9_-]{11})$/i.test(track.id)) {
+    return false;
+  }
+  const candidate = sourceTitleCandidate(track.id);
+  return title === candidate || title === track.id.trim();
 }
 
 function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
@@ -509,26 +529,77 @@ function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
       : { id, entry });
   }
 
-  // A streamed song and its downloaded file are two ids for the same music.
-  // Prefer the downloaded id so its local audio and artwork stay available,
-  // then fold both listening histories into that one row.
-  const downloadedByExternalId = new Map<string, string>();
+  // A streamed song, a renamed download and a transferred library id can all
+  // point at the same live track. Exact aliases win; stems and metadata pairs
+  // are used only while one live track owns the normalized key.
+  const aliasToTrackKey = new Map<string, string>();
+  const titleArtistToTrackKey = new Map<string, string>();
+  const ambiguousAliases = new Set<string>();
+  const ambiguousTitleArtists = new Set<string>();
+  const matchText = (value: string): string => canonicalId(value.trim().replace(/\s+/g, " "))
+    .toLocaleLowerCase("en-US");
+  const addUnique = (
+    map: Map<string, string>,
+    ambiguous: Set<string>,
+    alias: string,
+    trackKey: string,
+  ) => {
+    const key = canonicalId(alias);
+    if (!key.trim() || ambiguous.has(key)) return;
+    const previous = map.get(key);
+    if (previous && previous !== trackKey) {
+      map.delete(key);
+      ambiguous.add(key);
+      return;
+    }
+    map.set(key, trackKey);
+  };
+  const diskStem = (id: string): string | null => {
+    if (!/^disk-/i.test(id)) return null;
+    const extension = /\.[a-z0-9]{1,6}$/i.exec(id)?.[0];
+    return extension ? `stem:${matchText(id.slice(0, -extension.length))}` : null;
+  };
+  const titleArtist = (track: WrappedSourceTrack): string | null => {
+    if (!track.title.trim() || !track.artist.trim()) return null;
+    return `${matchText(track.title)}\u0000${matchText(track.artist)}`;
+  };
   for (const track of input.tracks) {
-    if (!track.externalId) continue;
-    const externalKey = canonicalId(track.externalId);
-    const downloadedKey = canonicalId(track.id);
-    if (externalKey !== downloadedKey && !downloadedByExternalId.has(externalKey)) {
-      downloadedByExternalId.set(externalKey, downloadedKey);
+    const trackKey = canonicalId(track.id);
+    if (track.externalId) addUnique(aliasToTrackKey, ambiguousAliases, track.externalId, trackKey);
+    const fileNames = [track.fileName, ...(track.previousFileNames ?? [])]
+      .filter((name): name is string => typeof name === "string" && name.length > 0);
+    for (const fileName of fileNames) {
+      const diskId = `disk-${fileName}`;
+      addUnique(aliasToTrackKey, ambiguousAliases, diskId, trackKey);
+      const stem = diskStem(diskId);
+      if (stem) addUnique(aliasToTrackKey, ambiguousAliases, stem, trackKey);
+    }
+    for (const previousId of track.previousLibraryIds ?? []) {
+      if (previousId) {
+        addUnique(aliasToTrackKey, ambiguousAliases, /^download-/i.test(previousId) ? previousId : `download-${previousId}`, trackKey);
+      }
     }
   }
-  const groupId = (id: string): string => {
+  const groupId = (id: string, source?: WrappedSourceTrack, matchMetadata = false): string => {
     const key = canonicalId(id);
-    return downloadedByExternalId.get(key) ?? key;
+    const exact = aliasToTrackKey.get(key);
+    if (exact) return exact;
+    const stem = diskStem(key);
+    const stemMatch = stem ? aliasToTrackKey.get(stem) : undefined;
+    if (stemMatch) return stemMatch;
+    const pair = matchMetadata && source ? titleArtist(source) : null;
+    return (pair ? titleArtistToTrackKey.get(pair) : undefined) ?? key;
   };
   const sourceIdsByGroup = new Map<string, Set<string>>();
-  const addSourceId = (id: string) => {
+  // A streamed row and its downloaded twin share one title pair; a genuinely
+  // different live track with the same title and artist stays ambiguous.
+  for (const track of input.tracks) {
+    const pair = titleArtist(track);
+    if (pair) addUnique(titleArtistToTrackKey, ambiguousTitleArtists, pair, groupId(track.id, track));
+  }
+  const addSourceId = (id: string, source?: WrappedSourceTrack, matchMetadata = false) => {
     const key = canonicalId(id);
-    const group = groupId(key);
+    const group = groupId(key, source, matchMetadata);
     const sources = sourceIdsByGroup.get(group) ?? new Set<string>();
     sources.add(key);
     sourceIdsByGroup.set(group, sources);
@@ -538,24 +609,26 @@ function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
   for (const track of input.tracks) {
     const key = canonicalId(track.id);
     if (!byId.has(key)) byId.set(key, track);
-    addSourceId(key);
-    const group = groupId(key);
+    addSourceId(key, track);
+    const group = groupId(key, track);
     const candidates = tracksByGroup.get(group) ?? [];
     candidates.push(track);
     tracksByGroup.set(group, candidates);
   }
   // A deleted, streamed or renamed song still owns its measured yearly time.
   for (const [key, stored] of storedByCanonical) {
-    addSourceId(key);
-    if (!byId.has(key)) byId.set(key, storedSourceTrack(stored.id, stored.entry));
+    const source = storedSourceTrack(stored.id, stored.entry);
+    if (!byId.has(key)) byId.set(key, source);
+    addSourceId(key, source, true);
   }
 
   // Every song listened to this year is counted, even when its file is gone
   // or it was only ever streamed. No title/artist character set can hide it.
   for (const [key, history] of historyByCanonical) {
     if (!isCurrentYearHistory(history.entry.lastPlayed)) continue;
-    addSourceId(key);
-    if (!byId.has(key)) byId.set(key, historySourceTrack(history.id));
+    const source = historySourceTrack(history.id);
+    if (!byId.has(key)) byId.set(key, source);
+    addSourceId(key, source);
   }
 
   const rows: WrappedTrackStat[] = [];
@@ -596,10 +669,9 @@ function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
       }
     }
     if (plays <= 0 && seconds <= 0) continue;
-    // Old history can retain a removed download's UUID without retaining its
-    // metadata. It is not evidence for a song named "?" and must not outrank
-    // identifiable music or collapse into a fictitious "?" artist.
-    if (track.title === "?" && !track.artist.trim() && /^download-[0-9a-f-]{20,}$/i.test(track.id)) continue;
+    // Opaque legacy ids without real metadata are not evidence for a song
+    // named "?" or for a raw Spotify/YouTube/UUID title.
+    if (isUnidentifiableOpaqueTrack(track)) continue;
     rows.push({
       ...track,
       cover: resolveWrappedCover(track.cover, input.meta?.[track.id]?.cover),
@@ -618,13 +690,21 @@ function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
   }));
 }
 
-function primaryArtist(value: string): { key: string; label: string } {
+function primaryArtistLabel(value: string): string {
   const primary = value.trim()
-    .split(/\s*(?:,|;|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+|\s+with\s+)/i)[0]
+    .split(/\s*(?:,|;|&|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+|\s+with\s+)/i)[0]
     ?.trim()
     .replace(/\s+/g, " ") ?? "";
-  const label = primary || value.trim().replace(/\s+/g, " ") || "?";
-  return { key: label.toLocaleLowerCase("en-US"), label };
+  return primary || value.trim().replace(/\s+/g, " ");
+}
+
+export function primaryArtistKey(value: string): string {
+  return primaryArtistLabel(value).normalize("NFC").toLocaleLowerCase("en-US");
+}
+
+function primaryArtist(value: string): { key: string; label: string } {
+  const label = primaryArtistLabel(value) || "?";
+  return { key: primaryArtistKey(value), label };
 }
 
 function meaningfulAlbum(value: string | undefined): string | null {
@@ -704,6 +784,7 @@ export function computeWrappedStats(
   const totalPlays = rows.reduce((sum, row) => sum + row.plays, 0);
 
   const artistMap = new Map<string, WrappedArtistStat>();
+  const artistRows = new Map<string, WrappedTrackStat[]>();
   for (const row of rows) {
     if (!row.artist.trim()) continue;
     const artist = primaryArtist(row.artist);
@@ -713,23 +794,35 @@ export function computeWrappedStats(
       seconds: 0,
       minutes: 0,
       sharePercent: 0,
-      cover: row.cover,
+      cover: "",
       topTrack: null,
     };
     current.plays += row.plays;
     current.seconds += row.seconds;
-    if (!current.topTrack || row.plays > current.topTrack.plays) {
-      current.topTrack = row;
-      current.cover = row.cover;
-    }
     artistMap.set(artist.key, current);
+    const ranked = artistRows.get(artist.key) ?? [];
+    ranked.push(row);
+    artistRows.set(artist.key, ranked);
   }
-  const topArtists = Array.from(artistMap.values())
-    .map((artist) => ({
-      ...artist,
-      minutes: Math.round(artist.seconds / 60),
-      sharePercent: musicSeconds > 0 ? Math.round((artist.seconds / musicSeconds) * 100) : 0,
-    }))
+  const topArtists = Array.from(artistMap.entries())
+    .map(([key, artist]) => {
+      const ranked = [...(artistRows.get(key) ?? [])]
+        .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds || b.lastPlayed - a.lastPlayed);
+      const topTrack = ranked[0] ?? null;
+      const cover = topTrack && !isPlaceholderCover(topTrack.cover)
+        ? topTrack.cover
+        : ranked.find((row) => !isPlaceholderCover(row.cover))?.cover ?? topTrack?.cover ?? "";
+      const alternateCover = ranked.find((row) => !isPlaceholderCover(row.cover) && row.cover !== cover)?.cover;
+      return {
+        ...artist,
+        cover,
+        ...(alternateCover ? { alternateCover } : {}),
+        topTrack,
+        rankedTrackIds: ranked.map((row) => row.id),
+        minutes: Math.round(artist.seconds / 60),
+        sharePercent: musicSeconds > 0 ? Math.round((artist.seconds / musicSeconds) * 100) : 0,
+      };
+    })
     .sort((a, b) => b.seconds - a.seconds || b.plays - a.plays)
     .slice(0, 5);
 
