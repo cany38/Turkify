@@ -23,8 +23,18 @@ export function mergeLibraryChanges(
   mine: LibraryState,
   theirs: LibraryState,
 ): LibraryState {
+  const mineClear = clearTimestamp(mine);
+  const theirsClear = clearTimestamp(theirs);
+  // A clear is an explicit event, not an empty snapshot. A newer tombstone
+  // wins over a copy that predates it; equal markers continue with the normal
+  // field merge so edits made after the clear still propagate.
+  if (mineClear !== theirsClear) {
+    return mineClear > theirsClear
+      ? copyWithClear(mine, mineClear)
+      : copyWithClear(theirs, theirsClear);
+  }
   const origin = base ?? EMPTY_LIBRARY;
-  return {
+  const merged: LibraryState = {
     likedIds: mergeIds(origin.likedIds, mine.likedIds, theirs.likedIds),
     playlists: mergePlaylists(origin.playlists, mine.playlists, theirs.playlists),
     removedTrackIds: mergeIds(origin.removedTrackIds, mine.removedTrackIds, theirs.removedTrackIds),
@@ -35,6 +45,24 @@ export function mergeLibraryChanges(
       sameExternalTrack,
     ),
   };
+  if (mineClear > 0) merged.clearedAt = mineClear;
+  return merged;
+}
+
+function clearTimestamp(state: LibraryState): number {
+  return typeof state.clearedAt === "number" && Number.isFinite(state.clearedAt) && state.clearedAt > 0
+    ? Math.floor(state.clearedAt)
+    : 0;
+}
+
+function copyWithClear(state: LibraryState, clearedAt: number): LibraryState {
+  return {
+    likedIds: [...state.likedIds],
+    playlists: [...state.playlists],
+    removedTrackIds: [...state.removedTrackIds],
+    externalTracks: [...(state.externalTracks ?? [])],
+    clearedAt,
+  };
 }
 
 /** Whether two library states hold the same likes, lists, removals and stream copies. */
@@ -43,6 +71,7 @@ export function sameLibraryState(a: LibraryState, b: LibraryState): boolean {
     sameIds(a.likedIds, b.likedIds) &&
     sameIds(a.removedTrackIds, b.removedTrackIds) &&
     sameExternalTracks(a.externalTracks ?? [], b.externalTracks ?? []) &&
+    clearTimestamp(a) === clearTimestamp(b) &&
     a.playlists.length === b.playlists.length &&
     a.playlists.every((playlist, index) => samePlaylist(playlist, b.playlists[index]))
   );
@@ -60,6 +89,10 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
  * server copy silently overwrites the correction.
  */
 function sameExternalTrack(a: ExternalTrack, b: ExternalTrack): boolean {
+  const aVideoId = a.source === "youtube" ? a.videoId : undefined;
+  const bVideoId = b.source === "youtube" ? b.videoId : undefined;
+  const aPreviewUrl = a.source === "spotify" ? a.previewUrl : undefined;
+  const bPreviewUrl = b.source === "spotify" ? b.previewUrl : undefined;
   return (
     a.id === b.id &&
     a.source === b.source &&
@@ -67,7 +100,11 @@ function sameExternalTrack(a: ExternalTrack, b: ExternalTrack): boolean {
     a.artist === b.artist &&
     a.album === b.album &&
     a.duration === b.duration &&
-    a.cover === b.cover
+    a.cover === b.cover &&
+    a.externalUrl === b.externalUrl &&
+    a.podcast === b.podcast &&
+    aVideoId === bVideoId &&
+    aPreviewUrl === bPreviewUrl
   );
 }
 
@@ -100,6 +137,19 @@ function sameImportedTrack(a: ImportedPlaylistTrack, b: ImportedPlaylistTrack): 
   );
 }
 
+function sameImportedTracks(
+  a: readonly ImportedPlaylistTrack[],
+  b: readonly ImportedPlaylistTrack[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((track, index) => {
+      const other = b[index];
+      return other !== undefined && sameImportedTrack(track, other);
+    })
+  );
+}
+
 function samePlaylist(a: Playlist, b: Playlist | undefined): boolean {
   if (!b) return false;
   return (
@@ -110,7 +160,7 @@ function samePlaylist(a: Playlist, b: Playlist | undefined): boolean {
     a.youtubeId === b.youtubeId &&
     a.createdAt === b.createdAt &&
     sameIds(a.trackIds, b.trackIds) &&
-    sameIds((a.importedTracks ?? []).map((t) => t.id), (b.importedTracks ?? []).map((t) => t.id))
+    sameImportedTracks(a.importedTracks ?? [], b.importedTracks ?? [])
   );
 }
 
@@ -123,7 +173,10 @@ function mergeIds(base: readonly string[], mine: readonly string[], theirs: read
   const before = new Set(base);
   const now = new Set(mine);
   if (reorderedShared(before, now, base, mine)) {
-    const out = [...mine];
+    const theirIds = new Set(theirs);
+    // Keep this side's order only for ids that still exist on the other side.
+    // A remote unlike/removal must not be undone by a local reorder.
+    const out = mine.filter((id) => !before.has(id) || theirIds.has(id));
     const seen = new Set(out);
     for (const id of theirs) {
       if (seen.has(id)) continue;
@@ -309,4 +362,46 @@ function largestCoverIndex(playlists: readonly Playlist[]): number {
     }
   });
   return index;
+}
+
+/**
+ * Removes a track and its aliases from every library surface, then records the
+ * ids in `removedTrackIds` so a later catalog/legacy merge cannot resurrect
+ * them. Playlists themselves and unrelated entries are left alone.
+ */
+export function purgeTracksFromLibrary(
+  state: LibraryState,
+  trackIds: readonly string[],
+): LibraryState {
+  const ids = new Set(trackIds.filter((id) => typeof id === "string" && id.length > 0));
+  if (ids.size === 0) return state;
+  const removedTrackIds = [...state.removedTrackIds];
+  const removed = new Set(removedTrackIds);
+  for (const id of ids) {
+    if (!removed.has(id)) {
+      removed.add(id);
+      removedTrackIds.push(id);
+    }
+  }
+  return {
+    ...state,
+    likedIds: state.likedIds.filter((id) => !ids.has(id)),
+    removedTrackIds,
+    externalTracks: (state.externalTracks ?? []).filter(
+      (track) => !ids.has(track.id),
+    ),
+    playlists: state.playlists.map((playlist) => ({
+      ...playlist,
+      trackIds: playlist.trackIds.filter((id) => !ids.has(id)),
+      ...(playlist.importedTracks
+        ? {
+            importedTracks: playlist.importedTracks.filter(
+              (track) =>
+                !ids.has(track.id) &&
+                !(track.localTrackId && ids.has(track.localTrackId)),
+            ),
+          }
+        : {}),
+    })),
+  };
 }
