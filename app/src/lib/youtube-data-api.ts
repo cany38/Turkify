@@ -81,6 +81,36 @@ function coverOf(thumbnails: YoutubeThumbnails | undefined): string {
   return thumbnails?.high?.url ?? thumbnails?.medium?.url ?? thumbnails?.default?.url ?? FALLBACK_COVER;
 }
 
+/** A refused key is a real error; keep the status and Google's reason visible. */
+function describeHttpFailure(action: string, status: number, body: string): string {
+  let detail = "";
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: { message?: string; errors?: Array<{ reason?: string }> };
+    };
+    const reasons = (parsed.error?.errors ?? [])
+      .map((entry) => entry.reason)
+      .filter(Boolean)
+      .join(", ");
+    detail = reasons || parsed.error?.message || "";
+  } catch {
+    // A non-JSON body leaves the status as the useful part.
+  }
+  return `YouTube Data API ${action} (${status})${detail ? `: ${detail.slice(0, 160)}` : ""}.`;
+}
+
+/**
+ * The key really is out of quota, but the keyless retry failed too. Keep the
+ * quota classification so the route can still show the reset band instead of
+ * reporting a generic provider failure.
+ */
+function quotaFallbackFailure(cause: unknown): YoutubeQuotaExceededError {
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  return new YoutubeQuotaExceededError(
+    `YouTube Data API kotası aşıldı; anahtarsız yol da başarısız (${reason.slice(0, 120)}).`,
+  );
+}
+
 function mapSearchItem(item: YoutubeSearchItem, duration: number, podcast: boolean): YoutubeTrack | null {
   const videoId = item.id?.videoId;
   const title = decodeHtmlEntities(item.snippet?.title ?? "").trim();
@@ -196,18 +226,17 @@ export async function searchYoutubeWithKey(
     const text = await res.text().catch(() => "");
     if (isQuotaExceeded(text)) {
       console.warn("YouTube Data API v3 quota exceeded. Falling back to InnerTube.");
-      const webPage = await searchYoutube(query, webCursor, signal, options);
-      return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
-    }
-    try {
-      const webPage = await searchYoutube(query, webCursor, signal, options);
-      if (webPage.tracks.length > 0) {
-        return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true };
+      try {
+        const webPage = await searchYoutube(query, webCursor, signal, options);
+        return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
+      } catch (err) {
+        throw quotaFallbackFailure(err);
       }
-    } catch {
-      // fallback failed
     }
-    return { tracks: [] };
+    // A refused key (keyInvalid, accessNotConfigured, ipRefererBlocked, 5xx)
+    // must stay an error. Retrying keyless here used to hide it behind an
+    // empty successful page and a false "backup key answered" state.
+    throw new YoutubeDataApiError(describeHttpFailure("araması reddedildi", res.status, text));
   }
 
   const text = await res.text().catch(() => "");
@@ -232,10 +261,15 @@ export async function searchYoutubeWithKey(
   }
   if (data.error) {
     const reasons = (data.error.errors ?? []).map((e) => e.reason).join(" ");
-    if (data.error.message?.includes("quota") || reasons.includes("quotaExceeded")) {
+    const quotaText = `${data.error.message ?? ""} ${reasons}`;
+    if (isQuotaExceeded(quotaText)) {
       console.warn("YouTube Data API quotaExceeded in payload. Falling back to InnerTube.");
-      const webPage = await searchYoutube(query, webCursor, signal, options);
-      return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
+      try {
+        const webPage = await searchYoutube(query, webCursor, signal, options);
+        return { tracks: webPage.tracks, nextToken: webPage.nextToken, fellBackToWeb: true, quotaExceeded: true };
+      } catch (err) {
+        throw quotaFallbackFailure(err);
+      }
     }
     throw new YoutubeDataApiError(data.error.message ?? "YouTube Data API hatası.");
   }
@@ -271,19 +305,16 @@ export async function lookupYoutubeVideoWithKey(
     throw new YoutubeDataApiError(`YouTube Data API'ye ulaşılamadı (${reason.slice(0, 120)}).`);
   }
 
-  if (res.status === 403) {
-    // Quota exceeded: fallback to InnerTube
-    console.warn("YouTube Data API v3 403 Quota Exceeded on lookup. Falling back to InnerTube.");
-    return await lookupYoutubeVideo(videoId, signal);
-  }
-
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     if (isQuotaExceeded(text)) {
       console.warn("YouTube Data API quota exceeded on lookup. Falling back to InnerTube.");
       return await lookupYoutubeVideo(videoId, signal);
     }
-    return await lookupYoutubeVideo(videoId, signal);
+    // A 403 is not automatically quota: accessNotConfigured, ipRefererBlocked
+    // and forbidden are key problems and must not be hidden behind a keyless
+    // retry (or a misleading 404 in the link route).
+    throw new YoutubeDataApiError(describeHttpFailure("video sorgusu reddedildi", res.status, text));
   }
 
   const text = await res.text().catch(() => "");
@@ -310,7 +341,8 @@ export async function lookupYoutubeVideoWithKey(
   }
   if (data.error) {
     const reasons = (data.error.errors ?? []).map((e) => e.reason).join(" ");
-    if (data.error.message?.includes("quota") || reasons.includes("quotaExceeded")) {
+    const quotaText = `${data.error.message ?? ""} ${reasons}`;
+    if (isQuotaExceeded(quotaText)) {
       console.warn("YouTube Data API quotaExceeded in lookup payload. Falling back to InnerTube.");
       return await lookupYoutubeVideo(videoId, signal);
     }
@@ -380,7 +412,12 @@ export async function trendingYoutubeWithKey(
   let data: {
     items?: {
       id?: string;
-      snippet?: { title?: string; channelTitle?: string; thumbnails?: YoutubeThumbnails };
+      snippet?: {
+        title?: string;
+        channelTitle?: string;
+        liveBroadcastContent?: string;
+        thumbnails?: YoutubeThumbnails;
+      };
       contentDetails?: { duration?: string };
     }[];
     error?: { message?: string; errors?: Array<{ reason?: string }> };
@@ -392,7 +429,8 @@ export async function trendingYoutubeWithKey(
   }
   if (data.error) {
     const reasons = (data.error.errors ?? []).map((e) => e.reason).join(" ");
-    if (data.error.message?.includes("quota") || reasons.includes("quotaExceeded")) {
+    const quotaText = `${data.error.message ?? ""} ${reasons}`;
+    if (isQuotaExceeded(quotaText)) {
       console.warn("YouTube Data API trend quotaExceeded in payload. Falling back to InnerTube.");
       return await trendingYoutube(music, signal);
     }
@@ -406,12 +444,17 @@ export async function trendingYoutubeWithKey(
     const videoId = typeof item.id === "string" ? item.id : "";
     const title = decodeHtmlEntities(item.snippet?.title ?? "").trim();
     if (!videoId || !title) continue;
+    // Keep the same invariant as the keyless trending road and Data API
+    // search: no live broadcasts and no uploads longer than a song.
+    if (item.snippet?.liveBroadcastContent === "live") continue;
+    const duration = item.contentDetails?.duration ? parseIsoDuration(item.contentDetails.duration) : 0;
+    if (duration > 0 && duration > MAX_TRACK_SECONDS) continue;
     tracks.push({
       id: `youtube-${videoId}`,
       title,
       artist: decodeHtmlEntities(item.snippet?.channelTitle ?? "").trim() || "YouTube",
       album: "YouTube",
-      duration: item.contentDetails?.duration ? parseIsoDuration(item.contentDetails.duration) : 0,
+      duration,
       cover: coverOf(item.snippet?.thumbnails),
       source: "youtube",
       videoId,

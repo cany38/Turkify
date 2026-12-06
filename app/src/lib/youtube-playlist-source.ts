@@ -12,6 +12,22 @@ const FETCH_TIMEOUT_MS = 90_000;
 /** Oversized output must not bloat memory; finish early past the limit. */
 const MAX_OUTPUT_BYTES = 20_000_000;
 
+export type YoutubePlaylistErrorClass = "temporary" | "missing" | "unknown";
+
+// A missing list and a list that could not be reached right now look similar
+// in yt-dlp's wording. Only a clear "not there" is a 404: a rate limit or a
+// timeout is temporary and the user should retry, not be told the list is gone.
+const TEMPORARY_ERROR =
+  /geçici|gecici|timeout|zaman aşımı|zaman asimi|\b429\b|too many requests|\b503\b|rate limit|econnreset|etimedout/i;
+const MISSING_ERROR =
+  /bulunamad[ıi]|not found|\b404\b|gizli|private|unavailable|does not exist/i;
+
+export function classifyYoutubePlaylistError(message: string): YoutubePlaylistErrorClass {
+  if (TEMPORARY_ERROR.test(message)) return "temporary";
+  if (MISSING_ERROR.test(message)) return "missing";
+  return "unknown";
+}
+
 /** Pulls the YouTube playlist id from a full URL or a bare id. */
 export function extractYoutubePlaylistId(value: string): string | null {
   const text = (value ?? "").trim();
@@ -46,12 +62,18 @@ export function parseYoutubePlaylistOutput(stdout: string): FetchedPlaylist {
     name?: unknown;
     cover?: unknown;
     tracks?: unknown;
+    skipped?: unknown;
   };
   const tracks = Array.isArray(body.tracks) ? body.tracks : [];
+  const skipped =
+    typeof body.skipped === "number" && Number.isFinite(body.skipped) && body.skipped >= 0
+      ? Math.floor(body.skipped)
+      : undefined;
   return {
     name: typeof body.name === "string" && body.name ? body.name : "YouTube playlist",
     cover: typeof body.cover === "string" ? body.cover : "",
     tracks: tracks.filter((t): t is FetchedPlaylistTrack => isFetchedYoutubeTrack(t)),
+    ...(skipped !== undefined ? { skipped } : {}),
   };
 }
 
@@ -101,8 +123,12 @@ export function mapFetchedYoutubeTracks(
 }
 
 /** Runs the script under `python` and parses the JSON output. */
-export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylist> {
+export function fetchYoutubePlaylist(playlistId: string, signal?: AbortSignal): Promise<FetchedPlaylist> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("Liste okunamadı: işlem iptal edildi."));
+      return;
+    }
     const scriptPath = path.join(resolveScriptsDir(), "youtube-playlist.py");
     const child = spawn(pythonBin(), [scriptPath, playlistId], { windowsHide: true, detached: process.platform !== "win32" });
     const unregister = registerChild(child, "playlist");
@@ -112,7 +138,30 @@ export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylis
     let stdout = "";
     let timedOut = false;
     let tooLarge = false;
-    const timer = setTimeout(() => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const cleanup = () => {
+      unregister();
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      settle();
+    };
+    const onAbort = () => {
+      try {
+        killChildTree(child);
+      } catch {
+        // The child may already be gone; close still cleans the registry.
+      }
+      finish(() => reject(new Error("Liste okunamadı: işlem iptal edildi.")));
+    };
+
+    timer = setTimeout(() => {
       timedOut = true;
       try {
         killChildTree(child);
@@ -120,6 +169,8 @@ export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylis
         // ignore
       }
     }, FETCH_TIMEOUT_MS);
+
+    signal?.addEventListener("abort", onAbort, { once: true });
 
     // yt-dlp logs warnings to stderr; an unread pipe fills at 64 KB and
     // deadlocks the child until the timeout fires.
@@ -137,31 +188,29 @@ export function fetchYoutubePlaylist(playlistId: string): Promise<FetchedPlaylis
       }
     });
     child.on("error", () => {
-      unregister();
-      clearTimeout(timer);
-      reject(new Error("Liste okunamadı: python veya yt-dlp çalıştırılamadı."));
+      finish(() => reject(new Error("Liste okunamadı: python veya yt-dlp çalıştırılamadı.")));
     });
     child.on("close", (code) => {
-      unregister();
-      clearTimeout(timer);
       stdout += decoder.end();
       if (timedOut) {
-        reject(new Error("Liste okunamadı: işlem zaman aşımına uğradı."));
+        finish(() => reject(new Error("Liste okunamadı: işlem zaman aşımına uğradı.")));
         return;
       }
       if (tooLarge) {
-        reject(new Error("Liste okunamadı: çıktı çok büyük."));
+        finish(() => reject(new Error("Liste okunamadı: çıktı çok büyük.")));
         return;
       }
       if (code !== 0 && !stdout.trim()) {
-        reject(new Error("Liste okunamadı: python veya yt-dlp çalıştırılamadı."));
+        finish(() => reject(new Error("Liste okunamadı: python veya yt-dlp çalıştırılamadı.")));
         return;
       }
-      try {
-        resolve(parseYoutubePlaylistOutput(stdout));
-      } catch (error) {
-        reject(error instanceof Error ? error : new Error("Liste okunamadı."));
-      }
+      finish(() => {
+        try {
+          resolve(parseYoutubePlaylistOutput(stdout));
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error("Liste okunamadı."));
+        }
+      });
     });
   });
 }

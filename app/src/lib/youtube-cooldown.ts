@@ -80,6 +80,12 @@ function reserveBadgeSlot(now: number): number {
   return slot;
 }
 
+/** Drops a reservation that will never run; other callers' slots stay put. */
+function releaseBadgeSlot(slot: number): void {
+  const index = state.starts.indexOf(slot);
+  if (index >= 0) state.starts.splice(index, 1);
+}
+
 function sleep(milliseconds: number, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     if (signal.aborted) {
@@ -108,12 +114,22 @@ export async function takeBadgeSlot(signal: AbortSignal): Promise<"ok" | "cooldo
   // Reserve the slot before waiting: simultaneous callers then hold distinct
   // times instead of all waking together for one slot.
   const slot = reserveBadgeSlot(Date.now());
-  for (;;) {
-    if (signal.aborted) return "aborted";
-    if (youtubeCooldownRemaining() > 0) return "cooldown";
-    const now = Date.now();
-    if (now >= slot) return "ok";
-    if (!(await sleep(slot - now, signal))) return "aborted";
+  let taken = false;
+  try {
+    for (;;) {
+      if (signal.aborted) return "aborted";
+      if (youtubeCooldownRemaining() > 0) return "cooldown";
+      const now = Date.now();
+      if (now >= slot) {
+        taken = true;
+        return "ok";
+      }
+      if (!(await sleep(slot - now, signal))) return "aborted";
+    }
+  } finally {
+    // An aborted waiter or one that met a cooldown must not leave a ghost
+    // reservation behind; it would push every later badge back.
+    if (!taken) releaseBadgeSlot(slot);
   }
 }
 
