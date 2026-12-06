@@ -68,3 +68,26 @@ test("a slot is refused while cooling down, and given up when the caller aborts"
   noteYoutubeFailure(BOT_CHECK_LINE);
   expect(await takeBadgeSlot(new AbortController().signal)).toBe("cooldown");
 });
+
+test("an aborted waiter releases its reserved slot", async () => {
+  expect(await takeBadgeSlot(new AbortController().signal)).toBe("ok");
+
+  const leaving = new AbortController();
+  const pending = takeBadgeSlot(leaving.signal);
+  setTimeout(() => leaving.abort(), 20);
+  expect(await pending).toBe("aborted");
+
+  // Only the first real start remains; the ghost reservation would add a
+  // second gap and push the next badge much further out.
+  expect(badgeWaitMs(Date.now())).toBeLessThan(BADGE_GAP_MS);
+});
+
+test("a waiter that meets a cooldown releases its reserved slot", async () => {
+  // Put the next slot a short, known distance away instead of a full gap.
+  markBadgeStart(Date.now() - BADGE_GAP_MS + 250);
+  const pending = takeBadgeSlot(new AbortController().signal);
+  setTimeout(() => noteYoutubeFailure(BOT_CHECK_LINE), 20);
+  expect(await pending).toBe("cooldown");
+
+  expect(badgeWaitMs(Date.now())).toBeLessThan(1_000);
+});

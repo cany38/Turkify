@@ -23,6 +23,8 @@ export interface FetchedPlaylist {
   name: string;
   cover: string;
   tracks: FetchedPlaylistTrack[];
+  /** Entries the source skipped before writing `tracks`, when it reports them. */
+  skipped?: number;
 }
 
 // Kept generous for a 1000-track list; spotDL pages internally.
