@@ -1,10 +1,13 @@
 import { test, expect } from "@playwright/test";
 import {
+  cancelAllFormatWork,
   enqueueFormatProbes,
+  formatQueueKeys,
   formatQueueSize,
   readFormatQueueResult,
   resetFormatQueue,
 } from "../src/lib/format-queue";
+import { beginPlaybackResolve, resetPlaybackPriority } from "../src/lib/playback-priority";
 import { buildFormatCacheKey, type AudioFormatTarget } from "../src/lib/audio-format";
 import { mergeFormatInfo, storeFormatInfo, type FormatInfo } from "../src/lib/format-info-cache";
 
@@ -38,6 +41,7 @@ test.beforeEach(() => {
 
 test.afterEach(() => {
   resetFormatQueue();
+  resetPlaybackPriority();
 });
 
 test("a remembered null result does not lock a 13-row batch", async () => {
@@ -88,4 +92,43 @@ test("a codec-only result is not persisted in localStorage", () => {
   } finally {
     globalThis.window = previous;
   }
+});
+
+test("re-enqueue keeps the caller's visible order for existing and new keys", () => {
+  const release = beginPlaybackResolve();
+  try {
+    const a = { id: "a", source: "youtube" as const, videoId: "aaaaaaaaaaa" };
+    const b = { id: "b", source: "youtube" as const, videoId: "bbbbbbbbbbb" };
+    const c = { id: "c", source: "youtube" as const, videoId: "ccccccccccc" };
+    const x = { id: "x", source: "youtube" as const, videoId: "xxxxxxxxxxx" };
+    enqueueFormatProbes([a, b, c], "opus", () => {});
+    enqueueFormatProbes([b, x, c], "opus", () => {});
+
+    expect(formatQueueKeys()).toEqual(
+      [b, x, c].map((target) => buildFormatCacheKey("opus", target)),
+    );
+  } finally {
+    release();
+    cancelAllFormatWork();
+  }
+});
+
+test("a subscriber registered after cancel is not dropped by the aborted run", async () => {
+  const release = beginPlaybackResolve();
+  const target = { id: "a", source: "youtube" as const, videoId: "aaaaaaaaaaa" };
+  const key = buildFormatCacheKey("opus", target);
+  const calls: string[] = [];
+  enqueueFormatProbes([target], "opus", () => calls.push("old"));
+  await Promise.resolve();
+  cancelAllFormatWork();
+  enqueueFormatProbes([target], "opus", (answered) => {
+    if (answered === key) calls.push("new");
+  });
+  release();
+
+  for (let index = 0; index < 50 && calls.length === 0; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(calls).toEqual(["new"]);
+  cancelAllFormatWork();
 });

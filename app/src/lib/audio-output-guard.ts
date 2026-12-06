@@ -168,7 +168,14 @@ export function attachAudioOutputGuard(options: AudioOutputGuardOptions): () => 
   if (options.tauriListen) {
     void Promise.resolve(options.tauriListen(OUTPUT_DEVICE_LOST_EVENT, onShellDisconnect))
       .then((value) => {
-        if (typeof value === "function") unlisten = value as () => void;
+        if (typeof value !== "function") return;
+        // The component may have unmounted while the bridge was resolving.
+        // Nobody will run the cleanup again, so release the listener here.
+        if (disposed) {
+          (value as () => void)();
+          return;
+        }
+        unlisten = value as () => void;
       })
       .catch(() => {
         // Older shells may not expose the event bridge; the DOM event stays.

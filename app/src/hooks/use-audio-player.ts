@@ -260,6 +260,60 @@ export function canPlayTrack(track: Track | null | undefined): boolean {
   return typeof url === "string" && url.length > 0;
 }
 
+/**
+ * Removes a queue row without losing the list song the queue interrupted.
+ * The queue itself may become inactive while the next queued song waits, so
+ * the resume context has to survive that transition.
+ */
+export function removeQueueTrackPreservingResume(
+  state: QueueState<Track>,
+  trackId: string,
+): QueueState<Track> {
+  const resume = state.resume;
+  const next = removeSong(state, trackId, (track) => track.id);
+  if (
+    next === state ||
+    next.entries.length === 0 ||
+    next.resume !== null ||
+    resume === null ||
+    resume.id === trackId
+  ) {
+    return next;
+  }
+  return { ...next, resume };
+}
+
+/** Whether a repeat-off fallback has a playable track after the current one. */
+export function hasPlayableFallbackAfter(
+  playableFallback: Track[],
+  fallbackIndex: number,
+  currentId: string | undefined,
+): boolean {
+  if (fallbackIndex >= 0) return fallbackIndex < playableFallback.length - 1;
+  return playableFallback.some((track) => track.id !== currentId);
+}
+
+/** Next playable fallback track at or after the current position; never wraps. */
+export function nextPlayableFallback(
+  fallback: Track[],
+  fallbackIndex: number,
+  currentId: string,
+): Track | undefined {
+  const candidates = fallbackIndex >= 0 ? fallback.slice(fallbackIndex + 1) : fallback;
+  return candidates.find((track) => track.id !== currentId && canPlayTrack(track));
+}
+
+const DATA_DELETE_CHANNEL_NAME = "turkify-data-delete";
+const DATA_DELETE_STORAGE_KEY_NAME = "turkify:data-delete:v1";
+
+function isDataDeletedNotice(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as { type?: unknown; at?: unknown };
+  return record.type === "data-deleted"
+    && typeof record.at === "number"
+    && Number.isFinite(record.at);
+}
+
 /** Tracks played through `/api/stream` (suggestions, catalog rows): no file of ours. */
 function isStreamTrack(track: Track | null | undefined): boolean {
   return (getPlayableUrl(track) ?? "").startsWith("/api/stream");
@@ -327,6 +381,17 @@ interface Options {
 export function useAudioPlayer(options: Options = {}) {
   const [listeningHistory, setListeningHistory] = useState<ListeningHistory>({});
   const listeningHistoryRef = useRef<ListeningHistory>({});
+  /** The listening interval lives here so the deletion handler can stop it. */
+  const listeningTimerRef = useRef<number | null>(null);
+  /** Set when another tab deletes the profile; no write may leave this tab. */
+  const dataDeletedRef = useRef(false);
+  const persistPlaybackSession = useCallback(
+    (track: Track, contextKey: string, position: number) => {
+      if (dataDeletedRef.current) return;
+      savePlaybackSession(track, contextKey, position);
+    },
+    [],
+  );
   // Under-15-second slices are flushed on pause, hide, end or unmount.
   const wrappedPendingRef = useRef<{ id: string; seconds: number }>({ id: "", seconds: 0 });
   const nonMusicPendingRef = useRef<{ id: string; seconds: number }>({ id: "", seconds: 0 });
@@ -378,6 +443,7 @@ export function useAudioPlayer(options: Options = {}) {
    */
   const persistListeningHistory = useCallback(
     (next: ListeningHistory, removedKeys: string[] = []): ListeningHistory => {
+      if (dataDeletedRef.current) return next;
       const tombstones = readPlaylistHistoryTombstones();
       const merged = mergeListeningHistorySnapshots(
         loadListeningHistory(),
@@ -420,6 +486,7 @@ export function useAudioPlayer(options: Options = {}) {
   }, [persistListeningHistory]);
 
   const recordListening = useCallback((id: string, counted: boolean, seconds = 30, track?: Track) => {
+    if (dataDeletedRef.current) return;
     const tombstones = readPlaylistHistoryTombstones();
     // A deleted playlist must not come back through the context still playing.
     if (id.startsWith(PLAYLIST_HISTORY_PREFIX) && Object.hasOwn(tombstones, id)) return;
@@ -438,6 +505,7 @@ export function useAudioPlayer(options: Options = {}) {
   }, [persistListeningHistory]);
 
   const recordNonMusicSeconds = useCallback((seconds: number): boolean => {
+    if (dataDeletedRef.current) return false;
     if (!Number.isFinite(seconds) || seconds <= 0) return false;
     const base = loadWrappedYearly();
     const next = addYearlyNonMusicSeconds(base, Date.now(), seconds);
@@ -445,6 +513,7 @@ export function useAudioPlayer(options: Options = {}) {
   }, []);
 
   const flushWrappedSeconds = useCallback((force = false) => {
+    if (dataDeletedRef.current) return;
     const threshold = force ? 1 : 15;
     const pending = wrappedPendingRef.current;
     if (pending.id && pending.seconds >= threshold) {
@@ -474,6 +543,7 @@ export function useAudioPlayer(options: Options = {}) {
    * transfer brought the songs and left Most Played empty on the new device.
    */
   const mergeListeningHistory = useCallback((incoming: Record<string, unknown>) => {
+    if (dataDeletedRef.current) return;
     // The cap below adds only the top arrivals; re-applying the same package
     // would treat the rows it dropped as new and grow the set every time.
     const signature = Object.entries(incoming)
@@ -534,6 +604,7 @@ export function useAudioPlayer(options: Options = {}) {
   const appliedHistoryMappingRef = useRef("");
   const historyMapping = options.idMapping;
   useEffect(() => {
+    if (dataDeletedRef.current) return;
     if (!historyMapping) return;
     const entries = Object.entries(historyMapping)
       .filter(([from, to]) => from !== to)
@@ -555,7 +626,7 @@ export function useAudioPlayer(options: Options = {}) {
       persistListeningHistory(next, removed);
     }
     const nextYearly = remapWrappedYearlyKeys(loadWrappedYearly(), historyMapping);
-    if (nextYearly) saveWrappedYearly(nextYearly);
+    if (nextYearly && !dataDeletedRef.current) saveWrappedYearly(nextYearly);
     // Seconds already waiting in memory must follow the same rename.
     const musicPending = wrappedPendingRef.current;
     if (musicPending.id) musicPending.id = historyMapping[musicPending.id] ?? musicPending.id;
@@ -569,6 +640,7 @@ export function useAudioPlayer(options: Options = {}) {
   // other tabs, whose refs still hold the old snapshot.
   useEffect(() => {
     const handlePlaylistDeleted = (event: Event) => {
+      if (dataDeletedRef.current) return;
       const detail = (event as CustomEvent<{ playlistId?: unknown }>).detail;
       const playlistId = typeof detail?.playlistId === "string" ? detail.playlistId : "";
       if (!playlistId) return;
@@ -591,6 +663,7 @@ export function useAudioPlayer(options: Options = {}) {
   // keep the higher count / later timestamp for each track.
   useEffect(() => {
     const handleStorage = (event: StorageEvent) => {
+      if (dataDeletedRef.current) return;
       if (event.key === HISTORY_KEY) {
         const tombstones = readPlaylistHistoryTombstones();
         const merged = mergeListeningHistorySnapshots(
@@ -724,6 +797,95 @@ export function useAudioPlayer(options: Options = {}) {
   // The volume bar's level once the element runs through the graph.
   const levelGainRef = useRef<GainNode | null>(null);
   const pendingPauseRef = useRef<PendingPause | null>(null);
+
+  /**
+   * Another tab deleted the profile. Stop playback and history writes, then
+   * reload so this tab cannot resurrect the removed server state.
+   */
+  useEffect(() => {
+    const stop = () => {
+      if (dataDeletedRef.current) return;
+      dataDeletedRef.current = true;
+      if (listeningTimerRef.current !== null) {
+        window.clearInterval(listeningTimerRef.current);
+        listeningTimerRef.current = null;
+      }
+      window.clearTimeout(graphSuspendTimerRef.current);
+      cancelPendingPause(pendingPauseRef);
+      requestRef.current += 1;
+      resolveAbortRef.current?.abort();
+      resolveAbortRef.current = null;
+      isResolvingRef.current = false;
+      setIsResolving(false);
+      cancelAllFormatWork();
+      const el = audioRef.current;
+      try {
+        el?.pause();
+      } catch {
+        // The element may already be gone.
+      }
+      try {
+        el?.removeAttribute("src");
+        el?.load();
+      } catch {
+        // The element may already be gone.
+      }
+      try {
+        void audioCtxRef.current?.suspend();
+      } catch {
+        // The context may already be closed.
+      }
+      // Nothing may be written back before the reload lands.
+      currentRef.current = null;
+      currentTimeRef.current = 0;
+      pendingSeekRef.current = null;
+      loadedTrackIdRef.current = null;
+      queueRef.current = [];
+      playQueueRef.current = emptyQueue();
+      fallbackQueueRef.current = [];
+      contextTracksRef.current = [];
+      listeningHistoryRef.current = {};
+      listeningSessionRef.current = { seconds: 0, counted: false, started: false };
+      wrappedPendingRef.current = { id: "", seconds: 0 };
+      nonMusicPendingRef.current = { id: "", seconds: 0 };
+      setListeningHistory({});
+      setQueue([]);
+      setPlayQueue(emptyQueue());
+      setFallbackQueue([]);
+      setCurrentTrack(null);
+      setIsPlaying(false);
+      setCurrentTime(0);
+      setDuration(0);
+      setPlayerError(null);
+      window.location.reload();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== DATA_DELETE_STORAGE_KEY_NAME || event.newValue === null) return;
+      try {
+        const parsed: unknown = JSON.parse(event.newValue);
+        const at = (parsed as { at?: unknown } | null)?.at;
+        if (typeof at === "number" && Number.isFinite(at)) stop();
+      } catch {
+        // Ignore malformed cross-tab payloads.
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(DATA_DELETE_CHANNEL_NAME);
+        channel.onmessage = (event) => {
+          if (isDataDeletedNotice(event.data)) stop();
+        };
+      }
+    } catch {
+      // The storage event remains as fallback.
+    }
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      channel?.close();
+    };
+  }, []);
   const chainRef = useRef<RemixChain | null>(null);
   const sourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const { t } = useI18n();
@@ -1039,6 +1201,7 @@ export function useAudioPlayer(options: Options = {}) {
   }, [similarPool, applySmartIds]);
 
   const startPlayback = useCallback((track: Track, nextQueue: Track[], startAt = 0) => {
+    if (dataDeletedRef.current) return;
     // A fade-out in flight must not pause the track that starts now.
     cancelPendingPause(pendingPauseRef);
     listeningSessionRef.current = { seconds: 0, counted: false, started: false };
@@ -1100,7 +1263,7 @@ export function useAudioPlayer(options: Options = {}) {
     persistedTimeBucketRef.current = Math.floor(resumeAt / 5);
     setCurrentTime(resumeAt);
     setDuration(track.duration);
-    savePlaybackSession(track, contextKeyRef.current, resumeAt);
+    persistPlaybackSession(track, contextKeyRef.current, resumeAt);
 
     const attachAndPlay = () => {
     try {
@@ -1145,7 +1308,7 @@ export function useAudioPlayer(options: Options = {}) {
         }
       }
       try {
-        el.currentTime = resumeAt;
+        el.currentTime = pendingSeekRef.current ?? resumeAt;
         pendingSeekRef.current = null;
       } catch {
         // handleLoadedMetadata applies the stored position once metadata lands.
@@ -1279,7 +1442,7 @@ export function useAudioPlayer(options: Options = {}) {
     const state = playQueueRef.current;
     const entry = state.entries[index];
     if (!entry) return false;
-    applyPlayQueue(startEntry(state, index, currentRef.current));
+    applyPlayQueue(startEntry(state, index, state.resume ?? currentRef.current));
     queueStartRef.current = true;
     startPlayback(entry.track, queueRef.current);
     return true;
@@ -1430,6 +1593,7 @@ export function useAudioPlayer(options: Options = {}) {
 
     // One HTMLAudioElement + real media events.
   useEffect(() => {
+    if (dataDeletedRef.current) return;
     // Tell iOS this page is a music player before the element exists, so the
     // first play already runs under a playback session (keeps going at screen
     // lock instead of being treated as ambient audio).
@@ -1460,15 +1624,13 @@ export function useAudioPlayer(options: Options = {}) {
     const handlePageHide = () => flushWrappedSeconds(true);
     window.addEventListener("pagehide", handlePageHide);
     const listeningTimer = window.setInterval(() => {
+      if (dataDeletedRef.current) return;
       const now = performance.now();
       // A hidden tab throttles timers to about once a minute; the short cap
       // that trims seek/pause jumps would then count a whole minute as 1.5s.
       const wasHidden = document.hidden || hiddenSince !== null;
       const elapsed = Math.min((now - lastTick) / 1000, wasHidden ? 60 : 1.5);
-      const playbackRate = Number.isFinite(el.playbackRate) && el.playbackRate > 0
-        ? el.playbackRate
-        : 1;
-      const listened = elapsed * playbackRate;
+      const listened = elapsed;
       lastTick = now;
       hiddenSince = document.hidden ? now : null;
       const track = currentRef.current;
@@ -1533,6 +1695,7 @@ export function useAudioPlayer(options: Options = {}) {
         if (pending.seconds >= 15) flushWrappedSeconds();
       }
     }, 1000);
+    listeningTimerRef.current = listeningTimer;
 
     let lastTimeUpdate = 0;
     const handleTimeUpdate = () => {
@@ -1553,7 +1716,7 @@ export function useAudioPlayer(options: Options = {}) {
       const bucket = Math.floor(position / 5);
       if (bucket !== persistedTimeBucketRef.current) {
         persistedTimeBucketRef.current = bucket;
-        savePlaybackSession(track, contextKeyRef.current, position);
+        persistPlaybackSession(track, contextKeyRef.current, position);
       }
     };
 
@@ -1602,7 +1765,7 @@ export function useAudioPlayer(options: Options = {}) {
       }
       setIsPlaying(true);
       const track = currentRef.current;
-      if (track) savePlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
+      if (track) persistPlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
     };
     const handlePause = () => {
       flushWrappedSeconds(true);
@@ -1612,7 +1775,7 @@ export function useAudioPlayer(options: Options = {}) {
       if (isResolvingRef.current) {
         window.clearTimeout(graphSuspendTimerRef.current);
         const track = currentRef.current;
-        if (track) savePlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
+        if (track) persistPlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
         return;
       }
       // A paused element still feeds a running AudioContext, which keeps an
@@ -1631,7 +1794,7 @@ export function useAudioPlayer(options: Options = {}) {
         }
       }, GRAPH_SUSPEND_DELAY_MS);
       const track = currentRef.current;
-      if (track) savePlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
+      if (track) persistPlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
     };
 
     const handleEnded = () => {
@@ -1718,12 +1881,7 @@ export function useAudioPlayer(options: Options = {}) {
       } else {
         const fallback = fallbackQueueRef.current;
         const fallbackIndex = fallback.findIndex((t) => t.id === listCur.id);
-        const candidates = fallbackIndex >= 0
-          ? fallback.slice(fallbackIndex + 1)
-          : fallback;
-        const outside =
-          candidates.find((t) => t.id !== listCur.id && canPlayTrack(t)) ??
-          fallback.find((t) => t.id !== listCur.id && canPlayTrack(t));
+        const outside = nextPlayableFallback(fallback, fallbackIndex, listCur.id);
         if (outside) {
           contextKeyRef.current = "fallback";
           setContextKey("fallback");
@@ -1761,6 +1919,7 @@ export function useAudioPlayer(options: Options = {}) {
 
     return () => {
       window.clearInterval(listeningTimer);
+      if (listeningTimerRef.current === listeningTimer) listeningTimerRef.current = null;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("pagehide", handlePageHide);
       flushWrappedSeconds(true);
@@ -1796,7 +1955,7 @@ export function useAudioPlayer(options: Options = {}) {
       }
       audioRef.current = null;
     };
-  }, [recordListening, recordPlaylistFromContext, flushWrappedSeconds]);
+  }, [recordListening, recordPlaylistFromContext, flushWrappedSeconds, recordNonMusicSeconds]);
 
   // Pulled settings must not be considered until both stored choices are read.
   useEffect(() => {
@@ -1959,6 +2118,7 @@ export function useAudioPlayer(options: Options = {}) {
       contextKey = "default",
       standalone = false,
     ) => {
+      if (dataDeletedRef.current) return;
       const start = tracks.find((t) => t.id === startId);
       if (!start) return;
       fallbackQueueRef.current = fallbackTracks;
@@ -1970,6 +2130,11 @@ export function useAudioPlayer(options: Options = {}) {
       // plain shuffle there and suggestions return in the next playlist.
       if (!canPlayTrack(start)) {
         requestRef.current += 1;
+        resolveAbortRef.current?.abort();
+        resolveAbortRef.current = null;
+        isResolvingRef.current = false;
+        setIsResolving(false);
+        cancelAllFormatWork();
         loadedTrackIdRef.current = null;
         pendingSeekRef.current = null;
         const staleEl = audioRef.current;
@@ -2200,6 +2365,7 @@ export function useAudioPlayer(options: Options = {}) {
   ]);
 
   const toggle = useCallback(() => {
+    if (dataDeletedRef.current) return;
     const el = audioRef.current;
     const track = currentRef.current;
     if (!el || !track) return;
@@ -2255,16 +2421,18 @@ export function useAudioPlayer(options: Options = {}) {
   }, [ensureAudioGraph, startPlayback]);
 
   const seekTo = useCallback((seconds: number) => {
+    if (dataDeletedRef.current) return;
     const el = audioRef.current;
     if (!el || !Number.isFinite(el.duration)) return;
     const max = el.duration;
     const clamped = Math.max(0, Math.min(seconds, max || 0));
+    pendingSeekRef.current = clamped;
     try {
       el.currentTime = clamped;
       currentTimeRef.current = clamped;
       setCurrentTime(clamped);
       const track = currentRef.current;
-      if (track) savePlaybackSession(track, contextKeyRef.current, clamped);
+      if (track) persistPlaybackSession(track, contextKeyRef.current, clamped);
     } catch {
       // pass silently when seeking is unsupported
     }
@@ -2352,7 +2520,7 @@ export function useAudioPlayer(options: Options = {}) {
       ? (currentIndex >= 0 && currentIndex < playableQueue.length - 1) ||
         (smartInPlaylist
           ? smartMayRefill
-          : playableFallbackQueue.some((t) => t.id !== listTrack?.id))
+          : hasPlayableFallbackAfter(playableFallbackQueue, fallbackIndex, listTrack?.id))
       : canWrapContext);
   // A queue song can always step back: to the queue song before it, or to the list.
   const canGoPrev = repeatOneActive || playQueue.active || (orderedActive
@@ -2366,6 +2534,7 @@ export function useAudioPlayer(options: Options = {}) {
    * repeat-one, since a deleted song cannot start over.
    */
   const advance = useCallback((afterDelete = false) => {
+    if (dataDeletedRef.current) return;
     // Repeat-one (purple) keeps the same song: next restarts it from the top.
     if (!afterDelete && repeatModeRef.current === "one" && currentRef.current) {
       startPlayback(currentRef.current, queueRef.current);
@@ -2447,12 +2616,7 @@ export function useAudioPlayer(options: Options = {}) {
       tryRefill();
       return;
     }
-    const candidates = fallbackIndex >= 0
-      ? playableFallbackQueue.slice(fallbackIndex + 1)
-      : playableFallbackQueue;
-    const next =
-      candidates.find((t) => t.id !== from?.id) ??
-      playableFallbackQueue.find((t) => t.id !== from?.id);
+    const next = nextPlayableFallback(playableFallbackQueue, fallbackIndex, from?.id ?? "");
     if (next) {
       contextKeyRef.current = "fallback";
       setContextKey("fallback");
@@ -2712,7 +2876,7 @@ export function useAudioPlayer(options: Options = {}) {
   useEffect(() => {
     const persist = () => {
       const track = currentRef.current;
-      if (track) savePlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
+      if (track) persistPlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
     };
     window.addEventListener("pagehide", persist);
     return () => window.removeEventListener("pagehide", persist);
@@ -2876,7 +3040,7 @@ export function useAudioPlayer(options: Options = {}) {
       return;
     }
     entryRemixRef.current = sanitized;
-    setRemix(sanitized);
+    setRemix(current ? capSongPlaybackSpeed(sanitized, current) : sanitized);
   }, [setRemix]);
 
   const setEq = useCallback((next: EqSettings) => {
@@ -2934,7 +3098,7 @@ export function useAudioPlayer(options: Options = {}) {
     // removed row made a stream that was still resolving ignore its own
     // answer: it never played and the spinner never stopped.
     if (currentRef.current?.id === trackId) requestRef.current += 1;
-    applyPlayQueue(removeSong(playQueueRef.current, trackId, (track) => track.id));
+    applyPlayQueue(removeQueueTrackPreservingResume(playQueueRef.current, trackId));
     const nextQueue = queueRef.current.filter((t) => t.id !== trackId);
     queueRef.current = nextQueue;
     setQueue(nextQueue);
@@ -2997,7 +3161,7 @@ export function useAudioPlayer(options: Options = {}) {
   const removeTrackFromContext = useCallback(
     (trackId: string, contextKey: string) => {
       if (contextKeyRef.current !== contextKey) return;
-      applyPlayQueue(removeSong(playQueueRef.current, trackId, (track) => track.id));
+      applyPlayQueue(removeQueueTrackPreservingResume(playQueueRef.current, trackId));
       const nextQueue = queueRef.current.filter((t) => t.id !== trackId);
       queueRef.current = nextQueue;
       setQueue(nextQueue);

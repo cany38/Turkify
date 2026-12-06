@@ -182,3 +182,23 @@ test("cleanup removes both the device listener and the shell listener", async ()
   await wait(260);
   expect(audio.pauses).toBe(0);
 });
+
+test("an unlisten that resolves after cleanup is released immediately", async () => {
+  let releaseListen: (value: unknown) => void = () => {};
+  const pending = new Promise((resolve) => {
+    releaseListen = resolve;
+  });
+  let unlistened = 0;
+  const cleanup = attachAudioOutputGuard({
+    onOutputLost: () => {},
+    tauriListen: () => pending,
+  });
+
+  cleanup();
+  releaseListen(() => {
+    unlistened += 1;
+  });
+  await wait(0);
+
+  expect(unlistened).toBe(1);
+});

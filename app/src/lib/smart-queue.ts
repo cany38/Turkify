@@ -172,7 +172,9 @@ export function restoreQueueForContext(
 ): Track[] {
   const resolved = options.resolveContextTracks?.(storedContextKey) ?? [];
   if (resolved.length > 0) {
-    return alignRestoredQueue(resolved, track, options, true);
+    // A playlist resolver is authoritative: a track that is no longer in the
+    // list must not drag the current list back into the restored queue.
+    return alignRestoredQueue(resolved, track, options, !isListContextKey(storedContextKey));
   }
 
   if (storedContextKey === "all") {

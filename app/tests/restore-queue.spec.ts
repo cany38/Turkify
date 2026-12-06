@@ -241,6 +241,14 @@ test("an app resolver wins and keeps the restored track in its true slot", () =>
   expect(queue.map((entry) => entry.id)).toEqual(["a", "b", "c"]);
 });
 
+test("an app resolver does not prepend a track removed from the playlist", () => {
+  const queue = restoreQueueForContext(track("outsider"), playlistHistoryKey(gym.id), pool, [gym], {
+    resolveContextTracks: () => [track("a"), track("b"), track("c")],
+  });
+
+  expect(queue.map((entry) => entry.id)).toEqual(["outsider"]);
+});
+
 test("a genuine one-song playlist still wraps onto itself", () => {
   const single: Playlist = { ...gym, trackIds: ["a"] };
   const queue = restoreQueueForContext(track("a"), playlistHistoryKey(single.id), pool, [single]);

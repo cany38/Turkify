@@ -33,6 +33,8 @@ interface QueueState {
   running: boolean;
   /** Key being processed; the same key is never probed twice at once. */
   currentKey: string | null;
+  /** Bumped on cancel so a stale probe cannot touch a new subscriber. */
+  generation: number;
   /**
    * No double probing of one key: every answered key lands here with its
    * outcome, `null` included. An aborted probe lands nowhere, which is what
@@ -64,6 +66,7 @@ const state: QueueState = {
   controller: null,
   running: false,
   currentKey: null,
+  generation: 0,
   results: new Map<string, FormatInfo | null>(),
   subscribers: new Map<string, Subscriber[]>(),
   pausedUntil: 0,
@@ -109,7 +112,8 @@ function rememberResult(key: string, info: FormatInfo | null): void {
   }
 }
 
-function finishItem(key: string, info: FormatInfo | null): void {
+function finishItem(key: string, info: FormatInfo | null, generation: number): void {
+  if (generation !== state.generation) return;
   rememberResult(key, info);
   if (info) {
     storeFormatInfo(key, info);
@@ -122,13 +126,14 @@ function finishItem(key: string, info: FormatInfo | null): void {
  * answer. Reporting `null` here would pin the row's badge to "unknown" for
  * the whole session, so the key stays probeable and nobody is notified.
  */
-function abandonItem(key: string): void {
+function abandonItem(key: string, generation: number): void {
+  if (generation !== state.generation) return;
   forgetSubscribers(key);
 }
 
-async function runQueue(): Promise<void> {
+async function runQueue(generation: number): Promise<void> {
   while (state.items.length > 0) {
-    if (state.controller?.signal.aborted) break;
+    if (generation !== state.generation) return;
     const item = state.items.shift();
     if (!item) continue;
 
@@ -138,8 +143,8 @@ async function runQueue(): Promise<void> {
 
     // No new badge probe while the playback source is resolving.
     await waitForIdlePlayback();
-    if (controller.signal.aborted) {
-      abandonItem(item.key);
+    if (generation !== state.generation || controller.signal.aborted) {
+      abandonItem(item.key, generation);
       continue;
     }
 
@@ -147,36 +152,46 @@ async function runQueue(): Promise<void> {
       const res = await fetch(`/api/format?${buildFormatSearchParams(item.format, item.target)}`, {
         signal: controller.signal,
       });
-      if (controller.signal.aborted) {
-        abandonItem(item.key);
+      if (generation !== state.generation || controller.signal.aborted) {
+        abandonItem(item.key, generation);
         continue;
       }
       if (res.status === 429) {
         // Badges are off server side. The row goes back to the front, keeps
         // its waiters and is asked again once the pause is over - it is not
         // answered "unknown" for the rest of the session.
-        state.pausedUntil = Date.now() + (await readPauseMs(res));
+        const pause = await readPauseMs(res);
+        if (generation !== state.generation || controller.signal.aborted) {
+          abandonItem(item.key, generation);
+          continue;
+        }
+        state.pausedUntil = Date.now() + pause;
         state.items.unshift(item);
         break;
       }
       if (!res.ok) {
-        finishItem(item.key, null);
+        finishItem(item.key, null, generation);
         continue;
       }
       const data = (await res.json()) as FormatInfo;
-      finishItem(item.key, data);
-    } catch {
-      if (controller.signal.aborted) {
-        abandonItem(item.key);
+      if (generation !== state.generation || controller.signal.aborted) {
+        abandonItem(item.key, generation);
         continue;
       }
-      finishItem(item.key, null);
+      finishItem(item.key, data, generation);
+    } catch {
+      if (generation !== state.generation || controller.signal.aborted) {
+        abandonItem(item.key, generation);
+        continue;
+      }
+      finishItem(item.key, null, generation);
     } finally {
-      if (state.currentKey === item.key) {
+      if (generation === state.generation && state.currentKey === item.key) {
         state.currentKey = null;
       }
     }
   }
+  if (generation !== state.generation) return;
   state.running = false;
   state.controller = null;
   state.currentKey = null;
@@ -201,7 +216,7 @@ function ensureRunning(): void {
   }
   if (state.running) return;
   state.running = true;
-  void runQueue();
+  void runQueue(state.generation);
 }
 
 /**
@@ -214,12 +229,14 @@ export function enqueueFormatProbes(
   format: AudioFormat,
   onResult: (key: string, info: FormatInfo | null) => void,
 ): () => void {
-  const added: QueueItem[] = [];
   const registered: { key: string; subscriber: Subscriber }[] = [];
-  // Grows while the loop runs: a key this very call queued must not be
-  // queued a second time when the same track shows up twice in `targets`.
+  const registeredKeys = new Set<string>();
+  const itemByKey = new Map(state.items.map((item) => [item.key, item]));
+  const priority: QueueItem[] = [];
+  const priorityKeys = new Set<string>();
   const queuedKeys = new Set(state.items.map((i) => i.key));
   if (state.currentKey) queuedKeys.add(state.currentKey);
+
   for (const target of targets) {
     const key = buildFormatCacheKey(format, target);
 
@@ -242,31 +259,42 @@ export function enqueueFormatProbes(
       state.results.delete(key);
     }
 
-    const subscriber: Subscriber = { onResult };
-    registered.push({ key, subscriber });
-    const subscriberList = state.subscribers.get(key);
-    if (subscriberList) {
-      subscriberList.push(subscriber);
-    } else {
-      state.subscribers.set(key, [subscriber]);
+    if (!registeredKeys.has(key)) {
+      const subscriber: Subscriber = { onResult };
+      registered.push({ key, subscriber });
+      registeredKeys.add(key);
+      const subscriberList = state.subscribers.get(key);
+      if (subscriberList) {
+        subscriberList.push(subscriber);
+      } else {
+        state.subscribers.set(key, [subscriber]);
+      }
     }
 
-    if (queuedKeys.has(key)) {
-      // Visibility changed: reprioritize the queued one by moving it front.
-      const index = state.items.findIndex((i) => i.key === key);
-      if (index > 0) {
-        const [item] = state.items.splice(index, 1);
-        state.items.unshift(item);
-      }
+    if (priorityKeys.has(key)) continue;
+    const existing = itemByKey.get(key);
+    if (existing) {
+      priority.push(existing);
+      priorityKeys.add(key);
       continue;
     }
+    if (state.currentKey === key) {
+      // The in-flight probe will answer this subscriber; it cannot be moved.
+      priorityKeys.add(key);
+      continue;
+    }
+    if (queuedKeys.has(key)) continue;
     queuedKeys.add(key);
-    added.push({ key, target, format });
+    priority.push({ key, target, format });
+    priorityKeys.add(key);
   }
 
-  if (added.length > 0) {
-    // New ones to the front: probing starts in visible order.
-    state.items.unshift(...added);
+  if (priority.length > 0) {
+    // Move existing rows and add new ones as one block, so the visible order
+    // is exactly the order the caller asked for. Moving them one by one with
+    // unshift reversed the target list.
+    const rest = state.items.filter((item) => !priorityKeys.has(item.key));
+    state.items = [...priority, ...rest];
   }
 
   ensureRunning();
@@ -312,8 +340,15 @@ export function formatQueueCancelRevision(): number {
 
 /** Cancels the ongoing probe and drains the queue. */
 export function cancelAllFormatWork(): void {
+  // Invalidate the in-flight probe before touching its waiters: an old
+  // continuation must not delete subscribers registered by a later enqueue.
+  state.generation += 1;
+  const currentKey = state.currentKey;
   state.controller?.abort();
   state.controller = null;
+  state.currentKey = null;
+  state.running = false;
+  if (currentKey) forgetSubscribers(currentKey);
   // Drained rows never report back, so their waiters go with the items.
   for (const item of state.items) {
     forgetSubscribers(item.key);
@@ -350,6 +385,7 @@ export function resetFormatQueue(): void {
   if (state.resumeTimer) clearTimeout(state.resumeTimer);
   state.resumeTimer = null;
   state.pausedUntil = 0;
+  state.generation += 1;
   state.controller?.abort();
   state.controller = null;
   state.items = [];
