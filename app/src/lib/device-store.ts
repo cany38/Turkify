@@ -12,6 +12,7 @@ import {
   type DeviceRecord,
   type DeviceReachability,
 } from "./devices";
+import { API_CLIENT_HEADER, API_CLIENT_VALUE } from "./host-access";
 
 /**
  * The device list lives on the server, next to the other settings, so every
@@ -51,6 +52,13 @@ export function validateDeviceFile(value: unknown): { valid: boolean; data?: Dev
   };
 }
 
+export class InvalidDevicePayloadError extends Error {
+  constructor() {
+    super("Invalid device list payload");
+    this.name = "InvalidDevicePayloadError";
+  }
+}
+
 function configPath(): string {
   return path.join(resolveDataDir(), DEVICE_STORE_FILE);
 }
@@ -86,7 +94,11 @@ export async function readDevices(): Promise<DeviceFile> {
           const recovered = validateDeviceFile(parsed);
           if (recovered.valid && recovered.data) {
             console.warn("Bozuk cihaz dosyasi (.bak dosyasindan kurtarildi).");
-            await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
+            // Do not write the recovered backup over the target here.
+            // A reader racing a successful PUT would clobber the new list
+            // with the old backup, and a plain writeFile is not atomic.
+            // The next writeDevices() pass repairs the file under the
+            // write chain; until then the target stays untouched.
             return recovered.data;
           }
         }
@@ -110,21 +122,19 @@ export async function readDevices(): Promise<DeviceFile> {
  */
 export function keepStoredTokens(next: DeviceRecord[], stored: DeviceRecord[]): DeviceRecord[] {
   if (!Array.isArray(stored)) return next;
+  // Match by normalized origin only. The old id-first match let two
+  // different devices whose lossy ids collided inherit each other's token,
+  // and the token was then sent to the wrong machine.
   const tokensByUrl = new Map(
     stored
       .filter((d) => isValidPairingToken(d.token))
       .map((d) => [d.url, (d.token as string).trim()]),
   );
-  const tokensById = new Map(
-    stored
-      .filter((d) => isValidPairingToken(d.token) && d.id)
-      .map((d) => [d.id, (d.token as string).trim()]),
-  );
   return next.map((device) => {
     if (isValidPairingToken(device.token)) {
       return { ...device, token: device.token.trim() };
     }
-    const token = (device.id ? tokensById.get(device.id) : undefined) ?? tokensByUrl.get(device.url);
+    const token = tokensByUrl.get(device.url);
     return token ? { ...device, token } : device;
   });
 }
@@ -150,6 +160,9 @@ export function writeDevices(input: unknown): Promise<DeviceFile> {
 
 async function writeDevicesUnlocked(input: unknown): Promise<DeviceFile> {
   const source = (input ?? {}) as Record<string, unknown>;
+  if (!isRecord(input) || !Array.isArray(source.devices)) {
+    throw new InvalidDevicePayloadError();
+  }
   const devices = keepStoredTokens(sanitizeDeviceList(source.devices), (await readDevices()).devices);
   const mainUrl = normalizeDeviceUrl(source.mainUrl) ?? "";
   const payload: DeviceFile = {
@@ -174,8 +187,15 @@ async function writeDevicesUnlocked(input: unknown): Promise<DeviceFile> {
         const parsedExisting = JSON.parse(existing.replace(/^\uFEFF/, ""));
         if (validateDeviceFile(parsedExisting).valid) {
           const bakTmp = `${backup}.tmp-${process.pid}-${randomUUID()}`;
-          await fs.writeFile(bakTmp, existing, "utf8");
-          await fs.rename(bakTmp, backup).catch(() => undefined);
+          try {
+            await fs.writeFile(bakTmp, existing, "utf8");
+            await fs.rename(bakTmp, backup);
+          } catch {
+            // Keep the previous backup; the target is still committed below.
+          } finally {
+            // A failed rename must not leave a token-bearing temp file.
+            await fs.unlink(bakTmp).catch(() => undefined);
+          }
         }
       }
     } catch {
@@ -217,6 +237,7 @@ export async function probeDevice(url: string, timeoutMs = 2500): Promise<Device
       signal: controller.signal,
       cache: "no-store",
       redirect: "manual",
+      headers: { [API_CLIENT_HEADER]: API_CLIENT_VALUE },
     });
     return response.status >= 0 ? "online" : "offline";
   } catch {

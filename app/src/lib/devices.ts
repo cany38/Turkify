@@ -117,6 +117,7 @@ export function sanitizeDeviceList(input: unknown): DeviceRecord[] {
   if (!Array.isArray(input)) return [];
   const out: DeviceRecord[] = [];
   const seen = new Set<string>();
+  const seenIds = new Set<string>();
   for (const item of input) {
     if (!isRecord(item)) continue;
     const url = normalizeDeviceUrl(item.url);
@@ -124,9 +125,18 @@ export function sanitizeDeviceList(input: unknown): DeviceRecord[] {
     // One entry per origin; the same machine twice would only confuse.
     if (seen.has(url)) continue;
     seen.add(url);
-    const id = isValidDeviceId(item.id)
+    const baseId = isValidDeviceId(item.id)
       ? (item.id as string).trim()
       : url.replace(/[^A-Za-z0-9]/g, "-").slice(0, 64);
+    // The fallback id is lossy: two different origins can normalize to the
+    // same 64 characters, and one removal would then drop both devices.
+    // Keep ids unique so a React key and a delete never cover two devices.
+    let id = baseId || "device";
+    for (let suffix = 2; seenIds.has(id); suffix += 1) {
+      const tail = `-${suffix}`;
+      id = `${baseId.slice(0, Math.max(1, 64 - tail.length))}${tail}`;
+    }
+    seenIds.add(id);
     const token = isValidPairingToken(item.token)
       ? item.token.trim()
       : undefined;
@@ -152,7 +162,15 @@ export function isSameOrigin(deviceUrl: string, pageOrigin: string): boolean {
   try {
     const a = new URL(deviceUrl);
     const b = new URL(pageOrigin);
-    return a.host.toLowerCase() === b.host.toLowerCase();
+    // `URL.host` drops the port when it is the scheme's default, so
+    // `http://host` and `https://host` used to compare equal. Compare the
+    // effective port instead: the same machine may be reached over HTTP or
+    // HTTPS, but different ports are different servers.
+    const portOf = (url: URL) => url.port || (url.protocol === "https:" ? "443" : "80");
+    return (
+      a.hostname.toLowerCase() === b.hostname.toLowerCase() &&
+      portOf(a) === portOf(b)
+    );
   } catch {
     return false;
   }

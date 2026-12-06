@@ -78,6 +78,8 @@ const gatewayGlobal = globalThis as typeof globalThis & {
     /** Suren acilis: ayni anda gelen ikinci "Ac" ikinci bir soket acmasin. */
     starting?: Promise<number> | null;
     lastError?: string | null;
+    /** Serializes start/stop so a stale stop cannot overwrite a new start. */
+    transition?: Promise<unknown> | null;
   };
 };
 const gatewayState = (gatewayGlobal.__turkifyShareGateway ??= {
@@ -86,7 +88,15 @@ const gatewayState = (gatewayGlobal.__turkifyShareGateway ??= {
   startedAt: Date.now(),
   starting: null,
   lastError: null,
+  transition: null,
 });
+
+function serializeGateway<T>(run: () => Promise<T>): Promise<T> {
+  const previous = gatewayState.transition ?? Promise.resolve();
+  const next = previous.then(run, run);
+  gatewayState.transition = next.catch(() => undefined);
+  return next;
+}
 
 export function shareGatewayPort(): number {
   return gatewayState.port;
@@ -402,7 +412,16 @@ function streamFile(
  * hata verir, arayuz "acilamadi" der.
  */
 export function startShareGateway(preferredPort = LAN_SHARE_PORT): Promise<number> {
-  if (gatewayState.server) return Promise.resolve(gatewayState.port);
+  return serializeGateway(() => startShareGatewayNow(preferredPort));
+}
+
+async function startShareGatewayNow(preferredPort: number): Promise<number> {
+  if (gatewayState.server) {
+    // A previous stop may have left the on-disk flag false while the socket
+    // stayed open; starting again must repair the flag, not just return.
+    await writeLanShareState(true);
+    return gatewayState.port;
+  }
   // Soket ancak dinleme basladiginda kaydediliyor; o ana kadar gelen ikinci
   // istek ayni acilisi bekler. Yoksa ikisi de "kapali" gorup biri 3401'i,
   // digeri 3402'yi aciyordu ve 3401 bir daha kapatilamiyordu.
@@ -458,7 +477,11 @@ async function openShareGateway(preferredPort: number): Promise<number> {
 }
 
 /** Paylasimi kapatir: soketi kapatir, bayragi dosyaya yazar. Anahtar ayni kalir. */
-export async function stopShareGateway(): Promise<void> {
+export function stopShareGateway(): Promise<void> {
+  return serializeGateway(() => stopShareGatewayNow());
+}
+
+async function stopShareGatewayNow(): Promise<void> {
   // Acilis surerken gelen "Kapat", acilis bitince acilan soketi kapatir.
   if (gatewayState.starting) await gatewayState.starting.catch(() => undefined);
   const current = gatewayState.server;

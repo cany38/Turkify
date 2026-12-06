@@ -29,7 +29,9 @@ function isTokenShape(value: string): boolean {
   return /^[A-Za-z0-9_-]{16,256}$/.test(value);
 }
 
-let pendingToken: Promise<string> | null = null;
+const tokenGlobal = globalThis as typeof globalThis & {
+  __turkifyLanTokenPending?: Promise<string> | null;
+};
 
 /**
  * Eslesme anahtari: varsa dosyadaki, yoksa uretilip dosyaya yazilan.
@@ -39,10 +41,17 @@ let pendingToken: Promise<string> | null = null;
  * surecler arasinda da dosya `wx` ile yalnizca bir kez olusturulur.
  */
 export function ensureLanShareToken(): Promise<string> {
-  pendingToken ??= readOrCreateToken().finally(() => {
-    pendingToken = null;
+  tokenGlobal.__turkifyLanTokenPending ??= readOrCreateToken().finally(() => {
+    tokenGlobal.__turkifyLanTokenPending = null;
   });
-  return pendingToken;
+  return tokenGlobal.__turkifyLanTokenPending;
+}
+
+const TOKEN_WAIT_ATTEMPTS = 50;
+const TOKEN_WAIT_MS = 10;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function readOrCreateToken(): Promise<string> {
@@ -54,14 +63,22 @@ async function readOrCreateToken(): Promise<string> {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   try {
     await fs.writeFile(file, fresh, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    return fresh;
+    // Another process may have replaced the file between our create and
+    // read; return what is actually on disk.
+    return (await readLanShareToken()) ?? fresh;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  // Baska bir surec once yazdi: onunki gecerliyse o kullanilir.
-  const winner = await readLanShareToken();
-  if (winner) return winner;
-  // Dosya var ama bozuk: yarim yazim kalmasin diye gecici dosya + rename.
+  // Another process created the file first. Its write may still be in
+  // flight, so wait for a complete valid token instead of reading a
+  // half-written value or replacing it with ours.
+  for (let attempt = 0; attempt < TOKEN_WAIT_ATTEMPTS; attempt += 1) {
+    const winner = await readLanShareToken();
+    if (winner) return winner;
+    await delay(TOKEN_WAIT_MS);
+  }
+  // The file exists but never became valid: repair it atomically, then
+  // return the token that actually landed on disk.
   const temporary = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
   try {
     await fs.writeFile(temporary, fresh, { encoding: "utf8", mode: 0o600 });
@@ -69,7 +86,7 @@ async function readOrCreateToken(): Promise<string> {
   } finally {
     await fs.rm(temporary, { force: true }).catch(() => undefined);
   }
-  return fresh;
+  return (await readLanShareToken()) ?? fresh;
 }
 
 /** Dosyadaki anahtari okur; yoksa null. Uretmez. */
@@ -122,7 +139,7 @@ export async function writeLanShareState(enabled: boolean): Promise<LanShareStat
 }
 
 /** Bilgisayarin icindeki sanal aglarin kart adlari; disaridan erisilemezler. */
-const VIRTUAL_ADAPTER = /vethernet|\bwsl\b|hyper-v|docker|virtualbox|vbox|vmware|virbr|^veth|^br-/i;
+const VIRTUAL_ADAPTER = /vethernet|\bwsl\b|hyper-v|docker|virtualbox|vbox|vmware|virbr|^veth|^br-|wireguard|openvpn|wintun|zerotier|nordlynx|protonvpn|mullvad|anyconnect|fortinet|fortissl|globalprotect|tap-windows|^tap$/i;
 
 /**
  * Bu bilgisayarın yerel agdaki adresi.
