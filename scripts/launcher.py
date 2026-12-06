@@ -53,16 +53,39 @@ def lan_ip():
     return None
 
 
-def host_token():
-    """A per-start secret marking this machine's own browser.
+def read_secret(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ''
+
+
+def write_secret(path, value):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(value)
+    os.chmod(path, 0o600)
+
+
+def host_token(state=None):
+    """A per-install secret marking this machine's own browser.
 
     LAN mode answers the whole network, and a `Host` header is written by the
     client - so a phone can claim to be localhost. Host rights (downloading,
     stopping the server) therefore hang on this secret, which only ever
-    reaches the browser the launcher opens here. It is not written to disk and
-    is regenerated on every start.
+    reaches the browser the launcher opens here. It is persisted next to the
+    pairing token so the owner's browser keeps its rights across restarts;
+    delete the file to rotate it.
     """
-    return secrets.token_hex(32)
+    if state is None:
+        return secrets.token_hex(32)
+    token_file = Path(state) / 'host-token'
+    token = read_secret(token_file)
+    if token:
+        return token
+    token = secrets.token_hex(32)
+    write_secret(token_file, token)
+    return token
 
 
 def host_url(token, host):
@@ -92,15 +115,25 @@ def tailscale_ip():
 
 
 def lan_token(state):
-    token_file = state / 'lan-token'
-    if token_file.is_file():
-        token = token_file.read_text().strip()
-        if token:
-            return token
+    token_file = Path(state) / 'lan-token'
+    token = read_secret(token_file)
+    if token:
+        return token
     token = secrets.token_hex(32)
-    token_file.write_text(token)
-    os.chmod(token_file, 0o600)
+    write_secret(token_file, token)
     return token
+
+
+def api_request(path, token=''):
+    """The readiness probe must pass the LAN pairing gate too."""
+    headers = {}
+    if token:
+        headers['Cookie'] = 'turkify_lan=' + token
+    return urllib.request.Request(URL + path, headers=headers)
+
+
+def native_token_dir():
+    return Path.home() / 'Library/Application Support/Turkify' / '.runtime'
 
 
 def resolve_python(root):
@@ -242,15 +275,15 @@ def cleanup_process_tree(root, main_pid=None):
                 pass
 
 
-def control(action, lan=False):
+def control(action, lan=False, root=None):
     if sys.platform != 'darwin':
         raise RuntimeError('This launcher requires macOS.')
-    root = Path(__file__).resolve().parents[1]
+    root = Path(root).resolve() if root else Path(__file__).resolve().parents[1]
     label = 'local.turkify.' + hashlib.sha256(str(root).encode()).hexdigest()[:16]
     domain = f'gui/{os.getuid()}'
     target = f'{domain}/{label}'
     state = root / '.runtime'
-    state.mkdir(mode=0o700, exist_ok=True)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
     ticket = state / 'instance'
     mode_file = state / 'mode'
     loaded, running, main_pid = launchctl_job(target)
@@ -301,7 +334,15 @@ def control(action, lan=False):
         ticket.write_text(instance)
         mode_file.write_text('lan' if lan else 'local')
         token = lan_token(state) if lan else ''
-        host = host_token()
+        host = host_token(state)
+        if lan:
+            # The native shell reads its pairing secrets from the per-user
+            # data folder; mirror them so its browser can pair as well.
+            try:
+                write_secret(native_token_dir() / 'lan-token', token)
+                write_secret(native_token_dir() / 'host-token', host)
+            except OSError:
+                pass
         plist = state / 'server.plist'
         log_file = str(state / 'server.log')
         plist.write_bytes(job_plist(root, node, search_path, instance, label, lan, token, host, stdout_path=log_file, stderr_path=log_file))
@@ -313,9 +354,11 @@ def control(action, lan=False):
             err = res.stderr.strip() or f'exit code {res.returncode}'
             raise RuntimeError(f'launchctl bootstrap failed: {err}')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    probe_token = lan_token(state) if lan else ''
+    request = api_request('/api/server', probe_token)
     for _ in range(60):
         try:
-            with opener.open(URL + '/api/server', timeout=1) as response:
+            with opener.open(request, timeout=1) as response:
                 if json.load(response).get('instance') == instance:
                     if loaded:
                         # A fresh host secret exists only inside the running
@@ -339,12 +382,19 @@ def control(action, lan=False):
 if __name__ == '__main__':
     try:
         args = sys.argv[1:]
+        root_override = None
+        if '--root' in args:
+            index = args.index('--root')
+            if index + 1 >= len(args):
+                raise RuntimeError('--root requires a folder.')
+            root_override = Path(args[index + 1]).expanduser().resolve()
+            args = args[:index] + args[index + 2:]
         lan = '--lan' in args
         args = [a for a in args if a != '--lan']
         action = args[0] if len(args) == 1 else 'start'
         if action not in ('start', 'stop'):
             raise RuntimeError('Expected start or stop.')
-        control(action, lan)
+        control(action, lan, root_override)
     except Exception as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
