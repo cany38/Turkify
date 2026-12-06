@@ -306,6 +306,7 @@ export function DeviceSettings() {
               </div>
               <div
                 role="progressbar"
+                aria-label={t.settings.devicesTransferProgress({ copied: job.copied, total: job.total })}
                 aria-valuemin={0}
                 aria-valuemax={job.total}
                 aria-valuenow={job.copied}

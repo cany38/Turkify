@@ -152,7 +152,7 @@ export function Navigation({
                         onClick={() => onTogglePlaylist(p.id)}
                         aria-label={playing ? t.playlistView.pausePlaylist({ name: p.name }) : t.playlistView.playPlaylist({ name: p.name })}
                         title={playing ? t.playlistView.pausePlaylist({ name: p.name }) : t.playlistView.playPlaylist({ name: p.name })}
-                        className="absolute inset-x-1.5 top-1.5 flex aspect-square items-center justify-center rounded bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
+                        className="absolute inset-x-1.5 top-1.5 flex aspect-square items-center justify-center rounded bg-black/40 opacity-0 pointer-events-none transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
                       >
                         <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white transition-transform hover:scale-105">
                           {playing ? (
@@ -174,7 +174,7 @@ export function Navigation({
       {/* Mobile bottom navigation */}
       <nav
         aria-label={t.nav.mobileNavLabel}
-        className={`fixed inset-x-0 bottom-0 z-30 box-border h-[57px] border-t border-[#282828] bg-[#181818]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur ${keyboardOpen ? "hidden" : "md:hidden"}`}
+        className={`fixed inset-x-0 bottom-0 z-30 box-border h-[calc(57px_+_var(--turkify-safe-bottom))] border-t border-[#282828] bg-[#181818]/95 pb-[var(--turkify-safe-bottom)] backdrop-blur ${keyboardOpen ? "hidden" : "md:hidden"}`}
       >
         <ul className="grid grid-cols-5">
           {mainItems.filter(({ id }) => id !== "liked").map(({ id, mobileLabel, Icon }) => {
