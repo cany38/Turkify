@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "./locale-provider";
 import { TRANSFER_STARTED_EVENT } from "../hooks/use-transfer-watch";
 import { parsePairingUrl, type DeviceStatus } from "../lib/devices";
+import { useNavLayer } from "../lib/nav-history";
 
 /**
  * Settings, just above the Server section: which devices run Turkify, which
@@ -44,6 +45,7 @@ export function DeviceSettings() {
   // error slot, which is only on screen while that form is open, so pressing
   // Transfer looked like it did nothing at all.
   const [transferError, setTransferError] = useState<string | null>(null);
+  useNavLayer("settings-add-device", adding, () => setAdding(false));
   const liveRef = useRef(true);
   // Bumped whenever a transfer we started lands, so a poll that was already in
   // flight cannot put the previous job back on screen.
@@ -185,8 +187,10 @@ export function DeviceSettings() {
   }, [url, name, currentList, mainUrl, save, t]);
 
   const handleRemove = useCallback(
-    async (id: string) => {
-      const kept = currentList.filter((d) => d.id !== id);
+    async (url: string) => {
+      // Remove one device by its unique origin. Ids are derived from the
+      // URL and can collide, which used to delete two devices at once.
+      const kept = currentList.filter((d) => d.url !== url);
       await save({
         devices: kept.map((d) => ({ id: d.id, name: d.name, url: d.url })),
         mainUrl: kept.some((d) => d.url === mainUrl) ? mainUrl : "",
@@ -208,7 +212,7 @@ export function DeviceSettings() {
           const here = device.status === "self";
           return (
             <li
-              key={device.id}
+              key={device.url}
               className="flex flex-wrap items-center gap-3 rounded-lg bg-[#181818] px-4 py-3"
             >
               <span
@@ -254,7 +258,7 @@ export function DeviceSettings() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void handleRemove(device.id)}
+                onClick={() => void handleRemove(device.url)}
                 aria-label={`${t.settings.devicesRemove}: ${device.name}`}
                 className="min-h-[36px] rounded-full px-3 py-2 text-xs font-medium text-[#B3B3B3] hover:bg-[#282828] hover:text-[#E22134] focus-visible:outline-2 focus-visible:outline-[#E22134]"
               >

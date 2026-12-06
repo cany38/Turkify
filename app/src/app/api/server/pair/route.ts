@@ -39,7 +39,12 @@ export async function GET(request: NextRequest) {
   // phone. A relative Location keeps the client on the address it dialled.
   const response = new NextResponse(null, {
     status: 307,
-    headers: { Location: "/", "Cache-Control": "no-store" },
+    headers: {
+      Location: "/",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "frame-ancestors 'none'",
+      "X-Frame-Options": "DENY",
+    },
   });
   response.cookies.set(LAN_COOKIE, token, {
     httpOnly: true,

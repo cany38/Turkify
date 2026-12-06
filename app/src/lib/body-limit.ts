@@ -9,12 +9,54 @@
  * Returns the body as text, or null when it is over the budget.
  */
 export async function readBodyWithinLimit(
-  request: { headers: { get(name: string): string | null }; text(): Promise<string> },
+  request: {
+    headers: { get(name: string): string | null };
+    body?: ReadableStream<Uint8Array> | null;
+    text(): Promise<string>;
+  },
   maxBytes: number,
 ): Promise<string | null> {
-  const declared = Number(request.headers.get("content-length") ?? "");
+  const declaredHeader = request.headers.get("content-length");
+  const declared = declaredHeader === null ? Number.NaN : Number(declaredHeader);
   if (Number.isFinite(declared) && declared > maxBytes) return null;
-  const raw = await request.text();
-  // TextEncoder measures UTF-8 bytes, which is what a body actually costs.
-  return new TextEncoder().encode(raw).length > maxBytes ? null : raw;
+
+  // `request.text()` buffers the whole body before the byte budget can be
+  // checked. Read the stream instead and stop as soon as the budget is
+  // exceeded, so a chunked or length-less body cannot hold the whole heap.
+  const stream = request.body;
+  if (!stream || typeof stream.getReader !== "function") {
+    const raw = await request.text();
+    return new TextEncoder().encode(raw).length > maxBytes ? null : raw;
+  }
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // The reader may already be released after cancel().
+    }
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
