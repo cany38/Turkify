@@ -23,7 +23,7 @@ import {
   writeTrackRemixForTrack,
 } from "../lib/audio-effects";
 import type { EqSettings, RemixChain, RemixSettings } from "../lib/audio-effects";
-import { SONG_SPEED_MAX, isVideoTrack } from "../lib/podcast";
+import { capSongPlaybackSpeed, isVideoTrack } from "../lib/podcast";
 import { recordVideoWatch } from "../lib/video-history";
 import { beginPlaybackResolve } from "../lib/playback-priority";
 import {
@@ -39,7 +39,8 @@ import {
   type QueueState,
 } from "../lib/play-queue";
 import { cancelAllFormatWork } from "../lib/format-queue";
-import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, remapListeningHistoryKeys, type ListeningHistory } from "../lib/listening-history";
+import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, remapListeningHistoryKeys, type ListeningEntry, type ListeningHistory } from "../lib/listening-history";
+import { addYearlyListen, addYearlyNonMusicSeconds, addYearlySeconds, loadWrappedYearly, remapWrappedYearlyKeys, saveWrappedYearly } from "../lib/wrapped";
 import {
   clearPlaybackSession,
   loadPlaybackSession,
@@ -61,6 +62,7 @@ import {
   mergeSimilarPools,
   upcomingOtherArtists,
   isListContextKey,
+  isExpandableContextKey,
   restoreQueueForContext,
   loadRepeatMode,
   loadShuffleMode,
@@ -93,6 +95,80 @@ const RESUME_FADE_MS = 30;
 const APPLIED_MERGE_MEMORY = 20;
 /** Longest track id accepted from another device; matches the history stores. */
 const MAX_ID_LENGTH = 512;
+
+/**
+ * Playlist history keys deleted on this device. The player keeps its own
+ * in-memory copy of the history, so a plain storage delete would be undone by
+ * the next full-snapshot write from another tab. Tombstones let every tab
+ * drop the key and keep it dropped.
+ */
+export const PLAYLIST_HISTORY_TOMBSTONES_KEY = "turkify:playlist-history-tombstones:v1";
+
+/** Merges history snapshots the way cross-tab sync needs: max count, max lastPlayed. */
+export function mergeListeningHistorySnapshots(
+  ...snapshots: (ListeningHistory | null | undefined)[]
+): ListeningHistory {
+  const merged: ListeningHistory = {};
+  for (const snapshot of snapshots) {
+    if (!snapshot || typeof snapshot !== "object") continue;
+    for (const [id, raw] of Object.entries(snapshot)) {
+      if (!id || id.length > MAX_ID_LENGTH) continue;
+      const entry = raw as Partial<ListeningEntry> | null;
+      const count = entry?.count;
+      const lastPlayed = entry?.lastPlayed;
+      if (typeof count !== "number" || !Number.isInteger(count) || count < 0) continue;
+      if (typeof lastPlayed !== "number" || !Number.isFinite(lastPlayed)) continue;
+      const previous = merged[id];
+      merged[id] = {
+        count: Math.max(previous?.count ?? 0, count),
+        lastPlayed: Math.max(previous?.lastPlayed ?? 0, lastPlayed),
+      };
+    }
+  }
+  return merged;
+}
+
+export function readPlaylistHistoryTombstones(): Record<string, number> {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return {};
+    const raw: unknown = JSON.parse(
+      window.localStorage.getItem(PLAYLIST_HISTORY_TOMBSTONES_KEY) ?? "{}",
+    );
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const tombstones: Record<string, number> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (!key.startsWith(PLAYLIST_HISTORY_PREFIX) || key.length > MAX_ID_LENGTH) continue;
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) continue;
+      tombstones[key] = value;
+    }
+    return tombstones;
+  } catch {
+    return {};
+  }
+}
+
+export function writePlaylistHistoryTombstones(tombstones: Record<string, number>): void {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return;
+    window.localStorage.setItem(PLAYLIST_HISTORY_TOMBSTONES_KEY, JSON.stringify(tombstones));
+  } catch {
+    // Best effort: the next write still filters with whatever is readable.
+  }
+}
+
+/** Returns the same object when no key is tombstoned, so callers can skip a write. */
+export function applyPlaylistHistoryTombstones(
+  history: ListeningHistory,
+  tombstones: Record<string, number>,
+): ListeningHistory {
+  let next = history;
+  for (const key of Object.keys(tombstones)) {
+    if (!key.startsWith(PLAYLIST_HISTORY_PREFIX) || !Object.hasOwn(next, key)) continue;
+    if (next === history) next = { ...history };
+    delete next[key];
+  }
+  return next;
+}
 
 interface PendingPause {
   el: HTMLAudioElement;
@@ -245,11 +321,16 @@ interface Options {
   restoreReady?: boolean;
   /** `disk-<file>` -> `download-<id>` renames; listening counts follow the song. */
   idMapping?: Record<string, string>;
+  /** Reuses the app's live playlist/liked/all/local track resolver on restore. */
+  resolveContextTracks?: (contextKey: string) => Track[];
 }
 
 export function useAudioPlayer(options: Options = {}) {
   const [listeningHistory, setListeningHistory] = useState<ListeningHistory>({});
   const listeningHistoryRef = useRef<ListeningHistory>({});
+  // Under-15-second slices are flushed on pause, hide, end or unmount.
+  const wrappedPendingRef = useRef<{ id: string; seconds: number }>({ id: "", seconds: 0 });
+  const nonMusicPendingRef = useRef<{ id: string; seconds: number }>({ id: "", seconds: 0 });
   const listeningSessionRef = useRef({ seconds: 0, counted: false, started: false });
   // Shuffle: off = gray/sequential, on = green/in-list, smart = purple/suggested.
   const [shuffleMode, setShuffleMode] = useState<ShuffleMode>("off");
@@ -289,32 +370,94 @@ export function useAudioPlayer(options: Options = {}) {
     similar: EMPTY_SIMILAR_POOL,
   });
 
+  /**
+   * Persists a history snapshot without losing another tab's writes.
+   *
+   * The latest stored snapshot and the in-memory ref are merged first, then
+   * any explicitly removed keys and playlist tombstones are applied. Every
+   * writer goes through here so a stale tab cannot restore a dropped entry.
+   */
+  const persistListeningHistory = useCallback(
+    (next: ListeningHistory, removedKeys: string[] = []): ListeningHistory => {
+      const tombstones = readPlaylistHistoryTombstones();
+      const merged = mergeListeningHistorySnapshots(
+        loadListeningHistory(),
+        listeningHistoryRef.current,
+        next,
+      );
+      for (const key of removedKeys) delete merged[key];
+      const filtered = applyPlaylistHistoryTombstones(merged, tombstones);
+      listeningHistoryRef.current = filtered;
+      setListeningHistory(filtered);
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(filtered));
+      } catch {
+        /* Keep session history if storage is unavailable. */
+      }
+      return filtered;
+    },
+    [],
+  );
+
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (cancelled) return;
       const stored = loadListeningHistory();
-      listeningHistoryRef.current = stored;
-      setListeningHistory(stored);
+      const tombstones = readPlaylistHistoryTombstones();
+      const cleaned = applyPlaylistHistoryTombstones(stored, tombstones);
+      listeningHistoryRef.current = cleaned;
+      setListeningHistory(cleaned);
+      if (cleaned !== stored) persistListeningHistory(cleaned);
       const storedShuffle = loadShuffleMode();
       shuffleModeRef.current = storedShuffle;
       setShuffleMode(storedShuffle);
       const storedRepeat = loadRepeatMode();
       repeatModeRef.current = storedRepeat;
       setRepeatMode(storedRepeat);
+      modesLoadedRef.current = true;
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [persistListeningHistory]);
 
-  const recordListening = useCallback((id: string, counted: boolean) => {
-    const previous = listeningHistoryRef.current[id];
-    const next = { ...listeningHistoryRef.current, [id]: {
+  const recordListening = useCallback((id: string, counted: boolean, seconds = 30, track?: Track) => {
+    const tombstones = readPlaylistHistoryTombstones();
+    // A deleted playlist must not come back through the context still playing.
+    if (id.startsWith(PLAYLIST_HISTORY_PREFIX) && Object.hasOwn(tombstones, id)) return;
+    const base = applyPlaylistHistoryTombstones(
+      mergeListeningHistorySnapshots(loadListeningHistory(), listeningHistoryRef.current),
+      tombstones,
+    );
+    const previous = base[id];
+    const next = { ...base, [id]: {
       count: (previous?.count ?? 0) + (counted ? 1 : 0), lastPlayed: Date.now(),
     } };
-    listeningHistoryRef.current = next;
-    setListeningHistory(next);
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
+    persistListeningHistory(next);
+    if (counted && !id.startsWith(PLAYLIST_HISTORY_PREFIX)) {
+      try { saveWrappedYearly(addYearlyListen(loadWrappedYearly(), id, Date.now(), seconds, track)); } catch { /* Wrapped stays optional. */ }
+    }
+  }, [persistListeningHistory]);
+
+  const recordNonMusicSeconds = useCallback((seconds: number): boolean => {
+    if (!Number.isFinite(seconds) || seconds <= 0) return false;
+    const base = loadWrappedYearly();
+    const next = addYearlyNonMusicSeconds(base, Date.now(), seconds);
+    return next !== base && saveWrappedYearly(next);
   }, []);
+
+  const flushWrappedSeconds = useCallback((force = false) => {
+    const threshold = force ? 1 : 15;
+    const pending = wrappedPendingRef.current;
+    if (pending.id && pending.seconds >= threshold) {
+      const base = loadWrappedYearly();
+      const next = addYearlySeconds(base, pending.id, Date.now(), pending.seconds);
+      if (next !== base && saveWrappedYearly(next)) pending.seconds = 0;
+    }
+    const nonMusic = nonMusicPendingRef.current;
+    if (nonMusic.id && nonMusic.seconds >= threshold && recordNonMusicSeconds(nonMusic.seconds)) {
+      nonMusic.seconds = 0;
+    }
+  }, [recordNonMusicSeconds]);
 
   /**
    * Recent history packages already folded in, most recent last. Remembering
@@ -378,19 +521,13 @@ export function useAudioPlayer(options: Options = {}) {
     const arrivals = Object.entries(merged)
       .filter(([id]) => !own.has(id))
       .sort(([, a], [, b]) => b.count - a.count || b.lastPlayed - a.lastPlayed)
-      .slice(0, 500);
+      .slice(0, 5_000);
     const trimmed = Object.fromEntries([
       ...Object.entries(merged).filter(([id]) => own.has(id)),
       ...arrivals,
     ]);
-    listeningHistoryRef.current = trimmed;
-    setListeningHistory(trimmed);
-    try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(trimmed));
-    } catch {
-      /* Keep session history if storage is unavailable. */
-    }
-  }, []);
+    persistListeningHistory(trimmed);
+  }, [persistListeningHistory]);
 
   // Likes, lists and remixes already follow a track id rename; the listening
   // counts have to move with them, otherwise the song leaves Most Listened
@@ -407,33 +544,83 @@ export function useAudioPlayer(options: Options = {}) {
     if (appliedHistoryMappingRef.current === signature) return;
     appliedHistoryMappingRef.current = signature;
     // Storage is the source of truth; the ref is still empty before hydration.
-    const base = { ...loadListeningHistory(), ...listeningHistoryRef.current };
+    const base = mergeListeningHistorySnapshots(
+      loadListeningHistory(),
+      listeningHistoryRef.current,
+    );
     const next = remapListeningHistoryKeys(base, historyMapping);
-    if (!next) return;
-    listeningHistoryRef.current = next;
-    setListeningHistory(next);
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
-  }, [historyMapping]);
+    if (next) {
+      // A rename removes the old key; the merge in persist must not bring it
+      // back from a stale snapshot.
+      const removed = Object.keys(historyMapping).filter((from) => !Object.hasOwn(next, from));
+      persistListeningHistory(next, removed);
+    }
+    const nextYearly = remapWrappedYearlyKeys(loadWrappedYearly(), historyMapping);
+    if (nextYearly) saveWrappedYearly(nextYearly);
+    // Seconds already waiting in memory must follow the same rename.
+    const musicPending = wrappedPendingRef.current;
+    if (musicPending.id) musicPending.id = historyMapping[musicPending.id] ?? musicPending.id;
+    const otherPending = nonMusicPendingRef.current;
+    if (otherPending.id) otherPending.id = historyMapping[otherPending.id] ?? otherPending.id;
+  }, [historyMapping, persistListeningHistory]);
 
   // A deleted playlist must leave the listening history for good: the player
   // rewrites the whole history from its ref on the next play, so clearing
-  // storage alone would resurrect the key.
+  // storage alone would resurrect the key. The tombstone also reaches the
+  // other tabs, whose refs still hold the old snapshot.
   useEffect(() => {
     const handlePlaylistDeleted = (event: Event) => {
       const detail = (event as CustomEvent<{ playlistId?: unknown }>).detail;
       const playlistId = typeof detail?.playlistId === "string" ? detail.playlistId : "";
       if (!playlistId) return;
       const key = `${PLAYLIST_HISTORY_PREFIX}${playlistId}`;
-      if (!Object.hasOwn(listeningHistoryRef.current, key)) return;
+      const tombstones = readPlaylistHistoryTombstones();
+      if (!Object.hasOwn(tombstones, key)) {
+        tombstones[key] = Date.now();
+        writePlaylistHistoryTombstones(tombstones);
+      }
       const next = { ...listeningHistoryRef.current };
       delete next[key];
-      listeningHistoryRef.current = next;
-      setListeningHistory(next);
-      try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
+      persistListeningHistory(next, [key]);
     };
     window.addEventListener("turkify-playlist-deleted", handlePlaylistDeleted);
     return () => window.removeEventListener("turkify-playlist-deleted", handlePlaylistDeleted);
-  }, []);
+  }, [persistListeningHistory]);
+
+  // History is written as a full snapshot, so a second tab can otherwise
+  // overwrite counts with its older copy. Merge on every storage event and
+  // keep the higher count / later timestamp for each track.
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === HISTORY_KEY) {
+        const tombstones = readPlaylistHistoryTombstones();
+        const merged = mergeListeningHistorySnapshots(
+          listeningHistoryRef.current,
+          loadListeningHistory(),
+        );
+        const next = applyPlaylistHistoryTombstones(merged, tombstones);
+        listeningHistoryRef.current = next;
+        setListeningHistory(next);
+        return;
+      }
+      if (event.key !== PLAYLIST_HISTORY_TOMBSTONES_KEY) return;
+      const tombstones = readPlaylistHistoryTombstones();
+      const merged = mergeListeningHistorySnapshots(
+        listeningHistoryRef.current,
+        loadListeningHistory(),
+      );
+      const next = applyPlaylistHistoryTombstones(merged, tombstones);
+      const removed = Object.keys(merged).filter((key) => !Object.hasOwn(next, key));
+      if (removed.length > 0) {
+        persistListeningHistory(next, removed);
+      } else {
+        listeningHistoryRef.current = next;
+        setListeningHistory(next);
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [persistListeningHistory]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const queueRef = useRef<Track[]>([]);
   /** "Add to queue" songs, kept apart from the list (see play-queue.ts). */
@@ -452,6 +639,9 @@ export function useAudioPlayer(options: Options = {}) {
   const loadedTrackIdRef = useRef<string | null>(null);
   const persistedTimeBucketRef = useRef(-1);
   const restoredSessionRef = useRef(false);
+  const restoredContextRef = useRef<{ contextKey: string; trackId: string } | null>(null);
+  const rehydrateRestoredQueueRef = useRef<() => Track[] | null>(() => null);
+  const modesLoadedRef = useRef(false);
   /**
    * Listening inside a playlist context: every track listened 30s from a
    * `playlist:<id>` queue also writes to the list on the same scale as the
@@ -520,6 +710,7 @@ export function useAudioPlayer(options: Options = {}) {
   const entryRemixRef = useRef<RemixSettings>(DEFAULT_REMIX);
   // The equalizer is not per-track, it is a device-wide setting.
   const [eq, setEqState] = useState<EqSettings>(DEFAULT_EQ);
+  const [settingsHydrated, setSettingsHydrated] = useState(false);
   const eqRef = useRef<EqSettings>(DEFAULT_EQ);
   // Volume leveler: device-wide like the equalizer, remembered across restarts.
   const [leveler, setLevelerState] = useState(false);
@@ -817,7 +1008,7 @@ export function useAudioPlayer(options: Options = {}) {
     if (currentRef.current?.id !== track.id) {
       entryRemixRef.current = generalRemixRef.current;
     }
-    const nextRemix = readTrackRemixForTrack(track) ?? generalRemixRef.current;
+    const nextRemix = capSongPlaybackSpeed(readTrackRemixForTrack(track) ?? generalRemixRef.current, track);
     remixRef.current = nextRemix;
     setRemixState(nextRemix);
     ensureAudioGraph(isVideoTrack(track));
@@ -1079,10 +1270,17 @@ export function useAudioPlayer(options: Options = {}) {
 
   /** One step in shuffled order from `from`; falls back safely when out of order. */
   const stepOrdered = useCallback((direction: 1 | -1, from: Track | null = currentRef.current): void => {
-    const order = orderIdsRef.current;
-    const effective = queueRef.current;
+    let order = orderIdsRef.current;
+    let effective = queueRef.current;
     const cur = from;
     if (!order || order.length === 0 || !cur) return;
+    if (order.length <= 1) {
+      // Expand once from the live list; never recurse on a still-short order.
+      rehydrateRestoredQueueRef.current();
+      order = orderIdsRef.current;
+      effective = queueRef.current;
+      if (!order || order.length === 0 || effective.length === 0) return;
+    }
     const pos = order.indexOf(cur.id);
     const base = pos >= 0 ? pos : orderPosRef.current;
     let nextPos = base + direction;
@@ -1163,15 +1361,24 @@ export function useAudioPlayer(options: Options = {}) {
     let lastTick = performance.now();
     let hiddenSince: number | null = document.hidden ? lastTick : null;
     const handleVisibilityChange = () => {
-      if (document.hidden) hiddenSince = performance.now();
+      if (document.hidden) {
+        hiddenSince = performance.now();
+        flushWrappedSeconds(true);
+      }
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    const handlePageHide = () => flushWrappedSeconds(true);
+    window.addEventListener("pagehide", handlePageHide);
     const listeningTimer = window.setInterval(() => {
       const now = performance.now();
       // A hidden tab throttles timers to about once a minute; the short cap
       // that trims seek/pause jumps would then count a whole minute as 1.5s.
       const wasHidden = document.hidden || hiddenSince !== null;
       const elapsed = Math.min((now - lastTick) / 1000, wasHidden ? 60 : 1.5);
+      const playbackRate = Number.isFinite(el.playbackRate) && el.playbackRate > 0
+        ? el.playbackRate
+        : 1;
+      const listened = elapsed * playbackRate;
       lastTick = now;
       hiddenSince = document.hidden ? now : null;
       const track = currentRef.current;
@@ -1187,21 +1394,53 @@ export function useAudioPlayer(options: Options = {}) {
           recordPlaylistFromContext(false);
         }
       }
-      session.seconds += elapsed;
-      // A clip shorter than the flat mark is still watched through, so the
-      // mark follows the video's own length instead of losing it entirely.
-      const watchMark = video && Number.isFinite(el.duration) && el.duration > 0
-        ? Math.min(30, el.duration * 0.5)
+      session.seconds += listened;
+      // A short song or clip counts at half its real length instead of never
+      // reaching a flat 30-second threshold.
+      const mediaDuration = Number.isFinite(el.duration) && el.duration > 0
+        ? el.duration
+        : track.duration;
+      const watchMark = Number.isFinite(mediaDuration) && mediaDuration > 0
+        ? Math.min(30, mediaDuration * 0.5)
         : 30;
-      if (!session.counted && session.seconds >= watchMark) {
+      const justCounted = !session.counted && session.seconds >= watchMark;
+      if (justCounted) {
         session.counted = true;
         if (!video) {
-          recordListening(track.id, true);
+          recordListening(track.id, true, Math.max(1, session.seconds), track);
           recordPlaylistFromContext(true);
+        } else {
+          const pending = nonMusicPendingRef.current;
+          if (pending.id !== track.id) {
+            flushWrappedSeconds(true);
+            pending.id = track.id;
+            pending.seconds = 0;
+          }
+          if (!recordNonMusicSeconds(session.seconds)) pending.seconds = session.seconds;
         }
         // Only a real picture counts as a watch, and only after the same
         // threshold that marks a full listen.
         if (isWatchedVideo(track)) recordVideoWatch(track);
+      }
+      if (video && session.counted && !justCounted) {
+        const pending = nonMusicPendingRef.current;
+        if (pending.id !== track.id) {
+          flushWrappedSeconds(true);
+          pending.id = track.id;
+          pending.seconds = 0;
+        }
+        pending.seconds += listened;
+        if (pending.seconds >= 15) flushWrappedSeconds();
+      }
+      if (!video && session.counted && !justCounted) {
+        const pending = wrappedPendingRef.current;
+        if (pending.id !== track.id) {
+          flushWrappedSeconds(true);
+          pending.id = track.id;
+          pending.seconds = 0;
+        }
+        pending.seconds += listened;
+        if (pending.seconds >= 15) flushWrappedSeconds();
       }
     }, 1000);
 
@@ -1264,6 +1503,7 @@ export function useAudioPlayer(options: Options = {}) {
       if (track) savePlaybackSession(track, contextKeyRef.current, currentTimeRef.current);
     };
     const handlePause = () => {
+      flushWrappedSeconds(true);
       setIsPlaying(false);
       // A paused element still feeds a running AudioContext, which keeps an
       // output stream open and burning CPU. Suspending closes the stream;
@@ -1285,16 +1525,34 @@ export function useAudioPlayer(options: Options = {}) {
     };
 
     const handleEnded = () => {
-      const q = queueRef.current;
+      flushWrappedSeconds(true);
+      let q = queueRef.current;
       const cur = currentRef.current;
       if (!cur) {
         setIsPlaying(false);
         return;
       }
 
+      // Loop single: seamlessly restart current track without tearing down the audio pipeline
       if (repeatModeRef.current === "one") {
-        startPlaybackRef.current(cur, q);
-        return;
+        // A new pass is a new listen: without this the flags stay set from the
+        // first loop and the repeat never counts again.
+        listeningSessionRef.current = { seconds: 0, counted: false, started: false };
+        try {
+          el.currentTime = 0;
+          currentTimeRef.current = 0;
+          setCurrentTime(0);
+          const p = el.play();
+          if (p && typeof p.catch === "function") {
+            p.catch(() => {
+              startPlaybackRef.current(cur, q, 0);
+            });
+          }
+          return;
+        } catch {
+          startPlaybackRef.current(cur, q, 0);
+          return;
+        }
       }
 
       // The queue goes first, in its own order: no shuffle, no suggestions.
@@ -1305,6 +1563,13 @@ export function useAudioPlayer(options: Options = {}) {
       }
       // A finished queue hands back to the list song it interrupted.
       const listCur = finishQueueRef.current() ?? cur;
+
+      // A restored one-track queue is expanded from the live list before the
+      // normal order/sequential logic below decides whether it may wrap.
+      if (q.length <= 1) {
+        const expanded = rehydrateRestoredQueueRef.current();
+        if (expanded) q = expanded;
+      }
 
       // Shuffled progress owns the order; never fall into natural logic.
       if (orderIdsRef.current) {
@@ -1383,6 +1648,8 @@ export function useAudioPlayer(options: Options = {}) {
     return () => {
       window.clearInterval(listeningTimer);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pagehide", handlePageHide);
+      flushWrappedSeconds(true);
       el.pause();
       el.removeEventListener("timeupdate", handleTimeUpdate);
       el.removeEventListener("loadedmetadata", handleLoadedMetadata);
@@ -1414,31 +1681,44 @@ export function useAudioPlayer(options: Options = {}) {
       }
       audioRef.current = null;
     };
-  }, [recordListening, recordPlaylistFromContext]);
+  }, [recordListening, recordPlaylistFromContext, flushWrappedSeconds]);
 
-    // Hydration safety: the stored remix is read async after mount
-    // (same cancellable pattern as locale-provider).
+  // Pulled settings must not be considered until both stored choices are read.
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve()
-      .then(() => readStoredRemix())
-      .then((stored) => {
+      .then(() => [readStoredRemix(), readStoredEq()] as const)
+      .then(([storedRemix, storedEq]) => {
         if (cancelled) return;
-        if (stored === null) return;
-        generalRemixRef.current = stored;
-        entryRemixRef.current = stored;
-        remixRef.current = stored;
-        setRemixState(stored);
-        const el = audioRef.current;
-        if (el) applySpeedToElement(el, stored.speed, isVideoTrack(currentRef.current));
-        const chain = chainRef.current;
-        if (chain) {
-          try {
-            chain.apply(stored);
-          } catch {
-            // ignore
+        if (storedRemix !== null) {
+          generalRemixRef.current = storedRemix;
+          entryRemixRef.current = storedRemix;
+          remixRef.current = storedRemix;
+          setRemixState(storedRemix);
+          const el = audioRef.current;
+          if (el) applySpeedToElement(el, storedRemix.speed, isVideoTrack(currentRef.current));
+          const chain = chainRef.current;
+          if (chain) {
+            try {
+              chain.apply(storedRemix);
+            } catch {
+              // ignore
+            }
           }
         }
+        if (storedEq !== null) {
+          eqRef.current = storedEq;
+          setEqState(storedEq);
+          const chain = chainRef.current;
+          if (chain) {
+            try {
+              chain.applyEq(storedEq);
+            } catch {
+              // ignore
+            }
+          }
+        }
+        setSettingsHydrated(true);
       });
     return () => {
       cancelled = true;
@@ -1460,30 +1740,6 @@ export function useAudioPlayer(options: Options = {}) {
       }
     }
   }, [remix]);
-
-  // Same pattern for the equalizer: read from storage after mount, applied
-  // to the live chain on every change.
-  useEffect(() => {
-    let cancelled = false;
-    void Promise.resolve()
-      .then(() => readStoredEq())
-      .then((stored) => {
-        if (cancelled || stored === null) return;
-        eqRef.current = stored;
-        setEqState(stored);
-        const chain = chainRef.current;
-        if (chain) {
-          try {
-            chain.applyEq(stored);
-          } catch {
-            // ignore
-          }
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   useEffect(() => {
     const chain = chainRef.current;
@@ -1642,6 +1898,15 @@ export function useAudioPlayer(options: Options = {}) {
    */
   const preparePlayback = useCallback(
     (track: Track, position: number, storedContextKey: string, pool: Track[]) => {
+      if (!modesLoadedRef.current) {
+        const storedShuffle = loadShuffleMode();
+        shuffleModeRef.current = storedShuffle;
+        setShuffleMode(storedShuffle);
+        const storedRepeat = loadRepeatMode();
+        repeatModeRef.current = storedRepeat;
+        setRepeatMode(storedRepeat);
+        modesLoadedRef.current = true;
+      }
       resolveAbortRef.current?.abort();
       resolveAbortRef.current = null;
       requestRef.current += 1;
@@ -1661,7 +1926,13 @@ export function useAudioPlayer(options: Options = {}) {
         storedContextKey,
         pool,
         similarityRef.current.playlists,
+        {
+          likedIds: options.likedIds,
+          idMapping: options.idMapping,
+          resolveContextTracks: options.resolveContextTracks,
+        },
       );
+      restoredContextRef.current = { contextKey: storedContextKey, trackId: track.id };
       fallbackQueueRef.current = pool;
       standaloneContextRef.current =
         storedContextKey.startsWith("search:") ||
@@ -1687,7 +1958,7 @@ export function useAudioPlayer(options: Options = {}) {
       // The restored track resolves its own remix exactly as a fresh start
       // would; without this the general preset played instead and the saved
       // per-track setting was silently ignored.
-      const nextRemix = readTrackRemixForTrack(track) ?? generalRemixRef.current;
+      const nextRemix = capSongPlaybackSpeed(readTrackRemixForTrack(track) ?? generalRemixRef.current, track);
       remixRef.current = nextRemix;
       setRemixState(nextRemix);
 
@@ -1710,31 +1981,107 @@ export function useAudioPlayer(options: Options = {}) {
         loadedTrackIdRef.current = null;
       }
     },
-    [setupContext],
+    [setupContext, options.likedIds, options.idMapping, options.resolveContextTracks],
   );
+
+  const rehydrateRestoredQueue = useCallback((): Track[] | null => {
+    const restored = restoredContextRef.current;
+    if (!restored) return null;
+    const current = currentRef.current;
+    if (!current || current.id !== restored.trackId) return null;
+    if (contextKeyRef.current !== restored.contextKey) return null;
+    if (!isExpandableContextKey(restored.contextKey)) return null;
+    if (queueRef.current.length > 1) return queueRef.current;
+    const resolved = restoreQueueForContext(
+      current,
+      restored.contextKey,
+      options.pool ?? [],
+      options.playlists ?? [],
+      {
+        likedIds: options.likedIds,
+        idMapping: options.idMapping,
+        resolveContextTracks: options.resolveContextTracks,
+      },
+    );
+    if (resolved.length <= 1) return null;
+    setupContext(resolved, current.id);
+    return queueRef.current.length > 1 ? queueRef.current : null;
+  }, [
+    options.pool,
+    options.playlists,
+    options.likedIds,
+    options.idMapping,
+    options.resolveContextTracks,
+    setupContext,
+  ]);
+  rehydrateRestoredQueueRef.current = rehydrateRestoredQueue;
 
   useEffect(() => {
     if (restoredSessionRef.current || options.restoreReady === false) return;
-    restoredSessionRef.current = true;
     // Something already started while the library was still loading: the
     // restore would pause it and load the old session in its place.
-    if (currentRef.current) return;
-    const stored = loadPlaybackSession();
-    if (!stored) return;
-    const pool = options.pool ?? [];
-    const track = resolvePlaybackTrack(stored, pool);
-    if (!track) {
-      clearPlaybackSession();
+    if (currentRef.current) {
+      restoredSessionRef.current = true;
       return;
     }
-    let cancelled = false;
-    void Promise.resolve().then(() => {
-      if (!cancelled && !currentRef.current) preparePlayback(track, stored.position, stored.contextKey, pool);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [options.pool, options.restoreReady, preparePlayback]);
+    const stored = loadPlaybackSession();
+    if (!stored) {
+      restoredSessionRef.current = true;
+      return;
+    }
+    const pool = options.pool ?? [];
+    const track = resolvePlaybackTrack(stored, pool, options.idMapping);
+    if (!track) {
+      clearPlaybackSession();
+      restoredSessionRef.current = true;
+      return;
+    }
+    // Synchronous restore: a cancelled microtask used to leave the permanent
+    // guard set while no session was restored, so the next render never tried.
+    preparePlayback(track, stored.position, stored.contextKey, pool);
+    restoredSessionRef.current = true;
+  }, [
+    options.pool,
+    options.restoreReady,
+    options.playlists,
+    options.likedIds,
+    options.idMapping,
+    options.resolveContextTracks,
+    preparePlayback,
+  ]);
+
+  // Playlists can arrive after the library says it is hydrated (slow API,
+  // mobile wake). A one-track restored queue expands silently as soon as the
+  // real list is available; playback is not paused or seeked.
+  useEffect(() => {
+    const restored = restoredContextRef.current;
+    if (!restored) return;
+    const current = currentRef.current;
+    if (!current || current.id !== restored.trackId) return;
+    if (contextKeyRef.current !== restored.contextKey) return;
+    if (queueRef.current.length > 1) return;
+    if (!isExpandableContextKey(restored.contextKey)) return;
+    const resolved = restoreQueueForContext(
+      current,
+      restored.contextKey,
+      options.pool ?? [],
+      options.playlists ?? [],
+      {
+        likedIds: options.likedIds,
+        idMapping: options.idMapping,
+        resolveContextTracks: options.resolveContextTracks,
+      },
+    );
+    if (resolved.length <= 1) return;
+    setupContext(resolved, current.id);
+  }, [
+    options.pool,
+    options.playlists,
+    options.likedIds,
+    options.idMapping,
+    options.resolveContextTracks,
+    setupContext,
+  ]);
 
   const toggle = useCallback(() => {
     const el = audioRef.current;
@@ -1742,6 +2089,11 @@ export function useAudioPlayer(options: Options = {}) {
     if (!el || !track) return;
     if (!canPlayTrack(track)) return;
     if (el.paused) {
+      // Replaying a finished song is a new listen, not the old counted one.
+      if (el.ended) {
+        startPlayback(track, queueRef.current, 0);
+        return;
+      }
       if (loadedTrackIdRef.current !== track.id || !el.getAttribute("src")) {
         const nextQueue = queueRef.current.length > 0 ? queueRef.current : [track];
         startPlayback(track, nextQueue, currentTimeRef.current);
@@ -1902,6 +2254,42 @@ export function useAudioPlayer(options: Options = {}) {
     if (hasUpcoming(pending)) {
       playQueueEntry(upcomingIndex(pending));
       return;
+    }
+    // A restored one-track queue is expanded from the live list first. The
+    // fresh queue and order decide the next song, never the stale render.
+    if (queueRef.current.length <= 1) {
+      const expanded = rehydrateRestoredQueueRef.current();
+      if (expanded) {
+        const freshQueue = queueRef.current;
+        const freshOrder = orderIdsRef.current;
+        const current = currentRef.current;
+        const currentId = current?.id ?? "";
+        if (freshOrder) {
+          if (freshOrder.length <= 0 || freshQueue.length <= 0) return;
+          stepOrdered(1, finishQueue());
+          return;
+        }
+        const index = freshQueue.findIndex((entry) => entry.id === currentId);
+        const next = index >= 0
+          ? freshQueue.slice(index + 1).find(canPlayTrack)
+          : undefined;
+        if (next) {
+          finishQueue();
+          startPlayback(next, freshQueue);
+          return;
+        }
+        // Wrap to an earlier track only when repeat allows it.
+        if (repeatModeRef.current !== "off") {
+          const first = freshQueue.find(
+            (entry) => entry.id !== currentId && canPlayTrack(entry),
+          );
+          if (first) {
+            finishQueue();
+            startPlayback(first, freshQueue);
+            return;
+          }
+        }
+      }
     }
     if (!canGoNext) return;
     // A finished queue hands back to the list song it interrupted.
@@ -2530,8 +2918,11 @@ export function useAudioPlayer(options: Options = {}) {
     [applyOrder, applySmartIds, applyPlayQueue],
   );
 
+  const flushListeningMetrics = useCallback(() => flushWrappedSeconds(true), [flushWrappedSeconds]);
+
   return {
     listeningHistory,
+    flushListeningMetrics,
     mergeListeningHistory,
     queue,
     currentTrack,
@@ -2553,6 +2944,7 @@ export function useAudioPlayer(options: Options = {}) {
     adoptGeneralRemix,
     eq,
     setEq,
+    settingsHydrated,
     leveler,
     setLeveler,
     levelerFailed,

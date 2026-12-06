@@ -170,9 +170,31 @@ export function parsePlaybackSession(raw: string | null): PlaybackSession | null
   }
 }
 
-export function resolvePlaybackTrack(session: PlaybackSession, pool: Track[]): Track | null {
-  const exact = pool.find((track) => track.id === session.trackId);
-  if (exact) return exact;
+/**
+ * Every id a stored track may be found under: itself, the id it was renamed
+ * to, and ids that were renamed to it. Mirrors the queue restore alias rule.
+ */
+function idsForSessionRestore(id: string, idMapping?: Record<string, string>): string[] {
+  const ids = new Set<string>([id]);
+  const mapped = idMapping?.[id];
+  if (mapped) ids.add(mapped);
+  for (const [from, to] of Object.entries(idMapping ?? {})) {
+    if (to === id) ids.add(from);
+  }
+  return [...ids];
+}
+
+export function resolvePlaybackTrack(
+  session: PlaybackSession,
+  pool: Track[],
+  idMapping?: Record<string, string>,
+): Track | null {
+  const ids = idsForSessionRestore(session.trackId, idMapping);
+
+  for (const id of ids) {
+    const exact = pool.find((track) => track.id === id);
+    if (exact) return exact;
+  }
 
   if (session.fileName) {
     const byFile = pool.find(
@@ -181,10 +203,12 @@ export function resolvePlaybackTrack(session: PlaybackSession, pool: Track[]): T
     if (byFile) return byFile;
   }
 
-  const byExternalId = pool.find(
-    (track) => track.source === "local" && track.externalId === session.trackId,
-  );
-  if (byExternalId) return byExternalId;
+  for (const id of ids) {
+    const byExternalId = pool.find(
+      (track) => track.source === "local" && track.externalId === id,
+    );
+    if (byExternalId) return byExternalId;
+  }
 
   if (!session.stream) return null;
   const stream = session.stream;

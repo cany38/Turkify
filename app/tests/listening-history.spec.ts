@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import {
@@ -7,6 +9,11 @@ import {
   remapListeningHistoryKeys,
   type ListeningHistory,
 } from "../src/lib/listening-history";
+import {
+  applyPlaylistHistoryTombstones,
+  mergeListeningHistorySnapshots,
+  PLAYLIST_HISTORY_TOMBSTONES_KEY,
+} from "../src/hooks/use-audio-player";
 
 const track = (id: string) => ({ id });
 const playlist = (id: string) => ({ id });
@@ -97,4 +104,63 @@ test("a mapping that moves nothing reports no change", () => {
       { "disk-gone.mp3": "download-copy-123" },
     ),
   ).toBeNull();
+});
+
+test("cross-tab merge keeps the higher count and the later timestamp", () => {
+  const merged = mergeListeningHistorySnapshots(
+    {
+      song: { count: 2, lastPlayed: 100 },
+      "playlist:mix": { count: 1, lastPlayed: 50 },
+    },
+    {
+      song: { count: 5, lastPlayed: 80 },
+      other: { count: 1, lastPlayed: 200 },
+    },
+    {
+      song: { count: 3, lastPlayed: 150 },
+    },
+  );
+
+  expect(merged).toEqual({
+    song: { count: 5, lastPlayed: 150 },
+    "playlist:mix": { count: 1, lastPlayed: 50 },
+    other: { count: 1, lastPlayed: 200 },
+  });
+});
+
+test("cross-tab merge ignores malformed entries", () => {
+  const merged = mergeListeningHistorySnapshots({
+    bad: null,
+    negative: { count: -1, lastPlayed: 5 },
+    good: { count: 1, lastPlayed: 1 },
+  } as unknown as ListeningHistory);
+
+  expect(merged).toEqual({ good: { count: 1, lastPlayed: 1 } });
+});
+
+test("a playlist tombstone removes the key and leaves songs alone", () => {
+  const history: ListeningHistory = {
+    song: { count: 4, lastPlayed: 10 },
+    "playlist:mix": { count: 9, lastPlayed: 20 },
+  };
+
+  const next = applyPlaylistHistoryTombstones(history, { "playlist:mix": 30 });
+  expect(next).toEqual({ song: { count: 4, lastPlayed: 10 } });
+  expect(next).not.toBe(history);
+
+  expect(applyPlaylistHistoryTombstones(history, {})).toBe(history);
+  expect(applyPlaylistHistoryTombstones(history, { song: 30 })).toBe(history);
+});
+
+test("the player listens for cross-tab history and tombstone updates", () => {
+  expect(PLAYLIST_HISTORY_TOMBSTONES_KEY).toContain("tombstone");
+  const source = fs.readFileSync(
+    path.join(process.cwd(), "src", "hooks", "use-audio-player.ts"),
+    "utf8",
+  );
+  expect(source).toContain('window.addEventListener("storage", handleStorage)');
+  expect(source).toContain("mergeListeningHistorySnapshots(");
+  expect(source).toContain("persistListeningHistory(next);");
+  expect(source).toContain("writePlaylistHistoryTombstones(tombstones)");
+  expect(source).toContain("readPlaylistHistoryTombstones()");
 });
