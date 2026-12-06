@@ -109,12 +109,14 @@ function yearlyTrackDetails(entry: Record<string, unknown>): Partial<WrappedSour
   const album = safeText(entry.album, 500);
   const cover = safeText(entry.cover, 2048);
   const duration = safeCount(entry.duration);
+  const externalId = safeText(entry.externalId, 512);
   return {
     ...(title ? { title } : {}),
     ...(artist !== undefined ? { artist } : {}),
     ...(album !== undefined ? { album } : {}),
     ...(cover !== undefined ? { cover } : {}),
     ...(duration > 0 ? { duration } : {}),
+    ...(externalId ? { externalId } : {}),
   };
 }
 
@@ -216,6 +218,7 @@ export function addYearlyListen(
   const track = previous.tracks[trackId] ?? { plays: 0, seconds: 0, lastPlayed: 0 };
   const hours = [...previous.hours];
   const months = [...previous.months];
+  const externalId = safeText(details?.externalId, 512);
   hours[date.getHours()] = (hours[date.getHours()] ?? 0) + 1;
   months[date.getMonth()] = (months[date.getMonth()] ?? 0) + 1;
   return {
@@ -232,6 +235,7 @@ export function addYearlyListen(
                 album: details.album,
                 cover: details.cover,
                 duration: details.duration,
+                ...(externalId ? { externalId } : {}),
               }
             : {}),
           plays: track.plays + 1,
@@ -445,6 +449,7 @@ function storedSourceTrack(id: string, stored: WrappedYearlyTrack): WrappedSourc
     album: stored.album ?? "",
     cover: stored.cover ?? "",
     duration: finiteDuration(stored.duration),
+    ...(stored.externalId ? { externalId: stored.externalId } : {}),
   };
 }
 
@@ -563,8 +568,10 @@ function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
     if (!track.title.trim() || !track.artist.trim()) return null;
     return `${matchText(track.title)}\u0000${matchText(track.artist)}`;
   };
+  const liveTrackKeys = new Set<string>();
   for (const track of input.tracks) {
     const trackKey = canonicalId(track.id);
+    liveTrackKeys.add(trackKey);
     if (track.externalId) addUnique(aliasToTrackKey, ambiguousAliases, track.externalId, trackKey);
     const fileNames = [track.fileName, ...(track.previousFileNames ?? [])]
       .filter((name): name is string => typeof name === "string" && name.length > 0);
@@ -580,10 +587,34 @@ function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
       }
     }
   }
-  const groupId = (id: string, source?: WrappedSourceTrack, matchMetadata = false): string => {
+  const resolveAlias = (id: string): string | undefined => {
     const key = canonicalId(id);
     const exact = aliasToTrackKey.get(key);
     if (exact) return exact;
+    const stem = diskStem(key);
+    return stem ? aliasToTrackKey.get(stem) : undefined;
+  };
+  // A deleted download still owns its streamed identity. Add that alias only
+  // when no live track already owns it; live aliases always win.
+  const liveAliasKeys = new Set(aliasToTrackKey.keys());
+  const liveAmbiguousAliases = new Set(ambiguousAliases);
+  for (const [key, stored] of storedByCanonical) {
+    const source = storedSourceTrack(stored.id, stored.entry);
+    if (!source.externalId) continue;
+    const externalKey = canonicalId(source.externalId);
+    if (liveAliasKeys.has(externalKey) || liveAmbiguousAliases.has(externalKey)) continue;
+    const target = resolveAlias(key) ?? canonicalId(stored.id);
+    addUnique(aliasToTrackKey, ambiguousAliases, externalKey, target);
+  }
+  const groupId = (id: string, source?: WrappedSourceTrack, matchMetadata = false, stored = false): string => {
+    const key = canonicalId(id);
+    const exact = aliasToTrackKey.get(key);
+    if (exact) return exact;
+    if (stored && liveTrackKeys.has(key)) return key;
+    const external = stored && source?.externalId
+      ? aliasToTrackKey.get(canonicalId(source.externalId))
+      : undefined;
+    if (external) return external;
     const stem = diskStem(key);
     const stemMatch = stem ? aliasToTrackKey.get(stem) : undefined;
     if (stemMatch) return stemMatch;
@@ -597,9 +628,9 @@ function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
     const pair = titleArtist(track);
     if (pair) addUnique(titleArtistToTrackKey, ambiguousTitleArtists, pair, groupId(track.id, track));
   }
-  const addSourceId = (id: string, source?: WrappedSourceTrack, matchMetadata = false) => {
+  const addSourceId = (id: string, source?: WrappedSourceTrack, matchMetadata = false, stored = false) => {
     const key = canonicalId(id);
-    const group = groupId(key, source, matchMetadata);
+    const group = groupId(key, source, matchMetadata, stored);
     const sources = sourceIdsByGroup.get(group) ?? new Set<string>();
     sources.add(key);
     sourceIdsByGroup.set(group, sources);
@@ -619,7 +650,7 @@ function rankTrackRows(input: WrappedMergeInput): WrappedTrackStat[] {
   for (const [key, stored] of storedByCanonical) {
     const source = storedSourceTrack(stored.id, stored.entry);
     if (!byId.has(key)) byId.set(key, source);
-    addSourceId(key, source, true);
+    addSourceId(key, source, true, true);
   }
 
   // Every song listened to this year is counted, even when its file is gone
