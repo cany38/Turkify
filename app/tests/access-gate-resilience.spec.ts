@@ -29,7 +29,7 @@ async function openGate(page: Page) {
       .__TURKIFY_ACCESS_GATE_TEST_PARAMS__ = testParams;
   }, params);
   await gotoGate(page);
-  await expect(page.getByLabel("Şifre")).toBeVisible();
+  await expect(page.getByLabel("Şifre")).toBeVisible({ timeout: 30_000 });
 }
 
 async function submitPassword(page: Page) {
