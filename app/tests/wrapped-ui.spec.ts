@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { markDesktop } from "./update-fixtures";
 
-const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://127.0.0.1:3413";
+const APP_URL = process.env.TURKIFY_TEST_URL ?? `http://127.0.0.1:${process.env.TURKIFY_TEST_PORT ?? "3402"}`;
 const SCREENSHOTS = path.resolve(__dirname, "../../../docs/plans/r12-screenshots");
 const DECEMBER = new Date("2026-12-15T20:30:00");
 const JANUARY = new Date("2027-01-01T00:05:00");
@@ -37,8 +37,8 @@ function mediaList() {
   }));
 }
 
-async function mockLibrary(page: Page, metadata = true) {
-  await page.route("**/api/media/list", (route) => route.fulfill({ status: 200, json: mediaList() }));
+async function mockLibrary(page: Page, metadata = true, tracks: ReturnType<typeof mediaList> = mediaList()) {
+  await page.route("**/api/media/list", (route) => route.fulfill({ status: 200, json: tracks }));
   await page.route("**/api/media?f=*.mp3", (route) => route.fulfill({ status: 204 }));
   await page.route("**/api/device-keys?pulled=1", (route) => route.fulfill({ status: 200, json: { bundle: null } }));
   await page.route("**/api/library", async (route) => {
@@ -85,7 +85,7 @@ async function mockLibrary(page: Page, metadata = true) {
   }));
 }
 
-async function prepare(page: Page, when = DECEMBER, history = HISTORY, metadata = true) {
+async function prepare(page: Page, when = DECEMBER, history = HISTORY, metadata = true, tracks: ReturnType<typeof mediaList> = mediaList()) {
   fs.mkdirSync(SCREENSHOTS, { recursive: true });
   await page.clock.setFixedTime(when);
   await page.addInitScript(({ listening }) => {
@@ -95,7 +95,7 @@ async function prepare(page: Page, when = DECEMBER, history = HISTORY, metadata 
     localStorage.setItem("turkify:listening-history:v1", JSON.stringify(listening));
     sessionStorage.setItem("turkify-r12-seeded", "1");
   }, { listening: history });
-  await mockLibrary(page, metadata);
+  await mockLibrary(page, metadata, tracks);
   await page.goto(APP_URL);
   await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
 }
@@ -232,8 +232,15 @@ test("the story advances through six cards, saves a real PNG and switches langua
   await expect(page.getByText("2026 Özetin")).toBeVisible();
   await expect(page.getByText("Dinlenen Dakika")).toBeVisible();
   await expect(page.getByText("Turkish Pop").first()).toBeVisible();
-  await expect(page.getByRole("button", { name: "Sesi kapat" })).toBeVisible();
-  await expect(page.getByTestId("wrapped-now-playing")).toContainText("♪");
+  const audioControl = page.getByTestId("wrapped-mute");
+  await expect(audioControl).toBeVisible();
+  const audioLabel = await audioControl.getAttribute("aria-label");
+  expect(["Çal", "Sesi kapat"]).toContain(audioLabel);
+  if (audioLabel === "Sesi kapat") {
+    await expect(page.getByTestId("wrapped-now-playing")).toContainText("♪");
+  } else {
+    await expect(page.getByTestId("wrapped-now-playing")).toHaveCount(0);
+  }
 
   const [download] = await Promise.all([
     page.waitForEvent("download"),
@@ -370,6 +377,79 @@ test("mobile summary keeps its heading reachable at scrollTop zero", async ({ pa
   expect(await scroll.evaluate((node) => node.scrollTop)).toBe(0);
 });
 
+test("Space activates the focused Wrapped button instead of pausing the story", async ({ page }) => {
+  await prepare(page);
+  await openWrapped(page);
+  const close = page.getByRole("button", { name: "Wrapped’ı kapat" });
+  await close.focus();
+  await page.keyboard.press("Space");
+
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("Wrapped hides audio controls when stats have no playable track", async ({ page }) => {
+  await prepare(page, DECEMBER, HISTORY, true, []);
+  await openWrapped(page);
+
+  await expect(page.getByTestId("wrapped-slide-1")).toHaveAttribute("aria-hidden", "false");
+  await expect(page.getByTestId("wrapped-mute")).toHaveCount(0);
+  await expect(page.getByTestId("wrapped-now-playing")).toHaveCount(0);
+});
+
+test("autoplay-blocked Wrapped shows a play control until the user starts audio", async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = window as unknown as { __wrappedBlockPlay?: boolean };
+    host.__wrappedBlockPlay = true;
+    HTMLMediaElement.prototype.play = function play() {
+      if (host.__wrappedBlockPlay) {
+        return Promise.reject(new DOMException("Autoplay blocked", "NotAllowedError"));
+      }
+      return Promise.resolve();
+    };
+  });
+  await prepare(page);
+  await openWrapped(page);
+
+  const control = page.getByTestId("wrapped-mute");
+  await expect(control).toHaveAttribute("aria-label", "Çal");
+  await expect(page.getByTestId("wrapped-now-playing")).toHaveCount(0);
+
+  await page.evaluate(() => {
+    (window as unknown as { __wrappedBlockPlay?: boolean }).__wrappedBlockPlay = false;
+  });
+  await control.click();
+
+  await expect(control).toHaveAttribute("aria-label", "Sesi kapat");
+  await expect(page.getByTestId("wrapped-now-playing")).toBeVisible();
+});
+
+test("artist and Top 3 entrance animations start on activation and foil tilt survives", async ({ page }) => {
+  await prepare(page);
+  await openWrapped(page);
+  const foil = page.locator(".wrapped-foil-card");
+  const collage = page.locator(".wrapped-collage__card").first();
+
+  await expect(foil).toHaveCSS("animation-name", "none");
+  await expect(collage).toHaveCSS("animation-name", "none");
+
+  await page.getByRole("button", { name: "3. kart" }).click();
+  await expect(page.getByTestId("wrapped-slide-3")).toHaveAttribute("aria-hidden", "false");
+  await expect(foil).toHaveCSS("animation-name", "wrapped-card-arrive");
+  await foil.evaluate(async (node) => {
+    await Promise.all(node.getAnimations().map((animation) => animation.finished));
+  });
+  const before = await foil.evaluate((node) => getComputedStyle(node).transform);
+  await page.locator(".wrapped-foil-wrap").evaluate((node) => {
+    (node as HTMLElement).style.setProperty("--wrapped-tilt-x", "12deg");
+    (node as HTMLElement).style.setProperty("--wrapped-tilt-y", "-10deg");
+  });
+  await expect.poll(() => foil.evaluate((node) => getComputedStyle(node).transform)).not.toBe(before);
+
+  await page.getByRole("button", { name: "5. kart" }).click();
+  await expect(page.getByTestId("wrapped-slide-5")).toHaveAttribute("aria-hidden", "false");
+  await expect(collage).toHaveCSS("animation-name", "wrapped-collage-in");
+});
+
 test("save as story asks where to write the PNG", async ({ page }) => {
   test.setTimeout(90_000);
   await markDesktop(page);
@@ -447,6 +527,9 @@ test("desktop landscape keeps one centered column and phones stay stacked", asyn
   await page.setViewportSize(viewport);
   await prepare(page);
   await openWrapped(page);
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
   await page.keyboard.press("Space");
 
   const activeSlide = async (index: number) => {
