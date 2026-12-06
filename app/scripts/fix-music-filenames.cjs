@@ -19,12 +19,21 @@ const LIBRARY_FILE = ".turkify-library.json";
 
 /* Bilincli kopya: src/lib/html-entities.ts ice aktarilamaz (TypeScript),
  * bu yuzden cozme mantigi burada aynen tekrar yazildi. */
+/* Code point, not code unit: `String.fromCharCode(0x1F600)` truncates to the
+ * private-use U+F600. Invalid/surrogate references stay as written. */
+function codePointEntity(code, radix, original) {
+  const codePoint = parseInt(code, radix);
+  if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) return original;
+  if (codePoint >= 0xd800 && codePoint <= 0xdfff) return original;
+  return String.fromCodePoint(codePoint);
+}
+
 function decodeHtmlEntities(value) {
   return value
     // Noktali virgul istege bagli: yt-dlp dosya adini sanitize ederken ";"
     // dusurebiliyor, o yuzden diskte "&#39s" gibi yarim kacislar olusuyor.
-    .replace(/&#(\d+);?/g, (_, code) => String.fromCharCode(parseInt(code, 10)))
-    .replace(/&#x([0-9a-f]+);?/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
+    .replace(/&#(\d+);?/g, (match, code) => codePointEntity(code, 10, match))
+    .replace(/&#x([0-9a-f]+);?/gi, (match, code) => codePointEntity(code, 16, match))
     .replace(/&quot;/g, '"')
     .replace(/&apos;/g, "'")
     .replace(/&lt;/g, "<")
@@ -58,6 +67,54 @@ function resolveAvailableName(dir, desired, claimed) {
   return `${stem} (${Date.now()})${ext}`;
 }
 
+/* Atomically claims `target` without replacing an existing file. `renameSync`
+ * has no no-replace form: a check-then-rename lets another process create the
+ * target in between and this script could overwrite it. Hard-link first, then
+ * drop the source, matching musics-dir.ts; COPYFILE_EXCL is the fallback. */
+function tryMoveNoReplace(source, target) {
+  let claimedTarget = false;
+  try {
+    fs.linkSync(source, target);
+    claimedTarget = true;
+  } catch (err) {
+    if (err && err.code === "EEXIST") return false;
+    if (!err || !["EXDEV", "EPERM", "EOPNOTSUPP", "ENOTSUP"].includes(err.code)) throw err;
+    try {
+      fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+      claimedTarget = true;
+    } catch (copyErr) {
+      if (copyErr && copyErr.code === "EEXIST") return false;
+      throw copyErr;
+    }
+  }
+  try {
+    fs.unlinkSync(source);
+  } catch (err) {
+    // Do not leave a second copy behind if the source could not be removed.
+    if (claimedTarget) {
+      try { fs.unlinkSync(target); } catch { /* best effort */ }
+    }
+    throw err;
+  }
+  return true;
+}
+
+function renameWithUniqueName(dir, from, desired, claimed) {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    const target = resolveAvailableName(dir, desired, claimed);
+    claimed.add(target);
+    try {
+      if (tryMoveNoReplace(path.join(dir, from), path.join(dir, target))) return target;
+    } catch (err) {
+      claimed.delete(target);
+      throw err;
+    }
+    // A racing writer took the name after the check; the claim failed, so
+    // leave it reserved and let the next iteration pick the next suffix.
+  }
+  throw new Error(`Kullanilabilir ad bulunamadi: ${desired}`);
+}
+
 /* JSON dosyasini BOM'lu olsa bile okur; yoksa ya da bozuksa null doner. */
 function readJsonFile(filePath) {
   try {
@@ -80,15 +137,18 @@ function writeJsonFile(filePath, value) {
  * `.turkify-library.json` icindeki `disk-<ad>` kimliklerine uygular.
  * Uygulamanin kendi esitleme mantigiyla ayni eslemeyi kurar: ust veride
  * libraryId varsa `download-<libraryId>`, yoksa `disk-<yeniAd>`. */
-function updateMetadata(renames) {
-  const metaPath = path.join(MUSICS_DIR, META_FILE);
-  const libraryPath = path.join(MUSICS_DIR, LIBRARY_FILE);
+function updateMetadata(renames, dir = MUSICS_DIR) {
+  const metaPath = path.join(dir, META_FILE);
+  const libraryPath = path.join(dir, LIBRARY_FILE);
 
-  // Once dosya adini takip eden varsayilan esleme; ust veri varsa uzerine yazilir.
+  // A target can be a name another rename just vacated. Reserve every source
+  // mapping first, and never let a target self-map overwrite a different
+  // file's source mapping: X->Y followed by Z->X must not turn the old X id
+  // into the Z file that now sits at X.
+  const sourceNames = new Set(renames.map(({ from }) => from));
   const mapping = {};
   for (const { from, to } of renames) {
     mapping[`disk-${from}`] = `disk-${to}`;
-    mapping[`disk-${to}`] = `disk-${to}`;
   }
 
   const meta = readJsonFile(metaPath);
@@ -107,8 +167,13 @@ function updateMetadata(renames) {
           ? `download-${entry.libraryId}`
           : `disk-${to}`;
       mapping[`disk-${from}`] = stableId;
-      mapping[`disk-${to}`] = stableId;
-      for (const name of previousFileNames) mapping[`disk-${name}`] = stableId;
+      if (!sourceNames.has(to)) mapping[`disk-${to}`] = stableId;
+      for (const name of previousFileNames) {
+        // A previous name may now belong to another file in this batch; its
+        // source mapping wins over this entry's history.
+        if (sourceNames.has(name)) continue;
+        mapping[`disk-${name}`] = stableId;
+      }
     }
     if (metaChanged) writeJsonFile(metaPath, meta);
   }
@@ -197,24 +262,24 @@ function main() {
     }
     // Eski ad bosaldi; ayni turdaki hedef cakisma kontrolu gercek duruma gore yapilir.
     claimed.delete(fileName);
-    const target = resolveAvailableName(MUSICS_DIR, fixed, claimed);
-    claimed.add(target);
     if (dryRun) {
+      const target = resolveAvailableName(MUSICS_DIR, fixed, claimed);
+      claimed.add(target);
       console.log(`"${fileName}" -> "${target}"`);
-    } else {
-      try {
-        fs.renameSync(path.join(MUSICS_DIR, fileName), path.join(MUSICS_DIR, target));
-        console.log(`"${fileName}" -> "${target}"`);
-      } catch (err) {
-        console.error(`Yeniden adlandirilamadi: "${fileName}" (${err && err.message ? err.message : err})`);
-        claimed.delete(target);
-        claimed.add(fileName);
-        skipped += 1;
-        continue;
-      }
-      renames.push({ from: fileName, to: target });
+      changed += 1;
+      continue;
     }
-    changed += 1;
+    try {
+      const target = renameWithUniqueName(MUSICS_DIR, fileName, fixed, claimed);
+      console.log(`"${fileName}" -> "${target}"`);
+      renames.push({ from: fileName, to: target });
+      changed += 1;
+    } catch (err) {
+      console.error(`Yeniden adlandirilamadi: "${fileName}" (${err && err.message ? err.message : err})`);
+      claimed.add(fileName);
+      skipped += 1;
+      continue;
+    }
   }
 
   if (!dryRun && renames.length > 0) {
@@ -237,4 +302,10 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { decodeHtmlEntities, fixFileName };
+module.exports = {
+  decodeHtmlEntities,
+  fixFileName,
+  updateMetadata,
+  tryMoveNoReplace,
+  renameWithUniqueName,
+};
