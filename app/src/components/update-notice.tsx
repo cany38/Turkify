@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { UPDATER_ENABLED } from "../lib/build-flavor";
 import {
@@ -12,9 +12,30 @@ import {
 import { CloseIcon } from "./icons";
 import { useI18n } from "./locale-provider";
 
+const DISMISSED_UPDATE_VERSION_KEY = "turkify:update-notice-dismissed:v1";
+const AUTO_DISMISS_MS = 12_000;
+
+function readDismissedUpdateVersion(): string | null {
+  try {
+    if (typeof window === "undefined") return null;
+    return window.localStorage.getItem(DISMISSED_UPDATE_VERSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeDismissedUpdateVersion(version: string): void {
+  try {
+    window.localStorage.setItem(DISMISSED_UPDATE_VERSION_KEY, version);
+  } catch {
+    // Storage may be blocked; the in-memory dismissal still applies.
+  }
+}
+
 /**
  * A short-lived update nudge on the home screen. The checked update stays in
  * Settings; this only points at it. Clicking the message opens that section.
+ * Dismissal is remembered per version so a remount cannot bring it back.
  */
 export function UpdateNotice({ onOpenSettings }: { onOpenSettings?: () => void }) {
   const { t } = useI18n();
@@ -23,34 +44,66 @@ export function UpdateNotice({ onOpenSettings }: { onOpenSettings?: () => void }
     getUpdateSnapshot,
     getServerUpdateSnapshot,
   );
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(() =>
+    readDismissedUpdateVersion(),
+  );
+  const [autoReadyVersion, setAutoReadyVersion] = useState<string | null>(null);
+  const noticeRef = useRef<HTMLDivElement | null>(null);
+
+  const status = snapshot.status;
+  const available = status?.available === true && status.version !== null;
+  const version = status?.version ?? null;
+  const dismissed = version !== null && dismissedVersion === version;
+  const autoDismissReady = version !== null && autoReadyVersion === version;
 
   useEffect(() => {
     if (!UPDATER_ENABLED) return;
     startUpdateCenter();
   }, []);
 
-  const available = snapshot.status?.available === true && snapshot.status.version !== null;
+  const dismiss = useCallback((nextVersion: string) => {
+    setDismissedVersion(nextVersion);
+    writeDismissedUpdateVersion(nextVersion);
+  }, []);
 
   useEffect(() => {
-    if (!available) return;
-    const timer = window.setTimeout(() => setDismissed(true), 12_000);
+    if (!UPDATER_ENABLED || !available || version === null || dismissed) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const root = noticeRef.current;
+      if (root?.contains(document.activeElement)) {
+        // Hiding a focused notice would drop focus to the body. Wait until
+        // focus leaves, then dismiss on the blur handler below.
+        setAutoReadyVersion(version);
+        return;
+      }
+      dismiss(version);
+    }, AUTO_DISMISS_MS);
     return () => window.clearTimeout(timer);
-  }, [available, snapshot.status?.version]);
+  }, [available, dismissed, version, dismiss]);
 
-  if (!UPDATER_ENABLED || dismissed || snapshot.host !== true || !available) return null;
+  if (!UPDATER_ENABLED || snapshot.host !== true || !available || version === null) {
+    return null;
+  }
+  if (dismissed) return null;
 
-  const version = snapshot.status?.version ?? "";
   const open = () => {
     if (onOpenSettings === undefined) return;
-    setDismissed(true);
+    dismiss(version);
     onOpenSettings();
   };
 
   return (
     <div className="pointer-events-none fixed right-3 top-3 z-[80] w-[min(92vw,23rem)] sm:right-5 sm:top-5">
       <div
+        ref={noticeRef}
         role="status"
+        onBlur={(event) => {
+          if (!autoDismissReady || dismissed) return;
+          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+          dismiss(version);
+        }}
         className="pointer-events-auto rounded-2xl border border-[#3A3A3A] bg-[#1B1B1B] p-3 shadow-[0_16px_40px_rgba(0,0,0,0.55)]"
       >
         <div className="flex items-start gap-2">
@@ -69,7 +122,7 @@ export function UpdateNotice({ onOpenSettings }: { onOpenSettings?: () => void }
           </button>
           <button
             type="button"
-            onClick={() => setDismissed(true)}
+            onClick={() => dismiss(version)}
             aria-label={t.updates.noticeDismiss}
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] hover:bg-[#333333] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
           >

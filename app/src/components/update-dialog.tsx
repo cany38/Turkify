@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 
 import { formatUpdateDate } from "../lib/update";
@@ -22,19 +22,69 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
     getServerUpdateSnapshot,
   );
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
   const status = snapshot.status;
-  if (!open || typeof document === "undefined" || status?.available !== true || status.supported !== true) {
-    return null;
-  }
+  const visible =
+    open &&
+    typeof document !== "undefined" &&
+    status?.available === true &&
+    status.supported === true;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!visible) return;
+    const active = document.activeElement;
+    openerRef.current = active instanceof HTMLElement ? active : null;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => {
+      const opener = openerRef.current;
+      openerRef.current = null;
+      if (opener && document.contains(opener)) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const root = dialogRef.current;
+      if (!root) return;
+      const focusables = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => !el.hasAttribute("disabled"));
+      if (focusables.length === 0) {
+        event.preventDefault();
+        root.focus({ preventScroll: true });
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (event.shiftKey) {
+        if (active === first || active === root || !root.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || active === root || !root.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [visible, onClose]);
+
+  if (!visible) return null;
 
   const install = snapshot.install;
   const notes = status.notesI18n?.[locale] ?? status.notes;
@@ -53,10 +103,12 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="update-dialog-title"
-        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#343434] bg-[#181818] p-5 shadow-2xl sm:p-6"
+        tabIndex={-1}
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-[#343434] bg-[#181818] p-5 shadow-2xl focus:outline-none sm:p-6"
       >
         <div className="flex items-start gap-4">
           <div className="min-w-0 flex-1">
@@ -68,6 +120,7 @@ export function UpdateDialog({ open, onClose }: { open: boolean; onClose: () => 
             </h2>
           </div>
           <button
+            ref={closeRef}
             type="button"
             onClick={onClose}
             aria-label={t.updates.close}
