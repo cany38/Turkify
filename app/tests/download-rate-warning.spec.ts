@@ -7,6 +7,7 @@ import {
   getDownloadCount,
   initialDownloadRateWarningState,
   recordSuccessfulDownload,
+  refreshDownloadRateWarning,
 } from "../src/lib/download-rate-warning";
 
 function addDownloads(
@@ -61,4 +62,13 @@ test("counts only downloads inside the rolling one-hour window", () => {
 
   expect(getDownloadCount(state, now + DOWNLOAD_WINDOW_MS + 1)).toBe(250);
   expect(state.activeWarning).toBeNull();
+});
+
+test("invalid or future last-warning timestamps never suppress the warning", () => {
+  const now = 4_000_000;
+  const downloads = Array.from({ length: DOWNLOAD_WARNING_THRESHOLD + 1 }, () => now);
+  for (const lastWarningAt of [Number.POSITIVE_INFINITY, now + 1, Number.NaN]) {
+    const state = refreshDownloadRateWarning({ downloads, lastWarningAt, activeWarning: null }, now);
+    expect(state.activeWarning).toEqual({ shownAt: now, count: DOWNLOAD_WARNING_THRESHOLD + 1 });
+  }
 });

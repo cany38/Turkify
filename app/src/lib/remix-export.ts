@@ -57,7 +57,7 @@ export function chunkPlan(
   const total = Number.isFinite(totalBytes) ? Math.max(0, Math.floor(totalBytes)) : 0;
   const size =
     Number.isFinite(chunkBytes) && chunkBytes > 0
-      ? Math.floor(chunkBytes)
+      ? Math.max(1, Math.floor(chunkBytes))
       : REMIX_UPLOAD_CHUNK_BYTES;
   if (total === 0) return [];
   const out: RemixUploadChunk[] = [];

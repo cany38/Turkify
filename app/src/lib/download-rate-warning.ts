@@ -19,10 +19,15 @@ function pruneDownloads(downloads: number[], now: number): number[] {
 }
 
 function canOpenWarning(state: DownloadRateWarningState, now: number, count: number): boolean {
+  const lastWarningAt = state.lastWarningAt;
+  const elapsed = lastWarningAt === null
+    || !Number.isFinite(lastWarningAt)
+    || lastWarningAt > now
+    || now - lastWarningAt >= DOWNLOAD_WINDOW_MS;
   return (
     count > DOWNLOAD_WARNING_THRESHOLD &&
     state.activeWarning === null &&
-    (state.lastWarningAt === null || now - state.lastWarningAt >= DOWNLOAD_WINDOW_MS)
+    elapsed
   );
 }
 
