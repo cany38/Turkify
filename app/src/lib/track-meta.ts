@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "crypto";
 import { MUSICS_DIR } from "./musics-dir";
+import { withFileLock } from "./file-lock";
 
 /**
  * Info file inside the `Musics` folder: every downloaded track's title,
@@ -147,9 +148,10 @@ const metaLock = globalThis as typeof globalThis & { __turkifyTrackMetaLock?: Pr
  * list read's cleanup could read, then write back over a record a download
  * saved in between, and that song would lose its title and like/list ties.
  */
-export function withTrackMetaLock<T>(run: () => Promise<T>): Promise<T> {
+export function withTrackMetaLock<T>(run: () => Promise<T>, dir: string = MUSICS_DIR): Promise<T> {
   const previous = metaLock.__turkifyTrackMetaLock ?? Promise.resolve();
-  const result = previous.then(run, run);
+  const execute = () => withFileLock(path.join(dir, TRACK_META_FILE), "node", run);
+  const result = previous.then(execute, execute);
   metaLock.__turkifyTrackMetaLock = result.then(
     () => undefined,
     () => undefined,
@@ -168,7 +170,13 @@ export async function writeTrackMeta(
     `${TRACK_META_FILE}.tmp-${process.pid}-${randomUUID()}`,
   );
   try {
-    await fs.promises.writeFile(temporary, JSON.stringify(map), "utf8");
+    const handle = await fs.promises.open(temporary, "w");
+    try {
+      await handle.writeFile(JSON.stringify(map), "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await fs.promises.rename(temporary, target);
   } finally {
     await fs.promises.unlink(temporary).catch(() => undefined);
@@ -220,8 +228,9 @@ export async function saveTrackMetaEntry(
   fileName: string,
   entry: TrackMetaEntry,
   dir: string = MUSICS_DIR,
-): Promise<void> {
+): Promise<boolean> {
   try {
+    let written = false;
     await withTrackMetaLock(async () => {
       const { ok, record } = await readTrackMetaRaw(dir);
       if (!ok) {
@@ -230,9 +239,34 @@ export async function saveTrackMetaEntry(
       }
       record[fileName] = entry;
       await writeTrackMeta(record, dir);
-    });
+      written = true;
+    }, dir);
+    return written;
   } catch (err) {
     console.error("Track info not written", err);
+    return false;
+  }
+}
+
+export async function updateTrackMetaEntry(
+  fileName: string,
+  update: (current: TrackMetaEntry) => TrackMetaEntry,
+  dir: string = MUSICS_DIR,
+): Promise<boolean> {
+  try {
+    return await withTrackMetaLock(async () => {
+      const { ok, record } = await readTrackMetaRaw(dir);
+      if (!ok) return false;
+      const current = record[fileName];
+      if (!isMetaEntry(current)) return false;
+      const next = update(current);
+      if (!isMetaEntry(next)) return false;
+      record[fileName] = next;
+      await writeTrackMeta(record, dir);
+      return true;
+    }, dir);
+  } catch {
+    return false;
   }
 }
 
@@ -250,7 +284,7 @@ export async function removeTrackMetaEntry(
       if (!(fileName in record)) return;
       delete record[fileName];
       await writeTrackMeta(record, dir);
-    });
+    }, dir);
   } catch (err) {
     console.error("Track info not deleted", err);
   }
@@ -272,7 +306,7 @@ export async function ensureTrackLibraryIds(
     }
     if (changed) await writeTrackMeta(record, dir);
     return readTrackMeta(dir);
-  });
+  }, dir);
 }
 
 const PRUNE_COVER_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
@@ -304,7 +338,7 @@ async function isFileIn(dir: string, name: string): Promise<boolean> {
 export function pruneOrphanedTrackData(
   dir: string = MUSICS_DIR,
 ): Promise<{ removedMeta: number; removedCovers: number }> {
-  return withTrackMetaLock(() => pruneOrphanedTrackDataUnlocked(dir));
+  return withTrackMetaLock(() => pruneOrphanedTrackDataUnlocked(dir), dir);
 }
 
 async function pruneOrphanedTrackDataUnlocked(

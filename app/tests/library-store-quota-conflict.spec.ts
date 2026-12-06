@@ -216,3 +216,130 @@ test("a corrupt file answers revision 0 so the next save can replace it", async 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a valid empty record at revision > 0 counts as an existing server state", async () => {
+  const dir = await tempDir();
+  try {
+    const empty = { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [] };
+    await writeLibraryFile(empty, dir);
+    await writeLibraryFile(empty, dir);
+
+    const record = await readLibraryRecord(dir);
+    expect(record.revision).toBe(2);
+    expect(record.state).toEqual(empty);
+    expect(record.status).toBe("ok");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("external-track cap eviction keeps a liked track's metadata", () => {
+  const externalTracks = Array.from({ length: 2_005 }, (_, index) => ({
+    id: `spotify-${index}`,
+    source: "spotify" as const,
+    title: `Track ${index}`,
+    artist: "Artist",
+    album: "Album",
+    duration: 1,
+    cover: "",
+    externalUrl: "",
+    previewUrl: null,
+  }));
+  const state = sanitizeLibraryState({
+    likedIds: ["spotify-0"],
+    playlists: [],
+    removedTrackIds: [],
+    externalTracks,
+  });
+
+  expect(state).not.toBeNull();
+  expect(state!.externalTracks).toHaveLength(2_000);
+  expect(state!.externalTracks.some((track) => track.id === "spotify-0")).toBe(true);
+  expect(state!.externalTracks.some((track) => track.id === "spotify-2004")).toBe(true);
+  expect(state!.externalTracks.some((track) => track.id === "spotify-1")).toBe(false);
+});
+
+test("a schema-invalid record is not empty and cannot be overwritten", async () => {
+  const dir = await tempDir();
+  const target = path.join(dir, LIBRARY_STORE_FILE);
+  const invalid = JSON.stringify({
+    version: 999,
+    revision: 7,
+    likedIds: ["keep-me"],
+    playlists: [],
+    removedTrackIds: [],
+    externalTracks: [],
+  });
+  try {
+    await fs.writeFile(target, invalid);
+    await fs.writeFile(`${target}.bak`, "salvage-me");
+
+    const record = await readLibraryRecord(dir);
+    expect(record.state).toBeNull();
+    expect(record.revision).toBe(7);
+    expect(record.status).toBe("invalid");
+
+    await expect(
+      writeLibraryFile(
+        { likedIds: ["replacement"], playlists: [], removedTrackIds: [], externalTracks: [] },
+        dir,
+      ),
+    ).rejects.toMatchObject({ code: "LIBRARY_INVALID" });
+    expect(await fs.readFile(target, "utf8")).toBe(invalid);
+    expect(await fs.readFile(`${target}.bak`, "utf8")).toBe("salvage-me");
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a schema-invalid main record can be recovered from a valid backup", async () => {
+  const dir = await tempDir();
+  const target = path.join(dir, LIBRARY_STORE_FILE);
+  try {
+    await fs.writeFile(
+      target,
+      JSON.stringify({ version: 999, revision: 7, likedIds: ["bad"] }),
+    );
+    await fs.writeFile(
+      `${target}.bak`,
+      JSON.stringify({
+        version: 1,
+        revision: 5,
+        likedIds: ["from-backup"],
+        playlists: [],
+        removedTrackIds: [],
+        externalTracks: [],
+      }),
+    );
+
+    const record = await readLibraryRecord(dir);
+    expect(record.status).toBe("ok");
+    expect(record.state?.likedIds).toEqual(["from-backup"]);
+    expect(JSON.parse(await fs.readFile(target, "utf8")).likedIds).toEqual(["from-backup"]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("backup recovery advances past the revision the broken file had", async () => {
+  const dir = await tempDir();
+  const target = path.join(dir, LIBRARY_STORE_FILE);
+  try {
+    await writeLibraryFile(
+      { likedIds: ["a"], playlists: [], removedTrackIds: [], externalTracks: [] },
+      dir,
+    );
+    await writeLibraryFile(
+      { likedIds: ["a", "b"], playlists: [], removedTrackIds: [], externalTracks: [] },
+      dir,
+    );
+    await fs.writeFile(target, '{"version":1,"revision":2,"likedIds":["broken"');
+
+    const record = await readLibraryRecord(dir);
+    expect(record.state?.likedIds).toEqual(["a"]);
+    expect(record.revision).toBeGreaterThan(2);
+    expect(JSON.parse(await fs.readFile(target, "utf8")).revision).toBe(record.revision);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

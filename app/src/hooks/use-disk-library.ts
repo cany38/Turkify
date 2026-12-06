@@ -31,6 +31,7 @@ interface DiskListItem {
   libraryId?: string;
   podcast?: true;
   videoHeight?: number;
+  video?: true;
   previousFileNames?: string[];
   previousLibraryIds?: string[];
   size: number;
@@ -168,6 +169,7 @@ export function useDiskLibrary(): UseDiskLibraryResult {
         ...(item.externalId ? { externalId: item.externalId } : {}),
         ...(item.podcast ? { podcast: true } : {}),
         ...(item.videoHeight ? { videoHeight: item.videoHeight } : {}),
+        ...(item.video ? { hasVideo: true } : {}),
       };});
       if (requestIdRef.current !== requestId) return;
       setTracks(mapped);

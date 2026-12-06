@@ -6,6 +6,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ImportedPlaylistTrack, LibraryState, Playlist } from "./types";
 import { cleanExternalTracks } from "./library-identity";
 import { sanitizePlaylistName } from "./playlist-name";
+import { withFileLock } from "./file-lock";
+import { MUSICS_DIR } from "./musics-dir";
 
 /**
  * Library state (likes, lists, removals) lives on the server:
@@ -33,6 +35,31 @@ const MAX_EXTERNAL_TEXT_LENGTH = 200;
 const MAX_EXTERNAL_COVER_LENGTH = 2_000;
 const MAX_COVER_LENGTH = 2 * 1024 * 1024;
 
+export type LibraryReadStatus = "ok" | "missing" | "invalid";
+
+/**
+ * `state` is non-null for every readable record, including a valid empty one.
+ * `missing` means there is no file; `invalid` means the existing bytes must not
+ * be treated as an empty library and must never be overwritten.
+ */
+export interface LibraryRecord {
+  state: LibraryState | null;
+  revision: number;
+  status?: LibraryReadStatus;
+  recovered?: boolean;
+}
+
+export class LibraryStoreError extends Error {
+  readonly code: "LIBRARY_UNREADABLE" | "LIBRARY_INVALID";
+  readonly cause?: unknown;
+
+  constructor(code: "LIBRARY_UNREADABLE" | "LIBRARY_INVALID", message: string, cause?: unknown) {
+    super(message);
+    this.name = "LibraryStoreError";
+    this.code = code;
+    this.cause = cause;
+  }
+}
 
 export { sanitizePlaylistName };
 
@@ -145,9 +172,14 @@ export function sanitizeLibraryState(input: unknown): LibraryState | null {
     const cleaned = cleanPlaylist(item);
     if (cleaned) playlists.push(cleaned);
   }
+  const clearedAt =
+    typeof input.clearedAt === "number" && Number.isFinite(input.clearedAt) && input.clearedAt > 0
+      ? Math.floor(input.clearedAt)
+      : undefined;
+  const likedIds = cleanIdList(input.likedIds, Number.MAX_SAFE_INTEGER).slice(-MAX_LIKED_IDS);
   return {
     // Likes are appended, so past the cap the oldest go, never the newest.
-    likedIds: cleanIdList(input.likedIds, Number.MAX_SAFE_INTEGER).slice(-MAX_LIKED_IDS),
+    likedIds,
     // Lists are appended too, so the same rule applies here.
     playlists: playlists.slice(-MAX_PLAYLISTS),
     // Removals are appended too (see removeLibraryTrack), so the same rule
@@ -155,123 +187,231 @@ export function sanitizeLibraryState(input: unknown): LibraryState | null {
     removedTrackIds: cleanIdList(input.removedTrackIds, Number.MAX_SAFE_INTEGER).slice(
       -MAX_REMOVED_IDS,
     ),
-    externalTracks: cleanExternalTracks(input.externalTracks),
+    externalTracks: cleanExternalTracks(input.externalTracks, new Set(likedIds)),
+    ...(clearedAt !== undefined ? { clearedAt } : {}),
   };
 }
 
-/** Missing or broken file gives `null`; not an error, just an empty library. */
-export async function readLibraryFile(dir: string): Promise<LibraryState | null> {
-  const target = path.join(dir, LIBRARY_STORE_FILE);
-  const backup = `${target}.bak`;
+type DirectLibraryRead =
+  | { status: "ok"; state: LibraryState; revision: number }
+  | { status: "missing"; state: null; revision: 0 }
+  | { status: "syntax"; state: null; revision: number }
+  | { status: "invalid"; state: null; revision: number };
+
+function parsedRevision(value: unknown): number {
+  if (!isRecord(value)) return 0;
+  return typeof value.revision === "number" &&
+    Number.isSafeInteger(value.revision) &&
+    value.revision >= 0
+    ? value.revision
+    : 0;
+}
+
+function parseLibraryBytes(raw: string): DirectLibraryRead {
+  const trimmed = raw.replace(/^\uFEFF/, "").trim();
+  if (!trimmed) return { status: "syntax", state: null, revision: 0 };
+  let parsed: unknown;
   try {
-    const raw = await fs.readFile(target, "utf8");
-    const trimmed = raw.replace(/^\uFEFF/, "").trim();
-    if (trimmed.length === 0) {
-      throw new SyntaxError("0-byte library file");
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { status: "syntax", state: null, revision: 0 };
+  }
+  const revision = parsedRevision(parsed);
+  const state = sanitizeLibraryState(parsed);
+  if (!state) return { status: "invalid", state: null, revision };
+  return { status: "ok", state, revision };
+}
+
+async function readDirect(dir: string): Promise<DirectLibraryRead> {
+  const target = path.join(dir, LIBRARY_STORE_FILE);
+  let raw: string;
+  try {
+    raw = await fs.readFile(target, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { status: "missing", state: null, revision: 0 };
     }
-    return sanitizeLibraryState(JSON.parse(trimmed));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return null;
-    }
-    if (err instanceof SyntaxError) {
-      try {
-        const bakRaw = await fs.readFile(backup, "utf8");
-        const bakTrimmed = bakRaw.replace(/^\uFEFF/, "").trim();
-        if (bakTrimmed.length > 0) {
-          const state = sanitizeLibraryState(JSON.parse(bakTrimmed));
-          if (state) {
-            console.warn("Bozuk kutuphane dosyasi (.bak dosyasindan kurtarildi).");
-            await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
-            return state;
-          }
-        }
-      } catch {
-        // backup missing or corrupt
-      }
-    }
+    throw new LibraryStoreError(
+      "LIBRARY_UNREADABLE",
+      "Kutuphane dosyasi okunamadi.",
+      error,
+    );
+  }
+  return parseLibraryBytes(raw);
+}
+
+/**
+ * Keeps the historical enumerable shape (`{ state, revision }`) so callers
+ * that compare whole objects keep working. The status is available as a
+ * non-enumerable property for the API/writers that need the distinction.
+ */
+function withReadStatus<T extends { state: LibraryState | null; revision: number }>(
+  value: T,
+  status: LibraryReadStatus,
+  recovered = false,
+): T & LibraryRecord {
+  Object.defineProperty(value, "status", { value: status, enumerable: false });
+  if (recovered) Object.defineProperty(value, "recovered", { value: true, enumerable: false });
+  return value as T & LibraryRecord;
+}
+
+async function readValidBackup(
+  dir: string,
+): Promise<{ raw: string; state: LibraryState; revision: number } | null> {
+  const backup = path.join(dir, `${LIBRARY_STORE_FILE}.bak`);
+  let raw: string;
+  try {
+    raw = await fs.readFile(backup, "utf8");
+  } catch {
     return null;
+  }
+  const parsed = parseLibraryBytes(raw);
+  return parsed.status === "ok"
+    ? { raw, state: parsed.state, revision: parsed.revision }
+    : null;
+}
+
+async function restoreBackup(dir: string, raw: string, revision: number): Promise<void> {
+  const target = path.join(dir, LIBRARY_STORE_FILE);
+  const temporary = path.join(
+    dir,
+    `${LIBRARY_STORE_FILE}.restore-${process.pid}-${randomUUID()}`,
+  );
+  let payload = raw;
+  try {
+    const parsed: unknown = JSON.parse(raw.replace(/^﻿/, ""));
+    if (isRecord(parsed)) payload = JSON.stringify({ ...parsed, revision });
+  } catch {
+    // The caller only passes a validated backup; keep the original bytes if
+    // this ever changes.
+  }
+  try {
+    const handle = await fs.open(temporary, "wx");
+    try {
+      await handle.writeFile(payload, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await fs.rename(temporary, target);
+  } finally {
+    await fs.unlink(temporary).catch(() => undefined);
   }
 }
 
 /**
- * The stored state and its revision. Every write moves the revision on by one,
- * so a page can say which state its save was built on.
+ * Missing or broken file gives `null` to legacy readers; a broken file also
+ * carries `status: "invalid"` so writers can refuse to overwrite the evidence.
+ * A valid empty state is a real record and keeps its revision.
  */
-export async function readLibraryRecord(
-  dir: string,
-): Promise<{ state: LibraryState | null; revision: number }> {
-  const target = path.join(dir, LIBRARY_STORE_FILE);
-  const backup = `${target}.bak`;
-  try {
-    const raw = await fs.readFile(target, "utf8");
-    const trimmed = raw.replace(/^\uFEFF/, "").trim();
-    if (trimmed.length === 0) {
-      throw new SyntaxError("0-byte library file");
-    }
-    const parsed: unknown = JSON.parse(trimmed);
-    const revision =
-      isRecord(parsed) && typeof parsed.revision === "number" &&
-      Number.isSafeInteger(parsed.revision) && parsed.revision >= 0
-        ? parsed.revision
-        : 0;
-    return { state: sanitizeLibraryState(parsed), revision };
-  } catch (err) {
-    // Missing, or written but unparseable: nothing left to protect, so it
-    // answers like a fresh start and the next save replaces it. A file that
-    // exists but cannot be read right now (EBUSY, EPERM) is thrown instead:
-    // the caller answers 503 and the client keeps its changes for a retry.
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return { state: null, revision: 0 };
-    }
-    if (err instanceof SyntaxError) {
-      // Auto-recovery from .bak if valid
-      try {
-        const bakRaw = await fs.readFile(backup, "utf8");
-        const bakTrimmed = bakRaw.replace(/^\uFEFF/, "").trim();
-        if (bakTrimmed.length > 0) {
-          const parsed: unknown = JSON.parse(bakTrimmed);
-          const state = sanitizeLibraryState(parsed);
-          if (state) {
-            const revision =
-              isRecord(parsed) && typeof parsed.revision === "number" &&
-              Number.isSafeInteger(parsed.revision) && parsed.revision >= 0
-                ? parsed.revision
-                : 1;
-            console.warn("Bozuk kutuphane kaydi (.bak dosyasindan kurtarildi).");
-            await fs.writeFile(target, bakRaw, "utf8").catch(() => undefined);
-            return { state, revision };
-          }
-        }
-      } catch {
-        // backup missing or corrupt
-      }
-      return { state: null, revision: 0 };
-    }
-    throw err;
+export async function readLibraryRecord(dir: string): Promise<LibraryRecord> {
+  const first = await readDirect(dir);
+  if (first.status === "ok") return withReadStatus(first, "ok");
+  if (first.status === "missing") {
+    return withReadStatus({ state: null, revision: 0 }, "missing");
   }
+
+  return withLibraryLock(async () => {
+    // The file may have been repaired while this reader waited for the lock.
+    const fresh = await readDirect(dir);
+    if (fresh.status === "ok") return withReadStatus(fresh, "ok");
+    if (fresh.status === "missing") {
+      return withReadStatus({ state: null, revision: 0 }, "missing");
+    }
+
+    const backup = await readValidBackup(dir);
+    if (!backup) {
+      if (fresh.status === "invalid") {
+        return withReadStatus({ state: null, revision: fresh.revision }, "invalid");
+      }
+      // Historical self-healing contract: a syntactically broken file with no
+      // usable backup reads as an empty legacy record. Schema-invalid JSON is
+      // different and is stopped above.
+      return { state: null, revision: 0 };
+    }
+    const recoveredRevision = Math.max(backup.revision + 1, Date.now());
+    try {
+      await restoreBackup(dir, backup.raw, recoveredRevision);
+    } catch (error) {
+      throw new LibraryStoreError(
+        "LIBRARY_UNREADABLE",
+        "Kutuphane yedegi geri yuklenemedi.",
+        error,
+      );
+    }
+    console.warn("Bozuk kutuphane kaydi (.bak dosyasindan kurtarildi).");
+    return withReadStatus(
+      { state: backup.state, revision: recoveredRevision },
+      "ok",
+      true,
+    );
+  }, dir);
+}
+
+/**
+ * Safe variant for callers that prefer a result over an exception. Normal
+ * writers use `readLibraryRecord`/`readLibraryFile`, where unreadable or
+ * schema-invalid existing data is a hard failure instead of an empty library.
+ */
+export async function readLibraryRecordSafe(
+  dir: string,
+): Promise<LibraryRecord | { status: "unreadable"; state: null; revision: 0; error: LibraryStoreError }> {
+  try {
+    return await readLibraryRecord(dir);
+  } catch (error) {
+    if (error instanceof LibraryStoreError) {
+      return { status: "unreadable", state: null, revision: 0, error };
+    }
+    throw error;
+  }
+}
+
+/** Missing gives `null`; unreadable or schema-invalid existing data throws. */
+export async function readLibraryFile(dir: string): Promise<LibraryState | null> {
+  const record = await readLibraryRecord(dir);
+  if (record.status === "invalid") {
+    throw new LibraryStoreError(
+      "LIBRARY_INVALID",
+      "Kutuphane kaydi gecersiz; uzerine yazilmadi.",
+    );
+  }
+  return record.state;
 }
 
 // Kept on globalThis: dev-server HMR reloads this module, and two copies of
 // the lock would let a save and a transfer's merge interleave again.
-const libraryLock = globalThis as typeof globalThis & { __turkifyLibraryLock?: Promise<void> };
-const libraryLockContext = new AsyncLocalStorage<boolean>();
+const libraryLocks = globalThis as typeof globalThis & { __turkifyLibraryLocks?: Map<string, Promise<void>> };
+const libraryLockContext = new AsyncLocalStorage<string>();
+
+function libraryLockKey(dir: string): string {
+  const target = path.resolve(dir, LIBRARY_STORE_FILE);
+  return process.platform === "win32" ? target.toLowerCase() : target;
+}
 
 /**
  * One read-check-write over the library file at a time. Reentrant so nested
  * calls within the same async flow never deadlock.
  */
-export function withLibraryLock<T>(run: () => Promise<T>): Promise<T> {
-  if (libraryLockContext.getStore()) {
+export function withLibraryLock<T>(run: () => Promise<T>, dir: string = MUSICS_DIR): Promise<T> {
+  const key = libraryLockKey(dir);
+  if (libraryLockContext.getStore() === key) {
     return run();
   }
-  const previous = libraryLock.__turkifyLibraryLock ?? Promise.resolve();
-  const execute = () => libraryLockContext.run(true, run);
+  const locks = (libraryLocks.__turkifyLibraryLocks ??= new Map());
+  const previous = locks.get(key) ?? Promise.resolve();
+  const execute = () =>
+    libraryLockContext.run(key, () =>
+      withFileLock(path.join(dir, LIBRARY_STORE_FILE), "node", run),
+    );
   const result = previous.then(execute, execute);
-  libraryLock.__turkifyLibraryLock = result.then(
+  const tail = result.then(
     () => undefined,
     () => undefined,
   );
+  locks.set(key, tail);
+  void tail.then(() => {
+    if (locks.get(key) === tail) locks.delete(key);
+  });
   return result;
 }
 
@@ -280,7 +420,14 @@ export async function writeLibraryFile(input: unknown, dir: string): Promise<Lib
   return withLibraryLock(async () => {
     const cleaned = sanitizeLibraryState(input);
     if (!cleaned) throw new Error("Gecersiz kutuphane kaydi.");
-    const revision = (await readLibraryRecord(dir)).revision + 1;
+    const current = await readLibraryRecord(dir);
+    if (current.status === "invalid") {
+      throw new LibraryStoreError(
+        "LIBRARY_INVALID",
+        "Kutuphane kaydi gecersiz; uzerine yazilmadi.",
+      );
+    }
+    const revision = current.revision + 1;
     const payload: LibraryState & { version: number; revision: number } = {
       ...cleaned,
       version: STORE_VERSION,
@@ -301,8 +448,11 @@ export async function writeLibraryFile(input: unknown, dir: string): Promise<Lib
       await handle.close();
     }
 
-    // Keep .bak backup of the existing valid library file before replacing it
-    try {
+    // Keep .bak backup of the existing valid library file before replacing it.
+    // Invalid/unreadable bytes never reach this point, so they cannot poison
+    // the recovery copy.
+    if (current.status === "ok") {
+      try {
       const existing = await fs.readFile(target, "utf8");
       if (existing.trim().length > 0) {
         JSON.parse(existing.replace(/^\uFEFF/, ""));
@@ -311,7 +461,8 @@ export async function writeLibraryFile(input: unknown, dir: string): Promise<Lib
         await fs.rename(bakTmp, backup).catch(() => undefined);
       }
     } catch {
-      // ignore backup creation if target is missing or corrupted
+        // ignore backup creation if target disappeared or became unreadable
+      }
     }
 
     try {
@@ -320,7 +471,7 @@ export async function writeLibraryFile(input: unknown, dir: string): Promise<Lib
       await fs.unlink(temporary).catch(() => undefined);
     }
     return cleaned;
-  });
+  }, dir);
 }
 
 /**
