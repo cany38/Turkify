@@ -7,9 +7,10 @@ import { parseAudioFormat } from "./audio-format";
 import { sanitizeEq, sanitizeRemix } from "./audio-effects";
 import { stableDownloadTrackId } from "./library-identity";
 import { readLibraryFile } from "./library-store";
-import { ensureTrackLibraryIds } from "./track-meta";
+import { ensureTrackLibraryIds, type TrackMetaMap } from "./track-meta";
 import type { LibraryState, Track, YoutubeKey } from "./types";
 import { isValidYoutubeKey } from "./youtube-key";
+import { cleanWrappedTransferFields, type WrappedTransferFields } from "./wrapped-transfer";
 
 /**
  * The "Send to iPhone" file: one plain tar holding the whole `Musics` library
@@ -36,13 +37,18 @@ import { isValidYoutubeKey } from "./youtube-key";
 export const TRANSFER_ARCHIVE_FORMAT = "turkify-transfer";
 export const TRANSFER_ARCHIVE_VERSION = 1;
 export const TRANSFER_MANIFEST_ENTRY = "turkify-transfer.json";
-/** Same cap as the phone's IndexedDB store; a larger file would be refused there anyway. */
-export const TRANSFER_MAX_AUDIO_BYTES = 200 * 1024 * 1024;
-/** Video podcasts run far larger; the download route itself allows up to 4 GB. */
-export const TRANSFER_MAX_VIDEO_BYTES = 4096 * 1024 * 1024;
+/**
+ * The phone's importer accepts 1 GB per media file (`PWA_MAX_AUDIO_BYTES` in
+ * the iOS PWA). Keep both directions on the same contract: a 200 MB cap here
+ * silently dropped large lossless audio, while a 4 GB video cap let files
+ * into the archive that the phone would refuse after the whole transfer.
+ */
+export const TRANSFER_MAX_AUDIO_BYTES = 1024 * 1024 * 1024;
+export const TRANSFER_MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
 
 const MAX_COVER_BYTES = 5 * 1024 * 1024;
 const MAX_SETTINGS_ENTRIES = 500;
+const MAX_HISTORY_ENTRIES = 5_000;
 const MAX_ID_LENGTH = 512;
 const BLOCK = 512;
 const READ_CHUNK = 1024 * 1024;
@@ -55,7 +61,7 @@ const VIDEO_EXTENSIONS = new Set([".mp4", ".m4v", ".webm", ".mkv", ".mov"]);
 const TRANSFERABLE_EXTENSIONS = new Set([...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]);
 const COVER_EXTENSIONS = [".jpg", ".jpeg", ".png", ".webp"];
 
-export interface TransferSettings {
+export interface TransferSettings extends WrappedTransferFields {
   youtube?: YoutubeKey;
   audioFormat?: "aac" | "opus";
   eq?: number[];
@@ -85,6 +91,10 @@ interface ArchiveFile {
   name: string;
   path: string;
   size: number;
+  /** Identity captured when the plan was made; checked again at open. */
+  dev?: number;
+  ino?: number;
+  mtimeMs?: number;
 }
 
 export interface TransferArchivePlan {
@@ -114,6 +124,10 @@ async function statFile(filePath: string): Promise<fs.Stats | null> {
   }
 }
 
+function fileIdentity(stat: fs.Stats): Pick<ArchiveFile, "dev" | "ino" | "mtimeMs"> {
+  return { dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs };
+}
+
 async function readDurations(dir: string): Promise<Record<string, { size: number; modifiedAt: number; duration: number }>> {
   try {
     const parsed: unknown = JSON.parse(await fs.promises.readFile(path.join(dir, DURATIONS_FILE), "utf8"));
@@ -121,6 +135,59 @@ async function readDurations(dir: string): Promise<Record<string, { size: number
   } catch {
     return {};
   }
+}
+
+/**
+ * `ensureTrackLibraryIds` may have just given a record its permanent id while
+ * the library still names it by the old `disk-<file>` id. The archive has to
+ * carry that mapping, otherwise likes/lists/hides point at ids the phone can
+ * never resolve and a hidden track slips into the export.
+ */
+function remapLibraryForArchive(library: LibraryState | null, meta: TrackMetaMap): LibraryState | null {
+  if (!library) return library;
+  const mapping = new Map<string, string>();
+  // Current file names first, so a previous name that now belongs to another
+  // track cannot steal its mapping.
+  for (const [fileName, record] of Object.entries(meta)) {
+    if (!record?.libraryId) continue;
+    mapping.set(`disk-${fileName}`, stableDownloadTrackId(record.libraryId));
+  }
+  for (const record of Object.values(meta)) {
+    if (!record?.libraryId) continue;
+    const target = stableDownloadTrackId(record.libraryId);
+    for (const previous of record.previousFileNames ?? []) {
+      const key = `disk-${previous}`;
+      if (!mapping.has(key)) mapping.set(key, target);
+    }
+    for (const previous of record.previousLibraryIds ?? []) {
+      if (!previous) continue;
+      const key = stableDownloadTrackId(previous);
+      if (!mapping.has(key)) mapping.set(key, target);
+    }
+  }
+  if (mapping.size === 0) return library;
+
+  const remap = (ids: readonly string[] | undefined): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const id of ids ?? []) {
+      const mapped = mapping.get(id) ?? id;
+      if (seen.has(mapped)) continue;
+      seen.add(mapped);
+      out.push(mapped);
+    }
+    return out;
+  };
+
+  return {
+    ...library,
+    likedIds: remap(library.likedIds),
+    removedTrackIds: remap(library.removedTrackIds),
+    playlists: library.playlists?.map((playlist) => ({
+      ...playlist,
+      trackIds: remap(playlist.trackIds),
+    })),
+  };
 }
 
 /** Catalog files sit in `Musics` too, but likes know them by their catalog id. */
@@ -160,11 +227,15 @@ export async function planTransferArchive(
   } catch {
     entries = [];
   }
-  const [meta, library, durations] = await Promise.all([
+  const [meta, storedLibrary, durations] = await Promise.all([
     ensureTrackLibraryIds(dir),
     readLibraryFile(dir),
     readDurations(dir),
   ]);
+  // `ensureTrackLibraryIds` may have just minted stable ids; rewrite the
+  // library's old `disk-*` references before deciding what is hidden and
+  // before the manifest is serialized, so the phone can bind them.
+  const library = remapLibraryForArchive(storedLibrary, meta);
   const hidden = new Set(library?.removedTrackIds ?? []);
   const catalogFiles = catalogByFileName(catalog);
   const names = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name));
@@ -208,7 +279,12 @@ export async function planTransferArchive(
       const coverStat = await statFile(path.join(dir, candidate));
       if (!coverStat || coverStat.size === 0 || coverStat.size > MAX_COVER_BYTES) continue;
       cover = { entry: `covers/${number}${coverExt}`, fileName: candidate, size: coverStat.size };
-      files.push({ name: cover.entry, path: path.join(dir, candidate), size: coverStat.size });
+      files.push({
+        name: cover.entry,
+        path: path.join(dir, candidate),
+        size: coverStat.size,
+        ...fileIdentity(coverStat),
+      });
       break;
     }
     const known = durations[fileName];
@@ -217,7 +293,7 @@ export async function planTransferArchive(
       ? known.duration
       : catalogTrack?.duration ?? 0;
 
-    files.push({ name: entry, path: audioPath, size: stat.size });
+    files.push({ name: entry, path: audioPath, size: stat.size, ...fileIdentity(stat) });
     tracks.push({
       trackId,
       entry,
@@ -304,10 +380,11 @@ export function cleanTransferSettings(input: unknown): TransferSettings {
     entries.sort((a, b) => b.count - a.count || b.lastPlayed - a.lastPlayed);
     if (entries.length > 0) {
       out.history = Object.fromEntries(
-        entries.slice(0, MAX_SETTINGS_ENTRIES).map((entry) => [entry.id, { count: entry.count, lastPlayed: entry.lastPlayed }]),
+        entries.slice(0, MAX_HISTORY_ENTRIES).map((entry) => [entry.id, { count: entry.count, lastPlayed: entry.lastPlayed }]),
       );
     }
   }
+  Object.assign(out, cleanWrappedTransferFields(input));
   return out;
 }
 
@@ -353,23 +430,50 @@ function paddedSize(size: number): number {
 async function* fileBytes(file: ArchiveFile): AsyncGenerator<Uint8Array> {
   let remaining = file.size;
   let handle: FileHandle | null = null;
+  let opened: fs.Stats | null = null;
   try {
-    handle = await fs.promises.open(file.path, "r");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    handle = null;
-  }
-  try {
+    try {
+      handle = await fs.promises.open(file.path, "r");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      handle = null;
+    }
+    if (handle) {
+      // The plan's size/identity is the archive's promise. A file that was
+      // replaced, grew, shrank or was edited before open must not be streamed
+      // under the old header.
+      const stat = await handle.stat();
+      if (!stat.isFile()) throw new Error("Arsiv kaynagi artik dosya degil.");
+      if (stat.size !== file.size) throw new Error("Dosya planlandiktan sonra boyut degistirdi.");
+      if (file.ino !== undefined && (stat.ino !== file.ino || stat.dev !== file.dev)) {
+        throw new Error("Dosya planlandiktan sonra degistirildi.");
+      }
+      if (file.mtimeMs !== undefined && stat.mtimeMs !== file.mtimeMs) {
+        throw new Error("Dosya planlandiktan sonra duzenlendi.");
+      }
+      opened = stat;
+    }
     while (handle && remaining > 0) {
       const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK, remaining));
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
-      if (bytesRead === 0) break;
+      // A file that exists but ends early is a broken archive, not something
+      // to pad with zeros and report as a successful transfer.
+      if (bytesRead === 0) throw new Error("Dosya export sirasinda kisaldi.");
       remaining -= bytesRead;
       yield buffer.subarray(0, bytesRead);
+    }
+    if (handle && opened) {
+      // Catch an in-place edit that happened while the bytes were streaming.
+      const after = await handle.stat();
+      if (after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ino !== opened.ino) {
+        throw new Error("Dosya export sirasinda degisti.");
+      }
     }
   } finally {
     await handle?.close().catch(() => undefined);
   }
+  // Only a file that was already gone at open keeps the old aligned-padding
+  // behaviour; a file that existed and came up short throws above.
   while (remaining > 0) {
     const size = Math.min(READ_CHUNK, remaining);
     remaining -= size;
