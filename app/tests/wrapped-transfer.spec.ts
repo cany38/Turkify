@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import type { WrappedYearlyStore } from "../src/lib/wrapped";
+
 const NOW = Date.UTC(2026, 11, 3, 12);
 const YEARLY = {
   "2026": {
@@ -130,4 +132,79 @@ test("adoption remaps yearly ids and persists one idempotent merged snapshot", a
   expect(yearly["2026"].nonMusicSeconds).toBe(90);
   expect(JSON.parse(values.get("turkify:wrapped-age:v1") ?? "{}")).toEqual({ "2026": 27 });
   expect(JSON.parse(values.get("turkify:wrapped-meta-cache:v1") ?? "{}").entries.fresh.meta).toBeNull();
+});
+
+test("remapping two ids for one song adds their plays and seconds", async () => {
+  const { remapWrappedTransferIds } = await import("../src/lib/wrapped-transfer");
+  const input = {
+    wrappedYearly: {
+      "2026": {
+        tracks: {
+          "disk-a": { title: "A", artist: "Artist", plays: 2, seconds: 120, lastPlayed: NOW - 2_000 },
+          "download-a": { title: "A", artist: "Artist", plays: 3, seconds: 180, lastPlayed: NOW - 1_000 },
+        },
+        nonMusicSeconds: 0,
+        hours: Array(24).fill(0),
+        months: Array(12).fill(0),
+      },
+    },
+  };
+
+  const result = remapWrappedTransferIds(input, { "disk-a": "download-a" }, NOW);
+
+  expect(result.wrappedYearly?.["2026"].tracks["download-a"]).toMatchObject({
+    plays: 5,
+    seconds: 300,
+    lastPlayed: NOW - 1_000,
+  });
+  expect(result.wrappedYearly?.["2026"].tracks["disk-a"]).toBeUndefined();
+});
+
+test("adoption keeps local yearly history beyond packet year and track limits", async () => {
+  const { adoptWrappedTransferFields, MAX_WRAPPED_TRACKS_PER_YEAR } = await import("../src/lib/wrapped-transfer");
+  const emptyRecord = (tracks: WrappedYearlyStore[string]["tracks"]): WrappedYearlyStore[string] => ({
+    tracks,
+    nonMusicSeconds: 0,
+    hours: Array(24).fill(0),
+    months: Array(12).fill(0),
+  });
+  const localTracks: WrappedYearlyStore[string]["tracks"] = {};
+  for (let index = 0; index < MAX_WRAPPED_TRACKS_PER_YEAR + 2; index += 1) {
+    localTracks[`local-${index}`] = {
+      title: `Song ${index}`,
+      artist: "Local Artist",
+      plays: 1,
+      seconds: 30,
+      lastPlayed: NOW - index,
+    };
+  }
+  const localYearly: WrappedYearlyStore = { "2026": emptyRecord(localTracks) };
+  for (let year = 2015; year <= 2025; year += 1) {
+    localYearly[String(year)] = emptyRecord({
+      [`old-${year}`]: { title: `Old ${year}`, artist: "Local Artist", plays: 1, seconds: 30, lastPlayed: NOW },
+    });
+  }
+  const values = new Map<string, string>([
+    ["turkify:wrapped-yearly:v1", JSON.stringify(localYearly)],
+  ]);
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+  };
+  const bundle = {
+    wrappedYearly: {
+      "2026": emptyRecord({
+        remote: { title: "Remote", artist: "Remote Artist", plays: 1, seconds: 30, lastPlayed: NOW },
+      }),
+    },
+  };
+
+  expect(adoptWrappedTransferFields(bundle, storage, { now: NOW })).toBe(true);
+
+  const yearly = JSON.parse(values.get("turkify:wrapped-yearly:v1") ?? "{}") as WrappedYearlyStore;
+  expect(Object.keys(yearly["2026"].tracks)).toHaveLength(MAX_WRAPPED_TRACKS_PER_YEAR + 3);
+  expect(yearly["2026"].tracks["local-0"]).toBeDefined();
+  expect(yearly["2026"].tracks.remote).toBeDefined();
+  expect(yearly["2015"]).toBeDefined();
+  expect(yearly["2016"]).toBeDefined();
 });
