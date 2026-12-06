@@ -32,6 +32,9 @@ def open_ui(url):
 
 
 def data_dir():
+    override = os.environ.get('TURKIFY_DATA_DIR')
+    if override and Path(override).is_absolute():
+        return Path(override)
     base = os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local/share')
     return Path(base) / 'Turkify'
 
@@ -69,16 +72,39 @@ def lan_ip():
     return None
 
 
-def host_token():
-    """A per-start secret marking this machine's own browser.
+def read_secret(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ''
+
+
+def write_secret(path, value):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(value)
+    os.chmod(path, 0o600)
+
+
+def host_token(state=None):
+    """A per-install secret marking this machine's own browser.
 
     LAN mode answers the whole network, and a `Host` header is written by the
     client - so a phone can claim to be localhost. Host rights (downloading,
     stopping the server) therefore hang on this secret, which only ever
-    reaches the browser the launcher opens here. It is not written to disk and
-    is regenerated on every start.
+    reaches the browser the launcher opens here. It is persisted next to the
+    pairing token so a local stop command can authenticate and the owner's
+    browser keeps its rights across restarts; delete the file to rotate it.
     """
-    return secrets.token_hex(32)
+    if state is None:
+        return secrets.token_hex(32)
+    token_file = Path(state) / 'host-token'
+    token = read_secret(token_file)
+    if token:
+        return token
+    token = secrets.token_hex(32)
+    write_secret(token_file, token)
+    return token
 
 
 def host_url(token, host):
@@ -108,15 +134,70 @@ def tailscale_ip():
 
 
 def lan_token(state):
-    token_file = state / 'lan-token'
-    if token_file.is_file():
-        token = token_file.read_text().strip()
-        if token:
-            return token
+    token_file = Path(state) / 'lan-token'
+    token = read_secret(token_file)
+    if token:
+        return token
     token = secrets.token_hex(32)
-    token_file.write_text(token)
-    os.chmod(token_file, 0o600)
+    write_secret(token_file, token)
     return token
+
+
+def token_pairs(root):
+    """(lan, host) secrets for the legacy launcher and the native runtime.
+
+    The legacy server keeps its state in the install folder, while the native
+    shell keeps it in the per-user data folder. A stop request has to carry
+    whichever pair the running server was started with.
+    """
+    states = [Path(root) / '.runtime', data_dir() / '.runtime']
+    pairs = []
+    seen = set()
+    for state in states:
+        try:
+            key = state.resolve()
+        except OSError:
+            key = state
+        if key in seen:
+            continue
+        seen.add(key)
+        lan, host = read_secret(state / 'lan-token'), read_secret(state / 'host-token')
+        if lan or host:
+            pairs.append((lan, host))
+    return pairs
+
+
+def api_request(path, lan='', host='', method='GET', data=None):
+    """A request that satisfies the proxy's origin and cookie contract."""
+    headers = {}
+    if data is not None:
+        headers['Content-Type'] = 'application/json'
+    if method not in ('GET', 'HEAD', 'OPTIONS'):
+        headers['Origin'] = URL
+        headers['Referer'] = URL + '/'
+    cookies = []
+    if lan:
+        cookies.append('turkify_lan=' + lan)
+    if host:
+        cookies.append('turkify_host=' + host)
+    if cookies:
+        headers['Cookie'] = '; '.join(cookies)
+    return urllib.request.Request(URL + path, data=data, headers=headers, method=method)
+
+
+def http_stop(root, timeout=2):
+    """Ask the running server to stop through its authenticated local API."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    pairs = token_pairs(root) or [('', '')]
+    for lan, host in pairs:
+        request = api_request('/api/server/stop', lan, host, 'POST', b'{}')
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                if response.status == 200:
+                    return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 def server_env(root, token='', host=''):
@@ -262,13 +343,26 @@ def signal_group(pid, sig):
     its own session - the leader is signalled directly so it still stops. Any
     other error is real and travels on to the caller.
     """
+    if pid <= 1:
+        return
+    try:
+        if pid == os.getpgid(0):
+            # Never signal the launcher's own group (the native shell shares
+            # its caller's group). The caller only passes groups it owns.
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+            return
+    except (OSError, AttributeError):
+        pass
     try:
         os.killpg(pid, sig)
         return
     except ProcessLookupError:
         if not pid_alive(pid):
             return
-    except OSError:
+    except (OSError, AttributeError):
         pass
     try:
         os.kill(pid, sig)
@@ -276,12 +370,250 @@ def signal_group(pid, sig):
         pass
 
 
+def own_pgid():
+    try:
+        return os.getpgid(0)
+    except (OSError, AttributeError):
+        return None
+
+
 def group_alive(pid):
+    if pid <= 1:
+        return False
     try:
         os.killpg(pid, 0)
-    except OSError:
+    except (OSError, AttributeError):
         return False
     return True
+
+
+def process_table():
+    """pid -> (ppid, pgid, argv) for the processes visible in /proc."""
+    table = {}
+    try:
+        entries = list(Path('/proc').iterdir())
+    except OSError:
+        return table
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            stat = (entry / 'stat').read_text()
+            fields = stat[stat.rindex(')') + 1:].split()
+            ppid, pgid = int(fields[1]), int(fields[2])
+            argv = [part.decode(errors='replace') for part in (entry / 'cmdline').read_bytes().split(b'\0') if part]
+        except (OSError, ValueError, IndexError):
+            continue
+        table[pid] = (ppid, pgid, argv)
+    return table
+
+
+def descendant_pids(roots, table):
+    """Every live descendant of roots, including detached session leaders."""
+    children = {}
+    for pid, (ppid, _pgid, _argv) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    seen = set()
+    stack = list(roots)
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child not in seen:
+                seen.add(child)
+                stack.append(child)
+    return seen
+
+
+def descendant_groups(roots, table):
+    groups = set()
+    for pid in descendant_pids(roots, table):
+        info = table.get(pid)
+        if info and info[1] > 1:
+            groups.add(info[1])
+    return groups
+
+
+def native_argv(root, argv):
+    if not argv or Path(argv[0]).name.lower() != 'turkify-desktop':
+        return False
+    args = argv[1:]
+    return root in args or '--root=' + root in args
+
+
+def process_argv(pid):
+    try:
+        return [part.decode(errors='replace') for part in Path(f'/proc/{pid}/cmdline').read_bytes().split(b'\0') if part]
+    except OSError:
+        return []
+
+
+def native_pidfile_pids(root, table=None):
+    """PIDs recorded by Launcher.sh, accepted only after identity checks."""
+    root = str(Path(root).resolve())
+    found = []
+    for state in (data_dir() / '.runtime', Path(root) / '.runtime'):
+        path = state / 'launcher-native.pid'
+        try:
+            pid = int(path.read_text().strip())
+        except (OSError, ValueError):
+            continue
+        if pid <= 1:
+            continue
+        if not pid_running(pid):
+            path.unlink(missing_ok=True)
+            continue
+        # Do not require a full /proc scan: the pidfile exists precisely so a
+        # restricted scan cannot hide the native shell. Validate this one pid.
+        if native_argv(root, process_argv(pid)):
+            found.append(pid)
+    return found
+
+
+def find_native_pids(root, table=None):
+    """PIDs of the native shell started for this install folder.
+
+    The native app does not use the legacy server.pid ticket. Its launcher lock
+    is removed once startup finishes, so the only reliable identity left is the
+    executable plus the --root argument Launcher.sh passed. Launcher.sh also
+    records its exec PID in the data runtime for restricted-/proc systems.
+    """
+    table = process_table() if table is None else table
+    root = str(Path(root).resolve())
+    found = {pid for pid, (_ppid, _pgid, argv) in table.items() if native_argv(root, argv)}
+    found.update(native_pidfile_pids(root, table))
+    return sorted(found)
+
+
+def native_server_groups(root, table):
+    """Process groups of the native shell's Next child, if it has one."""
+    groups = set()
+    root = str(Path(root).resolve())
+    for state in (Path(root) / '.runtime', data_dir() / '.runtime'):
+        try:
+            pgid = int((state / 'desktop-server.pid').read_text().strip())
+        except (OSError, ValueError):
+            continue
+        if pgid <= 1:
+            continue
+        for _pid, (_ppid, proc_pgid, argv) in table.items():
+            if proc_pgid == pgid and any(root in arg for arg in argv):
+                groups.add(pgid)
+                break
+    return groups
+
+
+def pid_running(pid):
+    """False for a dead process and for a zombie waiting to be reaped."""
+    if not pid_alive(pid):
+        return False
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text()
+        fields = stat[stat.rindex(')') + 1:].split()
+        return not fields[0].startswith('Z')
+    except (OSError, ValueError, IndexError):
+        return True
+
+
+def stop_legacy(state, table):
+    """Stop the npm/Next server started by this launcher, if any."""
+    _, pid = read_ticket(state)
+    if not pid:
+        return None
+    groups = {pid}
+    groups.update(descendant_groups({pid}, table))
+    groups.discard(own_pgid())
+    for group in groups:
+        signal_group(group, signal.SIGTERM)
+    for _ in range(100):
+        if not pid_running(pid):
+            break
+        time.sleep(0.1)
+    else:
+        for group in groups:
+            signal_group(group, signal.SIGKILL)
+    for _ in range(50):
+        if not any(group_alive(group) for group in groups):
+            break
+        time.sleep(0.1)
+    else:
+        for group in groups:
+            signal_group(group, signal.SIGKILL)
+    clear_ticket(state)
+    return pid if pid_running(pid) else None
+
+
+def stop_native(root, table):
+    """Stop the native shell and its separately-grouped Next/helper children."""
+    pids = find_native_pids(root, table)
+    groups = descendant_groups(pids, table)
+    for pid in pids:
+        info = table.get(pid)
+        if info:
+            groups.discard(info[1])
+    groups.update(native_server_groups(root, table))
+    groups.discard(own_pgid())
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    for group in groups:
+        signal_group(group, signal.SIGTERM)
+    for _ in range(50):
+        if not any(pid_running(pid) for pid in pids):
+            break
+        time.sleep(0.1)
+    else:
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    for _ in range(50):
+        if not any(group_alive(group) for group in groups):
+            break
+        time.sleep(0.1)
+    else:
+        for group in groups:
+            signal_group(group, signal.SIGKILL)
+    for state in (Path(root) / '.runtime', data_dir() / '.runtime'):
+        for name in ('desktop-server.pid', 'launcher-native.pid'):
+            path = state / name
+            try:
+                value = int(path.read_text().split()[0])
+            except (OSError, ValueError, IndexError):
+                continue
+            if value in pids or value in groups or not pid_running(value):
+                path.unlink(missing_ok=True)
+        lock = state / 'launcher.lock'
+        try:
+            value = int(lock.read_text().split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        if value in pids or not pid_running(value):
+            lock.unlink(missing_ok=True)
+    return [pid for pid in pids if pid_running(pid)]
+
+
+def stop_processes(root, state):
+    """Stop whichever runtime this install started: legacy, native, or both."""
+    table = process_table()
+    _, legacy_pid = read_ticket(state)
+    native_pids = find_native_pids(root, table)
+    if (legacy_pid or native_pids) and http_stop(root):
+        # The HTTP route kills its registered helpers before exiting; give it
+        # a moment, then fall through to signal anything that is left.
+        for _ in range(30):
+            time.sleep(0.1)
+            table = process_table()
+            if not (legacy_pid and pid_running(legacy_pid)) and not find_native_pids(root, table):
+                break
+    table = process_table()
+    legacy_left = stop_legacy(state, table)
+    native_left = stop_native(root, table)
+    clear_ticket(state)
+    if legacy_left or native_left:
+        raise RuntimeError('Turkify processes did not stop: %s' % (legacy_left or native_left))
 
 
 def print_pairing(port, token):
@@ -299,32 +631,15 @@ def print_pairing(port, token):
     print('Keep this URL private: it is the password to your library.')
 
 
-def control(action, lan=False):
+def control(action, lan=False, root=None):
     if sys.platform != 'linux':
         raise RuntimeError('This launcher requires Linux.')
-    root = Path(__file__).resolve().parents[1]
+    root = Path(root).resolve() if root else Path(__file__).resolve().parents[1]
     state = root / '.runtime'
-    state.mkdir(mode=0o700, exist_ok=True)
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
     mode_file = state / 'mode'
     if action == 'stop':
-        _, pid = read_ticket(state)
-        if pid:
-            signal_group(pid, signal.SIGTERM)
-            for _ in range(100):
-                if not pid_alive(pid):
-                    break
-                time.sleep(0.1)
-            else:
-                signal_group(pid, signal.SIGKILL)
-            # Helpers that outlive the server keep the group alive on their own,
-            # so they get the same treatment instead of lingering as orphans.
-            for _ in range(50):
-                if not group_alive(pid):
-                    break
-                time.sleep(0.1)
-            else:
-                signal_group(pid, signal.SIGKILL)
-        clear_ticket(state)
+        stop_processes(root, state)
         return
     if not (root / 'app/.next/BUILD_ID').is_file():
         raise RuntimeError('Run Setup.sh first.')
@@ -337,8 +652,9 @@ def control(action, lan=False):
         if (running_mode == 'lan') != lan:
             raise RuntimeError('Server runs in the other mode. Run Stop.sh, then start again.')
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        request = api_request('/api/server', lan_token(state) if lan else '')
         try:
-            with opener.open(URL + '/api/server', timeout=1) as response:
+            with opener.open(request, timeout=1) as response:
                 if json.load(response).get('instance') == instance:
                     # A fresh host secret exists only inside the server process,
                     # so this browser is simply reopened at the plain address -
@@ -356,7 +672,15 @@ def control(action, lan=False):
     (state / 'instance').write_text(instance)
     mode_file.write_text('lan' if lan else 'local')
     token = lan_token(state) if lan else ''
-    host = host_token()
+    host = host_token(state)
+    if lan:
+        # The native shell reads its pairing secrets from the per-user data
+        # folder; mirror them so its browser can pair as well.
+        try:
+            write_secret(data_dir() / '.runtime/lan-token', token)
+            write_secret(data_dir() / '.runtime/host-token', host)
+        except OSError:
+            pass
     data_dir().mkdir(parents=True, exist_ok=True)
     env = server_env(root, token, host)
     env['TURKIFY_INSTANCE'] = instance
@@ -377,11 +701,13 @@ def control(action, lan=False):
     )
     write_ticket(state, proc.pid)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = api_request('/api/server', token)
     for _ in range(60):
         if not pid_alive(proc.pid):
+            clear_ticket(state)
             raise RuntimeError('Server exited early. See .runtime/server.log, then run Setup.sh again.')
         try:
-            with opener.open(URL + '/api/server', timeout=1) as response:
+            with opener.open(request, timeout=1) as response:
                 if json.load(response).get('instance') == instance:
                     open_ui(host_url(token, host) if lan else URL)
                     if lan:
@@ -390,6 +716,15 @@ def control(action, lan=False):
         except (OSError, ValueError):
             pass
         time.sleep(1)
+    # Do not leave a half-started server behind when the readiness probe never
+    # succeeds (the LAN pairing gate used to make this the normal outcome).
+    try:
+        stop_processes(root, state)
+    except Exception:
+        try:
+            signal_group(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
     raise RuntimeError('Server did not become ready. See .runtime/server.log for details.')
 
 
@@ -470,13 +805,20 @@ def show_service_status():
 if __name__ == '__main__':
     try:
         args = sys.argv[1:]
+        root_override = None
+        if '--root' in args:
+            index = args.index('--root')
+            if index + 1 >= len(args):
+                raise RuntimeError('--root requires a folder.')
+            root_override = Path(args[index + 1]).expanduser().resolve()
+            args = args[:index] + args[index + 2:]
         lan = '--lan' in args
         args = [a for a in args if a != '--lan']
         action = args[0] if len(args) == 1 else 'start'
         valid_actions = ('start', 'stop', 'install-service', 'uninstall-service', 'status')
         if action not in valid_actions:
             raise RuntimeError(f'Expected one of: {", ".join(valid_actions)}')
-        root_dir = Path(__file__).resolve().parents[1]
+        root_dir = root_override or Path(__file__).resolve().parents[1]
         if action == 'install-service':
             install_systemd_service(root_dir, lan=lan)
         elif action == 'uninstall-service':
@@ -484,7 +826,7 @@ if __name__ == '__main__':
         elif action == 'status':
             show_service_status()
         else:
-            control(action, lan)
+            control(action, lan, root_override)
     except Exception as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)

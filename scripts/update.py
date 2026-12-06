@@ -6,12 +6,14 @@ folder, the in-folder .runtime state, .env files, device pairings and the
 .venv. If installing or building fails, every changed code file is restored.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -38,12 +40,17 @@ def step(text):
     print('\n== ' + text, flush=True)
 
 
+def is_turkify_state(leaf):
+    """`.turkify-*.json` plus its .bak/.tmp variants are user data."""
+    return bool(re.match(r'^\.turkify-.*\.json(?:\.|$)', leaf))
+
+
 def is_protected(rel):
     parts = rel.split('/')
     if any(part in PROTECTED_DIRS for part in parts):
         return True
     leaf = parts[-1]
-    return (leaf.startswith('.env') or (leaf.startswith('.turkify-') and leaf.endswith('.json'))
+    return (leaf.startswith('.env') or is_turkify_state(leaf)
             or leaf.endswith('.log') or leaf in ('tsconfig.tsbuildinfo', 'next-env.d.ts', '.DS_Store'))
 
 
@@ -54,7 +61,7 @@ def is_data(rel):
         return False
     if 'Musics' in parts or '.runtime' in parts:
         return True
-    return leaf.startswith('.env') or (leaf.startswith('.turkify-') and leaf.endswith('.json'))
+    return leaf.startswith('.env') or is_turkify_state(leaf)
 
 
 def walk(root, skip):
@@ -222,13 +229,65 @@ def ask(question, assume_yes):
     return not answer[:1] in ('h', 'H', 'n', 'N')
 
 
+@contextlib.contextmanager
+def interrupt_guard():
+    """Turn termination signals into KeyboardInterrupt so rollback runs."""
+    previous = {}
+
+    def interrupt(signum, frame):
+        raise KeyboardInterrupt()
+
+    for name in ('SIGTERM', 'SIGHUP'):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            previous[sig] = signal.signal(sig, interrupt)
+        except (OSError, ValueError):
+            pass
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            try:
+                signal.signal(sig, handler)
+            except (OSError, ValueError):
+                pass
+
+
+@contextlib.contextmanager
+def rollback_shield():
+    """A second Ctrl+C must not leave the rollback half finished."""
+    previous = {}
+    for name in ('SIGINT', 'SIGTERM', 'SIGHUP'):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            previous[sig] = signal.signal(sig, signal.SIG_IGN)
+        except (OSError, ValueError):
+            pass
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            try:
+                signal.signal(sig, handler)
+            except (OSError, ValueError):
+                pass
+
+
 class Transaction:
     def __init__(self, target):
         self.target = Path(target)
-        base = self.target / '.runtime/update-backup'
-        if base.exists():
-            shutil.rmtree(base)
-        self.backup = base / time.strftime('%Y%m%d-%H%M%S')
+        self.base = self.target / '.runtime/update-backup'
+        self.base.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime('%Y%m%d-%H%M%S')
+        self.backup = self.base / stamp
+        suffix = 1
+        while self.backup.exists():
+            self.backup = self.base / ('%s-%d' % (stamp, suffix))
+            suffix += 1
         self.changed, self.added, self.removed, self.swapped = [], [], [], []
 
     def save(self, rel):
@@ -252,43 +311,77 @@ class Transaction:
 
     def remove(self, rel):
         self.save(rel)
-        (self.target / rel).unlink()
         self.removed.append(rel)
+        (self.target / rel).unlink()
 
     def swap_dir(self, rel, source):
         destination = self.target / rel
+        self.swapped.append(rel)
         if destination.exists():
             parked = self.backup / rel
             parked.parent.mkdir(parents=True, exist_ok=True)
             os.replace(destination, parked)
-        self.swapped.append(rel)
         shutil.copytree(source, destination, symlinks=True)
 
     def park_dir(self, rel):
+        self.swapped.append(rel)
         parked = self.backup / rel
         parked.parent.mkdir(parents=True, exist_ok=True)
         os.replace(self.target / rel, parked)
-        self.swapped.append(rel)
 
     def undo(self):
         say('Degisiklikler geri aliniyor...')
+        errors = []
         for rel in self.added:
             path = self.target / rel
-            if path.exists() or path.is_symlink():
-                path.unlink()
+            try:
+                if path.exists() or path.is_symlink():
+                    path.unlink()
+            except OSError as error:
+                errors.append('%s: %s' % (rel, error))
         for rel in self.changed + self.removed:
             destination = self.target / rel
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if destination.exists() or destination.is_symlink():
-                destination.unlink()
-            shutil.copy2(self.backup / rel, destination, follow_symlinks=False)
+            try:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if destination.exists() or destination.is_symlink():
+                    destination.unlink()
+                shutil.copy2(self.backup / rel, destination, follow_symlinks=False)
+            except OSError as error:
+                errors.append('%s: %s' % (rel, error))
         for rel in self.swapped:
-            shutil.rmtree(self.target / rel, ignore_errors=True)
-            if (self.backup / rel).exists():
-                os.replace(self.backup / rel, self.target / rel)
+            parked = self.backup / rel
+            if not parked.exists():
+                # The swap never completed; the old directory is still there.
+                continue
+            try:
+                shutil.rmtree(self.target / rel, ignore_errors=True)
+                parked.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(parked, self.target / rel)
+            except OSError as error:
+                errors.append('%s: %s' % (rel, error))
+        if errors:
+            raise RuntimeError('; '.join(errors))
         say('Eski surum geri yuklendi (%d dosya, %d yeni dosya silindi).'
             % (len(self.changed) + len(self.removed), len(self.added)))
 
+    def prune_backups(self):
+        """Keep only this successful transaction's backup.
+
+        A failed transaction never reaches this, so the previous good backup
+        survives an interrupted update and can still be restored by hand.
+        """
+        if not self.base.is_dir():
+            return
+        for entry in self.base.iterdir():
+            if entry == self.backup:
+                continue
+            try:
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            except OSError:
+                pass
 
 def copy_package(tx):
     source_files = [rel for rel in walk(SOURCE, PROTECTED_DIRS) if not is_protected(rel)]
@@ -316,16 +409,68 @@ def copy_package(tx):
 
 
 def stop_server(target):
-    python = Path(target) / '.venv/bin/python3'
-    launcher = Path(target) / 'scripts/launcher.py'
-    if python.is_file() and launcher.is_file():
-        try:
-            subprocess.run([str(python), str(launcher), 'stop'], cwd=str(target))
-        except OSError as error:
-            # Bozuk bir .venv guncellemeyi engellemesin; Setup onu zaten yeniden kurar.
-            say('Sunucu durdurulamadi (%s), devam ediliyor.' % error)
+    """Stop the old install and refuse to continue when it will not stop.
+
+    The new package's launcher is used with --root: the old install may still
+    carry the buggy stop logic this update is fixing. Setup/update used to
+    ignore the launcher's exit code, so the native app could keep running while
+    its files were replaced.
+    """
+    target = Path(target)
+    source_launcher = SOURCE / 'scripts/launcher.py'
+    target_launcher = target / 'scripts/launcher.py'
+    if source_launcher.is_file():
+        launcher = source_launcher
+        args = [str(launcher), 'stop', '--root', str(target)]
+    elif target_launcher.is_file():
+        launcher = target_launcher
+        args = [str(launcher), 'stop']
     else:
         say('Calisan sunucu bulunamadi.')
+        return True
+    candidates = [Path(sys.executable), target / '.venv/bin/python3']
+    python = next((path for path in candidates if path.is_file() and os.access(path, os.X_OK)), None)
+    if python is None:
+        raise RuntimeError('Python bulunamadi; calisan Turkify durdurulamadi.')
+    try:
+        result = subprocess.run([str(python), *args], cwd=str(target))
+    except OSError as error:
+        raise RuntimeError('Turkify durdurulamadi (%s); guncelleme iptal edildi.' % error) from error
+    if result.returncode != 0:
+        raise RuntimeError('Turkify durdurulamadi; guncelleme iptal edildi.')
+    return True
+
+
+def runtime_ready(target, platform):
+    """Whether the old install still has a runnable server after rollback."""
+    target = Path(target)
+    if not (target / 'app/package.json').is_file():
+        return False
+    if (target / 'app/dist-desktop/index.html').is_file():
+        return True
+    return ((target / '.venv/bin/python3').is_file()
+            and (target / 'app/node_modules').is_dir()
+            and (target / 'app/.next/BUILD_ID').is_file())
+
+
+def restore_runtime(target, platform, skip_install):
+    """Rebuild the old runtime and only then call the rollback successful."""
+    if skip_install:
+        return runtime_ready(target, platform)
+    say('Eski surum yeniden derleniyor...')
+    try:
+        installed = run_installer(target, platform)
+    except OSError as error:
+        say('Eski surum derlenemedi (%s); Setup dosyasini elle calistir.' % error)
+        return False
+    if not installed:
+        say('Eski surum derlenemedi; Setup dosyasini elle calistir.')
+        return False
+    if not runtime_ready(target, platform):
+        say('Eski surum dosyalari geri geldi ancak calisma ortami dogrulanamadi; Setup dosyasini calistir.')
+        return False
+    say('Eski surum ve calisma ortami geri yuklendi.')
+    return True
 
 
 def run_installer(target, platform):
@@ -394,7 +539,11 @@ def main():
         return 0
 
     step('Turkify durduruluyor')
-    stop_server(target)
+    try:
+        stop_server(target)
+    except Exception as error:  # noqa: BLE001 - stop failure must abort the update
+        print('\nHATA: ' + str(error))
+        return 1
 
     step('Veri kontrolu (once)')
     before = fingerprint(target, platform)
@@ -403,29 +552,38 @@ def main():
     step('Dosyalar guncelleniyor')
     tx = Transaction(target)
     failed = None
-    try:
-        copy_package(tx)
-        step('Gereksinimler, paketler ve derleme')
-        if args.skip_install:
-            say('Kurulum adimi atlandi.')
-        elif not run_installer(target, platform):
-            failed = 'Kurulum ya da derleme basarisiz oldu.'
-    except Exception as error:  # noqa: BLE001 - any failure must roll back
-        failed = str(error)
+    interrupted = False
+    with interrupt_guard():
+        try:
+            copy_package(tx)
+            step('Gereksinimler, paketler ve derleme')
+            if args.skip_install:
+                say('Kurulum adimi atlandi.')
+            elif not run_installer(target, platform):
+                failed = 'Kurulum ya da derleme basarisiz oldu.'
+        except KeyboardInterrupt:
+            interrupted = True
+            failed = 'Kullanici tarafindan iptal edildi.'
+        except BaseException as error:  # noqa: BLE001 - any failure must roll back
+            failed = str(error) or error.__class__.__name__
+    exit_code = 0
     if failed:
         print('\nHATA: ' + failed)
-        try:
-            tx.undo()
-        except Exception as error:  # noqa: BLE001
-            print('Geri alma tamamlanamadi: %s. Yedek: %s' % (error, tx.backup))
+        rollback_ok = False
+        # Ctrl+C (or a second one during rollback) must not leave a mixed
+        # install behind. The previous backup is never deleted at startup.
+        with rollback_shield():
+            try:
+                tx.undo()
+                rollback_ok = True
+            except Exception as error:  # noqa: BLE001
+                print('Geri alma tamamlanamadi: %s. Yedek: %s' % (error, tx.backup))
+        if rollback_ok:
+            if not restore_runtime(target, platform, args.skip_install):
+                say('Eski calisma ortami dogrulanamadi; Setup dosyasini calistir.')
         else:
-            if not args.skip_install:
-                say('Eski surum yeniden derleniyor...')
-                try:
-                    if not run_installer(target, platform):
-                        say('Eski surum derlenemedi; Setup dosyasini elle calistir.')
-                except OSError as error:
-                    say('Eski surum derlenemedi (%s); Setup dosyasini elle calistir.' % error)
+            print('Eski surum geri yuklenemedi; yedek: %s' % tx.backup)
+        exit_code = 130 if interrupted else 1
 
     step('Veri kontrolu (sonra)')
     after = fingerprint(target, platform)
@@ -442,7 +600,9 @@ def main():
         return 3
     say('Tum veri dosyalari ayni (%d dosya).' % len(before))
     if failed:
-        return 1
+        return exit_code
+    # Only a fully successful update may prune the previous recovery copy.
+    tx.prune_backups()
 
     print('\nGuncelleme tamam: %s -> %s' % (target_version, version))
     say('Kod yedegi: %s' % tx.backup)
