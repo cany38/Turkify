@@ -6,6 +6,22 @@ import path from "node:path";
 import { mergeLibraryStates, sourceLibraryIdSet, alignTrackIds } from "../src/lib/transfer";
 import { readTrackMeta, saveTrackMetaEntry } from "../src/lib/track-meta";
 
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+test.afterEach(async () => {
+  await Promise.all(
+    tempDirs.splice(0).map((dir) =>
+      fs.rm(dir, { recursive: true, force: true }).catch(() => undefined),
+    ),
+  );
+});
+
 /**
  * What a transfer does to likes and playlists.
  *
@@ -131,7 +147,7 @@ test("a missing or broken remote state leaves this device's library alone", () =
 });
 
 test("songs already here take the source's id, and report the change", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "turkify-align-"));
+  const dir = await makeTempDir("turkify-align-");
 
   // One song here with its own id, one with no record at all.
   await saveTrackMetaEntry(
@@ -168,7 +184,7 @@ test("songs already here take the source's id, and report the change", async () 
 });
 
 test("songs with different file names but same externalId take the source id", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "turkify-align-ext-"));
+  const dir = await makeTempDir("turkify-align-ext-");
   await saveTrackMetaEntry(
     "9f3a.m4a",
     { title: "Dudu", artist: "Tarkan", album: "", libraryId: "local-id", externalId: "youtube-xyz", updatedAt: 1 },
@@ -188,7 +204,7 @@ test("songs with different file names but same externalId take the source id", a
 test("a song that takes the source's id remembers the ids it had", async () => {
   // The page keeps song remixes and play counts under the old id; with no
   // trace of it on the record a transfer left them behind for good.
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "turkify-align-prev-"));
+  const dir = await makeTempDir("turkify-align-prev-");
   await saveTrackMetaEntry(
     "Song.m4a",
     { title: "Song", artist: "A", album: "", libraryId: "first", updatedAt: 1 },

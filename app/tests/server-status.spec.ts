@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { NextRequest } from "next/server";
+import { POST as stopPost } from "../src/app/api/server/stop/route";
 import {
   SERVER_PORT,
   buildServerStatus,
-  isLoopbackHost,
   serverUrl,
 } from "../src/lib/server-status";
 
@@ -27,14 +28,70 @@ test("durum suresi asagi yuvarlanir, negatif olmaz", () => {
   expect(negative.uptimeSeconds).toBe(0);
 });
 
-test("durdurma yalnizca bu makineden kabul edilir", () => {
-  expect(isLoopbackHost("localhost:3404")).toBe(true);
-  expect(isLoopbackHost("127.0.0.1:3404")).toBe(true);
-  expect(isLoopbackHost("127.0.0.2:3404")).toBe(true);
-  expect(isLoopbackHost("[::1]:3404")).toBe(true);
-  expect(isLoopbackHost("uygulama.localhost:3404")).toBe(true);
-  expect(isLoopbackHost("192.168.1.5:3404")).toBe(false);
-  expect(isLoopbackHost("baskasite.com")).toBe(false);
-  expect(isLoopbackHost(null)).toBe(false);
-  expect(isLoopbackHost("")).toBe(false);
+const LAN_ENV_KEYS = ["TURKIFY_LAN_TOKEN", "TURKIFY_HOST_TOKEN"] as const;
+
+function saveLanEnv(): Array<readonly [string, string | undefined]> {
+  return LAN_ENV_KEYS.map((key) => [key, process.env[key]] as const);
+}
+
+function restoreLanEnv(saved: Array<readonly [string, string | undefined]>): void {
+  for (const [key, value] of saved) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+
+function stopRequest(cookie?: string): NextRequest {
+  const headers = new Headers({
+    Origin: `http://localhost:${SERVER_PORT}`,
+    Host: `localhost:${SERVER_PORT}`,
+  });
+  if (cookie) headers.set("Cookie", cookie);
+  return new NextRequest(`http://localhost:${SERVER_PORT}/api/server/stop`, {
+    method: "POST",
+    headers,
+  });
+}
+
+async function captureStop(request: NextRequest): Promise<{
+  response: Awaited<ReturnType<typeof stopPost>>;
+  timer: { callback: (() => void) | null };
+}> {
+  const originalSetTimeout = globalThis.setTimeout;
+  const timer: { callback: (() => void) | null } = { callback: null };
+  globalThis.setTimeout = ((callback: () => void) => {
+    timer.callback = callback;
+    return { unref() {} };
+  }) as unknown as typeof setTimeout;
+  try {
+    return { response: await stopPost(request), timer };
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+}
+
+test("stop route rejects requests without host authorization", async () => {
+  const saved = saveLanEnv();
+  process.env.TURKIFY_LAN_TOKEN = "lan-test";
+  process.env.TURKIFY_HOST_TOKEN = "host-test";
+  try {
+    expect((await stopPost(stopRequest())).status).toBe(403);
+    expect((await stopPost(stopRequest("turkify_lan=lan-test"))).status).toBe(403);
+  } finally {
+    restoreLanEnv(saved);
+  }
+});
+
+test("stop route accepts the host cookie and schedules shutdown", async () => {
+  const saved = saveLanEnv();
+  process.env.TURKIFY_LAN_TOKEN = "lan-test";
+  process.env.TURKIFY_HOST_TOKEN = "host-test";
+  try {
+    const { response, timer } = await captureStop(stopRequest("turkify_host=host-test"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, stopping: true });
+    expect(timer.callback).not.toBeNull();
+  } finally {
+    restoreLanEnv(saved);
+  }
 });

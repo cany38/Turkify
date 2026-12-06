@@ -4,23 +4,25 @@
   "private": true,
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1 --port 3404",
-    "build": "next build --webpack",
+    "build": "node scripts/version-pwa-sw.mjs && next build --webpack",
     "start": "next start --hostname 127.0.0.1 --port 3404",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "playwright test --project=unit",
-    "test:all": "playwright test",
+    "test": "playwright test --project=unit --project=wrapped && npm run test:node",
+    "test:all": "playwright test && npm run test:node",
     "test:codec": "playwright test tests/audio-format.spec.ts tests/library-identity.spec.ts --workers=1",
-    "test:unit": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/*.spec.mjs",
-    "mobile:build": "vite build --config vite.mobile.config.mts",
-    "mobile:sync": "npm run mobile:build && cap sync ios"
+    "test:unit": "npm run test:node",
+    "test:node": "node scripts/run-node-tests.mjs",
+    "mobile:build": "node scripts/version-pwa-sw.mjs && vite build --config vite.mobile.config.mts",
+    "mobile:sync": "npm run mobile:build && cap sync ios",
+    "test:wrapped": "playwright test --project=wrapped"
   },
   "dependencies": {
     "@capacitor/cli": "8.5.2",
     "@capacitor/core": "8.5.2",
     "@capacitor/ios": "8.5.2",
     "@vitejs/plugin-react": "6.1.1",
-    "next": "16.4.3",
+    "next": "^16.4.6",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "vite": "8.3.5"
@@ -32,11 +34,11 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.4.3",
+    "eslint-config-next": "^16.4.6",
     "tailwindcss": "^4",
     "typescript": "^5"
   },
   "optionalDependencies": {
-    "@next/swc-wasm-nodejs": "16.4.3"
+    "@next/swc-wasm-nodejs": "^16.4.6"
   }
 }

@@ -1,23 +1,37 @@
 import { defineConfig } from "@playwright/test";
+import path from "node:path";
+
+const testPort = process.env.TURKIFY_TEST_PORT ?? "3404";
+const testUrl = `http://127.0.0.1:${testPort}`;
+const testDataDir = path.resolve(__dirname, ".test-data");
+// Keep E2E targets on the server this config starts; never silently reuse an
+// unrelated app on a stale port.
+process.env.TURKIFY_TEST_URL ??= testUrl;
+process.env.TURKIFY_E2E_URL ??= testUrl;
+process.env.NEXT_PUBLIC_TURKIFY_ACCESS_GATE_TEST = "1";
+process.env.TURKIFY_ACCESS_GATE_URL = `http://127.0.0.1:${testPort}/pwa?access-gate-e2e=1`;
 
 export default defineConfig({
   testDir: "./tests",
   workers: 1,
   reporter: "line",
   use: {
-    baseURL: "http://127.0.0.1:3404",
+    baseURL: testUrl,
   },
   projects: [
     // Windows'taki `unit` projesiyle parite. iOS'ta `share-gateway.spec.ts`
     // yok, bu yuzden `unit-isolated` eklenmedi. pwa.spec.ts bir tarayici
     // testidir ama `.e2e` adini tasimadigi icin `unit` icinde kosar;
     // webServer yine de ayakta kalir.
-    { name: "unit", testMatch: /(?<!\.e2e)\.spec\.ts$/ },
+    { name: "unit", testMatch: /(?<!\.e2e)\.spec\.ts$/, testIgnore: /wrapped-ui\.spec\.ts$/ },
+    { name: "wrapped", testMatch: /wrapped\.playwright\.mjs$/ },
+    { name: "e2e", testMatch: /(\.e2e\.spec\.ts|wrapped-ui\.spec\.ts)$/ },
   ],
   webServer: {
-    command: "node node_modules/next/dist/bin/next dev --hostname 127.0.0.1 --port 3404",
-    url: "http://127.0.0.1:3404/pwa",
-    reuseExistingServer: true,
+    command: `node node_modules/next/dist/bin/next dev --webpack --hostname 127.0.0.1 --port ${testPort}`,
+    url: `http://127.0.0.1:${testPort}/pwa`,
+    reuseExistingServer: false,
     timeout: 120_000,
+    env: { ...process.env, TURKIFY_DATA_DIR: testDataDir, TURKIFY_LAN_TOKEN: "", TURKIFY_HOST_TOKEN: "" },
   },
 });
