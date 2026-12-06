@@ -40,9 +40,9 @@ final class TurkifyNowPlaying {
         self.bridge = bridge
         configureCommands()
         configureObservers()
-        lock.lock()
-        activateSessionLocked()
-        lock.unlock()
+        // The audio session is activated by `apply` once playback really
+        // starts; doing it here would interrupt music in another app as soon
+        // as Turkify opens.
     }
 
     /// Applies POST /api/playback/state: playing keeps the session alive and
@@ -126,9 +126,8 @@ final class TurkifyNowPlaying {
         MPRemoteCommandCenter.shared().likeCommand.isActive = liked
 
         if let coverURL = TurkifyRuntime.coverURL(for: cover) {
-            if let image = UIImage(contentsOfFile: coverURL.path),
-               let artwork = MPMediaItemArtwork(boundsSize: image.size, requestHandler: { _ in image }) {
-                info[MPMediaItemPropertyArtwork] = artwork
+            if let image = UIImage(contentsOfFile: coverURL.path) {
+                info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             }
             currentRemoteCover = nil
         } else if let remoteCover = remoteCover {

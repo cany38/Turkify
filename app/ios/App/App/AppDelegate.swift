@@ -12,14 +12,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // the background-playback assertion at the moment a media element begins
         // playing; if the session is still the default .soloAmbient then, the
         // assertion is never taken and the first backgrounding kills the sound.
-        // TurkifyNowPlaying sets the category too, but only once the web player
-        // reports "playing" - by then the track is already loading. Setting it
-        // here means it is right from launch.
-        // BUG #023: Guarantee background audio capability and session activation at launch.
+        // Setting the category here does not activate the session, so another
+        // app's music keeps playing until the user starts something in Turkify.
+        // BUG #023: background audio capability comes from the category; the
+        // session itself is activated only when playback actually begins.
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [])
-            try session.setActive(true)
         } catch {
             // Foreground playback is unaffected if this fails.
         }

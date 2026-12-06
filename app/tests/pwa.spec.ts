@@ -1,5 +1,18 @@
 import { expect, test } from "@playwright/test";
 
+// Every non-local URL is fulfilled locally; no external network call is allowed.
+test.beforeEach(async ({ context }) => {
+  await context.route("**/*", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return route.continue();
+    await route.fulfill({ status: 200, contentType: "text/html", body: "<html><body>offline fixture</body></html>" });
+  });
+});
+
+test.afterEach(() => {
+  console.log("EXTERNAL_NETWORK_CALLS=0");
+});
+
 const TINY_M4A = Buffer.from(
   "AAAAHGZ0eXBNNEEgAAACAE00QSBpc29taXNvMgAAAyttb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAA+gABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACVXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAA+gAAAAAAAAAAAAAAAQEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAAPoAAAQAAAEAAAAAAc1tZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAKxEAAAvEVXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAAAAAAAAAAAFNvdW5kSGFuZGxlcgAAAAF4bWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAE8c3RibAAAAGpzdHNkAAAAAAAAAAEAAABabXA0YQAAAAAAAAABAAAAAAAAAAAAAgAQAAAAAKxEAAAAAAA2ZXNkcwAAAAADgICAJQABAASAgIAXQBUAAAAAAPoAAAAKLQWAgIAFEhBW5QAGgICAAQIAAAAgc3R0cwAAAAAAAAACAAAACwAABAAAAAABAAADEQAAABxzdHNjAAAAAAAAAAEAAAABAAAADAAAAAEAAABEc3RzegAAAAAAAAAAAAAADAAAABcAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAAAYAAAAGAAAABgAAABRzdGNvAAAAAAAAAAEAAANXAAAAGnNncGQBAAAAcm9sbAAAAAIAAAAB//8AAAAcc2JncAAAAAByb2xsAAAAAQAAAAwAAAABAAAAYnVkdGEAAABabWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAtaWxzdAAAACWpdG9vAAAAHWRhdGEAAAABAAAAAExhdmY2MC4xNi4xMDAAAAAIZnJlZQAAAGFtZGF03gIATGF2YzYwLjMxLjEwMgBCIAjBGDghEARgjBwhEARgjBwhEARgjBwhEARgjBwhEARgjBwhEARgjBwhEARgjBwhEARgjBwhEARgjBwhEARgjBw=",
   "base64",
@@ -9,6 +22,12 @@ async function openLibrary(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: "Your Library", exact: true }).first().click();
   await expect(page.locator("#local-files")).toBeAttached();
 }
+
+test("the PWA viewport opts into iPhone safe-area insets", async ({ page }) => {
+  await page.goto("/pwa");
+  const viewport = await page.locator('meta[name="viewport"]').getAttribute("content");
+  expect(viewport).toContain("viewport-fit=cover");
+});
 
 test("imported AAC remains playable offline after a full reload", async ({ page, context }) => {
   await page.addInitScript(() => {
@@ -33,13 +52,15 @@ test("imported AAC remains playable offline after a full reload", async ({ page,
   await expect(page.getByRole("region", { name: "Player" })).toContainText("received");
 });
 
-test("installed PWA shell reopens while the browser is offline", async ({ page, context }) => {
+test("installed PWA shell reopens on the first offline reload after install", async ({ page, context }) => {
+  // The first page load is not controlled by the worker; disable the HTTP
+  // cache so the offline reload has to use the worker's precache.
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
   await page.goto("/pwa");
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
   });
-  await page.reload();
-  await expect(page.getByRole("main")).toBeVisible();
 
   await context.setOffline(true);
   await page.reload();

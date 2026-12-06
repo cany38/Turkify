@@ -36,6 +36,9 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: "#121212",
+  // The standalone PWA uses black-translucent status bar and safe-area
+  // padding; without cover WebKit keeps env(safe-area-inset-*) at 0.
+  viewportFit: "cover",
 };
 
 // Some browser extensions stamp bis_skin_checked / bis_register on every div

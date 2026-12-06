@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import "./register-ts-resolve.mjs";
+
 async function loadLocalApi() {
-  try {
-    return await import("../src/lib/pwa-local-api.ts");
-  } catch {
-    return null;
-  }
+  return import("../src/lib/pwa-local-api.ts");
 }
 
 function createMemoryRepository() {
