@@ -1,13 +1,19 @@
 package com.cany38.turkify;
 
 import android.Manifest;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Base64;
 import androidx.core.content.ContextCompat;
 import com.chaquo.python.PyObject;
@@ -26,6 +32,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
@@ -174,6 +181,76 @@ public class TurkifyPlugin extends Plugin {
         ret.put("pong", true);
         ret.put("ready", isReady.get());
         call.resolve(ret);
+    }
+
+    /**
+     * Saves a Wrapped story PNG straight into the phone gallery. Android 10+
+     * writes through MediaStore, so no storage permission is needed.
+     */
+    @PluginMethod
+    public void saveWrappedImage(PluginCall call) {
+        String data = call.getString("data", "");
+        String fileName = call.getString("fileName", "turkify-wrapped.png");
+        if (data == null || data.isEmpty()) {
+            call.reject("Görsel verisi yok.");
+            return;
+        }
+        WORKERS.execute(() -> {
+            try {
+                byte[] bytes = Base64.decode(data, Base64.DEFAULT);
+                String uri = writeImageToGallery(bytes, fileName);
+                JSObject ret = new JSObject();
+                ret.put("saved", true);
+                ret.put("uri", uri);
+                call.resolve(ret);
+            } catch (Throwable error) {
+                String message = error.getMessage() == null
+                        ? error.getClass().getSimpleName()
+                        : error.getMessage();
+                call.reject("Galeriye kaydedilemedi: " + message);
+            }
+        });
+    }
+
+    private String writeImageToGallery(byte[] bytes, String fileName) throws IOException {
+        String name = fileName == null ? "turkify-wrapped.png" : fileName;
+        name = name.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (!name.toLowerCase(Locale.ROOT).endsWith(".png")) name += ".png";
+        ContentResolver resolver = getContext().getContentResolver();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+            values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+            values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Turkify");
+            values.put(MediaStore.Images.Media.IS_PENDING, 1);
+            Uri target = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            if (target == null) throw new IOException("Medya kaydı açılamadı.");
+            try (OutputStream out = resolver.openOutputStream(target)) {
+                if (out == null) throw new IOException("Medya akışı açılamadı.");
+                out.write(bytes);
+            } catch (Throwable error) {
+                resolver.delete(target, null, null);
+                throw error;
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.Images.Media.IS_PENDING, 0);
+            resolver.update(target, done, null, null);
+            return target.toString();
+        }
+        File dir = new File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "Turkify");
+        if (!dir.exists() && !dir.mkdirs()) throw new IOException("Klasör açılamadı.");
+        File target = new File(dir, name);
+        try (FileOutputStream out = new FileOutputStream(target)) {
+            out.write(bytes);
+        }
+        MediaScannerConnection.scanFile(
+                getContext(),
+                new String[] { target.getAbsolutePath() },
+                new String[] { "image/png" },
+                null);
+        return Uri.fromFile(target).toString();
     }
 
     @PluginMethod
@@ -326,6 +403,8 @@ public class TurkifyPlugin extends Plugin {
                 saveMedia(call, requestUrl, body, headers);
             } else if (route.equals("/api/media/delete") && method.equals("POST")) {
                 deleteTrack(call, body);
+            } else if (route.equals("/api/data/delete") && method.equals("POST")) {
+                deleteAppData(call);
             } else if (route.equals("/api/download") && method.equals("GET")) {
                 downloadProgress(call, requestUrl);
             } else if (route.equals("/api/download") && method.equals("POST")) {
@@ -349,6 +428,16 @@ public class TurkifyPlugin extends Plugin {
                 migrationGet(call);
             } else if (route.equals("/api/codec-migration") && method.equals("POST")) {
                 migrationPost(call, body);
+            } else if (route.equals("/api/update/status") && method.equals("GET")) {
+                resolveJson(call, 200, TurkifyUpdater.check(getContext()));
+            } else if (route.equals("/api/update/install") && method.equals("POST")) {
+                resolveJson(call, 200, TurkifyUpdater.installLatest(getContext()));
+            } else if (route.equals("/api/update/permission") && method.equals("POST")) {
+                resolveJson(call, 200, new JSONObject().put("ok", false));
+            } else if (route.equals("/api/ui/status") && method.equals("GET")) {
+                resolveJson(call, 200, new JSONObject(TurkifyUiVault.status(getContext())));
+            } else if (route.equals("/api/ui/unlock") && method.equals("POST")) {
+                unlockUi(call, body);
             } else if (route.equals("/api/lan-server") && method.equals("GET")) {
                 resolveJson(call, 200, TurkifyLanServer.status(getContext()));
             } else if (route.equals("/api/lan-server") && method.equals("POST")) {
@@ -447,6 +536,21 @@ public class TurkifyPlugin extends Plugin {
         resolveJson(call, 200, TurkifyLanServer.status(getContext()));
     }
 
+    private void unlockUi(PluginCall call, String body) {
+        try {
+            String key = new JSONObject(body == null ? "{}" : body).getString("keyBase64");
+            String path = TurkifyUiVault.unlock(getContext(), key);
+            resolveJson(call, 200, new JSONObject().put("ok", true));
+            if (bridge != null && bridge.getWebView() != null) {
+                bridge.getWebView().postDelayed(() -> bridge.setServerBasePath(path), 350);
+            }
+        } catch (TurkifyUiVault.WrongPassword error) {
+            resolveJson(call, 401, jsonError(error.getMessage()));
+        } catch (Exception error) {
+            resolveJson(call, 500, jsonError(error.getMessage() == null ? "Arayüz açılamadı." : error.getMessage()));
+        }
+    }
+
     /** This phone's keys, audio settings and history, ready for another device to pull. */
     private void stageSettings(PluginCall call, String body) throws Exception {
         JSONObject state = new JSONObject(body == null ? "{}" : body).optJSONObject("state");
@@ -474,6 +578,29 @@ public class TurkifyPlugin extends Plugin {
             return;
         }
         resolveJson(call, 200, new JSONObject().put("deleted", true));
+    }
+
+    /**
+     * Mobile "Verileri sil": stops playback and the download queue, then wipes
+     * app-private media/state and pairings. Public/shared storage is untouched.
+     */
+    private void deleteAppData(PluginCall call) {
+        cancelAllDownloads();
+        try {
+            try {
+                TurkifyPlaybackService.stop(getContext());
+            } catch (Exception ignored) {
+                // The WebView reload that follows stops playback anyway.
+            }
+            JSONObject result = storage.clearAppManagedData();
+            deviceStore.clear();
+            resolveJson(call, 200, result);
+        } catch (Throwable error) {
+            String message = error.getMessage() == null
+                    ? error.getClass().getSimpleName()
+                    : error.getMessage();
+            resolveJson(call, 500, jsonError("Veriler silinemedi: " + truncate(message, 240)));
+        }
     }
 
     private static final long MAX_MEDIA_UPLOAD_BYTES = 1024L * 1024L * 1024L;
@@ -1373,6 +1500,17 @@ public class TurkifyPlugin extends Plugin {
         int cancelled = 0;
         for (String id : ids) {
             if (!id.matches("[A-Za-z0-9-]{1,80}")) continue;
+            CANCELLED.add(id);
+            if (PROGRESS.containsKey(id)) cancelled += 1;
+        }
+        return cancelled;
+    }
+
+    /** Marks every in-flight download as cancelled before a data wipe. */
+    private static int cancelAllDownloads() {
+        int cancelled = 0;
+        for (String id : IN_FLIGHT) {
+            if (id == null || !id.matches("[A-Za-z0-9-]{1,80}")) continue;
             CANCELLED.add(id);
             if (PROGRESS.containsKey(id)) cancelled += 1;
         }

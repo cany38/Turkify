@@ -16,6 +16,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.FileVisitResult;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -79,6 +81,82 @@ final class TurkifyStorage {
 
     File musicDirectory() {
         return musicDirectory;
+    }
+
+    /**
+     * Deletes only what this app owns: the contents of its app-private Musics
+     * folders. Public/shared storage (including the legacy Music/Turkify
+     * fallback) is deliberately left alone, and the folders themselves stay.
+     */
+    synchronized JSONObject clearAppManagedData() throws IOException, JSONException {
+        int deleted = 0;
+        for (File directory : appManagedMusicDirectories()) {
+            if (!directory.isDirectory()) continue;
+            deleted += deleteDirectoryContents(directory);
+        }
+        return new JSONObject().put("ok", true).put("deleted", deleted);
+    }
+
+    private List<File> appManagedMusicDirectories() throws IOException {
+        List<File> directories = new ArrayList<>();
+        addIfAppSpecific(directories, new File(context.getFilesDir(), "Musics"));
+        addIfAppSpecific(directories, context.getExternalFilesDir(Environment.DIRECTORY_MUSIC));
+        addIfAppSpecific(directories, musicDirectory);
+        return directories;
+    }
+
+    private void addIfAppSpecific(List<File> directories, File candidate) throws IOException {
+        if (candidate == null || !isAppSpecific(candidate)) return;
+        File canonical = candidate.getCanonicalFile();
+        for (File existing : directories) {
+            if (existing.getCanonicalFile().equals(canonical)) return;
+        }
+        directories.add(candidate);
+    }
+
+    private boolean isAppSpecific(File directory) {
+        try {
+            String path = directory.getCanonicalPath();
+            File internalRoot = context.getFilesDir().getCanonicalFile();
+            if (isInside(internalRoot, path)) return true;
+            File externalRoot = context.getExternalFilesDir(null);
+            return externalRoot != null && isInside(externalRoot.getCanonicalFile(), path);
+        } catch (IOException error) {
+            return false;
+        }
+    }
+
+    private static boolean isInside(File root, String path) {
+        String base = root.getPath();
+        return path.equals(base) || path.startsWith(base + File.separator);
+    }
+
+    /** Visible for tests: removes every entry below the directory, never the directory itself. */
+    static int deleteDirectoryContents(File directory) throws IOException {
+        if (directory == null || !directory.isDirectory()) return 0;
+        final int[] deleted = new int[] {0};
+        final java.nio.file.Path root = directory.toPath();
+        Files.walkFileTree(root, new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+            @Override
+            public FileVisitResult visitFile(java.nio.file.Path file, BasicFileAttributes attrs)
+                    throws IOException {
+                Files.deleteIfExists(file);
+                deleted[0] += 1;
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(java.nio.file.Path dir, IOException error)
+                    throws IOException {
+                if (error != null) throw error;
+                if (!dir.equals(root)) {
+                    Files.deleteIfExists(dir);
+                    deleted[0] += 1;
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return deleted[0];
     }
 
     synchronized JSONObject readLibraryResponse() throws JSONException {

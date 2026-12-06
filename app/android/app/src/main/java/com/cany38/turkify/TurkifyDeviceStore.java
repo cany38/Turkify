@@ -62,6 +62,13 @@ final class TurkifyDeviceStore {
         storeFile = new File(context.getFilesDir(), STORE_FILE);
     }
 
+    /** Removes the pairing/token file; the app starts as an unpaired device. */
+    synchronized void clear() throws IOException {
+        if (storeFile.exists() && !storeFile.delete()) {
+            throw new IOException("Cihaz kayit dosyasi silinemedi.");
+        }
+    }
+
     synchronized List<Device> read() {
         JSONObject parsed = readFile();
         return sanitizeList(parsed.optJSONArray("devices"));
