@@ -38,6 +38,14 @@ test("bos ve gecersiz giris parca uretmez", () => {
   expect(chunkPlan(Number.POSITIVE_INFINITY)).toEqual([]);
 });
 
+test("pozitif kesirli parca boyutu sifir uzunluklu sonsuz donguye girmez", () => {
+  expect(chunkPlan(3, 0.5)).toEqual([
+    { index: 0, start: 0, end: 1 },
+    { index: 1, start: 1, end: 2 },
+    { index: 2, start: 2, end: 3 },
+  ]);
+});
+
 test("30MB wav 4MB parcalarla 10MiB kesintisine takilmaz", () => {
   const plan = chunkPlan(30 * 1024 * 1024);
   expect(plan.length).toBe(8);
