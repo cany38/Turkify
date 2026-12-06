@@ -145,12 +145,12 @@ test("only the desktop shell is an update host", () => {
   expect(readDesktopMarker(null)).toBeNull();
 });
 
-test("all desktop packages ship version 1.5.5", () => {
+test("all desktop packages ship version 1.5.6", () => {
   for (const app of DESKTOP_APPS) {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, app, "package.json"), "utf8")) as {
       version?: string;
     };
-    expect(pkg.version, `${app} must be 1.5.5`).toBe("1.5.5");
+    expect(pkg.version, `${app} must be 1.5.6`).toBe("1.5.6");
   }
 });
 
