@@ -3,6 +3,7 @@
 #[cfg(windows)]
 mod audio_output_guard;
 mod codec_migration;
+mod data_delete;
 mod download_api;
 mod download_coordinator;
 mod download_support;
@@ -404,25 +405,36 @@ fn invalid_root_message(root: &Path) -> String {
     )
 }
 
+fn profile_home_dir() -> PathBuf {
+    env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn profile_allowed_roots(runtime: &Path) -> Vec<PathBuf> {
+    let data_root = runtime
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| runtime.to_path_buf());
+    vec![runtime.to_path_buf(), data_root, profile_home_dir()]
+}
+
+fn clear_pending_webview_profiles(runtime: &Path, profiles: &[PathBuf]) -> io::Result<()> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    crate::data_delete::clear_pending_profiles(
+        runtime,
+        profiles,
+        &profile_allowed_roots(runtime),
+        now,
+    )
+}
+
 pub(crate) fn clear_pending_webview_profile(runtime: &Path) -> io::Result<()> {
-    let pending = runtime.join("data-delete-pending.json");
-    if !pending.is_file() {
-        return Ok(());
-    }
-    if let Err(error) = fs::remove_dir_all(runtime.join("webview2-app")) {
-        let message =
-            format!("WebView profili silinemedi: {error}. Uygulamayı kapatıp yeniden deneyin.");
-        desktop_log(runtime, &message);
-        return Err(io::Error::new(io::ErrorKind::Other, message));
-    }
-    if let Err(error) = fs::remove_file(pending) {
-        let message = format!(
-            "Veri silme bekleyen işi temizlenemedi: {error}. Uygulamayı kapatıp yeniden deneyin."
-        );
-        desktop_log(runtime, &message);
-        return Err(io::Error::new(io::ErrorKind::Other, message));
-    }
-    Ok(())
+    clear_pending_webview_profiles(runtime, &[runtime.join("webview2-app")])
 }
 
 fn run(config: Config, argument_error: Option<String>) -> Result<(), Box<dyn std::error::Error>> {
@@ -439,6 +451,13 @@ fn run(config: Config, argument_error: Option<String>) -> Result<(), Box<dyn std
     } else {
         crate::playback_api::data_dir(&config.root).join(".runtime")
     };
+    let launch_nonce = if error_mode {
+        String::new()
+    } else {
+        let nonce = prepare_launch_identity(&runtime, config.port);
+        env::set_var("TURKIFY_INSTANCE", &nonce);
+        nonce
+    };
     clear_pending_webview_profile(&runtime)?;
     fs::create_dir_all(runtime.join("webview2-app"))?;
     desktop_log(&runtime, "Açılış: süreç başlangıcı");
@@ -454,9 +473,17 @@ fn run(config: Config, argument_error: Option<String>) -> Result<(), Box<dyn std
             env::set_var("TURKIFY_TOOLS_DIR", tools);
         }
     }
+    if env::var_os("TURKIFY_SCRIPTS_DIR").is_none() {
+        env::set_var(
+            "TURKIFY_SCRIPTS_DIR",
+            config.root.join("app").join("scripts"),
+        );
+    }
     let startup_config = config.clone();
     let window_config = config.clone();
     let window_runtime = runtime.clone();
+    let window_nonce = launch_nonce.clone();
+    let connect_nonce = launch_nonce.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -475,14 +502,14 @@ fn run(config: Config, argument_error: Option<String>) -> Result<(), Box<dyn std
         .manage(state)
         .setup(move |app| {
             desktop_log(&window_runtime, "Açılış: pencere oluşturma başladı");
-            let window = build_window(app, &window_config, &window_runtime, !error_mode)?;
+            let window = build_window(app, &window_config, &window_runtime, !error_mode, &window_nonce)?;
             #[cfg(windows)]
             audio_output_guard::start(window.clone());
             desktop_log(&window_runtime, "Açılış: pencere oluşturuldu");
             let handle = app.handle().clone();
             let config = startup_config.clone();
             thread::spawn(move || {
-                start_or_connect(handle, window, config, startup_error, server_mode)
+                start_or_connect(handle, window, config, startup_error, server_mode, connect_nonce)
             });
             Ok(())
         })
@@ -501,9 +528,10 @@ fn build_window(
     config: &Config,
     runtime: &Path,
     allow_handoff: bool,
+    nonce: &str,
 ) -> Result<WebviewWindow, Box<dyn std::error::Error>> {
     let handoff = if allow_handoff {
-        load_handoff(runtime, config.port)
+        load_handoff(runtime, config.port, nonce)
     } else {
         None
     };
@@ -612,8 +640,8 @@ fn is_splash_url(url: &Url) -> bool {
         || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
 }
 
-fn load_handoff(runtime: &Path, port: u16) -> Option<PendingHandoff> {
-    if runtime.join("app-handoff.imported").exists() {
+fn load_handoff(runtime: &Path, port: u16, nonce: &str) -> Option<PendingHandoff> {
+    if nonce.is_empty() || runtime.join("app-handoff.imported").exists() {
         return None;
     }
     let path = runtime.join("app-handoff.json");
@@ -631,8 +659,12 @@ fn load_handoff(runtime: &Path, port: u16) -> Option<PendingHandoff> {
     let entries_json = serde_json::to_string(entries).ok()?;
     let origin = serde_json::to_string(&format!("http://localhost:{port}")).ok()?;
     let marker = serde_json::to_string(HANDOFF_MARKER_KEY).ok()?;
+    let expected = serde_json::to_string(nonce).ok()?;
+    // The native side verifies the server before navigating here. This guard
+    // repeats the check in the page so a foreign service on the same port can
+    // never receive the handoff localStorage values.
     let script = format!(
-        "try {{ if (location.origin === {origin} && !localStorage.getItem({marker})) {{ const entries = {entries_json}; for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v); localStorage.setItem({marker}, String(Date.now())); }} }} catch {{}}"
+        "try {{ const expected = {expected}; const verified = (() => {{ try {{ const xhr = new XMLHttpRequest(); xhr.open('GET', '/api/server', false); xhr.send(null); if (xhr.status !== 200) return false; const body = JSON.parse(xhr.responseText); return !!body && body.instance === expected; }} catch {{ return false; }} }})(); if (location.origin === {origin} && verified && !localStorage.getItem({marker})) {{ const entries = {entries_json}; for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v); localStorage.setItem({marker}, String(Date.now())); }} }} catch {{}}"
     );
     Some(PendingHandoff { script })
 }
@@ -651,6 +683,7 @@ fn start_or_connect(
     config: Config,
     argument_error: Option<String>,
     server_mode: ServerMode,
+    nonce: String,
 ) {
     if let Some(message) = argument_error {
         show_error(&window, &message);
@@ -673,8 +706,16 @@ fn start_or_connect(
         ),
     );
     if already_running {
+        let expected = read_nonempty(runtime.join("instance")).unwrap_or_else(|| nonce.clone());
+        if !wait_for_server_instance(config.port, &expected, Duration::from_secs(5)) {
+            show_error(
+                &window,
+                "Çalışan servisin Turkify kimliği doğrulanamadı. Başka bir uygulama bu portu kullanıyor olabilir.",
+            );
+            return;
+        }
         app.state::<ShellState>().set_window_mode("attach");
-        navigate_to_app(&window, &runtime, config.port);
+        navigate_to_app(&window, &runtime, config.port, &expected);
         return;
     }
 
@@ -689,8 +730,17 @@ fn start_or_connect(
                 ),
             );
             if port_open(config.port) {
+                let expected =
+                    read_nonempty(runtime.join("instance")).unwrap_or_else(|| nonce.clone());
+                if !wait_for_server_instance(config.port, &expected, Duration::from_secs(5)) {
+                    show_error(
+                        &window,
+                        "Başlatılan servisin Turkify kimliği doğrulanamadı.",
+                    );
+                    return;
+                }
                 app.state::<ShellState>().set_window_mode("attach");
-                navigate_to_app(&window, &runtime, config.port);
+                navigate_to_app(&window, &runtime, config.port, &expected);
                 return;
             }
             thread::sleep(Duration::from_secs(1));
@@ -711,7 +761,11 @@ fn start_or_connect(
     if server_mode == ServerMode::Dev {
         app.state::<ShellState>().release_lock();
     }
-    navigate_to_app(&window, &runtime, config.port);
+    if !wait_for_server_instance(config.port, &nonce, Duration::from_secs(15)) {
+        show_server_error(&window, &runtime, "Sunucu kimlik doğrulaması başarısız.");
+        return;
+    }
+    navigate_to_app(&window, &runtime, config.port, &nonce);
 }
 
 fn port_open(port: u16) -> bool {
@@ -720,6 +774,67 @@ fn port_open(port: u16) -> bool {
         Duration::from_millis(100),
     )
     .is_ok()
+}
+
+fn new_launch_nonce() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// Identity the server must echo for this launch. A launcher that already
+/// started the server owns the existing ticket; otherwise this process mints
+/// a fresh per-launch nonce and exports it to the server it starts.
+fn prepare_launch_identity(runtime: &Path, port: u16) -> String {
+    let ticket = runtime.join("instance");
+    if (port_open(port) || launcher_lock_active(runtime)) && ticket.is_file() {
+        if let Some(existing) = read_nonempty(ticket) {
+            return existing;
+        }
+    }
+    let nonce = new_launch_nonce();
+    let _ = fs::create_dir_all(runtime);
+    let _ = fs::write(runtime.join("instance"), &nonce);
+    nonce
+}
+
+fn fetch_server_instance(port: u16, timeout: Duration) -> Option<String> {
+    let mut stream = TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        timeout,
+    )
+    .ok()?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let request =
+        format!("GET /api/server HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = Vec::new();
+    stream.take(64 * 1024).read_to_end(&mut response).ok()?;
+    let text = String::from_utf8_lossy(&response);
+    let first_line = text.lines().next()?;
+    if !first_line.split_whitespace().nth(1).is_some_and(|status| status == "200") {
+        return None;
+    }
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    let body: serde_json::Value = serde_json::from_str(&text[start..=end]).ok()?;
+    body.get("instance")?
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn wait_for_server_instance(port: u16, expected: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if fetch_server_instance(port, Duration::from_millis(750)).as_deref() == Some(expected) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
 }
 
 fn unix_seconds() -> u64 {
@@ -816,6 +931,9 @@ fn spawn_next(
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
     configure_server_command(&mut command, app_dir)?;
+    if next_mode == "start" {
+        command.env("NODE_ENV", "production");
+    }
     desktop_log(runtime, "Açılış: Next süreci başlatılıyor");
     let mut child = command.spawn()?;
     desktop_log(runtime, "Açılış: Next süreci başlatıldı");
@@ -1075,6 +1193,10 @@ fn install_dependencies(app_dir: &Path, runtime: &Path, state: &ShellState) -> i
 
 fn configure_server_command(command: &mut Command, app_dir: &Path) -> io::Result<()> {
     command.env("PATH", path_with_bin(app_dir));
+    // NODE_ENV is set only for the production Next server (spawn_next), never
+    // for npm install/build or the dev server; an inherited value would make
+    // npm skip devDependencies.
+    command.env_remove("NODE_ENV");
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     #[cfg(unix)]
@@ -1084,7 +1206,6 @@ fn configure_server_command(command: &mut Command, app_dir: &Path) -> io::Result
         let data_dir = unix_data_dir();
         fs::create_dir_all(&data_dir)?;
         command
-            .env("NODE_ENV", "production")
             .env("NEXT_TELEMETRY_DISABLED", "1")
             .env("TURKIFY_PYTHON", unix_python(root))
             .env("TURKIFY_DATA_DIR", data_dir)
@@ -1183,7 +1304,14 @@ fn path_with_bin(app_dir: &Path) -> OsString {
     env::join_paths(paths).unwrap_or(current)
 }
 
-fn navigate_to_app(window: &WebviewWindow, runtime: &Path, port: u16) {
+fn navigate_to_app(window: &WebviewWindow, runtime: &Path, port: u16, nonce: &str) {
+    if !wait_for_server_instance(port, nonce, Duration::from_secs(3)) {
+        show_error(
+            window,
+            "Sunucu kimliği doğrulanamadı; bağlantı ve eşleştirme bilgileri gönderilmedi.",
+        );
+        return;
+    }
     splash_status(window, "Uygulama açılıyor…");
     let root = format!("http://localhost:{port}/");
     let mut target = root.clone();

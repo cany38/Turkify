@@ -14,6 +14,12 @@ fn has_files(dir: &Path) -> bool {
             continue;
         };
         if kind.is_file() {
+            // A killed migration leaves `<name>.migrating-<uuid>` behind. It
+            // is not user data, and treating it as such made the next launch
+            // write a `files: 0` marker and skip the real migration forever.
+            if is_migration_temp(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
             return true;
         }
         if kind.is_dir() && has_files(&entry.path()) {
@@ -23,6 +29,36 @@ fn has_files(dir: &Path) -> bool {
     false
 }
 
+fn is_migration_temp(name: &str) -> bool {
+    name.contains(".migrating-")
+}
+
+fn remove_migrating_temps(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            remove_migrating_temps(&path);
+        } else if kind.is_file() && is_migration_temp(&entry.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn dotfile_destination(name: &str, data_root: &Path, musics: &Path) -> PathBuf {
+    match name {
+        // The readers keep library and track metadata next to the media.
+        ".turkify-library.json" | ".turkify-meta.json" => musics.join(name),
+        // Devices belong to the data root.
+        _ => data_root.join(name),
+    }
+}
+
 fn has_data(dir: &Path) -> bool {
     has_files(&dir.join("Musics"))
         || dir.join(".turkify-library.json").is_file()
@@ -30,7 +66,7 @@ fn has_data(dir: &Path) -> bool {
         || dir.join(".turkify-devices.json").is_file()
 }
 
-fn old_candidates(root: &Path, data_root: &Path) -> Vec<PathBuf> {
+pub(crate) fn old_candidates(root: &Path, data_root: &Path) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     let destination_musics = crate::media::musics_dir(root);
     let root_musics = root.join("Musics");
@@ -85,6 +121,9 @@ fn copy_tree(source: &Path, destination: &Path, copied: &mut usize) -> io::Resul
         if entry.file_type()?.is_dir() {
             copy_tree(&entry.path(), &target, copied)?;
         } else if entry.file_type()?.is_file() {
+            if is_migration_temp(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
             copy_verified(&entry.path(), &target)?;
             *copied += 1;
         }
@@ -136,6 +175,7 @@ pub fn migrate_old_data(root: &Path) -> io::Result<()> {
     }
     let source = candidates.remove(0);
     let destination_musics = crate::media::musics_dir(root);
+    remove_migrating_temps(&destination_musics);
     if has_files(&destination_musics) {
         // A non-empty destination is never overwritten by an old source.
         return write_marker(&runtime, &source.to_string_lossy(), 0);
@@ -149,7 +189,10 @@ pub fn migrate_old_data(root: &Path) -> io::Result<()> {
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with(".turkify-") {
-            copy_verified(&entry.path(), &data_root.join(&name))?;
+            copy_verified(
+                &entry.path(),
+                &dotfile_destination(&name, &data_root, &destination_musics),
+            )?;
             copied += 1;
         }
     }
@@ -243,6 +286,8 @@ mod tests {
         let source_song = old_musics.join("song.mp3");
         fs::write(&source_song, b"song-bytes").unwrap();
         fs::write(old.join(".turkify-library.json"), r#"{"likedIds":["a"]}"#).unwrap();
+        fs::write(old.join(".turkify-meta.json"), r#"{"song.mp3":{}}"#).unwrap();
+        fs::write(old.join(".turkify-devices.json"), r#"{"device":1}"#).unwrap();
         fs::create_dir_all(old.join(".runtime")).unwrap();
         fs::write(old.join(".runtime").join("lan-token"), "token").unwrap();
 
@@ -254,8 +299,16 @@ mod tests {
             Sha256::digest(fs::read(&source_song).unwrap())
         );
         assert_eq!(
-            fs::read_to_string(data.join(".turkify-library.json")).unwrap(),
+            fs::read_to_string(data.join("Musics").join(".turkify-library.json")).unwrap(),
             r#"{"likedIds":["a"]}"#
+        );
+        assert_eq!(
+            fs::read_to_string(data.join("Musics").join(".turkify-meta.json")).unwrap(),
+            r#"{"song.mp3":{}}"#
+        );
+        assert_eq!(
+            fs::read_to_string(data.join(".turkify-devices.json")).unwrap(),
+            r#"{"device":1}"#
         );
         assert_eq!(
             fs::read_to_string(data.join(".runtime").join("lan-token")).unwrap(),
@@ -290,6 +343,34 @@ mod tests {
         );
         assert!(!data.join("Musics").join("song.mp3").exists());
         assert!(data.join(".runtime").join("migration-v1.json").is_file());
+        cleanup(&base);
+    }
+
+    #[test]
+    fn interrupted_migrating_temp_does_not_block_resume() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (root, old, profile, data) = setup("resume");
+        let base = root.parent().unwrap().to_path_buf();
+        fs::create_dir_all(old.join("Musics")).unwrap();
+        fs::write(old.join("Musics").join("song.mp3"), b"song").unwrap();
+        fs::create_dir_all(data.join("Musics")).unwrap();
+        let temp = data.join("Musics").join("song.mp3.migrating-dead");
+        fs::write(&temp, b"partial").unwrap();
+
+        with_profile(&profile, &data, || migrate_old_data(&old)).unwrap();
+
+        assert_eq!(
+            fs::read(data.join("Musics").join("song.mp3")).unwrap(),
+            b"song"
+        );
+        assert!(!temp.exists());
+        let marker: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(data.join(".runtime").join("migration-v1.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(marker["files"], serde_json::json!(1));
         cleanup(&base);
     }
 

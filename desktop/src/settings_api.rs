@@ -22,7 +22,7 @@ use crate::file_lock::{acquire_file_lock, LockOwner};
 use crate::media::ResponseBody;
 
 const MAX_HANDOFF_BYTES: usize = 16 * 1024 * 1024;
-const MAX_JSON_BYTES: usize = usize::MAX;
+const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 pub struct SettingsState {
     started_at_ms: u64,
@@ -198,7 +198,8 @@ fn server_status(request: &Request<Incoming>, started_at_ms: u64) -> Response<Re
             "startedAt":iso_time(started_at_ms),
             "version":env::var("npm_package_version").unwrap_or_else(|_| "0.1.0".to_string()),
             "accessMode":if local { "local" } else { "lan" },
-            "downloadsEnabled":local
+            "downloadsEnabled":local,
+            "instance":env::var("TURKIFY_INSTANCE").ok()
         }),
         true,
     )
@@ -271,6 +272,50 @@ fn parse_handoff_entries(value: &Value) -> Option<Map<String, Value>> {
     Some(entries)
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    bare == "localhost"
+        || bare == "::1"
+        || bare == "0:0:0:0:0:0:0:1"
+        || bare.ends_with(".localhost")
+        || bare
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+fn origin_host_port(url: &url::Url) -> Option<(String, u16)> {
+    let host = url.host_str()?.to_ascii_lowercase();
+    let port = url.port_or_known_default()?;
+    Some((host, port))
+}
+
+fn handoff_origin_allowed(origin: &str, host_header: &str) -> bool {
+    let Ok(origin_url) = url::Url::parse(origin) else {
+        return false;
+    };
+    if !matches!(origin_url.scheme(), "http" | "https") {
+        return false;
+    }
+    let host_header = host_header.split(',').next().unwrap_or_default().trim();
+    if host_header.is_empty() {
+        return false;
+    }
+    let Ok(host_url) = url::Url::parse(&format!("{}://{}", origin_url.scheme(), host_header)) else {
+        return false;
+    };
+    let (Some((origin_host, origin_port)), Some((request_host, request_port))) =
+        (origin_host_port(&origin_url), origin_host_port(&host_url))
+    else {
+        return false;
+    };
+    if origin_port != request_port {
+        return false;
+    }
+    origin_host == request_host
+        || (is_loopback_host(&origin_host) && is_loopback_host(&request_host))
+}
+
 async fn handoff(request: Request<Incoming>, root: &Path) -> Response<ResponseBody> {
     if let Some(rejected) = host_rejection(&request) {
         return rejected;
@@ -285,10 +330,7 @@ async fn handoff(request: Request<Incoming>, root: &Path) -> Response<ResponseBo
             .get(http::header::HOST)
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default();
-        let port = host.rsplit(':').next().unwrap_or_default();
-        if origin != format!("http://localhost:{port}")
-            && origin != format!("http://127.0.0.1:{port}")
-        {
+        if !handoff_origin_allowed(origin, host) {
             return json_response(
                 StatusCode::FORBIDDEN,
                 json!({"error":"Bu kaynaga izin verilmiyor."}),
@@ -550,6 +592,7 @@ fn sanitize_devices(value: Option<&Value>) -> Vec<Device> {
         return Vec::new();
     };
     let mut seen = HashSet::new();
+    let mut seen_ids = HashSet::new();
     let mut out = Vec::new();
     for item in items {
         let Some(record) = item.as_object() else {
@@ -588,6 +631,19 @@ fn sanitize_devices(value: Option<&Value>) -> Vec<Device> {
             })
             .unwrap_or(&fallback_id)
             .to_string();
+        // The fallback id is lossy, so two different origins can produce the
+        // same 64 characters. Keep ids unique; otherwise one delete would
+        // remove both devices and a token could follow the wrong one.
+        let base_id = id;
+        let mut id = base_id.clone();
+        let mut suffix = 2usize;
+        while !seen_ids.insert(id.clone()) {
+            let tail = format!("-{suffix}");
+            let keep = 64usize.saturating_sub(tail.len()).max(1);
+            let prefix = base_id.chars().take(keep).collect::<String>();
+            id = format!("{prefix}{tail}");
+            suffix += 1;
+        }
         let fallback_name = url
             .trim_start_matches("http://")
             .trim_start_matches("https://")
@@ -665,7 +721,6 @@ pub(crate) fn read_devices(root: &Path) -> io::Result<DeviceFile> {
 }
 
 fn recover_devices(root: &Path) -> io::Result<DeviceFile> {
-    let target = root.join(".turkify-devices.json");
     let backup = root.join(".turkify-devices.json.bak");
     if let Ok(bytes) = fs::read(&backup) {
         let raw = String::from_utf8_lossy(&bytes);
@@ -675,7 +730,10 @@ fn recover_devices(root: &Path) -> io::Result<DeviceFile> {
                 .ok()
                 .and_then(|value| validate_device_file(&value))
             {
-                let _ = fs::write(&target, &bytes);
+                // Do not write the recovered backup over the target from a
+                // read path: a concurrent successful write would be clobbered
+                // and a plain write is not atomic. The next write_devices()
+                // repairs the file under the lock.
                 return Ok(file);
             }
         }
@@ -686,6 +744,18 @@ fn recover_devices(root: &Path) -> io::Result<DeviceFile> {
 fn write_devices(root: &Path, input: &Value) -> io::Result<DeviceFile> {
     let target = root.join(".turkify-devices.json");
     let _guard = acquire_file_lock(&target, LockOwner::Rust, Duration::from_secs(5))?;
+    let Some(devices_value) = input.get("devices") else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "devices array required",
+        ));
+    };
+    if !devices_value.is_array() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "devices array required",
+        ));
+    }
     let stored = read_devices(root)?;
     let mut devices = sanitize_devices(input.get("devices"));
     for device in &mut devices {
@@ -695,8 +765,7 @@ fn write_devices(root: &Path, input: &Value) -> io::Result<DeviceFile> {
         device.token = stored
             .devices
             .iter()
-            .find(|old| !device.id.is_empty() && old.id == device.id)
-            .or_else(|| stored.devices.iter().find(|old| old.url == device.url))
+            .find(|old| old.url == device.url)
             .and_then(|old| old.token.clone());
     }
     let main_url = input
@@ -776,7 +845,12 @@ async fn probe_device(url: &str) -> &'static str {
     else {
         return "offline";
     };
-    match client.get(format!("{url}/api/server")).send().await {
+    match client
+        .get(format!("{url}/api/server"))
+        .header("x-turkify-client", "1")
+        .send()
+        .await
+    {
         Ok(_) => "online",
         Err(_) => "offline",
     }
@@ -839,9 +913,18 @@ async fn devices(request: Request<Incoming>, root: &Path) -> Response<ResponseBo
             }
         };
         if let Err(error) = write_devices(root, &body) {
+            let status = if error.kind() == io::ErrorKind::InvalidInput {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
             return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"error":error.to_string()}),
+                status,
+                json!({"error":if status == StatusCode::BAD_REQUEST {
+                    "Gecersiz cihaz listesi.".to_string()
+                } else {
+                    error.to_string()
+                }}),
                 false,
             );
         }
@@ -1214,6 +1297,13 @@ async fn device_keys(
     state: &SettingsState,
 ) -> Response<ResponseBody> {
     if request.method() == Method::GET {
+        if !is_host_request(&request) && !crate::share_gateway::read_share_state(root) {
+            return json_response(
+                StatusCode::FORBIDDEN,
+                json!({"error":"Paylasim kapali."}),
+                false,
+            );
+        }
         let pulled = read_shared_settings(root);
         let bundle = if query_value(&request, "pulled").as_deref() == Some("1") {
             pulled
@@ -1269,20 +1359,6 @@ pub async fn handle_settings_request(
             Some(device_keys(request, root, state).await)
         }
         _ => None,
-    }
-}
-
-fn remove_any(path: &Path, failures: &mut Vec<String>) {
-    if !path.exists() {
-        return;
-    }
-    let result = if path.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    };
-    if let Err(error) = result {
-        failures.push(format!("{} ({error})", path.display()));
     }
 }
 
@@ -1352,57 +1428,39 @@ fn recycle_media(dir: &Path, failures: &mut Vec<String>) {
 #[cfg(not(windows))]
 fn recycle_media(_dir: &Path, _failures: &mut Vec<String>) {}
 
-fn remove_data_root_contents(data_root: &Path, musics: &Path, failures: &mut Vec<String>) {
-    if !data_root.exists() {
-        return;
-    }
-    for entry in fs::read_dir(data_root).into_iter().flatten() {
-        let Ok(entry) = entry else { continue };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name == ".runtime" {
-            for child in fs::read_dir(entry.path()).into_iter().flatten() {
-                let Ok(child) = child else { continue };
-                if child.file_name().to_string_lossy() != "webview2-app" {
-                    remove_any(&child.path(), failures);
-                }
-            }
-        } else if name == "Musics" || name == "ui-key.bin" || name.starts_with(".turkify-") {
-            remove_any(&entry.path(), failures);
-        }
-    }
-    remove_any(musics, failures);
-}
-
-fn delete_user_data(root: &Path) -> io::Result<()> {
+fn delete_user_data(root: &Path) -> io::Result<crate::data_delete::DeleteResult> {
     let data_root = crate::playback_api::data_dir(root);
     let musics = crate::media::musics_dir(root);
-    let mut failures = Vec::new();
+    let home = home_dir();
+    let download_dir = PathBuf::from(read_download_dir(&data_root).0);
+    let cookies_override = env::var_os("TURKIFY_COOKIES").map(PathBuf::from);
+    let migration_sources = crate::migration::old_candidates(root, &data_root);
+    let mut recycle_failures = Vec::new();
     if musics.is_dir() {
-        recycle_media(&musics, &mut failures);
+        recycle_media(&musics, &mut recycle_failures);
     }
-    remove_data_root_contents(&data_root, &musics, &mut failures);
-
-    // Next launch is a fresh first run: no user data, but no second migration
-    // from the old folder either. The app binary/install directory is untouched.
-    fs::create_dir_all(data_root.join(".runtime"))?;
-    fs::write(
-        data_root.join(".runtime").join("migration-v1.json"),
-        serde_json::to_string(&json!({"version":1,"deleted":true,"completedAt":millis()}))?,
+    let mut result = crate::data_delete::delete_user_data(
+        root,
+        &data_root,
+        &musics,
+        &home,
+        Some(&download_dir),
+        cookies_override.as_deref(),
+        migration_sources,
+        Vec::new(),
     )?;
-    // The live WebView2 profile is released when the shell exits; run() removes
-    // it before creating the next profile, so the next launch is also first-run.
-    fs::write(
-        data_root.join(".runtime").join("data-delete-pending.json"),
-        serde_json::to_string(&json!({"pending":true}))?,
-    )?;
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("Bazı dosyalar silinemedi: {}", failures.join(", ")),
-        ))
+    if !recycle_failures.is_empty() {
+        for error in recycle_failures {
+            result.failures.push(crate::data_delete::Failure {
+                path: musics.clone(),
+                error,
+            });
+        }
+        result.ok = result.failures.is_empty()
+            && result.rejected.is_empty()
+            && !crate::data_delete::profile_delete_blocks_success(&result.profile_state);
     }
+    Ok(result)
 }
 
 pub async fn handle_data_delete(
@@ -1425,10 +1483,47 @@ pub async fn handle_data_delete(
     shell.stop_active_work();
     download.stop_all();
     match delete_user_data(root) {
-        Ok(()) => json_response(StatusCode::OK, json!({"ok":true,"deleted":true}), false),
+        Ok(result) if result.ok => json_response(
+            StatusCode::OK,
+            json!({
+                "ok": true,
+                "deleted": true,
+                "profilePending": !result.profile_dirs.is_empty(),
+                "profileState": result.profile_state,
+                "deletedCount": result.deleted.len(),
+                "preserved": result.preserved,
+                "rejected": result.rejected,
+            }),
+            false,
+        ),
+        Ok(result) => {
+            let detail = result
+                .failures
+                .iter()
+                .map(|failure| format!("{}: {}", failure.path.display(), failure.error))
+                .chain(
+                    result
+                        .rejected
+                        .iter()
+                        .map(|entry| format!("{}: {}", entry.path.display(), entry.reason)),
+                )
+                .collect::<Vec<_>>()
+                .join("; ");
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "ok": false,
+                    "error": format!("Bazı dosyalar silinemedi: {detail}"),
+                    "failures": result.failures,
+                    "rejected": result.rejected,
+                    "profileState": result.profile_state,
+                }),
+                false,
+            )
+        }
         Err(error) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            json!({"error":error.to_string()}),
+            json!({"ok": false, "error": error.to_string()}),
             false,
         ),
     }
@@ -1438,6 +1533,25 @@ pub async fn handle_data_delete(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn set_test_home(home: &Path) -> (Option<std::ffi::OsString>, Option<std::ffi::OsString>) {
+        let userprofile = env::var_os("USERPROFILE");
+        let home_env = env::var_os("HOME");
+        env::set_var("USERPROFILE", home);
+        env::set_var("HOME", home);
+        (userprofile, home_env)
+    }
+
+    fn restore_test_home(saved: (Option<std::ffi::OsString>, Option<std::ffi::OsString>)) {
+        match saved.0 {
+            Some(value) => env::set_var("USERPROFILE", value),
+            None => env::remove_var("USERPROFILE"),
+        }
+        match saved.1 {
+            Some(value) => env::set_var("HOME", value),
+            None => env::remove_var("HOME"),
+        }
+    }
 
     #[test]
     fn device_urls_are_origins_and_reject_unsafe_targets() {
@@ -1482,7 +1596,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_token_lookup_prefers_matching_id_over_matching_url() {
+    fn stored_token_lookup_uses_the_matching_url() {
         let root = std::env::current_dir()
             .unwrap()
             .join("target")
@@ -1509,7 +1623,7 @@ mod tests {
         )
         .unwrap();
         let stored = read_devices(&root).unwrap();
-        assert_eq!(stored.devices[0].token.as_deref(), Some("token-token-bbbb"));
+        assert_eq!(stored.devices[0].token.as_deref(), Some("token-token-aaaa"));
         env::remove_var("TURKIFY_DATA_DIR");
         fs::remove_dir_all(root).unwrap();
     }
@@ -1546,6 +1660,9 @@ mod tests {
         fs::create_dir_all(root.join("app")).unwrap();
         fs::write(root.join("app").join("package.json"), "{}").unwrap();
         fs::write(root.join("Turkify.exe"), b"binary").unwrap();
+        let home = root.join("profile");
+        fs::create_dir_all(&home).unwrap();
+        let saved_home = set_test_home(&home);
         env::set_var("TURKIFY_DATA_DIR", &root);
 
         delete_user_data(&root).unwrap();
@@ -1557,6 +1674,7 @@ mod tests {
         assert!(root.join("Turkify.exe").is_file());
         assert!(root.join(".runtime").join("migration-v1.json").is_file());
         env::remove_var("TURKIFY_DATA_DIR");
+        restore_test_home(saved_home);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1580,6 +1698,9 @@ mod tests {
         fs::create_dir_all(data.join("Musics")).unwrap();
         fs::write(data.join("Musics").join("song.mp3"), b"song").unwrap();
         fs::write(data.join(".turkify-devices.json"), "{}").unwrap();
+        let home = root.join("profile");
+        fs::create_dir_all(&home).unwrap();
+        let saved_home = set_test_home(&home);
         env::set_var("TURKIFY_DATA_DIR", &data);
 
         delete_user_data(&root).unwrap();
@@ -1589,6 +1710,7 @@ mod tests {
         assert!(data.join(".runtime").join("migration-v1.json").is_file());
         assert!(root.join("app").join("package.json").is_file());
         env::remove_var("TURKIFY_DATA_DIR");
+        restore_test_home(saved_home);
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(data).unwrap();
     }
@@ -1609,6 +1731,9 @@ mod tests {
         let mut permissions = fs::metadata(&target).unwrap().permissions();
         permissions.set_readonly(true);
         fs::set_permissions(&target, permissions).unwrap();
+        let home = root.join("profile");
+        fs::create_dir_all(&home).unwrap();
+        let saved_home = set_test_home(&home);
         env::set_var("TURKIFY_DATA_DIR", &root);
 
         #[cfg(windows)]
@@ -1620,13 +1745,14 @@ mod tests {
                 .open(&target)
                 .unwrap()
         };
-        let result = delete_user_data(&root);
+        let result = delete_user_data(&root).unwrap();
         #[cfg(windows)]
         drop(handle);
 
-        assert!(result.is_err());
+        assert!(!result.ok);
         assert!(target.exists());
         env::remove_var("TURKIFY_DATA_DIR");
+        restore_test_home(saved_home);
         let mut permissions = fs::metadata(&target).unwrap().permissions();
         permissions.set_readonly(false);
         fs::set_permissions(&target, permissions).unwrap();
