@@ -1,22 +1,38 @@
 import { defineConfig } from "@playwright/test";
+import path from "node:path";
+
+const testPort = process.env.TURKIFY_TEST_PORT ?? "3405";
+const testUrl = `http://localhost:${testPort}`;
+const testDataDir = path.resolve(__dirname, ".test-data");
+// Keep E2E targets on the server this config starts; never silently reuse an
+// unrelated app on a stale port.
+process.env.TURKIFY_TEST_URL ??= testUrl;
+process.env.TURKIFY_E2E_URL ??= testUrl;
+process.env.NEXT_PUBLIC_TURKIFY_ACCESS_GATE_TEST = "1";
+process.env.TURKIFY_ACCESS_GATE_URL = `http://localhost:${testPort}/?access-gate-e2e=1`;
 
 export default defineConfig({
   testDir: "./tests",
   workers: 1,
   reporter: "line",
+  use: { baseURL: testUrl },
   projects: [
     // share-gateway.spec.ts bu kopyada yok; tek `unit` projesi tum .spec.ts
     // dosyalarini kapsar. `.spec.mjs` dosyalari `npm run test:unit` ile
     // node --test uzerinden kosar.
-    { name: "unit", testMatch: /(?<!\.e2e)\.spec\.ts$/ },
+    { name: "unit", testMatch: /(?<!\.e2e)\.spec\.ts$/, testIgnore: /wrapped-ui\.spec\.ts$/ },
+    { name: "wrapped", testMatch: /wrapped\.playwright\.mjs$/ },
     // `.e2e.spec.ts` dosyalari calisan bir dev sunucusuna karsi kosar; asagidaki
-    // `webServer` onu kendisi baslatir (zaten acik bir sunucu varsa onu kullanir).
-    { name: "e2e", testMatch: /\.e2e\.spec\.ts$/ },
+    // `webServer` onu kendisi baslatir. Baska bir uygulamanin portunu sessizce
+    // kullanmamak icin mevcut sunucuya baglanilmaz; TURKIFY_TEST_PORT benzersiz
+    // secilmeli.
+    { name: "e2e", testMatch: /(\.e2e\.spec\.ts|wrapped-ui\.spec\.ts)$/ },
   ],
   webServer: {
-    command: "npm run dev",
-    url: "http://localhost:3405",
-    reuseExistingServer: true,
+    command: `npx next dev --webpack --hostname 127.0.0.1 --port ${testPort}`,
+    url: testUrl,
+    reuseExistingServer: false,
     timeout: 120_000,
+    env: { ...process.env, TURKIFY_DATA_DIR: testDataDir, TURKIFY_LAN_TOKEN: "", TURKIFY_HOST_TOKEN: "" },
   },
 });
