@@ -42,6 +42,24 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
+/** Reads index keys (file names) without pulling every audio blob into memory. */
+function indexKeys(index: IDBIndex): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const keys: string[] = [];
+    const request = index.openKeyCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve(keys);
+        return;
+      }
+      keys.push(String(cursor.key));
+      cursor.continue();
+    };
+    request.onerror = () => reject(request.error ?? new Error("IndexedDB cursor failed"));
+  });
+}
+
 function transactionDone(transaction: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve();
@@ -130,47 +148,49 @@ export async function savePwaTrack(
     throw new RangeError("Audio file exceeds the 200 MiB PWA limit");
   }
 
-  const existing = await listPwaTracks();
-  const names = new Set(existing.map((record) => record.fileName.toLocaleLowerCase("en-US")));
-  let fileName = requestedName;
-  let copy = 2;
-  while (names.has(fileName.toLocaleLowerCase("en-US"))) {
-    fileName = withCopySuffix(requestedName, copy);
-    copy += 1;
-  }
-
-  // Two concurrent saves can compute the same suffix from the same snapshot;
-  // the unique fileName index rejects the loser with ConstraintError, so retry
-  // with the next suffix instead of dropping the file. Real errors propagate.
+  // The name snapshot and the insert must share one readwrite transaction.
+  // A separate listPwaTracks() snapshot lets two tabs both see a
+  // case-insensitive name as free; the unique fileName index is
+  // case-sensitive, so both inserts would succeed. Overlapping readwrite
+  // transactions are serialized, so the second one sees the first one's row.
   for (let attempt = 0; attempt < 10; attempt += 1) {
-    const record: PwaAudioRecord = {
-      id: createStableId(),
-      fileName,
-      blob,
-      size: blob.size,
-      modifiedAt: Date.now(),
-    };
+    const db = await openPwaAudioDb();
     try {
-      const db = await openPwaAudioDb();
+      const transaction = db.transaction(TRACK_STORE, "readwrite");
+      const store = transaction.objectStore(TRACK_STORE);
+      const existingNames = await indexKeys(store.index("fileName"));
+      const names = new Set(
+        existingNames.map((name) => name.toLocaleLowerCase("en-US")),
+      );
+      let fileName = requestedName;
+      let copy = 2;
+      while (names.has(fileName.toLocaleLowerCase("en-US"))) {
+        fileName = withCopySuffix(requestedName, copy);
+        copy += 1;
+      }
+      const record: PwaAudioRecord = {
+        id: createStableId(),
+        fileName,
+        blob,
+        size: blob.size,
+        modifiedAt: Date.now(),
+      };
+      const request = store.add(record);
+      const done = transactionDone(transaction);
       try {
-        const transaction = db.transaction(TRACK_STORE, "readwrite");
-        const request = transaction.objectStore(TRACK_STORE).add(record);
-        const done = transactionDone(transaction);
         await requestResult(request);
         await done;
         return record;
-      } finally {
-        db.close();
+      } catch (error) {
+        await done.catch(() => undefined);
+        throw error;
       }
     } catch (error) {
       if (!isConstraintError(error) || attempt >= 9) throw error;
-      // The name just tried is taken (by the concurrent winner); remember it
-      // and take the next free suffix, skipping any name already known.
-      names.add(fileName.toLocaleLowerCase("en-US"));
-      do {
-        fileName = withCopySuffix(requestedName, copy);
-        copy += 1;
-      } while (names.has(fileName.toLocaleLowerCase("en-US")));
+      // The exact name was taken between attempts; retry from a fresh
+      // transactional snapshot and take the next suffix.
+    } finally {
+      db.close();
     }
   }
   throw new Error("Could not save track: name is taken");
