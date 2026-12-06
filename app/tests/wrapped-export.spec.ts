@@ -12,6 +12,13 @@ import {
   setMetaCacheEntry,
   wrappedMetaKey,
 } from "../src/lib/wrapped-meta";
+import {
+  parseWrappedMetaEnabled,
+  readWrappedMetaEnabled,
+  writeWrappedMetaEnabled,
+  WRAPPED_META_ENABLED_STORAGE_KEY,
+} from "../src/lib/wrapped-meta-settings";
+import { MESSAGES } from "../src/lib/i18n";
 import type { WrappedSourceTrack } from "../src/lib/wrapped";
 
 const NOW = Date.UTC(2026, 11, 3);
@@ -57,6 +64,20 @@ test("W-14: collaboration credits stay compatible without accepting a featured a
 
   const feature = { results: [itunesResult("Bora feat. Aylin", "Gece", "Wrong Primary")] };
   expect(parseItunesSearch(feature, { artist: "Aylin", title: "Gece" })).toBeNull();
+});
+
+test("W-14: an empty artist never accepts a same-title result from another artist", async () => {
+  const payload = { results: [itunesResult("Bambaşka Sanatçı", "Gece", "Wrong Album")] };
+
+  expect(parseItunesSearch(payload, { artist: "", title: "Gece" })).toBeNull();
+  expect(parseItunesSearch(payload, { artist: "   ", title: "Gece" })).toBeNull();
+
+  const enriched = await enrichWrappedMeta([sourceTrack("a", "", "Gece")], {
+    cache: readMetaCache(null),
+    fetcher: async () => jsonResponse(payload.results),
+    now: NOW,
+  });
+  expect(enriched.meta).toEqual({});
 });
 
 test("W-22: a definitive empty result is cached for 90 days and survives serialization", async () => {
@@ -331,4 +352,117 @@ test("C4-3: cancelling mobile share does not trigger an unsolicited download", a
 
   expect(result.downloads).toBe(0);
   expect(result.frames).toBe(0);
+});
+
+function withFakeLocalStorage(run: (store: Map<string, string>) => Promise<void>): Promise<void> {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => { store.set(key, String(value)); },
+      },
+    },
+  });
+  return run(store).finally(() => {
+    // Restore the legacy default for any later test in this worker.
+    writeWrappedMetaEnabled(true);
+    if (descriptor) Object.defineProperty(globalThis, "window", descriptor);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+}
+
+test("W-24: enrichment defaults to existing behavior and corrupt values fail open", () => {
+  expect(parseWrappedMetaEnabled(null)).toBe(true);
+  expect(parseWrappedMetaEnabled("1")).toBe(true);
+  expect(parseWrappedMetaEnabled("true")).toBe(true);
+  expect(parseWrappedMetaEnabled("0")).toBe(false);
+  expect(parseWrappedMetaEnabled("false")).toBe(false);
+  expect(parseWrappedMetaEnabled("unexpected")).toBe(true);
+});
+
+test("W-24: persisted opt-out prevents both enrichment and direct iTunes fetches", async () => {
+  await withFakeLocalStorage(async () => {
+    expect(readWrappedMetaEnabled()).toBe(true);
+    expect(writeWrappedMetaEnabled(false)).toBe(true);
+    expect(readWrappedMetaEnabled()).toBe(false);
+
+    let calls = 0;
+    const fetcher = async () => {
+      calls += 1;
+      return jsonResponse([itunesResult("Aylin", "Gece", "Neon")]);
+    };
+    const enriched = await enrichWrappedMeta([sourceTrack("a")], {
+      cache: readMetaCache(null),
+      fetcher,
+      now: NOW,
+    });
+
+    expect(calls).toBe(0);
+    expect(enriched.meta).toEqual({});
+    expect(enriched.cache.entries).toEqual({});
+
+    const direct = await fetchItunesMeta({ artist: "Aylin", title: "Gece" }, { fetcher });
+    expect(direct).toBeNull();
+    expect(calls).toBe(0);
+  });
+});
+
+test("W-24: persisted enabled setting still enriches and fetches", async () => {
+  await withFakeLocalStorage(async (store) => {
+    store.set(WRAPPED_META_ENABLED_STORAGE_KEY, "1");
+    let calls = 0;
+    const fetcher = async () => {
+      calls += 1;
+      return jsonResponse([itunesResult("Aylin", "Gece", "Neon")]);
+    };
+
+    const enriched = await enrichWrappedMeta([sourceTrack("a")], {
+      cache: readMetaCache(null),
+      fetcher,
+      now: NOW,
+    });
+
+    expect(calls).toBe(1);
+    expect(enriched.meta.a?.album).toBe("Neon");
+
+    const direct = await fetchItunesMeta({ artist: "Aylin", title: "Gece" }, { fetcher });
+    expect(direct?.album).toBe("Neon");
+    expect(calls).toBe(2);
+  });
+});
+
+test("W-24: an explicit enabled:false gate never touches the network", async () => {
+  let calls = 0;
+  const fetcher = async () => {
+    calls += 1;
+    return jsonResponse([itunesResult("Aylin", "Gece", "Neon")]);
+  };
+  const result = await enrichWrappedMeta([sourceTrack("a")], {
+    cache: readMetaCache(null),
+    fetcher,
+    now: NOW,
+    enabled: false,
+  });
+
+  expect(calls).toBe(0);
+  expect(result.meta).toEqual({});
+});
+
+test("W-24: Wrapped privacy and notice copy exists in TR, EN and AZ", () => {
+  for (const locale of ["tr", "en", "az"] as const) {
+    const settings = MESSAGES[locale].settings;
+    expect(settings.wrappedMetaTitle.length).toBeGreaterThan(0);
+    expect(settings.wrappedMetaDescription.length).toBeGreaterThan(0);
+    expect(settings.wrappedMetaToggle.length).toBeGreaterThan(0);
+    expect(settings.wrappedMetaOn.length).toBeGreaterThan(0);
+    expect(settings.wrappedMetaOff.length).toBeGreaterThan(0);
+
+    const wrapped = MESSAGES[locale].wrapped;
+    expect(wrapped.metaNoticeTitle.length).toBeGreaterThan(0);
+    expect(wrapped.metaNoticeBody.length).toBeGreaterThan(0);
+    expect(wrapped.metaNoticeDismiss.length).toBeGreaterThan(0);
+  }
 });
