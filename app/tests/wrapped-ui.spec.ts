@@ -37,7 +37,7 @@ function mediaList() {
   }));
 }
 
-async function mockLibrary(page: Page) {
+async function mockLibrary(page: Page, metadata = true) {
   await page.route("**/api/media/list", (route) => route.fulfill({ status: 200, json: mediaList() }));
   await page.route("**/api/media?f=*.mp3", (route) => route.fulfill({ status: 204 }));
   await page.route("**/api/device-keys?pulled=1", (route) => route.fulfill({ status: 200, json: { bundle: null } }));
@@ -55,6 +55,10 @@ async function mockLibrary(page: Page) {
     await route.fulfill({ status: 200, json: { state: null, revision: 2 } });
   });
   await page.route("https://itunes.apple.com/**", async (route) => {
+    if (!metadata) {
+      await route.fulfill({ status: 200, json: { resultCount: 0, results: [] } });
+      return;
+    }
     const term = new URL(route.request().url()).searchParams.get("term") ?? "";
     const [artistName = "", ...titleParts] = term.split(" ");
     const trackName = titleParts.join(" ") || term;
@@ -81,7 +85,7 @@ async function mockLibrary(page: Page) {
   }));
 }
 
-async function prepare(page: Page, when = DECEMBER, history = HISTORY) {
+async function prepare(page: Page, when = DECEMBER, history = HISTORY, metadata = true) {
   fs.mkdirSync(SCREENSHOTS, { recursive: true });
   await page.clock.setFixedTime(when);
   await page.addInitScript(({ listening }) => {
@@ -91,7 +95,7 @@ async function prepare(page: Page, when = DECEMBER, history = HISTORY) {
     localStorage.setItem("turkify:listening-history:v1", JSON.stringify(listening));
     sessionStorage.setItem("turkify-r12-seeded", "1");
   }, { listening: history });
-  await mockLibrary(page);
+  await mockLibrary(page, metadata);
   await page.goto(APP_URL);
   await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
 }
@@ -187,18 +191,21 @@ test("the story advances through six cards, saves a real PNG and switches langua
       );
       expect(new Set(starts).size).toBe(1);
       await expect(page.locator(".wrapped-collage__tag")).toHaveText(["Sanatçı", "Şarkı", "Albüm"]);
-      // Here the artist's top track is also the top song, so the artist gets a
-      // typographic disc instead of repeating the song's cover.
-      await expect(page.locator(".wrapped-collage__artist")).toHaveCount(1);
-      await expect(page.locator(".wrapped-collage__artist-photo")).toHaveCount(0);
+      // The artist has another real cover, so that image replaces the repeated
+      // song art instead of collapsing to an empty initial disc.
+      await expect(page.locator(".wrapped-collage__artist")).toHaveCount(0);
+      await expect(page.locator(".wrapped-collage__artist-photo img")).toBeVisible();
       await expect(page.locator(".wrapped-collage__album")).toHaveCount(1);
-      await expect(page.locator(".wrapped-collage__cover")).toHaveCount(1);
+      await expect(page.locator(".wrapped-collage__cover")).toHaveCount(2);
       await expect(page.locator(".wrapped-collage__album-label")).toHaveCount(1);
       const collageCovers = await page.locator(".wrapped-collage img").evaluateAll((nodes) =>
         nodes.map((node) => (node as HTMLImageElement).src),
       );
-      expect(collageCovers).toHaveLength(1);
+      expect(collageCovers).toHaveLength(2);
       expect(collageCovers.every((src) => src.includes("600x600bb"))).toBe(true);
+      const artistSrc = await page.locator(".wrapped-collage__artist-photo img").getAttribute("src");
+      const songSrc = await page.locator(".wrapped-collage__card--song img").getAttribute("src");
+      expect(artistSrc).not.toBe(songSrc);
       const cards = await page.locator(".wrapped-collage__card").evaluateAll((nodes) =>
         nodes.map((node) => node.getBoundingClientRect().bottom),
       );
@@ -277,14 +284,90 @@ test("Top 3 shows the available artist artwork instead of a blank initial", asyn
   expect(artistSrc).not.toBe(songSrc);
 });
 
-test("Top 3 never repeats the top song artwork on the artist card", async ({ page }) => {
-  await prepare(page);
+test("Top 3 keeps the real artist photo when the only listened song has the same cover", async ({ page }) => {
+  const onlyOneSong = {
+    "disk-gece.mp3": { count: 12, lastPlayed: new Date(2026, 11, 10, 21).getTime() },
+  };
+  await prepare(page, DECEMBER, onlyOneSong);
+  await openWrapped(page);
+  await page.getByRole("button", { name: "5. kart" }).click();
+  const artistCard = page.locator(".wrapped-collage__card--artist");
+  await expect(artistCard.locator(".wrapped-collage__artist")).toHaveCount(0);
+  await expect(artistCard.locator("img")).toBeVisible();
+  const artistSrc = await artistCard.locator("img").getAttribute("src");
+  const songSrc = await page.locator(".wrapped-collage__card--song img").getAttribute("src");
+  expect(artistSrc).toBe(songSrc);
+});
+
+test("Top 3 uses initials only when every artist cover is a placeholder", async ({ page }) => {
+  const onlyOneSong = {
+    "disk-gece.mp3": { count: 12, lastPlayed: new Date(2026, 11, 10, 21).getTime() },
+  };
+  await prepare(page, DECEMBER, onlyOneSong, false);
   await openWrapped(page);
   await page.getByRole("button", { name: "5. kart" }).click();
   const artistCard = page.locator(".wrapped-collage__card--artist");
   await expect(artistCard.locator(".wrapped-collage__artist")).toBeVisible();
   await expect(artistCard.locator("img")).toHaveCount(0);
-  await expect(page.locator(".wrapped-collage__card--song img")).toBeVisible();
+});
+
+test("mobile intro is safely centered with visible aurora and kinetic animations", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prepare(page);
+  await openWrapped(page);
+  const slide = page.getByTestId("wrapped-slide-1");
+  await expect(slide).toHaveCSS("opacity", "1");
+  await page.evaluate(() => document.fonts.ready);
+
+  const intro = await slide.locator(".wrapped-intro").boundingBox();
+  expect(intro).not.toBeNull();
+  expect(intro!.y).toBeGreaterThan(72);
+  expect(Math.abs(intro!.y + intro!.height / 2 - 422)).toBeLessThan(90);
+  const yearOverflow = await slide.locator(".wrapped-year")
+    .evaluate((node) => node.scrollWidth - node.clientWidth);
+  expect(yearOverflow).toBeLessThanOrEqual(1);
+
+  const aurora = page.locator(".wrapped-aurora");
+  await expect(aurora).toBeVisible();
+  await expect(aurora).toHaveCSS("z-index", "0");
+  const waves = page.locator(".wrapped-aurora__wave");
+  await expect(waves).toHaveCount(4);
+  for (const wave of await waves.all()) {
+    const state = await wave.evaluate((node) => {
+      const style = getComputedStyle(node);
+      const rect = node.getBoundingClientRect();
+      return {
+        animationName: style.animationName,
+        opacity: Number(style.opacity),
+        intersects: rect.right > 0 && rect.bottom > 0 && rect.left < innerWidth && rect.top < innerHeight,
+      };
+    });
+    expect(state.animationName).toContain("wrapped-wave");
+    expect(state.opacity).toBeGreaterThan(0);
+    expect(state.intersects).toBe(true);
+  }
+  const yearAnimations = await slide.locator(".wrapped-year")
+    .evaluate((node) => getComputedStyle(node).animationName);
+  expect(yearAnimations).toContain("wrapped-kinetic");
+  expect(yearAnimations).toContain("wrapped-year-shimmer");
+});
+
+test("mobile summary keeps its heading reachable at scrollTop zero", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await prepare(page);
+  await openWrapped(page);
+  await page.getByRole("button", { name: "6. kart" }).click();
+  const slide = page.getByTestId("wrapped-slide-6");
+  await expect(slide).toHaveAttribute("aria-hidden", "false");
+  await expect(slide).toHaveCSS("opacity", "1");
+  const scroll = slide.locator(".wrapped-slide__scroll");
+  await scroll.evaluate((node) => { node.scrollTop = 0; });
+  const brand = await slide.locator(".wrapped-brand").boundingBox();
+  expect(brand).not.toBeNull();
+  expect(brand!.y).toBeGreaterThanOrEqual(68);
+  expect(brand!.y).toBeLessThan(180);
+  await expect(slide.locator(".wrapped-title")).toBeVisible();
+  expect(await scroll.evaluate((node) => node.scrollTop)).toBe(0);
 });
 
 test("save as story asks where to write the PNG", async ({ page }) => {

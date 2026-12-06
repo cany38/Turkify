@@ -26,6 +26,7 @@ import java.util.UUID;
 final class TurkifyStorage {
     private static final String LIBRARY_FILE = ".turkify-library.json";
     private static final String META_FILE = ".turkify-meta.json";
+    private static final String DURATION_FILE = ".turkify-durations.json";
     private static final String SHARED_SETTINGS_FILE = ".turkify-shared-settings.json";
     private static final String STAGED_SETTINGS_FILE = ".turkify-staged-settings.json";
     private static final int MAX_LIBRARY_BYTES = 60 * 1024 * 1024;
@@ -136,8 +137,27 @@ final class TurkifyStorage {
         return findExistingAudioFile(musicDirectory, readJsonObject(new File(musicDirectory, META_FILE)), externalId);
     }
 
+    static void copyPreviousFileNames(JSONObject meta, JSONObject item) throws JSONException {
+        JSONArray previousNames = meta == null ? null : meta.optJSONArray("previousFileNames");
+        if (previousNames == null) return;
+        JSONArray valid = new JSONArray();
+        for (int index = 0; index < previousNames.length(); index++) {
+            String fileName = BridgeRequestValidator.safePulledAudioFileName(previousNames.optString(index, ""));
+            if (fileName != null) valid.put(fileName);
+        }
+        if (valid.length() > 0) item.put("previousFileNames", valid);
+    }
+
+    static String cleanMediaStoreLabel(String value) {
+        if (value == null || value.trim().equalsIgnoreCase("<unknown>")) return "";
+        return value;
+    }
+
     synchronized JSONArray listTracks() throws JSONException {
         JSONObject metadata = readJsonObject(new File(musicDirectory, META_FILE));
+        JSONObject cachedDurations = readJsonObject(new File(musicDirectory, DURATION_FILE));
+        JSONObject nextDurations = new JSONObject();
+        boolean durationsChanged = false;
         JSONArray result = new JSONArray();
         Set<String> seenNames = new HashSet<>();
 
@@ -162,14 +182,35 @@ final class TurkifyStorage {
 
                 String stem = fileName.substring(0, fileName.lastIndexOf('.'));
                 JSONObject meta = metadata.optJSONObject(fileName);
+                long fileSize = file.length();
+                long modifiedAt = file.lastModified();
+                double duration = meta == null ? 0 : meta.optDouble("duration", 0);
+                if (duration <= 0) {
+                    double cached = cachedDurationSeconds(cachedDurations, fileName, fileSize, modifiedAt);
+                    if (cached > 0) {
+                        duration = cached;
+                        JSONObject known = cachedDurations.optJSONObject(fileName);
+                        if (known != null) nextDurations.put(fileName, known);
+                    } else {
+                        duration = TurkifyDurationProbe.fromFile(file);
+                        if (duration > 0) {
+                            JSONObject entry = new JSONObject();
+                            entry.put("size", fileSize);
+                            entry.put("modifiedAt", modifiedAt);
+                            entry.put("duration", duration);
+                            nextDurations.put(fileName, entry);
+                            durationsChanged = true;
+                        }
+                    }
+                }
                 JSONObject item = new JSONObject();
-                item.put("duration", meta == null ? 0 : meta.optDouble("duration", 0));
+                item.put("duration", duration);
                 item.put("fileName", fileName);
                 item.put("title", meta == null ? stem : meta.optString("title", stem));
                 item.put("artist", meta == null ? "" : meta.optString("artist", ""));
                 item.put("album", meta == null ? "" : meta.optString("album", ""));
-                item.put("size", file.length());
-                item.put("modifiedAt", file.lastModified());
+                item.put("size", fileSize);
+                item.put("modifiedAt", modifiedAt);
                 item.put("nativePath", file.getAbsolutePath());
                 boolean isVideo = BridgeRequestValidator.isVideoByExtension(fileName)
                         || (meta != null && (meta.optBoolean("video", false) || meta.optInt("videoHeight", 0) > 0));
@@ -189,6 +230,7 @@ final class TurkifyStorage {
                         item.put("podcast", true);
                     }
                     copyOptional(meta, item, "libraryId");
+                    copyPreviousFileNames(meta, item);
                     JSONArray previousIds = meta.optJSONArray("previousLibraryIds");
                     if (previousIds != null) {
                         JSONArray valid = new JSONArray();
@@ -210,7 +252,23 @@ final class TurkifyStorage {
         }
 
         appendMediaStoreTracks(result, seenNames);
+        if (durationsChanged || nextDurations.length() != cachedDurations.length()) {
+            try {
+                writeAtomically(new File(musicDirectory, DURATION_FILE), nextDurations.toString());
+            } catch (IOException ignored) {
+                // Cache persistence is optional; the list already has its durations.
+            }
+        }
         return result;
+    }
+
+    /** A cache entry counts only for the same file size and modification time. */
+    static double cachedDurationSeconds(JSONObject cache, String fileName, long size, long modifiedAt) {
+        JSONObject known = cache == null ? null : cache.optJSONObject(fileName);
+        if (known == null) return 0;
+        if (known.optLong("size", -1) != size || known.optLong("modifiedAt", -1) != modifiedAt) return 0;
+        double duration = known.optDouble("duration", 0);
+        return Double.isFinite(duration) && duration > 0 ? duration : 0;
     }
 
     private void appendMediaStoreTracks(JSONArray result, Set<String> seenNames) {
@@ -254,8 +312,8 @@ final class TurkifyStorage {
                         JSONObject item = new JSONObject();
                         item.put("fileName", name);
                         item.put("title", titleCol >= 0 ? cursor.getString(titleCol) : name);
-                        item.put("artist", artistCol >= 0 ? cursor.getString(artistCol) : "");
-                        item.put("album", albumCol >= 0 ? cursor.getString(albumCol) : "");
+                        item.put("artist", cleanMediaStoreLabel(artistCol >= 0 ? cursor.getString(artistCol) : ""));
+                        item.put("album", cleanMediaStoreLabel(albumCol >= 0 ? cursor.getString(albumCol) : ""));
                         item.put("duration", durationCol >= 0 ? cursor.getLong(durationCol) / 1000.0 : 0);
                         item.put("size", sizeCol >= 0 ? cursor.getLong(sizeCol) : 0);
                         item.put("modifiedAt", dateCol >= 0 ? cursor.getLong(dateCol) * 1000L : System.currentTimeMillis());

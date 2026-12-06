@@ -17,6 +17,7 @@ import android.util.Rational;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.WindowManager;
+import android.webkit.WebView;
 
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -29,6 +30,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.Lifecycle;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.ServerPath;
 
 public class MainActivity extends BridgeActivity {
     private static final String PREFS = "turkify_ui";
@@ -53,6 +55,31 @@ public class MainActivity extends BridgeActivity {
             }
         }
     };
+    private final OnBackPressedCallback webBack = new OnBackPressedCallback(true) {
+        @Override
+        public void handleOnBackPressed() {
+            if (getBridge() == null || getBridge().getWebView() == null) {
+                moveTaskToBack(true);
+                return;
+            }
+            getBridge().getWebView().evaluateJavascript(
+                    "(window.__turkifyBack && window.__turkifyBack()) === true",
+                    value -> {
+                        if (TurkifyBackNavigation.handledResult(value)) return;
+                        // Menus, sheets and the full-screen page are closed by
+                        // the page itself. A shrunk-but-expanded touch video has
+                        // no page level, so the native video event closes it.
+                        if (videoBack.isEnabled()) {
+                            getBridge().getWebView().evaluateJavascript(
+                                    "window.dispatchEvent(new Event('turkify-video-back'));", null);
+                            return;
+                        }
+                        moveTaskToBack(true);
+                    });
+        }
+    };
+    // State only: webBack consults this before leaving the activity, so a back
+    // press inside an expanded touch video shrinks the picture first.
     private final OnBackPressedCallback videoBack = new OnBackPressedCallback(false) {
         @Override
         public void handleOnBackPressed() {
@@ -111,6 +138,19 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void load() {
+        String uiPath = TurkifyUiVault.unlockedPath(this);
+        if (uiPath != null) {
+            bridgeBuilder.setServerPath(new ServerPath(ServerPath.PathType.BASE_PATH, uiPath));
+        }
+        View webView = findViewById(com.getcapacitor.android.R.id.webview);
+        if (webView instanceof WebView) {
+            ((WebView) webView).addJavascriptInterface(new TurkifyUiBridge(this), "__turkifyUiNative");
+        }
+        super.load();
+    }
+
+    @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(TurkifyPlugin.class);
         notificationPermission = registerForActivityResult(
@@ -119,7 +159,7 @@ public class MainActivity extends BridgeActivity {
                     // notification simply stays hidden on Android 13+.
                 });
         super.onCreate(savedInstanceState);
-        getOnBackPressedDispatcher().addCallback(this, videoBack);
+        getOnBackPressedDispatcher().addCallback(this, webBack);
         if (getBridge() != null) {
             // Pipes `/api/stream` natively so search hits play without downloading.
             getBridge().setWebViewClient(new TurkifyWebViewClient(getBridge()));
@@ -128,6 +168,7 @@ public class MainActivity extends BridgeActivity {
             getBridge().getWebView().setRendererPriorityPolicy(
                     android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT,
                     false);
+            getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
         }
         ContextCompat.registerReceiver(
                 this,

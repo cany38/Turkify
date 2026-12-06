@@ -140,6 +140,31 @@ test("the artist slide plays the top artist's most played song", () => {
   expect(slots[2].id).toBe("a1");
 });
 
+test("the artist slide reserves its song even when it is also the overall top track", () => {
+  const playable = (id, artist) => ({
+    ...track(id, artist, "Night Drive", 180),
+    url: `/audio/${id}.mp3`,
+  });
+  const tracks = [
+    playable("a1", "Aylin"),
+    playable("a2", "Aylin"),
+    playable("b1", "Bora"),
+    playable("c1", "Ceren"),
+  ];
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks,
+    history: { a1: history(10), a2: history(1), b1: history(5), c1: history(4) },
+    yearly: undefined,
+  });
+
+  expect(stats.topTracks[0].id).toBe("a1");
+  expect(stats.topArtists[0].topTrack?.id).toBe("a1");
+  const slots = buildWrappedAudioSlots(stats, tracks);
+  expect(slots[2]?.id).toBe("a1");
+  expect(slots[0]?.id).not.toBe("a1");
+});
+
 test("a missing artist-slide song falls back to that artist's most played playable track", () => {
   const playable = (id, artist) => ({
     ...track(id, artist, "Night Drive", 180),
@@ -167,6 +192,33 @@ test("a missing artist-slide song falls back to that artist's most played playab
   for (let index = 1; index < slots.length; index += 1) {
     expect(slots[index]?.id).not.toBe(slots[index - 1]?.id);
   }
+});
+
+test("the artist fallback follows play count rather than a longer song's seconds", () => {
+  const playable = (id, duration) => ({
+    ...track(id, "Aylin", "Night Drive", duration),
+    url: `/audio/${id}.mp3`,
+  });
+  const tracks = [
+    { ...track("a1", "Aylin", "Night Drive", 600), url: undefined },
+    playable("a2", 10),
+    playable("a3", 500),
+    { ...track("b1", "Bora", "Night Drive", 300), url: "/audio/b1.mp3" },
+  ];
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks,
+    history: {
+      a1: history(10),
+      a2: history(9),
+      a3: history(8),
+      b1: history(7),
+    },
+    yearly: undefined,
+  });
+
+  expect(stats.topArtists[0].topTrack?.id).toBe("a1");
+  expect(buildWrappedAudioSlots(stats, tracks)[2]?.id).toBe("a2");
 });
 
 test("letterboxed cover art is trimmed to its content box", () => {
@@ -321,6 +373,47 @@ test("an empty library is safe and hides artist-only rows", () => {
   expect(stats.topTracks).toEqual([]);
   expect(stats.topAlbum).toBeNull();
   expect(stats.listeningAge).toBeNull();
+});
+
+test("artist artwork falls back to real ranked covers and exposes a distinct alternate", () => {
+  const tracks = [
+    { ...track("top", "Aylin", "One", 60), cover: "/covers/demo-01.svg" },
+    { ...track("second", "Aylin", "Two", 60), cover: "https://is1.mzstatic.com/image/second.jpg" },
+    { ...track("third", "Aylin", "Three", 60), cover: "https://is1.mzstatic.com/image/third.jpg" },
+  ];
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks,
+    history: { top: history(10), second: history(9), third: history(8) },
+  });
+
+  expect(stats.topArtists[0]).toMatchObject({
+    topTrack: { id: "top" },
+    cover: "https://is1.mzstatic.com/image/second.jpg",
+    alternateCover: "https://is1.mzstatic.com/image/third.jpg",
+    rankedTrackIds: ["top", "second", "third"],
+  });
+});
+
+test("artist artwork keeps a real top-track cover and ranks play ties by seconds and recency", () => {
+  const at = new Date(2026, 11, 4).getTime();
+  const tracks = [
+    { ...track("older", "Aylin & Bora", "One", 180), cover: "https://is1.mzstatic.com/image/older.jpg" },
+    { ...track("recent", "Aylin with Bora", "Two", 180), cover: "https://is1.mzstatic.com/image/recent.jpg" },
+    { ...track("short", "Aylin feat. Bora", "Three", 180), cover: "https://is1.mzstatic.com/image/short.jpg" },
+  ];
+  let yearly = addYearlyListen({}, "older", at, 120, tracks[0]);
+  yearly = addYearlyListen(yearly, "recent", at + 1000, 120, tracks[1]);
+  yearly = addYearlyListen(yearly, "short", at + 2000, 60, tracks[2]);
+  const stats = computeWrappedStats({ year: 2026, tracks, history: {}, yearly });
+
+  expect(stats.topArtists).toHaveLength(1);
+  expect(stats.topArtists[0]).toMatchObject({
+    topTrack: { id: "recent" },
+    cover: "https://is1.mzstatic.com/image/recent.jpg",
+    alternateCover: "https://is1.mzstatic.com/image/older.jpg",
+    rankedTrackIds: ["recent", "older", "short"],
+  });
 });
 
 test("iTunes metadata is parsed, normalised and cached for 90 days", () => {

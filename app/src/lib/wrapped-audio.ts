@@ -3,7 +3,7 @@
  * tracks, fades between 15–20 second excerpts and cleans the element up.
  */
 
-import type { WrappedSourceTrack, WrappedStats } from "./wrapped";
+import { primaryArtistKey, type WrappedSourceTrack, type WrappedStats } from "./wrapped";
 
 export interface WrappedAudioTrack {
   id: string;
@@ -11,6 +11,11 @@ export interface WrappedAudioTrack {
   artist: string;
   url: string;
   duration: number;
+  externalId?: string;
+  fileName?: string;
+  previousFileNames?: string[];
+  previousLibraryIds?: string[];
+  backupTracks?: WrappedAudioTrack[];
 }
 
 export type WrappedAudioSlot = WrappedAudioTrack | null;
@@ -40,18 +45,74 @@ function playableUrl(track: WrappedSourceTrack): string | undefined {
  * summary #4. A missing URL stays silent instead of playing a different song.
  */
 export function buildWrappedAudioSlots(stats: WrappedStats, tracks: WrappedSourceTrack[]): WrappedAudioSlot[] {
-  const playable = tracks
+  const playableEntries = tracks
     .map((track) => ({ track, url: playableUrl(track) }))
-    .filter((entry): entry is { track: WrappedSourceTrack; url: string } => typeof entry.url === "string" && entry.url.length > 0)
+    .filter((entry): entry is { track: WrappedSourceTrack; url: string } => typeof entry.url === "string" && entry.url.length > 0);
+  const playable: WrappedAudioTrack[] = [...playableEntries]
+    .sort((a, b) => {
+      const priority = ({ track, url }: { track: WrappedSourceTrack; url: string }): number =>
+        (track as WrappedSourceTrack & { source?: string }).source === "local" ? 0 : isStreamUrl(url) ? 2 : 1;
+      return priority(a) - priority(b);
+    })
     .map(({ track, url }) => ({
       id: track.id,
       title: track.title,
       artist: track.artist,
       url,
       duration: track.duration,
+      externalId: track.externalId,
+      fileName: track.fileName,
+      previousFileNames: track.previousFileNames,
+      previousLibraryIds: track.previousLibraryIds,
     }));
   if (playable.length === 0) return [];
-  const byId = new Map(playable.map((track) => [track.id, track]));
+
+  const canonicalId = (id: string): string => id.normalize("NFC");
+  const matchText = (value: string): string => canonicalId(value.trim().replace(/\s+/g, " "))
+    .toLocaleLowerCase("en-US");
+  const byId = new Map<string, WrappedAudioTrack>();
+  const aliases = new Map<string, string>();
+  const ambiguousAliases = new Set<string>();
+  const addAlias = (alias: string, trackKey: string) => {
+    const key = canonicalId(alias);
+    if (!key.trim() || ambiguousAliases.has(key)) return;
+    const previous = aliases.get(key);
+    if (previous && previous !== trackKey) {
+      aliases.delete(key);
+      ambiguousAliases.add(key);
+      return;
+    }
+    aliases.set(key, trackKey);
+  };
+  const diskStem = (id: string): string | null => {
+    if (!/^disk-/i.test(id)) return null;
+    const extension = /\.[a-z0-9]{1,6}$/i.exec(id)?.[0];
+    return extension ? `stem:${matchText(id.slice(0, -extension.length))}` : null;
+  };
+  for (const track of playable) {
+    const trackKey = canonicalId(track.id);
+    if (!byId.has(trackKey)) byId.set(trackKey, track);
+    if (track.externalId) addAlias(track.externalId, trackKey);
+    const fileNames = [track.fileName, ...(track.previousFileNames ?? [])]
+      .filter((name): name is string => typeof name === "string" && name.length > 0);
+    for (const fileName of fileNames) {
+      const diskId = `disk-${fileName}`;
+      addAlias(diskId, trackKey);
+      const stem = diskStem(diskId);
+      if (stem) addAlias(stem, trackKey);
+    }
+    for (const previousId of track.previousLibraryIds ?? []) {
+      if (previousId) addAlias(/^download-/i.test(previousId) ? previousId : `download-${previousId}`, trackKey);
+    }
+  }
+  const lookup = (id: string | undefined): WrappedAudioTrack | undefined => {
+    if (!id) return undefined;
+    const key = canonicalId(id);
+    const stem = diskStem(key);
+    const target = aliases.get(key) ?? (stem ? aliases.get(stem) : undefined) ?? key;
+    return byId.get(target);
+  };
+
   // The obvious favourites come first, but each song is used on one slide
   // only. The rest of the library fills the remaining slides, so six slides
   // never collapse onto the same top track.
@@ -68,32 +129,39 @@ export function buildWrappedAudioSlots(stats: WrappedStats, tracks: WrappedSourc
   const distinct: WrappedAudioTrack[] = [];
   const used = new Set<string>();
   for (const id of preferredIds) {
-    if (!id) continue;
-    const track = byId.get(id);
-    if (!track || used.has(track.id)) continue;
-    used.add(track.id);
+    const track = lookup(id);
+    if (!track || used.has(canonicalId(track.id))) continue;
+    used.add(canonicalId(track.id));
     distinct.push(track);
   }
   if (distinct.length === 0) return [];
 
-  const topArtist = stats.topArtists[0]?.name ?? "";
-  const artistKey = topArtist
-    .split(/\s*(?:,|;|&|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+)\s*/i)[0]
-    ?.trim()
-    .toLocaleLowerCase("en-US") ?? "";
-  const artistTrackId = stats.topArtists[0]?.topTrack?.id;
-  const sameArtist = (track: Pick<WrappedAudioTrack, "id" | "artist">): boolean =>
-    artistKey.length > 0
-    && track.artist.split(/\s*(?:,|;|&|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+)\s*/i)[0]
-      ?.trim().toLocaleLowerCase("en-US") === artistKey;
-  const artistTrack = (artistTrackId ? byId.get(artistTrackId) : undefined)
-    ?? stats.topTracks
-      .filter(sameArtist)
-      .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds)
-      .map((row) => byId.get(row.id))
-      .find((track) => track !== undefined)
-    ?? distinct.find(sameArtist);
-  const regular = distinct.filter((track) => track.id !== artistTrack?.id);
+  const artistKey = primaryArtistKey(stats.topArtists[0]?.name ?? "");
+  const sameArtist = (track: { artist: string }): boolean =>
+    artistKey.length > 0 && primaryArtistKey(track.artist) === artistKey;
+  const artistCandidates: WrappedAudioTrack[] = [];
+  const addArtistCandidate = (id: string | undefined) => {
+    const track = lookup(id);
+    if (!track || !sameArtist(track) || artistCandidates.some((item) => canonicalId(item.id) === canonicalId(track.id))) return;
+    artistCandidates.push(track);
+  };
+  addArtistCandidate(stats.topArtists[0]?.topTrack?.id);
+  for (const id of stats.topArtists[0]?.rankedTrackIds ?? []) addArtistCandidate(id);
+  for (const row of [...stats.topTracks]
+    .filter(sameArtist)
+    .sort((a, b) => b.plays - a.plays || b.seconds - a.seconds || b.lastPlayed - a.lastPlayed)) {
+    addArtistCandidate(row.id);
+  }
+  for (const track of distinct) {
+    if (sameArtist(track)) addArtistCandidate(track.id);
+  }
+  const artistTrack = artistCandidates[0]
+    ? {
+        ...artistCandidates[0],
+        ...(artistCandidates.length > 1 ? { backupTracks: artistCandidates.slice(1) } : {}),
+      }
+    : undefined;
+  const regular = distinct.filter((track) => canonicalId(track.id) !== canonicalId(artistTrack?.id ?? ""));
   // With enough other songs, reserve the artist track for slide three. In a
   // two-song library, putting it first is the only way to avoid a repeated
   // song immediately before and after that slide.
@@ -105,22 +173,22 @@ export function buildWrappedAudioSlots(stats: WrappedStats, tracks: WrappedSourc
   const taken = new Set<string>();
   const push = (track: WrappedAudioTrack | undefined): boolean => {
     if (!track) return false;
-    taken.add(track.id);
+    taken.add(canonicalId(track.id));
     slots.push(track);
     return true;
   };
   for (let index = 0; index < 6; index += 1) {
     if (index === 2) {
-      // Never switch to another artist here. If the exact top song has no
-      // playable URL, artistTrack is already that artist's next favourite.
+      // Never switch to another artist here. Ranked backups stay on this slot
+      // so a broken stream can advance without changing to arbitrary disk order.
       if (push(artistTrack)) continue;
       slots.push(null);
       continue;
     }
     const previous = slots[index - 1]?.id;
     const pool = general.length > 0 ? general : distinct;
-    const next = pool.find((track) => !taken.has(track.id) && track.id !== previous)
-      ?? pool.find((track) => !taken.has(track.id))
+    const next = pool.find((track) => !taken.has(canonicalId(track.id)) && track.id !== previous)
+      ?? pool.find((track) => !taken.has(canonicalId(track.id)))
       ?? pool.find((track) => track.id !== previous)
       ?? pool[0];
     if (push(next)) continue;
@@ -199,10 +267,12 @@ export class WrappedAudioEngine {
   private audio: HTMLAudioElement | null = null;
   private activeTrack: WrappedAudioSlot = null;
   private endedListener: (() => void) | null = null;
+  private metadataListener: (() => void) | null = null;
   private slot = -1;
   private startAt = 0;
   private endAt = 0;
   private fadeTimer: number | null = null;
+  private fadeCancel: ((completed: boolean) => void) | null = null;
   private loopTimer: number | null = null;
   private muted = false;
   private blocked = false;
@@ -238,7 +308,7 @@ export class WrappedAudioEngine {
   }
 
   private emit(): void {
-    this.onChange({ track: this.track, muted: this.muted, blocked: this.blocked });
+    this.onChange({ track: this.activeTrack, muted: this.muted, blocked: this.blocked });
   }
 
   private clearFade(): void {
@@ -246,22 +316,28 @@ export class WrappedAudioEngine {
       window.clearInterval(this.fadeTimer);
       this.fadeTimer = null;
     }
+    const cancel = this.fadeCancel;
+    this.fadeCancel = null;
+    cancel?.(false);
   }
 
-  private fadeTo(target: number, duration = FADE_MS, done?: () => void): void {
+  private fadeTo(target: number, duration = FADE_MS, done?: (completed: boolean) => void): void {
     const audio = this.audio;
     this.clearFade();
     if (!audio) {
-      done?.();
+      done?.(true);
       return;
     }
     const from = audio.volume;
     const started = performance.now();
     const finish = () => {
-      this.clearFade();
+      if (this.fadeTimer !== null) window.clearInterval(this.fadeTimer);
+      this.fadeTimer = null;
+      this.fadeCancel = null;
       audio.volume = target;
-      done?.();
+      done?.(true);
     };
+    this.fadeCancel = done ?? null;
     if (duration <= 0 || typeof window === "undefined") {
       finish();
       return;
@@ -273,38 +349,39 @@ export class WrappedAudioEngine {
     }, 16);
   }
 
-  private stopAudio(duration = FADE_MS): void {
-    const audio = this.audio;
-    this.clearFade();
+  private fadeDown(duration: number): Promise<boolean> {
+    if (!this.audio || this.audio.paused || !this.audio.src) return Promise.resolve(true);
+    return new Promise((resolve) => this.fadeTo(0, duration, resolve));
+  }
+
+  private stopLoop(): void {
     if (this.loopTimer !== null) {
       window.clearInterval(this.loopTimer);
       this.loopTimer = null;
     }
+  }
+
+  private removeTrackListeners(audio: HTMLAudioElement | null): void {
     if (audio && this.endedListener) audio.removeEventListener("ended", this.endedListener);
+    if (audio && this.metadataListener) audio.removeEventListener("loadedmetadata", this.metadataListener);
     this.endedListener = null;
+    this.metadataListener = null;
+  }
+
+  private clearSource(audio: HTMLAudioElement): void {
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    audio.volume = 0;
+  }
+
+  private releaseAudio(): void {
+    const audio = this.audio;
+    this.clearFade();
+    this.stopLoop();
+    this.removeTrackListeners(audio);
     this.audio = null;
-    if (!audio) return;
-    const retire = () => {
-      audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
-    };
-    if (duration <= 0) {
-      audio.volume = 0;
-      retire();
-      return;
-    }
-    // A retiring element gets its own timer: the incoming song must not
-    // cancel the outgoing fade and leave it sounding forever.
-    const from = audio.volume;
-    const started = performance.now();
-    const timer = window.setInterval(() => {
-      const progress = Math.min(1, (performance.now() - started) / duration);
-      audio.volume = from * (1 - progress);
-      if (progress < 1) return;
-      window.clearInterval(timer);
-      retire();
-    }, 16);
+    if (audio) this.clearSource(audio);
   }
 
   private restartExcerpt(audio: HTMLAudioElement): void {
@@ -346,61 +423,91 @@ export class WrappedAudioEngine {
     this.resolveController?.abort();
     this.resolveController = null;
     this.preparing = false;
+    this.clearFade();
+    this.stopLoop();
+    this.removeTrackListeners(this.audio);
+    const previousTrack = this.activeTrack;
     this.slot = nextSlot;
-    this.stopAudio(320);
     this.activeTrack = track;
     this.blocked = false;
+
+    if (this.audio && !sameTrack(previousTrack, track)) {
+      const faded = await this.fadeDown(320);
+      if (!faded || this.closed || request !== this.playRequest) return;
+      this.clearSource(this.audio);
+    }
     if (!track) {
       this.emit();
       return;
     }
-    if (isStreamUrl(track.url)) {
-      const controller = new AbortController();
-      this.resolveController = controller;
-      this.preparing = true;
+
+    const candidates = [track, ...(track.backupTracks ?? [])];
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidate = candidates[index]!;
+      this.activeTrack = candidate;
+      if (isStreamUrl(candidate.url)) {
+        const controller = new AbortController();
+        this.resolveController = controller;
+        this.preparing = true;
+        this.emit();
+        const ready = await prepareStream(candidate.url, controller.signal);
+        if (this.closed || request !== this.playRequest) return;
+        this.preparing = false;
+        this.resolveController = null;
+        if (!ready) {
+          if (index < candidates.length - 1) continue;
+          this.blocked = true;
+          this.emit();
+          return;
+        }
+      }
+
+      const audio = this.audio ?? takePrimedAudio() ?? new Audio();
+      this.audio = audio;
+      const target = new URL(candidate.url, window.location.href).href;
+      if (audio.src !== target) {
+        if (audio.src) this.clearSource(audio);
+        audio.src = candidate.url;
+        audio.load();
+      }
+      audio.preload = "auto";
+      audio.volume = 0;
+      audio.muted = this.muted;
+      this.startAt = wrappedSegmentStart(candidate.duration);
+      this.endAt = Math.max(this.startAt + 8, Math.min(candidate.duration || this.startAt + EXCERPT_SECONDS, this.startAt + EXCERPT_SECONDS));
+      this.removeTrackListeners(audio);
+      const seek = () => {
+        if (this.startAt > 0) {
+          try { audio.currentTime = this.startAt; } catch { /* not seekable yet */ }
+        }
+      };
+      this.metadataListener = seek;
+      audio.addEventListener("loadedmetadata", seek, { once: true });
+      this.endedListener = () => this.restartExcerpt(audio);
+      audio.addEventListener("ended", this.endedListener);
+      seek();
+      this.startLoopGuard(audio);
+      this.blocked = false;
       this.emit();
-      const ready = await prepareStream(track.url, controller.signal);
-      if (this.closed || request !== this.playRequest) return;
-      this.preparing = false;
-      this.resolveController = null;
-      if (!ready) {
+      try {
+        await audio.play();
+        if (this.closed || request !== this.playRequest || this.audio !== audio) return;
+        this.fadeTo(this.muted ? 0 : MAX_VOLUME);
+        return;
+      } catch (error) {
+        if (this.closed || request !== this.playRequest || this.audio !== audio) return;
+        const name = typeof error === "object" && error !== null && "name" in error
+          ? String(error.name)
+          : "";
+        if (name === "AbortError") {
+          this.emit();
+          return;
+        }
+        if (name !== "NotAllowedError" && index < candidates.length - 1) continue;
         this.blocked = true;
         this.emit();
         return;
       }
-    }
-    const primed = takePrimedAudio();
-    const audio = primed ?? new Audio(track.url);
-    const target = new URL(track.url, window.location.href).href;
-    if (primed && audio.src !== target) {
-      audio.src = track.url;
-      audio.load();
-    }
-    audio.preload = "auto";
-    audio.volume = 0;
-    audio.muted = this.muted;
-    this.audio = audio;
-    this.startAt = wrappedSegmentStart(track.duration);
-    this.endAt = Math.max(this.startAt + 8, Math.min(track.duration || this.startAt + EXCERPT_SECONDS, this.startAt + EXCERPT_SECONDS));
-    const seek = () => {
-      if (this.startAt > 0) {
-        try { audio.currentTime = this.startAt; } catch { /* not seekable yet */ }
-      }
-    };
-    audio.addEventListener("loadedmetadata", seek, { once: true });
-    this.endedListener = () => this.restartExcerpt(audio);
-    audio.addEventListener("ended", this.endedListener);
-    seek();
-    this.startLoopGuard(audio);
-    this.emit();
-    try {
-      await audio.play();
-      if (this.closed || request !== this.playRequest || this.audio !== audio) return;
-      this.fadeTo(this.muted ? 0 : MAX_VOLUME);
-    } catch {
-      if (this.closed || request !== this.playRequest || this.audio !== audio) return;
-      this.blocked = true;
-      this.emit();
     }
   }
 
@@ -437,7 +544,8 @@ export class WrappedAudioEngine {
     this.preparing = false;
     this.resolveController?.abort();
     this.resolveController = null;
-    this.stopAudio(0);
+    this.activeTrack = null;
+    this.releaseAudio();
     releasePrimedAudio();
   }
 }
