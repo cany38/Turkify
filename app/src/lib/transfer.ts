@@ -1,12 +1,13 @@
 import fs from "node:fs/promises";
-import { createWriteStream } from "node:fs";
+import { constants as fsConstants, createWriteStream } from "node:fs";
 import { Readable } from "node:stream";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
-import { readTrackMeta, saveTrackMetaEntry, type TrackMetaEntry } from "./track-meta";
+import { readTrackMeta, removeTrackMetaEntry, saveTrackMetaEntry, type TrackMetaEntry } from "./track-meta";
 import { readLibraryFile, withLibraryLock, writeLibraryFile } from "./library-store";
 import { stableDownloadTrackId } from "./library-identity";
+import { API_CLIENT_HEADER, API_CLIENT_VALUE } from "./host-access";
 
 /**
  * Pulling music from the main device onto this one.
@@ -171,6 +172,34 @@ function partialName(target: string): string {
 
 /** Exactly what `partialName` writes, anchored to the end of the file name. */
 const PARTIAL_NAME = /\.part-\d+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Publishes `temporary` under `target` only when `target` does not exist.
+ *
+ * `fs.rename` replaces an existing destination on POSIX and can do so on
+ * Windows too, which silently destroys a file created after the transfer
+ * snapshot. A hard link is the atomic no-replace claim; the exclusive copy is
+ * the cross-device fallback. The temporary is removed only after the claim.
+ */
+async function publishNoReplace(temporary: string, target: string): Promise<boolean> {
+  try {
+    await fs.link(temporary, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") return false;
+    if (code !== "EXDEV" && code !== "EPERM" && code !== "EOPNOTSUPP" && code !== "ENOTSUP") {
+      throw error;
+    }
+    try {
+      await fs.copyFile(temporary, target, fsConstants.COPYFILE_EXCL);
+    } catch (copyError) {
+      if ((copyError as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw copyError;
+    }
+  }
+  await fs.unlink(temporary).catch(() => undefined);
+  return true;
+}
 
 /**
  * Clears staging files an interrupted run left behind.
@@ -374,14 +403,29 @@ function sweepFinishedJobs(): void {
   }
 }
 
+/**
+ * "HTTP 413: Dosya cok buyuk." rather than a bare status: the source says
+ * why it refused, and "HTTP 404" alone sent the user guessing.
+ */
+async function httpError(response: Response): Promise<Error> {
+  const reason = await response
+    .json()
+    .then((body: unknown) => (isRecordLike(body) && typeof body.error === "string" ? body.error.trim() : ""))
+    .catch(() => "");
+  return new Error(reason ? `HTTP ${response.status}: ${reason}` : `HTTP ${response.status}`);
+}
+
 function authHeaders(token: string | undefined): Record<string, string> {
-  return token
-    ? {
-        Cookie: `turkify_lan=${token}`,
-        Authorization: `Bearer ${token}`,
-        "X-Turkify-Token": token,
-      }
-    : {};
+  return {
+    [API_CLIENT_HEADER]: API_CLIENT_VALUE,
+    ...(token
+      ? {
+          Cookie: `turkify_lan=${token}`,
+          Authorization: `Bearer ${token}`,
+          "X-Turkify-Token": token,
+        }
+      : {}),
+  };
 }
 
 /**
@@ -406,7 +450,7 @@ export async function fetchRemoteTracks(
         : `Ana cihaz listeyi vermedi (HTTP ${response.status}).`,
     );
   }
-  const data: unknown = await response.json();
+  const data: unknown = await readJsonWithinLimit(response);
   if (!Array.isArray(data)) throw new Error("Ana cihaz beklenmeyen bir liste dondu.");
   const out: RemoteTrack[] = [];
   for (const item of data) {
@@ -439,6 +483,52 @@ export async function fetchRemoteTracks(
  */
 /** A cover is small; a source that offers a huge one is offering something else. */
 const MAX_COVER_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Reads a response body up to `maxBytes`, stopping the download as soon as the
+ * cap is crossed. `arrayBuffer()` would hold the whole body (and a second
+ * Buffer copy) before the size check could run, so a paired source could make
+ * this process allocate an unbounded image. Returns null for an empty or
+ * oversized body.
+ */
+async function readBodyWithinLimit(response: Response, maxBytes: number): Promise<Buffer | null> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  const body = response.body;
+  if (!body) return null;
+  const reader = body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (total === 0) return null;
+  return Buffer.concat(chunks, total);
+}
+
+/** Remote JSON is useful only when bounded; a paired source is not trusted with the heap. */
+const MAX_REMOTE_JSON_BYTES = 8 * 1024 * 1024;
+
+async function readJsonWithinLimit(response: Response): Promise<unknown> {
+  const buffer = await readBodyWithinLimit(response, MAX_REMOTE_JSON_BYTES);
+  if (!buffer) throw new Error("Uzak yanit cok buyuk.");
+  return JSON.parse(buffer.toString("utf8"));
+}
 
 /**
  * Fetches the source's cover for a track, if it has one we do not already
@@ -480,9 +570,9 @@ async function pullCover(
   if (response.status === 404 || response.status === 410) return null;
   if (!response.ok) throw new Error(`Kapak alinamadi (HTTP ${response.status}).`);
 
-  const buffer = Buffer.from(await response.arrayBuffer());
+  const buffer = await readBodyWithinLimit(response, MAX_COVER_BYTES);
   // An empty or absurd image is the source's problem, not the connection's.
-  if (buffer.byteLength === 0 || buffer.byteLength > MAX_COVER_BYTES) return null;
+  if (!buffer || buffer.byteLength === 0) return null;
 
   const temporary = partialName(target);
   try {
@@ -513,10 +603,10 @@ async function writeTransferMeta(
   track: RemoteTrack,
   coverFile: string | null,
   musicsDir: string,
-): Promise<void> {
+): Promise<boolean> {
   const ext = path.extname(track.fileName);
   const stem = track.fileName.slice(0, track.fileName.length - ext.length);
-  await saveTrackMetaEntry(
+  return saveTrackMetaEntry(
     track.fileName,
     {
       title: track.title?.trim() || stem,
@@ -552,7 +642,7 @@ async function copyOne(
     `${deviceUrl}/api/media?f=${encodeURIComponent(track.fileName)}`,
     { headers: authHeaders(token), cache: "no-store", signal },
   );
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw await httpError(response);
   const limit = maxBytesFor(track.fileName);
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) {
@@ -569,8 +659,26 @@ async function copyOne(
     const coverFile = track.coverFile
       ? await pullCover(deviceUrl, token, track.coverFile, deps, signal)
       : null;
-    await writeTransferMeta(track, coverFile, deps.musicsDir);
-    await fs.rename(temporary, target);
+    const previousMeta = (await readTrackMeta(deps.musicsDir))[track.fileName] ?? null;
+    const metaWritten = await writeTransferMeta(track, coverFile, deps.musicsDir);
+    if (!metaWritten) {
+      throw new Error("Parca bilgisi yazilamadi.");
+    }
+    try {
+      const published = await publishNoReplace(temporary, target);
+      if (!published) {
+        throw new Error("Dosya aktarim sirasinda olusturuldu.");
+      }
+    } catch (error) {
+      // The record must not make the next run believe a missing audio file
+      // is already here. Restore whatever record existed before this copy.
+      if (previousMeta) {
+        await saveTrackMetaEntry(track.fileName, previousMeta, deps.musicsDir);
+      } else {
+        await removeTrackMetaEntry(track.fileName, deps.musicsDir);
+      }
+      throw error;
+    }
   } catch (error) {
     await fs.unlink(temporary).catch(() => undefined);
     throw error;
@@ -597,24 +705,29 @@ async function healMissingCovers(
   remote: readonly RemoteTrack[],
   deps: Required<Pick<TransferDeps, "musicsDir">> & { fetchImpl: typeof fetch },
   signal: AbortSignal,
+  copiedThisRun: ReadonlySet<string>,
 ): Promise<number> {
   const meta = await readTrackMeta(deps.musicsDir);
   let healed = 0;
   for (const track of remote) {
     if (signal.aborted) break;
     if (!track.coverFile) continue;
+    // The copy pass just tried this exact source; retrying it here would only
+    // fetch the same oversized/broken image twice.
+    if (copiedThisRun.has(track.fileName)) continue;
     const record = meta[track.fileName];
     // No record means the copy pass owns this file; a record with a cover is
     // already whole.
     if (!record || record.coverFile) continue;
     const coverFile = await pullCover(deviceUrl, token, track.coverFile, deps, signal);
     if (!coverFile) continue;
-    await saveTrackMetaEntry(
+    if (await saveTrackMetaEntry(
       track.fileName,
       { ...record, coverFile, updatedAt: Date.now() },
       deps.musicsDir,
-    );
-    healed += 1;
+    )) {
+      healed += 1;
+    }
   }
   return healed;
 }
@@ -637,7 +750,8 @@ const MERGE_MAX_LIKED_IDS = 5_000;
 const MERGE_MAX_REMOVED_IDS = 5_000;
 const MERGE_MAX_PLAYLISTS = 200;
 const MERGE_MAX_TRACK_IDS_PER_PLAYLIST = 2_000;
-const MERGE_MAX_ID_LENGTH = 200;
+// Keep in step with library-store: a `disk-<255 char file name>` id is legitimate.
+const MERGE_MAX_ID_LENGTH = 512;
 
 /** Ids a mapping may rewrite; anything unmapped passes through unchanged. */
 export type TrackIdMapping = Readonly<Record<string, string>>;
@@ -654,8 +768,11 @@ function appendIds(
     if (out.length >= cap) return;
     if (typeof raw !== "string") continue;
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.length > MERGE_MAX_ID_LENGTH) continue;
+    if (!trimmed) continue;
     const id = mapping ? mapping[trimmed] ?? trimmed : trimmed;
+    // The mapping may turn a long legacy id into the short stable id, so the
+    // length check belongs after it, not before.
+    if (id.length > MERGE_MAX_ID_LENGTH) continue;
     if (seen.has(id)) continue;
     seen.add(id);
     out.push(id);
@@ -708,14 +825,19 @@ function mergeRemovals(
   const keptLocal: string[] = [];
   for (const raw of local ?? []) {
     if (typeof raw !== "string") continue;
-    const id = raw.trim();
-    if (!id || id.length > MERGE_MAX_ID_LENGTH) continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    // Apply the id mapping before judging ownership: a hide made under the
+    // old local id must be dropped when the source owns the mapped id and
+    // does not hide it, otherwise the old hide resurrects on the new id.
+    const id = mapping ? mapping[trimmed] ?? trimmed : trimmed;
+    if (id.length > MERGE_MAX_ID_LENGTH) continue;
     if (id.startsWith("download-") && sourceLibraryIds.has(id.slice("download-".length))) {
       continue;
     }
     keptLocal.push(id);
   }
-  return mergeIdLists(keptLocal, remote, mapping, MERGE_MAX_REMOVED_IDS);
+  return mergeIdLists(keptLocal, remote, null, MERGE_MAX_REMOVED_IDS);
 }
 
 function isRecordLike(value: unknown): value is Record<string, unknown> {
@@ -899,12 +1021,12 @@ export async function alignTrackIds(
         claimedLocal.add(track.fileName);
         continue;
       }
-      await saveTrackMetaEntry(
+      const written = await saveTrackMetaEntry(
         track.fileName,
         { ...record, libraryId: track.libraryId, ...formerLibraryIds(record), updatedAt: Date.now() },
         musicsDir,
       );
-      mapping[previous] = next;
+      if (written) mapping[previous] = next;
       claimedLocal.add(track.fileName);
       continue;
     }
@@ -932,12 +1054,12 @@ export async function alignTrackIds(
       claimedLocal.add(localFile);
       continue;
     }
-    await saveTrackMetaEntry(
+    const written = await saveTrackMetaEntry(
       localFile,
       { ...localRecord, libraryId: track.libraryId, ...formerLibraryIds(localRecord), updatedAt: Date.now() },
       musicsDir,
     );
-    mapping[previous] = next;
+    if (written) mapping[previous] = next;
     claimedLocal.add(localFile);
   }
   return mapping;
@@ -971,7 +1093,7 @@ export async function fetchRemoteLibraryState(
     signal,
   });
   if (!response.ok) throw new Error(`Listeler alinamadi (HTTP ${response.status}).`);
-  const body: unknown = await response.json();
+  const body: unknown = await readJsonWithinLimit(response);
   if (!isRecordLike(body)) return null;
   return body.state ?? null;
 }
@@ -989,7 +1111,7 @@ export async function fetchRemoteSettings(
     signal,
   });
   if (!response.ok) throw new Error(`Ayarlar alinamadi (HTTP ${response.status}).`);
-  const body: unknown = await response.json();
+  const body: unknown = await readJsonWithinLimit(response);
   if (!isRecordLike(body)) return null;
   return body.bundle ?? null;
 }
@@ -1026,6 +1148,11 @@ async function writeSharedSettings(bundle: unknown, musicsDir: string): Promise<
   } finally {
     await fs.unlink(temporary).catch(() => undefined);
   }
+}
+
+/** Removes a previous source's staged settings so they cannot be adopted later. */
+async function clearSharedSettings(musicsDir: string): Promise<void> {
+  await fs.rm(path.join(musicsDir, SHARED_SETTINGS_FILE), { force: true });
 }
 
 /**
@@ -1077,7 +1204,10 @@ async function pullLibraryAndSettings(
       await writeSharedSettings(bundle, deps.musicsDir);
       job.settingsState = "pulled";
     } else {
-      // The source has nothing staged: its Turkify page has not run since it started.
+      // The source has nothing staged: its Turkify page has not run since it
+      // started. Remove the previous source's file, or a later adoption
+      // would resurrect stale settings/history.
+      await clearSharedSettings(deps.musicsDir);
       job.settingsState = "not_staged";
     }
   } catch (error) {
@@ -1125,7 +1255,10 @@ export function startTransfer(
       const local = await localFileNames(deps.musicsDir);
       const localMeta = await readTrackMeta(deps.musicsDir);
       const localExternalIds = new Set<string>();
-      for (const record of Object.values(localMeta)) {
+      for (const [fileName, record] of Object.entries(localMeta)) {
+        // A record without its audio file must not mark the track as present;
+        // that is exactly the state an interrupted meta-before-rename leaves.
+        if (!local.has(fileName.toLowerCase())) continue;
         const ext = normalizeExternalIdForTransfer(
           (record as { externalId?: unknown }).externalId,
         );
@@ -1137,6 +1270,7 @@ export function startTransfer(
       // Reset by every success: what matters is failures in a row, not the
       // total, so a handful of bad files spread through a big run is fine.
       let consecutiveFailures = 0;
+      const copiedThisRun = new Set<string>();
       for (const track of pending) {
         if (controller.signal.aborted) {
           job.state = "cancelled";
@@ -1146,6 +1280,7 @@ export function startTransfer(
         try {
           await copyOne(deviceUrl, token, track, { musicsDir: deps.musicsDir, fetchImpl }, controller.signal);
           job.copied += 1;
+          copiedThisRun.add(track.fileName);
           consecutiveFailures = 0;
         } catch (error) {
           if (controller.signal.aborted) {
@@ -1188,6 +1323,7 @@ export function startTransfer(
             remote,
             { musicsDir: deps.musicsDir, fetchImpl },
             controller.signal,
+            copiedThisRun,
           );
         } catch (error) {
           // Repair is a bonus; the songs that arrived are still good.
