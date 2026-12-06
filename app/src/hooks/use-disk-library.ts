@@ -174,6 +174,8 @@ export function useDiskLibrary(): UseDiskLibraryResult {
           ? Capacitor.convertFileSrc(item.nativePath)
           : `/api/media?f=${encodeURIComponent(item.fileName)}`),
         fileName: item.fileName,
+        ...(item.previousFileNames?.length ? { previousFileNames: item.previousFileNames } : {}),
+        ...(item.previousLibraryIds?.length ? { previousLibraryIds: item.previousLibraryIds } : {}),
         fileSize: item.size,
         ...(item.coverFile ? { coverFile: item.coverFile } : {}),
         ...(item.origin ? { origin: item.origin } : {}),

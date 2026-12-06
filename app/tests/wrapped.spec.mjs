@@ -375,6 +375,47 @@ test("an empty library is safe and hides artist-only rows", () => {
   expect(stats.listeningAge).toBeNull();
 });
 
+test("artist artwork falls back to real ranked covers and exposes a distinct alternate", () => {
+  const tracks = [
+    { ...track("top", "Aylin", "One", 60), cover: "/covers/demo-01.svg" },
+    { ...track("second", "Aylin", "Two", 60), cover: "https://is1.mzstatic.com/image/second.jpg" },
+    { ...track("third", "Aylin", "Three", 60), cover: "https://is1.mzstatic.com/image/third.jpg" },
+  ];
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks,
+    history: { top: history(10), second: history(9), third: history(8) },
+  });
+
+  expect(stats.topArtists[0]).toMatchObject({
+    topTrack: { id: "top" },
+    cover: "https://is1.mzstatic.com/image/second.jpg",
+    alternateCover: "https://is1.mzstatic.com/image/third.jpg",
+    rankedTrackIds: ["top", "second", "third"],
+  });
+});
+
+test("artist artwork keeps a real top-track cover and ranks play ties by seconds and recency", () => {
+  const at = new Date(2026, 11, 4).getTime();
+  const tracks = [
+    { ...track("older", "Aylin & Bora", "One", 180), cover: "https://is1.mzstatic.com/image/older.jpg" },
+    { ...track("recent", "Aylin with Bora", "Two", 180), cover: "https://is1.mzstatic.com/image/recent.jpg" },
+    { ...track("short", "Aylin feat. Bora", "Three", 180), cover: "https://is1.mzstatic.com/image/short.jpg" },
+  ];
+  let yearly = addYearlyListen({}, "older", at, 120, tracks[0]);
+  yearly = addYearlyListen(yearly, "recent", at + 1000, 120, tracks[1]);
+  yearly = addYearlyListen(yearly, "short", at + 2000, 60, tracks[2]);
+  const stats = computeWrappedStats({ year: 2026, tracks, history: {}, yearly });
+
+  expect(stats.topArtists).toHaveLength(1);
+  expect(stats.topArtists[0]).toMatchObject({
+    topTrack: { id: "recent" },
+    cover: "https://is1.mzstatic.com/image/recent.jpg",
+    alternateCover: "https://is1.mzstatic.com/image/older.jpg",
+    rankedTrackIds: ["recent", "older", "short"],
+  });
+});
+
 test("iTunes metadata is parsed, normalised and cached for 90 days", () => {
   const parsed = parseItunesSearch({
     resultCount: 1,

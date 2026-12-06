@@ -44,6 +44,7 @@ class FakeClock {
 
 class FakeAudio {
   static instances: FakeAudio[] = [];
+  static nextPlayError: unknown = null;
 
   preload = "";
   volume = 1;
@@ -70,6 +71,9 @@ class FakeAudio {
 
   async play(): Promise<void> {
     this.playCalls += 1;
+    const error = FakeAudio.nextPlayError;
+    FakeAudio.nextPlayError = null;
+    if (error) throw error;
     this.paused = false;
     this.ended = false;
   }
@@ -119,6 +123,7 @@ function restoreGlobal(name: string, descriptor: PropertyDescriptor | undefined)
 test.beforeEach(() => {
   clock = new FakeClock();
   FakeAudio.instances = [];
+  FakeAudio.nextPlayError = null;
   Object.defineProperty(globalThis, "window", {
     configurable: true,
     value: {
@@ -397,4 +402,179 @@ test("W-11/D1-3: an unused primed element is released", () => {
 
   expect(primed.paused).toBe(true);
   expect(primed.src).toBe("");
+});
+
+test("W-16: an artist song outside the overall Top 5 uses ranked tracks, not library order", () => {
+  const played = new Date(2026, 11, 4).getTime();
+  const source = (id: string, artist: string, duration: number, playable = true) => ({
+    id,
+    title: id,
+    artist,
+    album: "Album",
+    duration,
+    cover: "",
+    ...(playable ? { url: `/audio/${id}.mp3` } : {}),
+  });
+  const tracks = [
+    source("a-third", "Aylin", 30),
+    ...Array.from({ length: 5 }, (_, index) => source(`other-${index}`, `Other ${index}`, 50)),
+    source("a-second", "Aylin", 30),
+    source("a-top", "Aylin", 25, false),
+    source("a-fourth", "Aylin", 30),
+  ];
+  const counts: Array<readonly [string, number]> = [
+    ["a-top", 12],
+    ["a-second", 11],
+    ["a-third", 10],
+    ["a-fourth", 9],
+    ...Array.from({ length: 5 }, (_, index) => [`other-${index}`, 10] as const),
+  ];
+  const history = Object.fromEntries(counts.map(([id, count]) => [id, { count, lastPlayed: played }]));
+  const stats = computeWrappedStats({ year: 2026, tracks, history });
+
+  expect(stats.topArtists[0]?.name).toBe("Aylin");
+  expect(stats.topTracks.some((row) => row.artist === "Aylin")).toBe(false);
+  expect(stats.topArtists[0]?.rankedTrackIds).toEqual(["a-top", "a-second", "a-third", "a-fourth"]);
+  expect(buildWrappedAudioSlots(stats, tracks)[2]?.id).toBe("a-second");
+});
+
+test("W-16: NFC and NFD ids resolve to the exact artist track before fallbacks", () => {
+  const nfcId = "download-ヴァンパイア";
+  const nfdId = nfcId.normalize("NFD");
+  const tracks = [
+    { id: "other", title: "Other", artist: "Aylin", album: "One", duration: 180, cover: "", url: "/audio/other.mp3" },
+    { id: nfdId, title: "Target", artist: "Aylin", album: "Two", duration: 180, cover: "", url: "/audio/target.mp3" },
+  ];
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks,
+    history: { other: { count: 2, lastPlayed: new Date(2026, 11, 4).getTime() } },
+  });
+  stats.topTracks = [];
+  stats.topArtists[0]!.topTrack!.id = nfcId;
+  stats.topArtists[0]!.rankedTrackIds = [];
+
+  expect(buildWrappedAudioSlots(stats, tracks)[2]?.id).toBe(nfdId);
+});
+
+test("W-16: an external id alias resolves to the exact local artist track", () => {
+  const tracks = [
+    { id: "other", title: "Other", artist: "Aylin", album: "One", duration: 180, cover: "", url: "/audio/other.mp3" },
+    { id: "download-target", title: "Target", artist: "Aylin", album: "Two", duration: 180, cover: "", url: "/audio/target.mp3", externalId: "youtube-target" },
+  ];
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks,
+    history: { other: { count: 2, lastPlayed: new Date(2026, 11, 4).getTime() } },
+  });
+  stats.topTracks = [];
+  stats.topArtists[0]!.topTrack!.id = "youtube-target";
+  stats.topArtists[0]!.rankedTrackIds = [];
+
+  expect(buildWrappedAudioSlots(stats, tracks)[2]?.id).toBe("download-target");
+});
+
+test("W-16: a local file is preferred over the same track's stream URL", () => {
+  const stream = { id: "youtube-target", title: "Target", artist: "Aylin", album: "Two", duration: 180, cover: "", url: "/api/stream?v=target" };
+  const local = {
+    id: "download-target",
+    title: "Target",
+    artist: "Aylin",
+    album: "Two",
+    duration: 180,
+    cover: "",
+    source: "local",
+    objectUrl: "/audio/target.m4a",
+    externalId: "youtube-target",
+  };
+  const tracks = [stream, local];
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks,
+    history: { "youtube-target": { count: 3, lastPlayed: new Date(2026, 11, 4).getTime() } },
+  });
+  stats.topTracks = [];
+  stats.topArtists[0]!.topTrack!.id = "youtube-target";
+  stats.topArtists[0]!.rankedTrackIds = [];
+
+  const slot = buildWrappedAudioSlots(stats, tracks)[2];
+  expect(slot?.id).toBe("download-target");
+  expect(slot?.url).toBe("/audio/target.m4a");
+});
+
+test("A-WRAP-6: slide changes reuse the gesture-unlocked audio element", async () => {
+  const first = audioTrack("first");
+  primeWrappedAudio(first);
+  const primed = FakeAudio.instances[0];
+  const engine = new WrappedAudioEngine([first, audioTrack("second"), audioTrack("third")], () => {});
+
+  await engine.play(0);
+  clock.advance(600);
+  const second = engine.play(1);
+  clock.advance(400);
+  await second;
+  clock.advance(600);
+  const third = engine.play(2);
+  clock.advance(400);
+  await third;
+  clock.advance(600);
+
+  expect(FakeAudio.instances).toHaveLength(1);
+  expect(FakeAudio.instances[0]).toBe(primed);
+  expect(primed.src).toBe("http://wrapped.test/audio/third.mp3");
+  expect(primed.paused).toBe(false);
+  engine.close();
+});
+
+test("A-WRAP-7: a silent slide clears sound without discarding the unlocked element", async () => {
+  const first = audioTrack("first");
+  primeWrappedAudio(first);
+  const primed = FakeAudio.instances[0];
+  const engine = new WrappedAudioEngine([first, null, audioTrack("third")], () => {});
+
+  await engine.play(0);
+  const silent = engine.play(1);
+  clock.advance(400);
+  await silent;
+  expect(primed.paused).toBe(true);
+  expect(primed.src).toBe("");
+  const third = engine.play(2);
+  clock.advance(400);
+  await third;
+
+  expect(FakeAudio.instances).toHaveLength(1);
+  expect(FakeAudio.instances[0]).toBe(primed);
+  expect(primed.src).toBe("http://wrapped.test/audio/third.mp3");
+  expect(primed.paused).toBe(false);
+  engine.close();
+});
+
+test("A-WRAP-8: an artist media error advances to the next ranked backup on the same element", async () => {
+  const states: WrappedAudioState[] = [];
+  const broken = { ...audioTrack("broken"), backupTracks: [audioTrack("working")] };
+  const engine = new WrappedAudioEngine([broken], (state) => states.push(state));
+  FakeAudio.nextPlayError = new Error("media load failed");
+
+  await engine.play(0);
+  clock.advance(600);
+
+  expect(FakeAudio.instances).toHaveLength(1);
+  expect(FakeAudio.instances[0].src).toBe("http://wrapped.test/audio/working.mp3");
+  expect(FakeAudio.instances[0].paused).toBe(false);
+  expect(states.at(-1)).toMatchObject({ track: { id: "working" }, blocked: false });
+  engine.close();
+});
+
+test("A-WRAP-9: autoplay refusal does not disguise itself as a media error or skip tracks", async () => {
+  const states: WrappedAudioState[] = [];
+  const blocked = { ...audioTrack("blocked"), backupTracks: [audioTrack("other")] };
+  const engine = new WrappedAudioEngine([blocked], (state) => states.push(state));
+  FakeAudio.nextPlayError = Object.assign(new Error("gesture required"), { name: "NotAllowedError" });
+
+  await engine.play(0);
+
+  expect(FakeAudio.instances).toHaveLength(1);
+  expect(FakeAudio.instances[0].src).toBe("http://wrapped.test/audio/blocked.mp3");
+  expect(states.at(-1)).toMatchObject({ track: { id: "blocked" }, blocked: true });
+  engine.close();
 });

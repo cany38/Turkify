@@ -116,7 +116,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             case ("/api/server", "GET"):
                 resolveJson(call, 200, [
                     "running": true,
-                    "version": "1.5.5-ios",
+                    "version": "1.5.6-ios",
                     "accessMode": "local",
                     "platform": "ios",
                 ])

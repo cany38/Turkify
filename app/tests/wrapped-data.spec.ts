@@ -6,6 +6,7 @@ import {
   addYearlySeconds,
   computeWrappedStats,
   parseWrappedYearly,
+  primaryArtistKey,
   remapWrappedYearlyKeys,
   type WrappedSourceTrack,
 } from "../src/lib/wrapped";
@@ -389,4 +390,158 @@ test("yearly track details survive an id remap", () => {
     duration: 200,
     seconds: 42,
   });
+});
+
+test("the shared primary artist key handles every collaboration separator", () => {
+  expect(primaryArtistKey(" Aylin & Bora ")).toBe("aylin");
+  expect(primaryArtistKey("Aylin with Bora")).toBe("aylin");
+  expect(primaryArtistKey("Aylin featuring Bora")).toBe("aylin");
+});
+
+test("opaque disk and local histories never become question-mark or raw-id songs", () => {
+  const known = track("youtube-known", "Known Artist", "Known Album", 180);
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks: [known],
+    history: {
+      [known.id]: { count: 2, lastPlayed: at(2026) },
+      "disk-55c5fb24-bec2-481d-a2e8-e6b841f37215.m4a": { count: 50, lastPlayed: at(2026) },
+      "disk-55c5fb24bec2481da2e8e6b841f37215.opus": { count: 40, lastPlayed: at(2026) },
+      "local-1764931200000-x7q2ab": { count: 30, lastPlayed: at(2026) },
+    },
+  });
+
+  expect(stats.topTracks.map((row) => row.id)).toEqual([known.id]);
+  expect(stats.totalPlays).toBe(2);
+  expect(stats.topTracks.some((row) => row.title === "?" || row.title.startsWith("local-"))).toBe(false);
+});
+
+test("unmatched raw Spotify and YouTube ids without metadata stay out of Wrapped", () => {
+  const known = track("known", "Known Artist", "Known Album", 180);
+  const opaqueId = "download-55c5fb24-bec2-481d-a2e8-e6b841f37215";
+  const yearly = countedYearly(opaqueId, 900, at(2026));
+  yearly["2026"].tracks[opaqueId] = { plays: 1, seconds: 900, lastPlayed: at(2026) };
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks: [known],
+    history: {
+      [known.id]: { count: 2, lastPlayed: at(2026) },
+      "spotify-3CL1y0kPT8MwVDQPLNrCxj": { count: 50, lastPlayed: at(2026) },
+      "youtube-dQw4w9WgXcQ": { count: 40, lastPlayed: at(2026) },
+    },
+    yearly,
+  });
+
+  expect(stats.topTracks.map((row) => row.id)).toEqual([known.id]);
+  expect(stats.topTracks.some((row) => /3CL1y0kPT8MwVDQPLNrCxj|dQw4w9WgXcQ|\?/.test(row.title))).toBe(false);
+  expect(stats.totalPlays).toBe(2);
+});
+
+test("a codec rename folds disk history into the live track by its unambiguous filename stem", () => {
+  const live = {
+    ...track("download-new", "Aylin", "Night", 200),
+    title: "Song",
+    fileName: "Song.m4a",
+    cover: "/api/media?f=real-cover.jpg",
+  };
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks: [live],
+    history: { "disk-Song.webm": { count: 3, lastPlayed: at(2026) } },
+  });
+
+  expect(stats.topTracks).toHaveLength(1);
+  expect(stats.topTracks[0]).toMatchObject({
+    id: live.id,
+    title: "Song",
+    artist: "Aylin",
+    cover: live.cover,
+    plays: 3,
+    seconds: 600,
+  });
+});
+
+test("previous filename and library id aliases fold history into the live track", () => {
+  const byFile = {
+    ...track("download-file", "Aylin", "Night", 200),
+    title: "File Song",
+    fileName: "File Song.m4a",
+    previousFileNames: ["Old File.webm"],
+  };
+  const byLibrary = {
+    ...track("download-library", "Bora", "Dawn", 240),
+    title: "Library Song",
+    previousLibraryIds: ["55c5fb24-bec2-481d-a2e8-e6b841f37215"],
+  };
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks: [byFile, byLibrary],
+    history: {
+      "disk-Old File.webm": { count: 3, lastPlayed: at(2026) },
+      "download-55c5fb24-bec2-481d-a2e8-e6b841f37215": { count: 2, lastPlayed: at(2026) },
+    },
+  });
+
+  expect(stats.topTracks).toHaveLength(2);
+  expect(stats.topTracks.find((row) => row.id === byFile.id)).toMatchObject({ plays: 3, seconds: 600 });
+  expect(stats.topTracks.find((row) => row.id === byLibrary.id)).toMatchObject({ plays: 2, seconds: 480 });
+});
+
+test("transferred yearly metadata merges by an unambiguous title and artist pair", () => {
+  const live = {
+    ...track("download-new", "Aylin", "Night", 200),
+    title: "Transferred Song",
+    cover: "/api/media?f=phone-cover.jpg",
+  };
+  const oldId = "download-55c5fb24-bec2-481d-a2e8-e6b841f37215";
+  const yearly = countedYearly(oldId, 420, at(2026), { ...live, id: oldId });
+  const stats = computeWrappedStats({ year: 2026, tracks: [live], history: {}, yearly });
+
+  expect(stats.topTracks).toHaveLength(1);
+  expect(stats.topTracks[0]).toMatchObject({
+    id: live.id,
+    title: live.title,
+    artist: live.artist,
+    cover: live.cover,
+    duration: live.duration,
+    plays: 1,
+    seconds: 420,
+  });
+});
+
+test("a downloaded and streamed copy of one live song keep a transferred title pair", () => {
+  const downloaded = {
+    ...track("download-live", "Aylin", "Night", 200),
+    title: "Transferred Song",
+    externalId: "youtube-live",
+    cover: "/api/media?f=phone-cover.jpg",
+  };
+  const streamed = {
+    ...track("youtube-live", "Aylin", "Night", 200),
+    title: "Transferred Song",
+  };
+  const oldId = "download-55c5fb24-bec2-481d-a2e8-e6b841f37215";
+  const yearly = countedYearly(oldId, 420, at(2026), { ...downloaded, id: oldId });
+  const stats = computeWrappedStats({ year: 2026, tracks: [downloaded, streamed], history: {}, yearly });
+
+  expect(stats.topTracks).toHaveLength(1);
+  expect(stats.topTracks[0]).toMatchObject({ id: downloaded.id, plays: 1, seconds: 420 });
+});
+
+test("ambiguous filename stems and title pairs never steal another track's history", () => {
+  const first = { ...track("download-first", "Aylin", "One", 200), title: "Same", fileName: "Same.m4a" };
+  const second = { ...track("download-second", "Aylin", "Two", 300), title: "Same", fileName: "Same.opus" };
+  const oldId = "download-55c5fb24-bec2-481d-a2e8-e6b841f37215";
+  const yearly = countedYearly(oldId, 90, at(2026), { ...first, id: oldId });
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks: [first, second],
+    history: { "disk-Same.webm": { count: 2, lastPlayed: at(2026) } },
+    yearly,
+  });
+
+  expect(stats.topTracks.find((row) => row.id === first.id)).toBeUndefined();
+  expect(stats.topTracks.find((row) => row.id === second.id)).toBeUndefined();
+  expect(stats.topTracks.find((row) => row.id === oldId)).toMatchObject({ plays: 1, seconds: 90 });
+  expect(stats.topTracks.find((row) => row.id === "disk-Same.webm")).toMatchObject({ plays: 2, seconds: 60 });
 });
