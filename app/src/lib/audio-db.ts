@@ -4,6 +4,23 @@ const DB_NAME = "turkify_db";
 const DB_VERSION = 1;
 const STORE_NAME = "tracks";
 
+const openConnections = new Set<IDBDatabase>();
+
+/**
+ * Closes the idle migration connections so a later deleteDatabase call is not
+ * blocked by a connection the one-time migration left open.
+ */
+export function closeAudioDbConnections(): void {
+  for (const db of openConnections) {
+    try {
+      db.close();
+    } catch {
+      // Already closed.
+    }
+  }
+  openConnections.clear();
+}
+
 export interface StoredAudioTrack {
   id: string;
   title: string;
@@ -40,7 +57,10 @@ function openDB(): Promise<IDBDatabase> {
     };
 
     request.onsuccess = () => {
-      resolve(request.result);
+      const db = request.result;
+      openConnections.add(db);
+      db.onclose = () => openConnections.delete(db);
+      resolve(db);
     };
 
     request.onerror = () => {

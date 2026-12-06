@@ -32,6 +32,15 @@ final class TurkifyDeviceStore {
         storeURL = documents.appendingPathComponent(TurkifyDeviceStore.storeFileName)
     }
 
+    /// Removes the pairing/token file; the app starts as an unpaired device.
+    func clear() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if FileManager.default.fileExists(atPath: storeURL.path) {
+            try FileManager.default.removeItem(at: storeURL)
+        }
+    }
+
     // MARK: - Reading
 
     func read() -> [Device] {

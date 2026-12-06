@@ -10,6 +10,7 @@ final class TurkifyStorage {
 
     static let libraryFileName = ".turkify-library.json"
     static let metaFileName = ".turkify-meta.json"
+    static let durationFileName = ".turkify-durations.json"
     static let sharedSettingsFileName = ".turkify-shared-settings.json"
     static let stagedSettingsFileName = ".turkify-staged-settings.json"
     static let maxLibraryBytes = 60 * 1024 * 1024
@@ -83,6 +84,23 @@ final class TurkifyStorage {
         return libraryStateLocked()
     }
 
+    /// Deletes only what this app owns: the contents of Documents/Musics.
+    /// The folder itself stays, and nothing outside the app sandbox is touched.
+    func clearAppManagedData() throws -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        let fileManager = FileManager.default
+        let directory = musicDirectory
+        let entries = (try? fileManager.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? []
+        var deleted = 0
+        for entry in entries {
+            try fileManager.removeItem(at: entry)
+            deleted += 1
+        }
+        return ["ok": true, "deleted": deleted]
+    }
+
     /// Read-modify-write of the library file under a single lock, so a page's
     /// save racing the transfer's closing merge cannot slip between the read
     /// and the write and be silently dropped.
@@ -121,6 +139,9 @@ final class TurkifyStorage {
         lock.lock()
         defer { lock.unlock() }
         let metadata = readJSONLocked(metaURL())
+        let cachedDurations = readJSONLocked(durationURL())
+        var nextDurations: [String: Any] = [:]
+        var durationsChanged = false
 
         var result: [[String: Any]] = []
         let entries = (try? FileManager.default.contentsOfDirectory(
@@ -142,7 +163,7 @@ final class TurkifyStorage {
                 .contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000
 
             var item: [String: Any] = [
-                "duration": (meta?["duration"] as? NSNumber)?.doubleValue ?? 0,
+                "duration": 0,
                 "fileName": fileName,
                 "title": (meta?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? stem,
                 "artist": meta?["artist"] as? String ?? "",
@@ -151,6 +172,24 @@ final class TurkifyStorage {
                 "modifiedAt": Int(modified),
                 "nativePath": entry.path,
             ]
+            var duration = (meta?["duration"] as? NSNumber)?.doubleValue ?? 0
+            if duration <= 0 {
+                let known = cachedDurations[fileName] as? [String: Any]
+                let knownSize = (known?["size"] as? NSNumber)?.int64Value
+                let knownModified = (known?["modifiedAt"] as? NSNumber)?.int64Value
+                let knownDuration = (known?["duration"] as? NSNumber)?.doubleValue ?? 0
+                if knownSize == Int64(size), knownModified == Int64(modified), knownDuration > 0 {
+                    duration = knownDuration
+                    if let known = known { nextDurations[fileName] = known }
+                } else {
+                    duration = TurkifyDurationProbe.seconds(for: entry)
+                    if duration > 0 {
+                        nextDurations[fileName] = ["size": size, "modifiedAt": Int(modified), "duration": duration]
+                        durationsChanged = true
+                    }
+                }
+            }
+            item["duration"] = duration
             if let meta = meta {
                 for key in ["origin", "externalId", "libraryId"] {
                     if let value = meta[key] as? String, !value.isEmpty {
@@ -188,6 +227,11 @@ final class TurkifyStorage {
                 item["video"] = true
             }
             result.append(item)
+        }
+        if durationsChanged || nextDurations.count != cachedDurations.count {
+            if let data = TurkifySupport.jsonString(nextDurations).data(using: .utf8) {
+                try? writeAtomically(durationURL(), data: data)
+            }
         }
         return result
     }
@@ -373,6 +417,10 @@ final class TurkifyStorage {
 
     private func metaURL() -> URL? {
         return safeChild(TurkifyStorage.metaFileName)
+    }
+
+    private func durationURL() -> URL? {
+        return safeChild(TurkifyStorage.durationFileName)
     }
 
     // MARK: - Path safety
