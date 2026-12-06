@@ -1308,6 +1308,13 @@ fn script_path(root: &Path) -> PathBuf {
         .join("spotify-playlist.py")
 }
 
+async fn kill_spotify_script_child(child: &mut tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        crate::process_api::terminate_pid_tree(pid);
+    }
+    let _ = child.kill().await;
+}
+
 async fn run_spotify_script(root: &Path, playlist_id: &str) -> RemoteResult<String> {
     let python = env::var("TURKIFY_PYTHON")
         .ok()
@@ -1322,11 +1329,20 @@ async fn run_spotify_script(root: &Path, playlist_id: &str) -> RemoteResult<Stri
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command
         .spawn()
         .map_err(|_| RemoteError::new("Liste okunamadı: python veya spotDL çalıştırılamadı."))?;
     let mut stdout = child.stdout.take().expect("stdout piped");
     let mut stderr = child.stderr.take().expect("stderr piped");
+    // Drain stderr while stdout is consumed; otherwise a chatty child fills
+    // the pipe and both sides wait until the 90 s timeout.
+    let stderr_task = tauri::async_runtime::spawn(async move {
+        let mut bytes = Vec::new();
+        let _ = tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut bytes).await;
+        bytes
+    });
     let process = async {
         let mut output = Vec::new();
         let mut buffer = [0u8; 64 * 1024];
@@ -1338,7 +1354,7 @@ async fn run_spotify_script(root: &Path, playlist_id: &str) -> RemoteResult<Stri
                     output.extend_from_slice(&buffer[..count]);
                     if output.len() > 20_000_000 {
                         too_large = true;
-                        let _ = child.kill().await;
+                        kill_spotify_script_child(&mut child).await;
                         break;
                     }
                 }
@@ -1350,14 +1366,14 @@ async fn run_spotify_script(root: &Path, playlist_id: &str) -> RemoteResult<Stri
             }
         }
         let status = child.wait().await;
-        let _ = tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut Vec::new()).await;
+        let _ = stderr_task.await;
         Ok::<_, RemoteError>((output, status, too_large))
     };
     let (stdout, status, too_large) =
         match tokio::time::timeout(Duration::from_secs(90), process).await {
             Ok(result) => result?,
             Err(_) => {
-                let _ = child.kill().await;
+                kill_spotify_script_child(&mut child).await;
                 return Err(RemoteError::new(
                     "Liste okunamadı: işlem zaman aşımına uğradı.",
                 ));

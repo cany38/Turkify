@@ -113,6 +113,9 @@ impl ShareGateway {
     ) -> Result<u16, String> {
         let mut inner = self.inner.lock().await;
         if inner.shutdown.is_some() {
+            // Repair a stale on-disk flag (e.g. a previous stop wrote false
+            // after this socket was already open) instead of returning early.
+            let _ = write_share_state(root, true);
             return Ok(inner.port);
         }
         write_share_state(root, true).map_err(|error| error.to_string())?;
@@ -169,11 +172,13 @@ impl ShareGateway {
     }
 
     pub async fn stop(&self, root: &Path) -> io::Result<()> {
-        let (shutdown, task) = {
-            let mut inner = self.inner.lock().await;
-            inner.port = 0;
-            (inner.shutdown.take(), inner.task.take())
-        };
+        // Hold the lock across the whole transition: releasing it before the
+        // final state write let a concurrent start open a new socket, only for
+        // this stop to mark sharing disabled afterwards.
+        let mut inner = self.inner.lock().await;
+        inner.port = 0;
+        let shutdown = inner.shutdown.take();
+        let task = inner.task.take();
         if let Some(shutdown) = shutdown {
             let _ = shutdown.send(true);
         }
@@ -203,7 +208,7 @@ fn share_state_path(root: &Path) -> PathBuf {
     root.join(".runtime").join("lan-share.json")
 }
 
-fn read_share_state(root: &Path) -> bool {
+pub(crate) fn read_share_state(root: &Path) -> bool {
     fs::read_to_string(share_state_path(root))
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok())
@@ -226,14 +231,17 @@ fn valid_token(value: &str) -> bool {
 
 static LAN_TOKEN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+fn read_valid_token(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let token = raw.trim();
+    valid_token(token).then(|| token.to_string())
+}
+
 async fn ensure_lan_token(root: &Path) -> io::Result<String> {
     let _guard = LAN_TOKEN_LOCK.lock().await;
     let path = root.join(".runtime").join("lan-token");
-    if let Ok(raw) = fs::read_to_string(&path) {
-        let token = raw.trim();
-        if valid_token(token) {
-            return Ok(token.to_string());
-        }
+    if let Some(token) = read_valid_token(&path) {
+        return Ok(token);
     }
     let fresh = format!(
         "{}{}",
@@ -251,22 +259,21 @@ async fn ensure_lan_token(root: &Path) -> io::Result<String> {
         Ok(mut file) => {
             use std::io::Write;
             file.write_all(fresh.as_bytes())?;
-            return Ok(fresh);
+            file.sync_all().ok();
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
     for _ in 0..50 {
-        if let Ok(raw) = fs::read_to_string(&path) {
-            let token = raw.trim();
-            if valid_token(token) {
-                return Ok(token.to_string());
-            }
+        if let Some(token) = read_valid_token(&path) {
+            return Ok(token);
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     atomic_write(&path, fresh.as_bytes())?;
-    Ok(fresh)
+    // A concurrent repair may have written a different token; the value the
+    // caller pairs with must be the one that actually stayed on disk.
+    Ok(read_valid_token(&path).unwrap_or(fresh))
 }
 
 fn shareable_ipv4(ip: Ipv4Addr) -> bool {
@@ -324,6 +331,18 @@ fn virtual_adapter(name: &str) -> bool {
         "virbr",
         "veth",
         "br-",
+        "wireguard",
+        "openvpn",
+        "wintun",
+        "zerotier",
+        "nordlynx",
+        "protonvpn",
+        "mullvad",
+        "anyconnect",
+        "fortinet",
+        "fortissl",
+        "globalprotect",
+        "tap-windows",
     ]
     .iter()
     .any(|part| name.contains(part))
@@ -902,5 +921,44 @@ mod tests {
         assert!(!shareable_ipv4(Ipv4Addr::new(172, 32, 0, 2)));
         assert!(shareable_ipv4(Ipv4Addr::new(100, 100, 0, 2)));
         assert!(!shareable_ipv4(Ipv4Addr::new(8, 8, 8, 8)));
+    }
+
+    #[tokio::test]
+    async fn lan_token_is_created_once_and_returned_from_disk() {
+        let root = std::env::temp_dir().join(format!(
+            "turkify-token-create-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let first = ensure_lan_token(&root).await.unwrap();
+        let second = ensure_lan_token(&root).await.unwrap();
+
+        assert_eq!(first, second);
+        let on_disk = read_valid_token(&root.join(".runtime").join("lan-token")).unwrap();
+        assert_eq!(first, on_disk);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_partial_token_is_repaired_and_the_returned_value_matches_disk() {
+        let root = std::env::temp_dir().join(format!(
+            "turkify-token-repair-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let runtime = root.join(".runtime");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&runtime).unwrap();
+        fs::write(runtime.join("lan-token"), "short").unwrap();
+
+        let token = ensure_lan_token(&root).await.unwrap();
+
+        let on_disk = read_valid_token(&runtime.join("lan-token")).unwrap();
+        assert_eq!(token, on_disk);
+        assert!(valid_token(&token));
+        fs::remove_dir_all(root).unwrap();
     }
 }

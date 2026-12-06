@@ -61,7 +61,7 @@ impl Drop for OwnedChild {
     }
 }
 
-fn terminate_pid_tree(pid: u32) {
+pub(crate) fn terminate_pid_tree(pid: u32) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -177,8 +177,8 @@ async fn run_owned_command(
         }
         None => None,
     };
-    let stdout = read_output(stdout_task).await;
-    let stderr = read_output(stderr_task).await;
+    let stdout = read_output(stdout_task, Duration::from_millis(750)).await;
+    let stderr = read_output(stderr_task, Duration::from_millis(750)).await;
     CommandResult {
         code,
         stdout: stdout.unwrap_or_default(),
@@ -190,9 +190,10 @@ async fn run_owned_command(
 
 async fn read_output(
     task: tauri::async_runtime::JoinHandle<(std::io::Result<usize>, Vec<u8>)>,
+    drain: Duration,
 ) -> Option<String> {
-    match task.await {
-        Ok((Ok(_), bytes)) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+    match tokio::time::timeout(drain, task).await {
+        Ok(Ok((Ok(_), bytes))) => Some(String::from_utf8_lossy(&bytes).into_owned()),
         _ => None,
     }
 }

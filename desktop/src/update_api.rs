@@ -1,8 +1,10 @@
 use std::time::Duration;
 
+use base64::Engine as _;
 use bytes::Bytes;
 use http::{header::HeaderValue, Method, Response, StatusCode};
-use http_body_util::{BodyExt, Full};
+use http_body::Frame;
+use http_body_util::{BodyExt, Full, StreamBody};
 use serde_json::json;
 use tauri::AppHandle;
 use tauri_plugin_updater::UpdaterExt;
@@ -41,6 +43,14 @@ fn platform_supported() -> bool {
     true
 }
 
+fn identifier_is_production(identifier: &str) -> bool {
+    identifier == "com.cany38.turkify.desktop"
+}
+
+fn identifier_supported(app: &AppHandle) -> bool {
+    identifier_is_production(&app.config().identifier)
+}
+
 fn json_response(status: StatusCode, value: serde_json::Value) -> Response<ResponseBody> {
     let body = serde_json::to_vec(&value).unwrap_or_default();
     let mut response = Response::new(
@@ -60,6 +70,83 @@ fn json_response(status: StatusCode, value: serde_json::Value) -> Response<Respo
 
 fn current_version(app: &AppHandle) -> String {
     app.package_info().version.to_string()
+}
+
+fn version_core(value: &str) -> Vec<u64> {
+    value
+        .trim()
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()
+        .unwrap_or_default()
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+pub(crate) fn same_release_version(left: &str, right: &str) -> bool {
+    let left = version_core(left);
+    let right = version_core(right);
+    (0..left.len().max(right.len())).all(|index| {
+        left.get(index).copied().unwrap_or(0) == right.get(index).copied().unwrap_or(0)
+    })
+}
+
+/// Reads the version recorded in a minisign signature's trusted comment.
+/// `latest.json` stores the base64-encoded signature file.
+pub(crate) fn signed_version_from_signature(signature: &str) -> Option<String> {
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(signature.trim())
+        .ok()?;
+    let text = String::from_utf8(decoded).ok()?;
+    let comment = text
+        .lines()
+        .find_map(|line| line.strip_prefix("trusted comment:"))?
+        .trim();
+    comment
+        .split('\t')
+        .find_map(|field| field.strip_prefix("version:"))
+        .map(str::to_string)
+}
+
+/// Binds the three version values an update must agree on: the feed, the
+/// updater's selected release, and the version inside the signed artifact's
+/// trusted comment. The Tauri plugin enforces the latter at install time when
+/// `requireSignedVersion` is set; this check fails earlier with a clear error
+/// and also covers the status/install path we expose.
+pub(crate) fn verify_update_version_binding(
+    feed: &serde_json::Value,
+    target: &str,
+    announced_version: &str,
+    signature: &str,
+) -> Result<(), String> {
+    let feed_version = feed
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Güncelleme akışında sürüm yok.".to_string())?;
+    if !same_release_version(feed_version, announced_version) {
+        return Err(format!(
+            "Akış sürümü ({feed_version}) seçilen sürümle ({announced_version}) eşleşmiyor."
+        ));
+    }
+    let feed_signature = feed
+        .get("platforms")
+        .and_then(serde_json::Value::as_object)
+        .and_then(|platforms| platforms.get(target))
+        .and_then(|platform| platform.get("signature"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "Güncelleme akışında imza yok.".to_string())?;
+    if feed_signature.trim() != signature.trim() {
+        return Err("Seçilen imza akıştaki imzayla eşleşmiyor.".into());
+    }
+    let signed = signed_version_from_signature(signature)
+        .ok_or_else(|| "İmza sürüm bilgisi taşımıyor.".to_string())?;
+    if !same_release_version(&signed, announced_version) {
+        return Err(format!(
+            "İmzalı sürüm ({signed}) akış sürümüyle ({announced_version}) eşleşmiyor."
+        ));
+    }
+    Ok(())
 }
 
 async fn fetch_feed() -> Result<serde_json::Value, String> {
@@ -87,7 +174,7 @@ pub async fn handle_update_request(
     request: http::Request<hyper::body::Incoming>,
     app: &AppHandle,
 ) -> Response<ResponseBody> {
-    let supported = platform_supported();
+    let supported = identifier_supported(app) && platform_supported();
     match (request.method(), request.uri().path()) {
         (&Method::GET, "/api/update/status") => {
             let current = current_version(app);
@@ -112,70 +199,150 @@ pub async fn handle_update_request(
     }
 }
 
-async fn install_response(app: AppHandle) -> Response<ResponseBody> {
-    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let progress_events = events.clone();
-    let result = async {
-        let updater = app
-            .updater()
-            .map_err(|error| format!("Güncelleme yapılandırması okunamadı: {error}"))?;
-        let update = updater
-            .check()
-            .await
-            .map_err(|error| format!("Güncelleme denetlenemedi: {error}"))?
-            .ok_or_else(|| "Yeni sürüm yok.".to_string())?;
-        update
-            .download_and_install(
+fn send_event(tx: &tokio::sync::mpsc::UnboundedSender<Bytes>, value: serde_json::Value) {
+    let mut line = value.to_string();
+    line.push('\n');
+    let _ = tx.send(Bytes::from(line));
+}
+
+fn download_progress(downloaded: &mut u64, chunk: usize, total: Option<u64>) -> serde_json::Value {
+    *downloaded = downloaded.saturating_add(chunk as u64);
+    let percent = total
+        .filter(|total| *total > 0)
+        .map(|total| (*downloaded as f64 / total as f64 * 100.0).floor() as u64);
+    json!({
+        "phase": "download",
+        "percent": percent,
+        "downloaded": *downloaded,
+        "total": total,
+        "error": null
+    })
+}
+
+async fn run_install(
+    app: AppHandle,
+    tx: tokio::sync::mpsc::UnboundedSender<Bytes>,
+) -> Result<(), String> {
+    let updater = app
+        .updater()
+        .map_err(|error| format!("Güncelleme yapılandırması okunamadı: {error}"))?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|error| format!("Güncelleme denetlenemedi: {error}"))?
+        .ok_or_else(|| "Yeni sürüm yok.".to_string())?;
+    // The feed is not signed by itself. Bind its version to the version the
+    // artifact signature actually covers before downloading it.
+    let feed = fetch_feed()
+        .await
+        .map_err(|error| format!("Güncelleme bilgisi doğrulanamadı: {error}"))?;
+    verify_update_version_binding(&feed, target(), &update.version, &update.signature)
+        .map_err(|error| format!("Güncelleme sürümü doğrulanamadı: {error}"))?;
+    let mut downloaded = 0u64;
+    #[cfg(target_os = "windows")]
+    {
+        let progress_tx = tx.clone();
+        let finish_tx = tx.clone();
+        let bytes = update
+            .download(
                 move |chunk, total| {
-                    let percent = total
-                        .filter(|total| *total > 0)
-                        .map(|total| (chunk as f64 / total as f64 * 100.0).floor() as u64);
-                    let line = json!({
-                        "phase": "download",
-                        "percent": percent,
-                        "downloaded": chunk,
-                        "total": total,
-                        "error": null
-                    })
-                    .to_string()
-                        + "\n";
-                    if let Ok(mut list) = progress_events.lock() {
-                        list.push(line);
-                    }
+                    let event = download_progress(&mut downloaded, chunk, total);
+                    send_event(&progress_tx, event);
                 },
-                || {},
+                move || {
+                    send_event(&finish_tx, json!({
+                        "phase": "install",
+                        "percent": null,
+                        "downloaded": null,
+                        "total": null,
+                        "error": null
+                    }));
+                },
             )
             .await
-            .map_err(|error| format!("Güncelleme kurulamadı: {error}"))?;
-        Ok::<(), String>(())
-    }
-    .await;
-    let mut lines = events.lock().map(|list| list.clone()).unwrap_or_default();
-    let failed = result.is_err();
-    lines.push(match result {
-        Ok(()) => json!({
+            .map_err(|error| format!("Güncelleme indirilemedi: {error}"))?;
+        // The Windows installer exits this process as soon as it is launched,
+        // so the terminal event has to be queued before install() is called.
+        // Wait for the HTTP body to drain, then hand over to the installer.
+        send_event(&tx, json!({
             "phase": "done",
             "percent": 100,
             "downloaded": null,
             "total": null,
             "error": null
-        })
-        .to_string(),
-        Err(error) => json!({
-            "phase": "error",
-            "percent": null,
-            "downloaded": null,
-            "total": null,
-            "error": error
-        })
-        .to_string(),
+        }));
+        let _ = tx.closed().await;
+        update
+            .install(&bytes)
+            .map_err(|error| format!("Güncelleme kurulamadı: {error}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let progress_tx = tx.clone();
+        let finish_tx = tx.clone();
+        update
+            .download_and_install(
+                move |chunk, total| {
+                    let event = download_progress(&mut downloaded, chunk, total);
+                    send_event(&progress_tx, event);
+                },
+                move || {
+                    send_event(&finish_tx, json!({
+                        "phase": "install",
+                        "percent": null,
+                        "downloaded": null,
+                        "total": null,
+                        "error": null
+                    }));
+                },
+            )
+            .await
+            .map_err(|error| format!("Güncelleme kurulamadı: {error}"))?;
+        Ok(())
+    }
+}
+
+async fn install_response(app: AppHandle) -> Response<ResponseBody> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
+    let app_task = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = run_install(app_task.clone(), tx.clone()).await;
+        match &result {
+            Ok(()) => send_event(&tx, json!({
+                "phase": "done",
+                "percent": 100,
+                "downloaded": null,
+                "total": null,
+                "error": null
+            })),
+            Err(error) => send_event(&tx, json!({
+                "phase": "error",
+                "percent": null,
+                "downloaded": null,
+                "total": null,
+                "error": error
+            })),
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if result.is_ok() {
+                // The response body owns the receiver. Wait until the client
+                // has consumed the terminal event before replacing the process.
+                let _ = tx.closed().await;
+                app_task.restart();
+            }
+        }
     });
-    let body = lines.into_iter().map(|line| line + "\n").collect::<String>();
-    let mut response = Response::new(
-        Full::new(Bytes::from(body))
-            .map_err(|never| match never {})
-            .boxed_unsync(),
-    );
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|bytes| (Ok::<_, std::io::Error>(Frame::data(bytes)), rx))
+    });
+    let body = StreamBody::new(stream)
+        .map_err(|error| Box::new(error) as crate::media::BodyError)
+        .boxed_unsync();
+    let mut response = Response::new(body);
     response.headers_mut().insert(
         http::header::CONTENT_TYPE,
         HeaderValue::from_static("application/x-ndjson; charset=utf-8"),
@@ -183,14 +350,86 @@ async fn install_response(app: AppHandle) -> Response<ResponseBody> {
     response
         .headers_mut()
         .insert(http::header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    #[cfg(not(target_os = "windows"))]
-    {
-        // The install finished in place; restart into the new binary.
-        if !failed {
-            app.restart();
-        }
-    }
-    #[cfg(target_os = "windows")]
-    let _ = failed;
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_production_identifier_can_use_the_production_feed() {
+        assert!(identifier_is_production("com.cany38.turkify.desktop"));
+        assert!(!identifier_is_production("com.cany38.turkify.desktop.beta"));
+        assert!(!identifier_is_production("com.cany38.turkify.beta"));
+        assert!(!identifier_is_production("com.example.other"));
+    }
+
+    fn signature(version: Option<&str>) -> String {
+        let comment = match version {
+            Some(version) => format!("timestamp:1\tfile:app.zip\tversion:{version}"),
+            None => "timestamp:1\tfile:app.zip".to_string(),
+        };
+        let text = format!(
+            "untrusted comment: signature from tauri secret key\nAAAA\ntrusted comment: {comment}\nBBBB"
+        );
+        base64::engine::general_purpose::STANDARD.encode(text)
+    }
+
+    #[test]
+    fn download_progress_is_cumulative() {
+        let mut downloaded = 0u64;
+        let first = download_progress(&mut downloaded, 100, Some(1000));
+        assert_eq!(first["downloaded"], json!(100));
+        assert_eq!(first["percent"], json!(10));
+        let second = download_progress(&mut downloaded, 250, Some(1000));
+        assert_eq!(second["downloaded"], json!(350));
+        assert_eq!(second["percent"], json!(35));
+    }
+
+    #[test]
+    fn signed_version_is_read_from_the_trusted_comment() {
+        assert_eq!(
+            signed_version_from_signature(&signature(Some("1.2.3"))).as_deref(),
+            Some("1.2.3")
+        );
+        assert_eq!(signed_version_from_signature(&signature(None)), None);
+        assert_eq!(signed_version_from_signature("not base64"), None);
+    }
+
+    #[test]
+    fn feed_and_signature_versions_must_match_the_announced_release() {
+        let sig = signature(Some("1.5.7"));
+        let feed = json!({
+            "version": "v1.5.7",
+            "platforms": {"linux-x86_64": {"signature": sig}}
+        });
+        assert!(verify_update_version_binding(&feed, "linux-x86_64", "1.5.7", &sig).is_ok());
+
+        let wrong_feed = json!({
+            "version": "1.5.8",
+            "platforms": {"linux-x86_64": {"signature": sig}}
+        });
+        assert!(verify_update_version_binding(
+            &wrong_feed,
+            "linux-x86_64",
+            "1.5.7",
+            &sig
+        )
+        .is_err());
+
+        let legacy = signature(None);
+        let legacy_feed = json!({
+            "version": "1.5.7",
+            "platforms": {"linux-x86_64": {"signature": legacy}}
+        });
+        assert!(verify_update_version_binding(
+            &legacy_feed,
+            "linux-x86_64",
+            "1.5.7",
+            &legacy
+        )
+        .is_err());
+    }
 }

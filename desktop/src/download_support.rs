@@ -174,7 +174,11 @@ pub fn write_file_claiming_name(dir: &Path, desired: &str, data: &[u8]) -> io::R
             .open(dir.join(&name))
         {
             Ok(mut file) => {
-                io::Write::write_all(&mut file, data)?;
+                if let Err(error) = io::Write::write_all(&mut file, data) {
+                    drop(file);
+                    let _ = fs::remove_file(dir.join(&name));
+                    return Err(error);
+                }
                 return Ok(name);
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -298,7 +302,7 @@ pub fn find_first_media(dir: &Path, video_only: bool) -> Option<PathBuf> {
             let name = entry.file_name().to_string_lossy().to_lowercase();
             if entry.file_type().ok()?.is_file()
                 && name.ends_with(extension)
-                && !Regex::new(r"(?i)\.f\d+\.").unwrap().is_match(&name)
+                && !Regex::new(r"(?i)\.f\d+\.[a-z0-9]+$").unwrap().is_match(&name)
             {
                 return Some(entry.path());
             }
@@ -429,6 +433,7 @@ pub async fn inspect_audio_file(
     app: &AppHandle,
     coordinator: &Arc<DownloadCoordinator>,
     file_path: &Path,
+    cancel: Option<watch::Receiver<bool>>,
 ) -> Result<InspectedAudio, String> {
     let args = vec![
         "-hide_banner".into(),
@@ -453,30 +458,52 @@ pub async fn inspect_audio_file(
         &args,
         20_000,
         ChildPurpose::Download,
-        None,
+        cancel,
         None,
     )
     .await;
-    let mut codec = None;
-    if !result.timed_out && result.code == Some(0) {
-        codec = Regex::new(r"(?i)Audio:\s*([^,\s]+)")
-            .unwrap()
-            .captures(&result.stderr)
-            .and_then(|captures| captures.get(1).map(|value| value.as_str().to_lowercase()));
-    }
     let ext = file_path
         .extension()
         .map(|value| format!(".{}", value.to_string_lossy().to_lowercase()))
         .unwrap_or_default();
-    let codec = codec.or_else(|| match ext.as_str() {
-        ".m4a" | ".aac" => Some("aac".into()),
-        ".mp3" => Some("mp3".into()),
-        ".flac" => Some("flac".into()),
-        ".wav" => Some("pcm_s16le".into()),
-        ".ogg" | ".oga" => Some("vorbis".into()),
-        ".opus" | ".webm" => Some("opus".into()),
-        _ => None,
-    });
+    inspected_audio_from_ffmpeg(&result, ext)
+}
+
+fn inspected_audio_from_ffmpeg(
+    result: &CommandResult,
+    ext: String,
+) -> Result<InspectedAudio, String> {
+    if result.timed_out {
+        return Err("audio validation failed: ffmpeg timed out".into());
+    }
+    if result.code != Some(0) {
+        // A missing binary may still use the extension's nominal codec. Every
+        // other failure (non-zero exit, signal) must fail closed: a corrupt or
+        // uninspected file is not proof that it matches the selected format.
+        let missing_binary = result.code == Some(1)
+            && Regex::new(r"(?i)no such file|cannot find the file|os error 2|enoent")
+                .unwrap()
+                .is_match(&result.stderr);
+        if !missing_binary {
+            return Err("audio validation failed".into());
+        }
+        let codec = match ext.as_str() {
+            ".m4a" | ".aac" => Some("aac".into()),
+            ".mp3" => Some("mp3".into()),
+            ".flac" => Some("flac".into()),
+            ".wav" => Some("pcm_s16le".into()),
+            ".ogg" | ".oga" => Some("vorbis".into()),
+            ".opus" | ".webm" => Some("opus".into()),
+            _ => None,
+        };
+        return codec
+            .map(|codec| InspectedAudio { codec, ext })
+            .ok_or_else(|| "audio validation failed: codec unavailable".into());
+    }
+    let codec = Regex::new(r"(?i)Audio:\s*([^,\s]+)")
+        .unwrap()
+        .captures(&result.stderr)
+        .and_then(|captures| captures.get(1).map(|value| value.as_str().to_lowercase()));
     let Some(codec) = codec else {
         return Err("audio validation failed: codec unavailable".into());
     };
@@ -488,6 +515,7 @@ pub async fn embed_cover_in_m4a(
     coordinator: &Arc<DownloadCoordinator>,
     audio_path: &Path,
     cover_path: &Path,
+    cancel: Option<watch::Receiver<bool>>,
 ) -> Result<PathBuf, String> {
     if audio_path
         .extension()
@@ -551,7 +579,7 @@ pub async fn embed_cover_in_m4a(
         &args,
         30_000,
         ChildPurpose::Download,
-        None,
+        cancel,
         None,
     )
     .await;
@@ -811,10 +839,23 @@ pub fn youtube_enforcement_signal(output: &str) -> bool {
     Regex::new(r"(?:http(?:\s+error)?|status(?:\s+code)?|code|error|returned)\s*:?\s*429\b")
         .unwrap()
         .is_match(&lower)
-        || lower.contains("http error 403")
         || Regex::new(r"sign in to confirm|not a bot|too many requests|rate limit")
             .unwrap()
             .is_match(&lower)
+}
+
+fn download_tracked_audio_args_for_auth_retry(base: &[String]) -> Vec<String> {
+    let mut retry = base.to_vec();
+    let mut fallback = vec![
+        "--extractor-args".into(),
+        "youtube:player_client=web_embedded".into(),
+    ];
+    push_deno(&mut fallback);
+    // `--` and the URL are already at the end of `base`; appending after them
+    // would turn the embedded-player fallback into a positional argument.
+    let insert_at = retry.len().saturating_sub(2);
+    retry.splice(insert_at..insert_at, fallback);
+    retry
 }
 
 pub async fn download_tracked_audio(
@@ -882,10 +923,7 @@ pub async fn download_tracked_audio(
         if (result.timed_out || result.code != Some(0))
             && is_sign_in_required(&format!("{}\n{}", result.stdout, result.stderr))
         {
-            let mut retry = args.clone();
-            retry.push("--extractor-args".into());
-            retry.push("youtube:player_client=web_embedded".into());
-            push_deno(&mut retry);
+            let retry = download_tracked_audio_args_for_auth_retry(&args);
             result =
                 run_download_command(app, coordinator, &python, &retry, 120_000, None, None).await;
         }
@@ -1031,5 +1069,70 @@ mod tests {
             "ERROR: HTTP Error 429: Too Many Requests"
         ));
         assert!(!youtube_enforcement_signal("429.0KiB/s"));
+        assert!(!youtube_enforcement_signal("ERROR: HTTP Error 403: Forbidden"));
+    }
+
+    #[test]
+    fn auth_wall_retry_args_stay_before_the_separator() {
+        let base = vec![
+            "-m".to_string(),
+            "yt_dlp".to_string(),
+            "--".to_string(),
+            "https://www.youtube.com/watch?v=abc".to_string(),
+        ];
+        let retry = download_tracked_audio_args_for_auth_retry(&base);
+        let separator = retry.iter().position(|arg| arg == "--").unwrap();
+        assert!(retry[..separator]
+            .windows(2)
+            .any(|pair| pair[0] == "--extractor-args"
+                && pair[1] == "youtube:player_client=web_embedded"));
+        assert_eq!(&retry[retry.len() - 2..], &base[base.len() - 2..]);
+    }
+
+    #[test]
+    fn ffmpeg_failures_never_fall_back_to_the_extension() {
+        let failed = CommandResult {
+            code: Some(1),
+            stderr: "ffmpeg exited with an error".into(),
+            ..Default::default()
+        };
+        assert!(inspected_audio_from_ffmpeg(&failed, ".m4a".into()).is_err());
+        let timed_out = CommandResult {
+            timed_out: true,
+            ..Default::default()
+        };
+        assert!(inspected_audio_from_ffmpeg(&timed_out, ".m4a".into()).is_err());
+        let no_codec = CommandResult {
+            code: Some(0),
+            stderr: "no audio here".into(),
+            ..Default::default()
+        };
+        assert!(inspected_audio_from_ffmpeg(&no_codec, ".m4a".into()).is_err());
+        let ok = CommandResult {
+            code: Some(0),
+            stderr: "Stream #0:0: Audio: aac, 44100 Hz".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            inspected_audio_from_ffmpeg(&ok, ".m4a".into())
+                .unwrap()
+                .codec,
+            "aac"
+        );
+    }
+
+    #[test]
+    fn unfinished_format_fragments_are_not_media_candidates() {
+        let root = std::env::temp_dir().join(format!(
+            "turkify-find-media-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("song.f137.mp3"), b"partial").unwrap();
+        fs::write(root.join("song.mp3"), b"finished").unwrap();
+        let found = find_first_media(&root, false).unwrap();
+        assert_eq!(found.file_name().unwrap(), "song.mp3");
+        let _ = fs::remove_dir_all(&root);
     }
 }

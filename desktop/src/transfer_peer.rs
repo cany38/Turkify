@@ -81,7 +81,10 @@ pub async fn fetch(
     mut cancel: watch::Receiver<bool>,
     timeout_ms: Option<u64>,
 ) -> Result<reqwest::Response, String> {
-    let mut request = state.client.get(url);
+    let mut request = state
+        .client
+        .get(url)
+        .header("x-turkify-client", "1");
     if let Some(token) = token.filter(|token| !token.is_empty()) {
         request = request.header(reqwest::header::COOKIE, format!("turkify_lan={token}"));
     }

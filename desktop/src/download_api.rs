@@ -87,6 +87,12 @@ impl ServerDownloadQueue {
             id
         };
         loop {
+            // Register the waiter before reading queue state. `notify_waiters`
+            // does not leave a permit behind, so a release between the state
+            // check and this point used to sleep forever.
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if *cancel.borrow() {
                 self.state
                     .lock()
@@ -129,7 +135,7 @@ impl ServerDownloadQueue {
                 }
             };
             tokio::select! {
-                _ = self.notify.notified() => {}
+                _ = &mut notified => {}
                 _ = async { if let Some(wait) = action { tokio::time::sleep(Duration::from_millis(wait)).await } else { std::future::pending().await } } => {}
                 _ = cancel.changed() => {}
             }
@@ -224,6 +230,20 @@ impl Drop for JobGuard {
         }
         if let Some(workdir) = &self.workdir {
             remove_dir_with_retry(workdir);
+        }
+    }
+}
+
+/// Waits until the job's cancel channel fires. A closed channel means the job
+/// guard is gone; keep the future pending so it can never be mistaken for a
+/// cancellation signal.
+async fn wait_for_cancel(cancel: &mut watch::Receiver<bool>) {
+    loop {
+        if *cancel.borrow() {
+            return;
+        }
+        if cancel.changed().await.is_err() {
+            std::future::pending::<()>().await;
         }
     }
 }
@@ -582,9 +602,19 @@ async fn download_post(
             }
         }
         if let Some(name) = live_dupe {
-            return error(
+            let library_id = meta
+                .get(&name)
+                .and_then(|entry| entry.get("libraryId"))
+                .and_then(Value::as_str);
+            return response(
                 StatusCode::CONFLICT,
-                &format!("Bu parça zaten kütüphanede ({name})."),
+                json!({
+                    "error": format!("Bu parça zaten kütüphanede ({name})."),
+                    "code": "ALREADY_IN_LIBRARY",
+                    "name": name,
+                    "fileName": name,
+                    "libraryId": library_id,
+                }),
             );
         }
         for name in dupes {
@@ -871,7 +901,9 @@ async fn perform_download(
         && youtube_enforcement_signal(&format!("{}\n{}", result.stdout, result.stderr))
     {
         shared.queue.pause_for(60_000);
-        shared.coordinator.note_youtube_failure("HTTP Error 429");
+        shared
+            .coordinator
+            .note_youtube_failure(&format!("{}\n{}", result.stdout, result.stderr));
         return response(
             StatusCode::TOO_MANY_REQUESTS,
             json!({"code":YOUTUBE_RATE_LIMITED,"error":RATE_ERROR}),
@@ -917,7 +949,9 @@ async fn perform_download(
         && youtube_enforcement_signal(&format!("{}\n{}", result.stdout, result.stderr))
     {
         shared.queue.pause_for(60_000);
-        shared.coordinator.note_youtube_failure("HTTP Error 429");
+        shared
+            .coordinator
+            .note_youtube_failure(&format!("{}\n{}", result.stdout, result.stderr));
         return response(
             StatusCode::TOO_MANY_REQUESTS,
             json!({"code":YOUTUBE_RATE_LIMITED,"error":RATE_ERROR}),
@@ -992,22 +1026,48 @@ async fn perform_download(
     let cover_asset = if input.cover.is_empty() {
         None
     } else {
-        fetch_cover_asset(&shared.client, &input.cover).await
+        let mut cancel = guard.cancel.subscribe();
+        tokio::select! {
+            biased;
+            _ = wait_for_cancel(&mut cancel) => return abort(),
+            asset = fetch_cover_asset(&shared.client, &input.cover) => asset,
+        }
     };
+    if *guard.cancel.borrow() {
+        return abort();
+    }
     if !input.video_mode && input.format == AudioFormat::Aac {
         if let Some(asset) = &cover_asset {
             let temporary = input.workdir.join(format!("cover{}", asset.extension));
             if fs::write(&temporary, &asset.data).is_ok() {
-                if let Ok(path) =
-                    embed_cover_in_m4a(app, &shared.coordinator, &audio_path, &temporary).await
+                match embed_cover_in_m4a(
+                    app,
+                    &shared.coordinator,
+                    &audio_path,
+                    &temporary,
+                    Some(guard.cancel.subscribe()),
+                )
+                .await
                 {
-                    audio_path = path;
+                    Ok(path) => audio_path = path,
+                    Err(_) if *guard.cancel.borrow() => return abort(),
+                    Err(_) => {}
                 }
             }
         }
     }
+    if *guard.cancel.borrow() {
+        return abort();
+    }
     if !input.video_mode {
-        match inspect_audio_file(app, &shared.coordinator, &audio_path).await {
+        match inspect_audio_file(
+            app,
+            &shared.coordinator,
+            &audio_path,
+            Some(guard.cancel.subscribe()),
+        )
+        .await
+        {
             Ok(inspected)
                 if matches_audio_format(input.format, &inspected.codec, &inspected.ext) => {}
             Ok(_) => {
@@ -1016,6 +1076,7 @@ async fn perform_download(
                     "İndirilen dosya seçilen ses formatıyla eşleşmedi.",
                 )
             }
+            Err(_) if *guard.cancel.borrow() => return abort(),
             Err(_) => {
                 return error(
                     StatusCode::BAD_GATEWAY,
@@ -1023,6 +1084,9 @@ async fn perform_download(
                 )
             }
         }
+    }
+    if *guard.cancel.borrow() {
+        return abort();
     }
     let Ok(downloaded_size) = fs::metadata(&audio_path).map(|stat| stat.len()) else {
         return error(
@@ -1052,6 +1116,9 @@ async fn perform_download(
             "İndirilen dosya müzik klasörüne kaydedilemedi. Tekrar dene.",
         );
     }
+    if *guard.cancel.borrow() {
+        return abort();
+    }
     let extension = audio_path
         .extension()
         .map(|value| format!(".{}", value.to_string_lossy()))
@@ -1070,6 +1137,10 @@ async fn perform_download(
         }
     };
     let stored_path = musics.join(&stored_name);
+    if *guard.cancel.borrow() {
+        let _ = fs::remove_file(&stored_path);
+        return abort();
+    }
     if fs::metadata(&stored_path)
         .map(|stat| stat.len() == 0)
         .unwrap_or(true)
@@ -1082,10 +1153,21 @@ async fn perform_download(
     let library_id = uuid::Uuid::new_v4().to_string();
     let origin =
         (input.source == "spotify" || input.source == "youtube").then_some(input.source.as_str());
+    if *guard.cancel.borrow() {
+        let _ = fs::remove_file(&stored_path);
+        return abort();
+    }
     let cover_file = cover_asset.and_then(|asset| {
         let stem = stored_name.strip_suffix(&extension).unwrap_or(&stored_name);
         write_file_claiming_name(&musics, &format!("{stem}{}", asset.extension), &asset.data).ok()
     });
+    if *guard.cancel.borrow() {
+        if let Some(cover) = &cover_file {
+            let _ = fs::remove_file(musics.join(cover));
+        }
+        let _ = fs::remove_file(&stored_path);
+        return abort();
+    }
     let mut entry = Map::new();
     entry.insert(
         "title".into(),
@@ -1109,7 +1191,7 @@ async fn perform_download(
     if let Some(origin) = origin {
         entry.insert("origin".into(), json!(origin));
     }
-    if let Some(cover) = cover_file {
+    if let Some(cover) = &cover_file {
         entry.insert("coverFile".into(), json!(cover));
     }
     if let Some(external) = &input.external_id {
@@ -1123,16 +1205,34 @@ async fn perform_download(
         entry.insert("videoHeight".into(), json!(input.video_height));
     }
     entry.insert("updatedAt".into(), json!(now_ms()));
+    if *guard.cancel.borrow() {
+        if let Some(cover) = &cover_file {
+            let _ = fs::remove_file(musics.join(cover));
+        }
+        let _ = fs::remove_file(&stored_path);
+        return abort();
+    }
     let lock = crate::file_lock::acquire_file_lock(
         &musics.join(".turkify-meta.json"),
         crate::file_lock::LockOwner::Rust,
         Duration::from_secs(10),
     );
-    if lock.is_ok() {
+    let mut metadata_saved = false;
+    if let Ok(_guard) = lock {
         if let Some(mut record) = read_track_meta_raw(&musics) {
             record.insert(stored_name.clone(), Value::Object(entry));
-            let _ = write_track_meta(&musics, &record);
+            metadata_saved = write_track_meta(&musics, &record).is_ok();
         }
+    }
+    if !metadata_saved {
+        if let Some(cover) = &cover_file {
+            let _ = fs::remove_file(musics.join(cover));
+        }
+        let _ = fs::remove_file(&stored_path);
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Parca bilgisi kaydedilemedi. Tekrar dene.",
+        );
     }
     let mut headers = http::HeaderMap::new();
     headers.insert(
@@ -1308,6 +1408,35 @@ mod tests {
             let second = waiting.await.unwrap().unwrap();
             assert!(queue.state.lock().unwrap().active);
             drop(second);
+        });
+    }
+
+    #[test]
+    fn queued_waiter_wakes_when_release_races_registration() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            for _ in 0..100 {
+                let queue = Arc::new(ServerDownloadQueue::new());
+                let (_first_tx, first_rx) = watch::channel(false);
+                let first = queue.acquire(false, first_rx).await.unwrap();
+                let waiting_queue = queue.clone();
+                let (_second_tx, second_rx) = watch::channel(false);
+                let waiting = tokio::spawn(async move {
+                    waiting_queue.acquire(false, second_rx).await
+                });
+                tokio::task::yield_now().await;
+                drop(first);
+                queue.state.lock().unwrap().last_finished = None;
+                let permit = tokio::time::timeout(Duration::from_secs(1), waiting)
+                    .await
+                    .expect("queue lost its wakeup")
+                    .unwrap()
+                    .unwrap();
+                drop(permit);
+            }
         });
     }
 }

@@ -38,6 +38,7 @@ const DEFAULT_RUST_ROUTES_ENABLED: bool = true;
 struct ProxyState {
     app: tauri::AppHandle,
     runtime: PathBuf,
+    install_root: PathBuf,
     ui: Arc<UiVault>,
     started: std::time::Instant,
     settings: Arc<SettingsState>,
@@ -85,6 +86,7 @@ fn host_is_local(host: &str) -> bool {
 fn needs_same_origin_gate(path: &str) -> bool {
     const PATHS: &[&str] = &[
         "/api/stream",
+        "/api/media",
         "/api/media/list",
         "/api/library",
         "/api/devices",
@@ -206,16 +208,27 @@ fn request_guard(request: &Request<Incoming>) -> Option<Response<ResponseBody>> 
         }
     }
     if needs_same_origin_gate(request.uri().path()) {
-        if request
+        let fetch_site = request
             .headers()
             .get("sec-fetch-site")
-            .and_then(|value| value.to_str().ok())
-            == Some("cross-site")
-        {
+            .and_then(|value| value.to_str().ok());
+        if fetch_site == Some("cross-site") {
             return Some(text_rejection("Same-origin request required"));
         }
-        if referer.is_some() && referer_host.as_deref() != Some(host) {
-            return Some(text_rejection("Same-origin request required"));
+        if fetch_site.is_none() {
+            if referer.is_some() {
+                if referer_host.as_deref() != Some(host) {
+                    return Some(text_rejection("Same-origin request required"));
+                }
+            } else {
+                let api_client = request
+                    .headers()
+                    .get("x-turkify-client")
+                    .and_then(|value| value.to_str().ok());
+                if api_client != Some("1") {
+                    return Some(text_rejection("Same-origin request required"));
+                }
+            }
         }
     }
     None
@@ -276,6 +289,7 @@ pub fn start_front_server(
     let state = Arc::new(ProxyState {
         app,
         runtime,
+        install_root: static_root.clone(),
         ui,
         started: std::time::Instant::now(),
         settings: Arc::new(SettingsState::new(
@@ -404,14 +418,10 @@ async fn handle_request(
             | (&Method::POST, "/api/youtube/verify")
     );
     if youtube_route && rust_routes_enabled(&state.runtime) {
-        let root = state
-            .runtime
-            .parent()
-            .unwrap_or(&state.runtime)
-            .to_path_buf();
-        let response = handle_youtube_request(request, &state.youtube, &state.spotify, &root)
-            .await
-            .expect("YouTube route was matched before dispatch");
+        let response =
+            handle_youtube_request(request, &state.youtube, &state.spotify, &state.install_root)
+                .await
+                .expect("YouTube route was matched before dispatch");
         log_startup_response(&state, &method, &path, request_started, &response);
         return Ok(response);
     }
@@ -420,12 +430,7 @@ async fn handle_request(
         (&Method::GET, "/api/spotify/similar") | (&Method::POST, "/api/spotify/playlist")
     );
     if spotify_route && rust_routes_enabled(&state.runtime) {
-        let root = state
-            .runtime
-            .parent()
-            .unwrap_or(&state.runtime)
-            .to_path_buf();
-        let response = handle_spotify_request(request, &state.spotify, &root)
+        let response = handle_spotify_request(request, &state.spotify, &state.install_root)
             .await
             .expect("Spotify route was matched before dispatch");
         log_startup_response(&state, &method, &path, request_started, &response);
@@ -736,6 +741,13 @@ mod tests {
             method_not_allowed().status(),
             StatusCode::METHOD_NOT_ALLOWED
         );
+    }
+
+    #[test]
+    fn media_bytes_are_in_the_same_origin_gate() {
+        assert!(needs_same_origin_gate("/api/media"));
+        assert!(needs_same_origin_gate("/api/media/list"));
+        assert!(!needs_same_origin_gate("/api/server/pair"));
     }
 
     #[test]

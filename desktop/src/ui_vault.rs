@@ -148,6 +148,7 @@ impl UiVault {
             http::header::CONTENT_LENGTH,
             HeaderValue::from_str(&bytes.len().to_string()).ok()?,
         );
+        frame_policy(&mut headers);
         let body = if head {
             Full::new(Bytes::new()).map_err(|never| match never {}).boxed_unsync()
         } else {
@@ -170,6 +171,7 @@ impl UiVault {
             http::header::CONTENT_LENGTH,
             HeaderValue::from_str(&self.loader.len().to_string()).unwrap(),
         );
+        frame_policy(&mut headers);
         let body = if head {
             Full::new(Bytes::new()).map_err(|never| match never {}).boxed_unsync()
         } else {
@@ -180,6 +182,14 @@ impl UiVault {
         *response.headers_mut() = headers;
         response
     }
+}
+
+fn frame_policy(headers: &mut HeaderMap) {
+    headers.insert(
+        "Content-Security-Policy",
+        HeaderValue::from_static("frame-ancestors 'none'"),
+    );
+    headers.insert("X-Frame-Options", HeaderValue::from_static("DENY"));
 }
 
 fn content_type(path: &str) -> &'static str {

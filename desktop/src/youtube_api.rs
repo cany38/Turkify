@@ -1895,4 +1895,29 @@ mod tests {
             "Türkçe"
         );
     }
+
+    #[test]
+    fn playlist_script_path_uses_the_install_root() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let base = env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!("script-path-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let install = base.join("install");
+        std::fs::create_dir_all(install.join("app").join("scripts")).unwrap();
+        let previous = env::var_os("TURKIFY_SCRIPTS_DIR");
+        env::remove_var("TURKIFY_SCRIPTS_DIR");
+        assert_eq!(
+            script_path(&install, "youtube-playlist.py"),
+            install.join("app").join("scripts").join("youtube-playlist.py")
+        );
+        match previous {
+            Some(value) => env::set_var("TURKIFY_SCRIPTS_DIR", value),
+            None => env::remove_var("TURKIFY_SCRIPTS_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

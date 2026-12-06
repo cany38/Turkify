@@ -1,0 +1,10 @@
+{
+  "productName": "Turkify Beta",
+  "identifier": "com.cany38.turkify.desktop.beta",
+  "plugins": {
+    "updater": {
+      "endpoints": [],
+      "pubkey": ""
+    }
+  }
+}

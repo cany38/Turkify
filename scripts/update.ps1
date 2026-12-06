@@ -30,7 +30,7 @@ function Test-Protected([string]$Rel) {
     foreach ($part in $parts[0..($parts.Count - 2)]) { if ($ProtectedDirs -contains $part) { return $true } }
     $leaf = $parts[-1]
     if ($ProtectedDirs -contains $leaf) { return $true }
-    return ($leaf -like '.env*') -or ($leaf -like '.turkify-*.json') -or ($leaf -like '*.log') -or
+    return ($leaf -like '.env*') -or ($leaf -match '^\.turkify-.*\.json(\.|$)') -or ($leaf -like '*.log') -or
         ($leaf -eq 'tsconfig.tsbuildinfo') -or ($leaf -eq 'next-env.d.ts')
 }
 
@@ -40,7 +40,7 @@ function Test-DataPath([string]$Rel) {
     if ($parts[-1] -eq 'native-host.log') { return $false }
     if ($parts -contains 'Musics' -or $parts -contains '.runtime') { return $true }
     $leaf = $parts[-1]
-    return ($leaf -like '.env*') -or ($leaf -like '.turkify-*.json')
+    return ($leaf -like '.env*') -or ($leaf -match '^\.turkify-.*\.json(\.|$)')
 }
 
 # Dosyalari goreli yollariyla dolasir; $Skip adli klasorlere hic girmez.
@@ -165,8 +165,9 @@ function Stop-TargetProcesses([string]$Root) {
     $needle = $Root + '\'
     $roots = @{}
     # yt-dlp ve ffprobe de indirme/donusturme sirasinda dosyalari acik tutar;
-    # kapatilmazsa kopyalama sirasinda EBUSY olusur.
-    $mediaNames = @('node.exe', 'TurkifyHost.exe', 'msedgewebview2.exe', 'python.exe', 'ffmpeg.exe', 'ffprobe.exe', 'yt-dlp.exe', 'deno.exe')
+    # kapatilmazsa kopyalama sirasinda EBUSY olusur. Turkify.exe yeni native
+    # kabuktur; eski TurkifyHost.exe da ayni sekilde durdurulur.
+    $mediaNames = @('node.exe', 'Turkify.exe', 'turkify-desktop.exe', 'TurkifyHost.exe', 'msedgewebview2.exe', 'python.exe', 'ffmpeg.exe', 'ffprobe.exe', 'yt-dlp.exe', 'deno.exe')
     foreach ($p in $all) {
         if ($mediaNames -notcontains $p.Name) { continue }
         $cmd = [string]$p.CommandLine
@@ -188,6 +189,7 @@ function Stop-TargetProcesses([string]$Root) {
     if ($roots.Count -gt 0) {
         # Kapanma bitmeden kopyalamaya baslamak yarim dosya ve EBUSY uretir;
         # surecler gercekten gidene kadar bekle, kalanlari zorla tekrar kapat.
+        $alive = @()
         for ($attempt = 1; $attempt -le 12; $attempt++) {
             Start-Sleep -Milliseconds 500
             $alive = @($roots.Keys | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
@@ -195,6 +197,10 @@ function Stop-TargetProcesses([string]$Root) {
             if ($attempt -eq 12) {
                 foreach ($id in $alive) { & taskkill.exe /PID $id /T /F *> $null }
             }
+        }
+        $alive = @($roots.Keys | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+        if ($alive.Count -gt 0) {
+            throw "Turkify surecleri durdurulamadi: $($alive -join ', ')"
         }
     }
     return $roots.Count
@@ -295,10 +301,6 @@ if ($TargetPlatform -ne $SourcePlatform) {
 $TargetVersion = Get-Version $TargetRoot
 Say "Kurulum: $TargetRoot"
 Say "Surum:   $TargetVersion -> $SourceVersion"
-if (Test-TargetShellRunning $TargetRoot) {
-    Write-Host 'Turkify açık. Kapatıp güncellemeyi tekrar çalıştırın.' -ForegroundColor Red
-    exit 1
-}
 
 # 2. Onay
 if ($TargetVersion -ne 'eski' -and $TargetVersion -eq $SourceVersion) {
@@ -311,7 +313,12 @@ if (-not (Confirm-Step 'Bu kurulum guncellensin mi? Muzik, kutuphane ve ayarlar 
 
 # 3. Sunucuyu durdur
 Step 'Turkify durduruluyor'
-$stopped = Stop-TargetProcesses $TargetRoot
+try {
+    $stopped = Stop-TargetProcesses $TargetRoot
+} catch {
+    Write-Host "HATA: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}
 if ($stopped -eq 0) { Say 'Calismiyordu.' }
 
 # 4. Veri parmak izi
@@ -322,20 +329,64 @@ Say "$($before.Count) veri dosyasi kayit altina alindi."
 # 5-6. Yedekle ve kopyala
 Step 'Dosyalar guncelleniyor'
 $backupBase = Join-Path $TargetRoot '.runtime\update-backup'
-if (Test-Path -LiteralPath $backupBase) { Remove-Item -LiteralPath $backupBase -Recurse -Force }
-$Backup = Join-Path $backupBase (Get-Date -Format 'yyyyMMdd-HHmmss')
+New-Item -ItemType Directory -Force -Path $backupBase | Out-Null
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Backup = Join-Path $backupBase $stamp
+$suffix = 1
+while (Test-Path -LiteralPath $Backup) {
+    $Backup = Join-Path $backupBase ('{0}-{1}' -f $stamp, $suffix)
+    $suffix++
+}
 $Changed = New-Object System.Collections.Generic.List[string]
 $Added = New-Object System.Collections.Generic.List[string]
 $Removed = New-Object System.Collections.Generic.List[string]
+$script:RollbackDone = $false
+$script:UpdateInProgress = $false
 
-function Undo-Update {
-    Write-Host '  Degisiklikler geri aliniyor...' -ForegroundColor Yellow
-    foreach ($rel in $Added) { Remove-Item -LiteralPath (Join-Path $TargetRoot $rel) -Force -ErrorAction SilentlyContinue }
-    foreach ($rel in @($Changed) + @($Removed)) { Copy-WithRetry (Join-Path $Backup $rel) (Join-Path $TargetRoot $rel) }
-    Say "Eski surum geri yuklendi ($($Changed.Count + $Removed.Count) dosya, $($Added.Count) yeni dosya silindi)."
+function Invoke-Rollback {
+    if ($script:RollbackDone) { return }
+    $script:RollbackDone = $true
+    # Ctrl+C'yi rollback sirasinda girdi gibi yut; ikinci bir kesinti
+    # yarisini geri alinmis bir kurulum birakmasin.
+    $previousTreat = $null
+    try {
+        $previousTreat = [Console]::TreatControlCAsInput
+        [Console]::TreatControlCAsInput = $true
+    } catch { }
+    try {
+        Write-Host '  Degisiklikler geri aliniyor...' -ForegroundColor Yellow
+        foreach ($rel in $Added) { Remove-Item -LiteralPath (Join-Path $TargetRoot $rel) -Force -ErrorAction SilentlyContinue }
+        foreach ($rel in @($Changed) + @($Removed)) {
+            try { Copy-WithRetry (Join-Path $Backup $rel) (Join-Path $TargetRoot $rel) }
+            catch { Write-Host "  Geri alinamadi: $rel ($($_.Exception.Message))" -ForegroundColor Red }
+        }
+        Say "Eski surum geri yuklendi ($($Changed.Count + $Removed.Count) dosya, $($Added.Count) yeni dosya silindi)."
+    } finally {
+        if ($null -ne $previousTreat) {
+            try { [Console]::TreatControlCAsInput = $previousTreat } catch { }
+        }
+    }
+}
+
+function Prune-Backups {
+    # Yalnizca basariyla biten guncellemenin yedegi kalir; onceki iyi yedek
+    # basariya kadar silinmez.
+    Get-ChildItem -LiteralPath $backupBase -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.FullName -ieq $Backup) { return }
+        Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+trap {
+    if ($script:UpdateInProgress -and -not $script:RollbackDone) {
+        try { Invoke-Rollback }
+        catch { Write-Host "Geri alma tamamlanamadi: $($_.Exception.Message). Yedek: $Backup" -ForegroundColor Red }
+    }
+    exit 1
 }
 
 $failed = $null
+$script:UpdateInProgress = $true
 try {
     # Kopyalamadan once kilit kontrolu: acik medya surecleri (node/python/
     # ffmpeg/yt-dlp) hedef dosyalari tutuyorsa yarim kopya ve EBUSY olusur.
@@ -343,6 +394,7 @@ try {
     $lockProbe = @(
         (Join-Path $TargetRoot 'Launcher.bat'),
         (Join-Path $TargetRoot $ShellExeName),
+        (Join-Path $TargetRoot 'desktop\target\release\turkify-desktop.exe'),
         (Join-Path $TargetRoot 'turkify-version.json'),
         (Join-Path $TargetRoot 'app\package.json'),
         (Join-Path $TargetRoot 'app\next.config.ts'),
@@ -407,26 +459,45 @@ try {
         if ((Test-Path -LiteralPath (Join-Path $nestedApp 'node_modules')) -and (Test-Path -LiteralPath (Join-Path $nestedApp 'package.json'))) { $apps += $nestedApp }
     }
     foreach ($appDir in $apps) {
-        $cache = Join-Path $appDir '.next'
-        if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Recurse -Force }
         Say "npm install: $appDir"
         if (-not (Invoke-Npm $appDir)) { Fail "npm paketleri kurulamadi: $appDir" }
+        # .next yalnizca yeni kurulum basariyla tamamlaninca silinir; boylece
+        # basarisiz guncellemede eski calisma ortami yerinde kalir.
+        $cache = Join-Path $appDir '.next'
+        if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Recurse -Force }
     }
+    # Basariyla buraya gelindiyse finally rollback yapmamali.
+    $script:UpdateInProgress = $false
 } catch {
     $failed = $_.Exception.Message
+} finally {
+    if ($script:UpdateInProgress -and -not $script:RollbackDone) {
+        try { Invoke-Rollback }
+        catch { Write-Host "Geri alma tamamlanamadi: $($_.Exception.Message). Yedek: $Backup" -ForegroundColor Red }
+    }
 }
 
 if ($failed) {
     Write-Host ''
     Write-Host "HATA: $failed" -ForegroundColor Red
-    try {
-        Undo-Update
-        foreach ($appDir in @(Join-Path $TargetRoot 'app')) {
-            if (Test-Path -LiteralPath (Join-Path $appDir 'node_modules')) { [void](Invoke-Npm $appDir) }
-        }
-    } catch {
-        Write-Host "Geri alma tamamlanamadi: $($_.Exception.Message). Yedek: $Backup" -ForegroundColor Red
+    if (-not $script:RollbackDone) {
+        try { Invoke-Rollback }
+        catch { Write-Host "Geri alma tamamlanamadi: $($_.Exception.Message). Yedek: $Backup" -ForegroundColor Red }
     }
+    # Kod dosyalari geri gelse bile node_modules yarim kalmis olabilir;
+    # eski calisma ortami ancak npm install basariyla bitince geri gelmis sayilir.
+    $restored = $true
+    foreach ($appDir in @(Join-Path $TargetRoot 'app')) {
+        if (-not (Invoke-Npm $appDir)) { $restored = $false }
+    }
+    if ($restored) {
+        Say 'Eski surum ve calisma ortami geri yuklendi.'
+    } else {
+        Write-Host 'Eski surum dosyalari geri geldi ancak calisma ortami dogrulanamadi; install_requirements.bat calistir.' -ForegroundColor Red
+    }
+    $script:UpdateInProgress = $false
+} else {
+    $script:UpdateInProgress = $false
 }
 
 # 9. Veri parmak izi (sonra)
@@ -447,6 +518,10 @@ if ($problems.Count -gt 0) {
 Say "Tum veri dosyalari ayni ($($before.Count) dosya)."
 
 if ($failed) { exit 1 }
+
+# Yalnizca basarili guncelleme eski yedekleri budar; basarisiz/iptal edilen
+# islemde onceki iyi yedek oldugu gibi kalir.
+Prune-Backups
 
 Write-Host ''
 Write-Host "Guncelleme tamam: $TargetVersion -> $SourceVersion" -ForegroundColor Green

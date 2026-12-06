@@ -34,19 +34,29 @@ function installDone(): void {
   });
 }
 
-async function readStream(body: ReadableStream<Uint8Array>): Promise<string | null> {
+interface StreamResult {
+  failure: string | null;
+  done: boolean;
+}
+
+async function readStream(body: ReadableStream<Uint8Array>): Promise<StreamResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
   let failure: string | null = null;
+  let done = false;
+  let terminal = false;
   const handle = (event: InstallEvent) => {
-    if (failure !== null) return;
+    if (terminal) return;
     if (event.phase === "error") {
+      terminal = true;
       failure = event.error ?? "";
       installFailed(failure);
       return;
     }
     if (event.phase === "done") {
+      terminal = true;
+      done = true;
       installDone();
       return;
     }
@@ -55,8 +65,8 @@ async function readStream(body: ReadableStream<Uint8Array>): Promise<string | nu
     });
   };
   for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
+    const { done: readerDone, value } = await reader.read();
+    if (readerDone) break;
     buffer += decoder.decode(value, { stream: true });
     let newline = buffer.indexOf("\n");
     while (newline >= 0) {
@@ -81,19 +91,25 @@ async function readStream(body: ReadableStream<Uint8Array>): Promise<string | nu
       // Same as above.
     }
   }
-  return failure;
+  return { failure, done };
 }
 
-function jsonError(body: string): string | null {
+type InstallReply = { kind: "done" } | { kind: "error"; message: string };
+
+function parseInstallReply(body: string): InstallReply | null {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(body);
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-      const message = (parsed as { error?: unknown }).error;
-      if (typeof message === "string" && message.trim().length > 0) return message.trim();
-    }
+    parsed = JSON.parse(body);
   } catch {
-    // Not JSON.
+    return null;
   }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const result = parsed as { ok?: unknown; error?: unknown };
+  if (typeof result.error === "string" && result.error.trim().length > 0) {
+    return { kind: "error", message: result.error.trim() };
+  }
+  if (result.ok === true) return { kind: "done" };
+  if (result.ok === false) return { kind: "error", message: "Update could not be installed." };
   return null;
 }
 
@@ -131,18 +147,20 @@ export async function installUpdate(): Promise<void> {
     }
     const contentType = response.headers.get("content-type") ?? "";
     if (contentType.includes("x-ndjson") && response.body !== null) {
-      const failure = await readStream(response.body);
-      const current = getUpdateSnapshot();
-      if (failure === null && !current.install.done && current.install.error === null) {
-        // The stream ended cleanly; the installer took over from here.
-        installDone();
+      const result = await readStream(response.body);
+      if (result.failure !== null) return;
+      if (!result.done) {
+        installFailed("Update response ended before completion.");
       }
       return;
     }
-    const body = await response.text();
-    const message = jsonError(body);
-    if (message !== null) {
-      installFailed(message);
+    const reply = parseInstallReply(await response.text());
+    if (reply === null) {
+      installFailed("Update response was not recognized.");
+      return;
+    }
+    if (reply.kind === "error") {
+      installFailed(reply.message);
       return;
     }
     installDone();

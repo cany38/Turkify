@@ -113,16 +113,17 @@ function Invoke-Installer($File, $Arguments, [switch]$Elevate) {
 
 # Windows PowerShell 5.1'de stderr yonlendirmesi Stop modunda hata firlatir;
 # sorgu komutlari bu yuzden Continue ile calisir.
-function Get-NodeMajor {
+function Get-NodeVersion {
     $ErrorActionPreference = 'Continue'
-    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { return 0 }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { return $null }
     try {
-        $raw = (& node -v 2>$null)
-        if ($raw -match '^v?(\d+)') {
-            return [int]$matches[1]
+        $raw = (& node -p "process.versions.node" 2>$null)
+        if ($LASTEXITCODE -ne 0) { return $null }
+        if ($raw -match '^(\d+)\.(\d+)\.(\d+)') {
+            return [version]("$($Matches[1]).$($Matches[2]).$($Matches[3])")
         }
-        return [int](& node -p "process.versions.node.split('.')[0]" 2>$null)
-    } catch { return 0 }
+        return $null
+    } catch { return $null }
 }
 
 # Windows'un "python" magaza kisayolu cikti vermeden 9009 ile doner; gercek surumu sorariz.
@@ -148,24 +149,42 @@ function Test-Tool($Name) {
     return [bool](Get-Command "$Name.exe" -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath (Join-Path $ToolsDir "$Name.exe"))
 }
 
+function Test-WebView2 {
+    # Evergreen WebView2 Runtime client id. Tarayici surumu buna ihtiyac
+    # duymaz; native Turkify kabugu duyar.
+    $clientId = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    $paths = @(
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$clientId",
+        "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$clientId",
+        "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$clientId"
+    )
+    foreach ($path in $paths) {
+        try {
+            $version = (Get-ItemProperty -LiteralPath $path -Name 'pv' -ErrorAction Stop).pv
+            if ($version -and $version -ne '0.0.0.0') { return $true }
+        } catch { }
+    }
+    return $false
+}
+
 Write-Host 'Turkify gereksinim kontrolu' -ForegroundColor Green
 if ($CheckOnly) { Write-Host '(yalnizca kontrol: hicbir sey kurulmayacak)' }
 Update-SessionPath
 
 try {
-    Step 'Node.js 20+ / 22+'
-    $major = Get-NodeMajor
-    if ($major -ge 20) {
-        Say "Hazir (v$major)."; Add-Report 'Node.js' "hazir (v$major)"
+    Step 'Node.js 20.9+ / 22+'
+    $nodeVersion = Get-NodeVersion
+    if ($nodeVersion -and $nodeVersion -ge [version]'20.9.0') {
+        Say "Hazir (v$nodeVersion)."; Add-Report 'Node.js' "hazir (v$nodeVersion)"
     } elseif ($CheckOnly) {
-        Say 'Eksik.'; Add-Report 'Node.js' 'EKSIK'
+        Say 'Eksik veya 20.9 altinda.'; Add-Report 'Node.js' 'EKSIK'
     } else {
         Say 'Kuruluyor. Windows yonetici izni isteyebilir.'
         Invoke-Installer 'msiexec.exe' @('/i', "`"$(Get-Download $Node 'node-v22.23.2-x64.msi')`"", '/passive', '/norestart')
         Update-SessionPath
-        $major = Get-NodeMajor
-        if ($major -lt 20) { throw 'Node.js kuruldu ama bulunamadi. Bilgisayari yeniden baslatip tekrar dene.' }
-        Say "Kuruldu (v$major)."; Add-Report 'Node.js' "kuruldu (v$major)"
+        $nodeVersion = Get-NodeVersion
+        if (-not $nodeVersion -or $nodeVersion -lt [version]'20.9.0') { throw 'Node.js 20.9+ kuruldu ama bulunamadi. Bilgisayari yeniden baslatip tekrar dene.' }
+        Say "Kuruldu (v$nodeVersion)."; Add-Report 'Node.js' "kuruldu (v$nodeVersion)"
     }
 
     Step 'Python 3.12+'
@@ -223,6 +242,16 @@ try {
     } else {
         Expand-ZipEntries (Get-Download $Deno 'deno-2.9.7.zip') @('deno.exe') $ToolsDir
         Say "Kuruldu: $ToolsDir"; Add-Report 'Deno' 'kuruldu (2.9.7)'
+    }
+
+    Step 'WebView2 Runtime'
+    if (Test-WebView2) {
+        Say 'Hazir.'; Add-Report 'WebView2' 'hazir'
+    } else {
+        # Sabit surumlu/hash'li bir kurulum paketi olmadigi icin indirme
+        # yapilmaz; tarayici surumu bundan etkilenmez.
+        Say 'Bulunamadi. Tarayici surumu calisir; native Turkify kabugu icin Microsoft WebView2 Runtime gerekir.'
+        Add-Report 'WebView2' 'EKSIK (istege bagli)'
     }
 
     Step 'Uygulama paketleri (npm)'
