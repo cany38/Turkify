@@ -6,13 +6,29 @@ import { makeAccessGateTestParams, TEST_ACCESS_PASSWORD } from "./access-gate-fi
 const GATE_URL =
   process.env.TURKIFY_ACCESS_GATE_URL ?? "http://localhost:3400/?access-gate-e2e=1";
 
+test.setTimeout(60_000);
+
+async function gotoGate(page: Page) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await page.goto(GATE_URL, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      return;
+    } catch (error) {
+      lastError = error;
+      await page.waitForTimeout(1000);
+    }
+  }
+  throw lastError;
+}
+
 async function openGate(page: Page) {
   const params = await makeAccessGateTestParams();
   await page.addInitScript((testParams) => {
     (window as unknown as { __TURKIFY_ACCESS_GATE_TEST_PARAMS__: typeof testParams })
       .__TURKIFY_ACCESS_GATE_TEST_PARAMS__ = testParams;
   }, params);
-  await page.goto(GATE_URL);
+  await gotoGate(page);
   await expect(page.getByLabel("Şifre")).toBeVisible();
 }
 
@@ -62,6 +78,9 @@ test("storage write failure after the right password is not a wrong password", a
 
 test("correct password opens the gate when WebCrypto subtle is unavailable", async ({ page }) => {
   const params = await makeAccessGateTestParams();
+  // The gate is the subject here; keep the unlocked app from hitting the
+  // platform's API routes (Android's library scan can block the dev server).
+  await page.route("**/api/**", (route) => route.abort());
   await page.addInitScript((testParams) => {
     (window as unknown as { __TURKIFY_ACCESS_GATE_TEST_PARAMS__: typeof testParams })
       .__TURKIFY_ACCESS_GATE_TEST_PARAMS__ = testParams;
@@ -70,11 +89,14 @@ test("correct password opens the gate when WebCrypto subtle is unavailable", asy
       get: () => undefined,
     });
   }, params);
-  await page.goto(GATE_URL);
+  await gotoGate(page);
   await submitPassword(page);
   await page.locator("nav").first().waitFor({ timeout: 30_000 });
   const stored = await page.evaluate((key) => localStorage.getItem(key), ACCESS_STORAGE_KEY);
   expect(stored).toBe(params.fingerprint);
+  // Let the freshly unlocked app settle before the context is torn down;
+  // otherwise the next test's navigation can be aborted on slow Android runs.
+  await page.waitForTimeout(1000);
 });
 
 test("a crypto failure is not shown as a wrong password", async ({ page }) => {
