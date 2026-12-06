@@ -20,29 +20,43 @@ async function fixtureRoot(): Promise<string> {
   return root;
 }
 
-function record(owner: FileLockOwner, acquiredAt: number, pid = process.pid) {
-  return JSON.stringify({ pid, owner, acquiredAt });
+function record(owner: FileLockOwner, acquiredAt: number, pid = process.pid, token?: string) {
+  return JSON.stringify({ pid, owner, acquiredAt, ...(token ? { token } : {}) });
 }
 
 test.afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
-test("stale and dead-owner locks are reclaimed", async () => {
+test("dead-owner locks are reclaimed", async () => {
   const root = await fixtureRoot();
   const target = path.join(root, "library.json");
   const lockPath = `${target}.lock`;
-  await fs.writeFile(lockPath, record("node", Date.now() - 31_000));
+  await fs.writeFile(lockPath, record("node", Date.now() - 31_000, 0xffffffff));
   const stale = await acquireFileLock(target, "rust", 100);
   const stored = JSON.parse(await fs.readFile(lockPath, "utf8"));
   expect(stored.owner).toBe("rust");
-  expect(Object.keys(stored).sort()).toEqual(["acquiredAt", "owner", "pid"]);
+  expect(stored.token).toEqual(expect.any(String));
+  expect(stored.processStart).toEqual(expect.any(Number));
   await releaseFileLock(stale);
 
   await fs.writeFile(lockPath, record("node", Date.now(), 0xffffffff));
   const dead = await acquireFileLock(target, "node", 100);
   await releaseFileLock(dead);
   await expect(fs.stat(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("a live owner's old lock is never stolen", async () => {
+  const root = await fixtureRoot();
+  const target = path.join(root, "library.json");
+  const lockPath = `${target}.lock`;
+  const token = randomUUID();
+  await fs.writeFile(lockPath, record("node", Date.now() - 31_000, process.pid, token));
+
+  await expect(acquireFileLock(target, "rust", 80)).rejects.toMatchObject({
+    code: "FILE_LOCK_TIMEOUT",
+  });
+  expect(JSON.parse(await fs.readFile(lockPath, "utf8")).token).toBe(token);
 });
 
 test("acquisition retries and release never removes another owner's lock", async () => {
@@ -65,6 +79,21 @@ test("acquisition retries and release never removes another owner's lock", async
   await fs.writeFile(lockPath, record("node", Date.now(), 123));
   await releaseFileLock(second);
   await expect(fs.stat(lockPath)).resolves.toBeDefined();
+});
+
+test("release of an old lock object never removes a newer generation", async () => {
+  const root = await fixtureRoot();
+  const target = path.join(root, "library.json");
+  const lockPath = `${target}.lock`;
+  const first = await acquireFileLock(target, "node", 100);
+  const replacementToken = randomUUID();
+  await fs.writeFile(
+    lockPath,
+    record("rust", Date.now(), process.pid, replacementToken),
+  );
+
+  await releaseFileLock(first);
+  expect(JSON.parse(await fs.readFile(lockPath, "utf8")).token).toBe(replacementToken);
 });
 
 test("library and track-meta critical sections expose the shared Node lock", async () => {
@@ -130,7 +159,7 @@ test("backup recovery waits for the interprocess library lock", async () => {
     await releaseFileLock(held);
   }
   await reading;
-  expect(JSON.parse(await fs.readFile(target, "utf8")).revision).toBe(9);
+  expect(JSON.parse(await fs.readFile(target, "utf8")).revision).toBeGreaterThan(9);
 });
 
 test("Node read-modify-write passes through the same lock without losing updates", async () => {

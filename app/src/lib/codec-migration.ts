@@ -13,6 +13,7 @@ import {
   withTrackMetaLock,
   writeTrackMeta,
 } from "./track-meta";
+import { acquireFileLock, releaseFileLock, withFileLock } from "./file-lock";
 
 export const CODEC_MIGRATION_FILE = ".turkify-codec-migration.json";
 
@@ -29,6 +30,27 @@ const AUDIO_EXTENSIONS = new Set([
 ]);
 const MIN_REPLACEMENT_BYTES = 1_024;
 const MAX_REPLACEMENT_BYTES = 80 * 1024 * 1024;
+const SAFE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
+
+/** A single path component; separators, traversal and control bytes are rejected. */
+function isSafeId(value: unknown): value is string {
+  return typeof value === "string" && SAFE_ID_PATTERN.test(value);
+}
+
+function isSafeFileName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 255 &&
+    value !== "." &&
+    value !== ".." &&
+    !value.includes("/") &&
+    !value.includes("\\") &&
+    !value.includes(":") &&
+    !/[\x00-\x1F\x7F]/.test(value) &&
+    path.basename(value) === value
+  );
+}
 
 export type CodecMigrationTrackState =
   | "pending"
@@ -147,7 +169,7 @@ function withProgress(job: CodecMigrationJob): CodecMigrationJob {
 
 function normalizeJob(value: unknown): CodecMigrationJob {
   if (!isRecord(value) || value.version !== 1) throw new InvalidMigrationStateError();
-  if (typeof value.id !== "string" || (value.format !== "aac" && value.format !== "opus")) {
+  if (!isSafeId(value.id) || (value.format !== "aac" && value.format !== "opus")) {
     throw new InvalidMigrationStateError();
   }
   if (value.state !== "running" && value.state !== "completed") {
@@ -167,20 +189,18 @@ function normalizeJob(value: unknown): CodecMigrationJob {
       "failed",
     ].includes(String(item.state));
     if (
-      typeof item.libraryId !== "string" ||
+      !isSafeId(item.libraryId) ||
       typeof item.title !== "string" ||
       (item.origin !== "spotify" && item.origin !== "youtube") ||
       typeof item.externalId !== "string" ||
-      typeof item.oldFileName !== "string" ||
-      path.basename(item.oldFileName) !== item.oldFileName ||
+      !isSafeFileName(item.oldFileName) ||
       !validState
     ) {
       throw new InvalidMigrationStateError();
     }
     if (
       item.replacementFileName !== undefined &&
-      (typeof item.replacementFileName !== "string" ||
-        path.basename(item.replacementFileName) !== item.replacementFileName)
+      !isSafeFileName(item.replacementFileName)
     ) {
       throw new InvalidMigrationStateError();
     }
@@ -239,7 +259,58 @@ function assertInside(parentDir: string, childPath: string): void {
   const parent = path.resolve(parentDir);
   const child = path.resolve(childPath);
   if (child !== parent && !child.startsWith(`${parent}${path.sep}`)) {
-    throw new Error("replacement escaped staging directory");
+    throw new Error("path escaped allowed directory");
+  }
+}
+
+function safeMusicsChild(musicsDir: string, fileName: string): string {
+  if (!isSafeFileName(fileName)) throw new Error("unsafe file name");
+  const root = path.resolve(musicsDir);
+  const child = path.resolve(root, fileName);
+  assertInside(root, child);
+  return child;
+}
+
+function stagingDirFor(musicsDir: string, jobId: string, libraryId?: string): string {
+  if (!isSafeId(jobId) || (libraryId !== undefined && !isSafeId(libraryId))) {
+    throw new InvalidMigrationStateError();
+  }
+  const root = path.resolve(musicsDir, ".turkify-codec-staging");
+  const dir = libraryId === undefined
+    ? path.resolve(root, jobId)
+    : path.resolve(root, jobId, libraryId);
+  assertInside(root, dir);
+  return dir;
+}
+
+async function replacementIsValid(
+  musicsDir: string,
+  fileName: string,
+  format: AudioFormat,
+  inspect: (filePath: string) => Promise<{ codec: string; ext: string }>,
+): Promise<boolean> {
+  let candidate: string;
+  try {
+    candidate = safeMusicsChild(musicsDir, fileName);
+  } catch {
+    return false;
+  }
+  try {
+    const stat = await fs.lstat(candidate);
+    if (
+      !stat.isFile() ||
+      stat.size < MIN_REPLACEMENT_BYTES ||
+      stat.size > MAX_REPLACEMENT_BYTES
+    ) {
+      return false;
+    }
+    const rootReal = await fs.realpath(musicsDir);
+    const replacementReal = await fs.realpath(candidate);
+    assertInside(rootReal, replacementReal);
+    const info = await inspect(candidate);
+    return matchesAudioFormat(format, info.codec, info.ext);
+  } catch {
+    return false;
   }
 }
 
@@ -290,8 +361,9 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
   }
 
   async function start(format: AudioFormat): Promise<CodecMigrationJob> {
-    const existing = await getStatus();
-    if (existing?.state === "running") throw new MigrationConflictError();
+    return withFileLock(jobPath, "node", async () => {
+      const existing = await getStatus();
+      if (existing?.state === "running") throw new MigrationConflictError();
 
     const meta = await ensureTrackLibraryIds(deps.musicsDir);
     const directoryEntries = await fs.readdir(deps.musicsDir, { withFileTypes: true });
@@ -307,7 +379,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       // and its record is the only thing that tells them apart. Migrating one
       // would replace the picture with an audio-only file, so it stays put.
       if (entry.videoHeight) continue;
-      if (!entry.libraryId || !entry.origin || !entry.externalId) continue;
+      if (!entry.libraryId || !isSafeId(entry.libraryId) || !entry.origin || !entry.externalId) continue;
       tracks.push({
         libraryId: entry.libraryId,
         title: entry.title,
@@ -318,9 +390,11 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       });
     }
 
+    const jobId = makeId();
+    if (!isSafeId(jobId)) throw new InvalidMigrationStateError();
     const job = withProgress({
       version: 1,
-      id: makeId(),
+      id: jobId,
       format,
       state: "running",
       createdAt: now(),
@@ -336,6 +410,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       failures: [],
     });
     return save(job);
+    });
   }
 
   async function failTrack(
@@ -355,13 +430,35 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
   ): Promise<CodecMigrationJob> {
     const replacementName = track.replacementFileName;
     if (!replacementName) return failTrack(job, track, "metadata_failed");
+    if (!isSafeFileName(replacementName) || replacementName === track.oldFileName) {
+      return failTrack(job, track, "invalid_replacement");
+    }
     const { record: committedMeta } = await readTrackMetaRaw(deps.musicsDir);
     const committedRaw: unknown = committedMeta[replacementName];
     if (!isMetaEntry(committedRaw) || committedRaw.libraryId !== track.libraryId) {
       return failTrack(job, track, "metadata_failed");
     }
+    // Y-27: metadata can outlive the replacement (crash, sync client, manual
+    // delete). Re-stat and re-validate immediately before removing the old
+    // audio; a missing/invalid replacement must never cost the user both files.
+    if (
+      !(await replacementIsValid(
+        deps.musicsDir,
+        replacementName,
+        job.format,
+        deps.inspect,
+      ))
+    ) {
+      return failTrack(job, track, "invalid_replacement");
+    }
+    let oldPath: string;
     try {
-      await fs.unlink(path.join(deps.musicsDir, track.oldFileName));
+      oldPath = safeMusicsChild(deps.musicsDir, track.oldFileName);
+    } catch {
+      return failTrack(job, track, "invalid_replacement");
+    }
+    try {
+      await fs.unlink(oldPath);
     } catch (error) {
       if (!(isRecord(error) && error.code === "ENOENT")) {
         return failTrack(job, track, "cleanup_failed");
@@ -377,23 +474,19 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     job: CodecMigrationJob,
     track: CodecMigrationTrack,
   ): Promise<CodecMigrationJob> {
-    if (!track.replacementFileName) {
+    if (!track.replacementFileName || !isSafeFileName(track.replacementFileName)) {
       return failTrack(job, track, "metadata_failed");
     }
 
-    const replacementPath = path.join(deps.musicsDir, track.replacementFileName);
-    try {
-      const stat = await fs.stat(replacementPath);
-      const info = await deps.inspect(replacementPath);
-      if (
-        !stat.isFile() ||
-        stat.size < MIN_REPLACEMENT_BYTES ||
-        stat.size > MAX_REPLACEMENT_BYTES ||
-        !matchesAudioFormat(job.format, info.codec, info.ext)
-      ) {
-        throw new Error("invalid replacement");
-      }
-    } catch {
+    const replacementPath = safeMusicsChild(deps.musicsDir, track.replacementFileName);
+    if (
+      !(await replacementIsValid(
+        deps.musicsDir,
+        track.replacementFileName,
+        job.format,
+        deps.inspect,
+      ))
+    ) {
       await fs.unlink(replacementPath).catch(() => undefined);
       track.replacementFileName = undefined;
       return failTrack(job, track, "invalid_replacement");
@@ -475,7 +568,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       }
     }
 
-    const oldPath = path.join(deps.musicsDir, track.oldFileName);
+    const oldPath = safeMusicsChild(deps.musicsDir, track.oldFileName);
     try {
       const oldInfo = await deps.inspect(oldPath);
       if (matchesAudioFormat(job.format, oldInfo.codec, oldInfo.ext)) {
@@ -488,12 +581,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       return failTrack(job, track, "invalid_replacement");
     }
 
-    const stagingDir = path.join(
-      deps.musicsDir,
-      ".turkify-codec-staging",
-      job.id,
-      track.libraryId,
-    );
+    const stagingDir = stagingDirFor(deps.musicsDir, job.id, track.libraryId);
 
     // Crash recovery: a previous attempt may have moved the replacement into
     // the main folder but died before `replacement_ready` was written. When
@@ -501,19 +589,12 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     // when valid. An invalid or missing file is safely ignored (never deleted,
     // it might be the user's) and a fresh download runs.
     if (track.replacementFileName) {
-      const orphanPath = path.join(deps.musicsDir, track.replacementFileName);
-      let recovered = false;
-      try {
-        const stat = await fs.stat(orphanPath);
-        const info = await deps.inspect(orphanPath);
-        recovered =
-          stat.isFile() &&
-          stat.size >= MIN_REPLACEMENT_BYTES &&
-          stat.size <= MAX_REPLACEMENT_BYTES &&
-          matchesAudioFormat(job.format, info.codec, info.ext);
-      } catch {
-        recovered = false;
-      }
+      const recovered = await replacementIsValid(
+        deps.musicsDir,
+        track.replacementFileName,
+        job.format,
+        deps.inspect,
+      );
       if (recovered) {
         track.state = "replacement_ready";
         job.currentTitle = track.title;
@@ -617,7 +698,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     job.currentTitle = undefined;
     job = await save(job);
     await fs
-      .rm(path.join(deps.musicsDir, ".turkify-codec-staging", job.id), {
+      .rm(stagingDirFor(deps.musicsDir, job.id), {
         recursive: true,
         force: true,
       })
@@ -626,23 +707,42 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
   }
 
   async function run(id: string): Promise<CodecMigrationJob> {
-    let job = await getStatus();
-    if (!job || job.id !== id) throw new InvalidMigrationStateError();
+    const initial = await getStatus();
+    if (!initial || initial.id !== id) throw new InvalidMigrationStateError();
+
+    // Cross-process single-flight: two runners must never work the same job
+    // and race replacement rename/delete. A contender returns the current
+    // snapshot instead of queueing a second run.
+    const runLock = await acquireFileLock(
+      path.join(deps.musicsDir, `${CODEC_MIGRATION_FILE}.run`),
+      "node",
+      0,
+    ).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === "FILE_LOCK_TIMEOUT") return null;
+      throw error;
+    });
+    if (!runLock) return initial;
 
     try {
-      for (const track of job.tracks) {
-        if (isTerminal(track.state)) continue;
-        try {
-          job = await processTrack(job, track);
-        } catch (trackError) {
-          console.error("Track migration failed", trackError);
-          job = await failTrack(job, track, "download_failed");
+      let job = await getStatus();
+      if (!job || job.id !== id) throw new InvalidMigrationStateError();
+      try {
+        for (const track of job.tracks) {
+          if (isTerminal(track.state)) continue;
+          try {
+            job = await processTrack(job, track);
+          } catch (trackError) {
+            console.error("Track migration failed", trackError);
+            job = await failTrack(job, track, "download_failed");
+          }
         }
+      } finally {
+        job = (await finish(id)) ?? job;
       }
+      return job;
     } finally {
-      job = (await finish(id)) ?? job;
+      await releaseFileLock(runLock);
     }
-    return job;
   }
 
   async function retry(id: string): Promise<CodecMigrationJob> {
@@ -672,7 +772,7 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     // Closing a finished summary: only the job's own staging folder is
     // cleaned, user files untouched.
     await fs
-      .rm(path.join(deps.musicsDir, ".turkify-codec-staging", job.id), {
+      .rm(stagingDirFor(deps.musicsDir, job.id), {
         recursive: true,
         force: true,
       })

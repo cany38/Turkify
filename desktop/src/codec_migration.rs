@@ -25,6 +25,80 @@ const JOB_FILE: &str = ".turkify-codec-migration.json";
 const MIN_BYTES: u64 = 1024;
 const MAX_BYTES: u64 = 80 * 1024 * 1024;
 
+fn safe_component(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 120
+        && value
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+}
+
+fn safe_file_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 255
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.contains(':')
+        && !value.chars().any(char::is_control)
+        && Path::new(value).file_name().and_then(|name| name.to_str()) == Some(value)
+}
+
+fn safe_musics_child(musics: &Path, name: &str) -> Option<PathBuf> {
+    if !safe_file_name(name) {
+        return None;
+    }
+    let path = musics.join(name);
+    path.starts_with(musics).then_some(path)
+}
+
+fn staging_dir(musics: &Path, job_id: &str, library_id: Option<&str>) -> Result<PathBuf, String> {
+    if !safe_component(job_id) || library_id.is_some_and(|id| !safe_component(id)) {
+        return Err("invalid".into());
+    }
+    let root = musics.join(".turkify-codec-staging");
+    let path = match library_id {
+        Some(id) => root.join(job_id).join(id),
+        None => root.join(job_id),
+    };
+    if !path.starts_with(&root) {
+        return Err("invalid".into());
+    }
+    Ok(path)
+}
+
+fn valid_replacement_path(musics: &Path, file_name: &str) -> Option<PathBuf> {
+    let path = safe_musics_child(musics, file_name)?;
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.file_type().is_file() || !(MIN_BYTES..=MAX_BYTES).contains(&metadata.len()) {
+        return None;
+    }
+    let root = fs::canonicalize(musics).ok()?;
+    let replacement = fs::canonicalize(&path).ok()?;
+    replacement.starts_with(&root).then_some(path)
+}
+
+async fn replacement_is_valid(
+    app: &AppHandle,
+    shared: &Arc<DownloadShared>,
+    musics: &Path,
+    file_name: &str,
+    format: AudioFormat,
+) -> bool {
+    let Some(path) = valid_replacement_path(musics, file_name) else {
+        return false;
+    };
+    inspect_audio_file(app, &shared.coordinator, &path, None)
+        .await
+        .map(|info| matches_audio_format(format, &info.codec, &info.ext))
+        .unwrap_or(false)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Track {
@@ -162,6 +236,7 @@ fn get_status(musics: &Path) -> Result<Option<Job>, String> {
     let id = object
         .get("id")
         .and_then(Value::as_str)
+        .filter(|id| safe_component(id))
         .ok_or("invalid")?
         .to_string();
     let format = parse_audio_format(
@@ -186,10 +261,8 @@ fn get_status(musics: &Path) -> Result<Option<Job>, String> {
         .map(|value| {
             let track: Track =
                 serde_json::from_value(value.clone()).map_err(|_| "invalid".to_string())?;
-            if Path::new(&track.old_file_name)
-                .file_name()
-                .and_then(|name| name.to_str())
-                != Some(track.old_file_name.as_str())
+            if !safe_file_name(&track.old_file_name)
+                || !safe_component(&track.library_id)
                 || !matches!(
                     track.state.as_str(),
                     "pending"
@@ -204,9 +277,11 @@ fn get_status(musics: &Path) -> Result<Option<Job>, String> {
             {
                 return Err("invalid".to_string());
             }
-            if track.replacement_file_name.as_ref().is_some_and(|name| {
-                Path::new(name).file_name().and_then(|part| part.to_str()) != Some(name.as_str())
-            }) {
+            if track
+                .replacement_file_name
+                .as_ref()
+                .is_some_and(|name| !safe_file_name(name))
+            {
                 return Err("invalid".to_string());
             }
             Ok(track)
@@ -285,8 +360,8 @@ fn fail_track(musics: &Path, job: &mut Job, index: usize, code: &str) -> Result<
 }
 
 async fn finish_metadata_committed(
-    _app: &AppHandle,
-    _shared: &Arc<DownloadShared>,
+    app: &AppHandle,
+    shared: &Arc<DownloadShared>,
     musics: &Path,
     job: &mut Job,
     index: usize,
@@ -294,6 +369,9 @@ async fn finish_metadata_committed(
     let Some(replacement) = job.tracks[index].replacement_file_name.clone() else {
         return fail_track(musics, job, index, "metadata_failed");
     };
+    if !safe_file_name(&replacement) || replacement == job.tracks[index].old_file_name {
+        return fail_track(musics, job, index, "invalid_replacement");
+    }
     let valid = read_track_meta_raw(musics)
         .and_then(|record| record.get(&replacement).cloned())
         .filter(|entry| is_meta_entry(entry))
@@ -307,7 +385,13 @@ async fn finish_metadata_committed(
     if !valid {
         return fail_track(musics, job, index, "metadata_failed");
     }
-    match fs::remove_file(musics.join(&job.tracks[index].old_file_name)) {
+    if !replacement_is_valid(app, shared, musics, &replacement, job.format).await {
+        return fail_track(musics, job, index, "invalid_replacement");
+    }
+    let Some(old_path) = safe_musics_child(musics, &job.tracks[index].old_file_name) else {
+        return fail_track(musics, job, index, "invalid_replacement");
+    };
+    match fs::remove_file(old_path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return fail_track(musics, job, index, "cleanup_failed"),
@@ -328,14 +412,10 @@ async fn commit_replacement(
     let Some(replacement) = job.tracks[index].replacement_file_name.clone() else {
         return fail_track(musics, job, index, "metadata_failed");
     };
-    let path = musics.join(&replacement);
-    let valid = fs::metadata(&path)
-        .map(|stat| stat.is_file() && (MIN_BYTES..=MAX_BYTES).contains(&stat.len()))
-        .unwrap_or(false)
-        && inspect_audio_file(app, &shared.coordinator, &path)
-            .await
-            .map(|info| matches_audio_format(job.format, &info.codec, &info.ext))
-            .unwrap_or(false);
+    let Some(path) = safe_musics_child(musics, &replacement) else {
+        return fail_track(musics, job, index, "metadata_failed");
+    };
+    let valid = replacement_is_valid(app, shared, musics, &replacement, job.format).await;
     if !valid {
         let _ = fs::remove_file(&path);
         job.tracks[index].replacement_file_name = None;
@@ -446,8 +526,10 @@ async fn process_track(
             return save(musics, job).map(|_| ());
         }
     }
-    let old_path = musics.join(&job.tracks[index].old_file_name);
-    match inspect_audio_file(app, &shared.coordinator, &old_path).await {
+    let Some(old_path) = safe_musics_child(musics, &job.tracks[index].old_file_name) else {
+        return fail_track(musics, job, index, "invalid_replacement");
+    };
+    match inspect_audio_file(app, &shared.coordinator, &old_path, None).await {
         Ok(info) if matches_audio_format(job.format, &info.codec, &info.ext) => {
             job.tracks[index].state = "skipped".into();
             job.tracks[index].error = None;
@@ -457,19 +539,10 @@ async fn process_track(
         Ok(_) => {}
         Err(_) => return fail_track(musics, job, index, "invalid_replacement"),
     }
-    let staging = musics
-        .join(".turkify-codec-staging")
-        .join(&job.id)
-        .join(&job.tracks[index].library_id);
+    let staging = staging_dir(musics, &job.id, Some(&job.tracks[index].library_id))?;
     if let Some(replacement) = job.tracks[index].replacement_file_name.clone() {
-        let orphan = musics.join(&replacement);
-        let recovered = fs::metadata(&orphan)
-            .map(|stat| stat.is_file() && (MIN_BYTES..=MAX_BYTES).contains(&stat.len()))
-            .unwrap_or(false)
-            && inspect_audio_file(app, &shared.coordinator, &orphan)
-                .await
-                .map(|info| matches_audio_format(job.format, &info.codec, &info.ext))
-                .unwrap_or(false);
+        let recovered =
+            replacement_is_valid(app, shared, musics, &replacement, job.format).await;
         if recovered {
             job.tracks[index].state = "replacement_ready".into();
             job.current_title = Some(job.tracks[index].title.clone());
@@ -542,7 +615,7 @@ async fn process_track(
         {
             let cover = musics.join(cover);
             if cover.is_file() {
-                match embed_cover_in_m4a(app, &shared.coordinator, &downloaded, &cover).await {
+                match embed_cover_in_m4a(app, &shared.coordinator, &downloaded, &cover, None).await {
                     Ok(embedded) => {
                         if !embedded.starts_with(&staging) {
                             return fail_track(musics, job, index, "download_failed");
@@ -560,7 +633,7 @@ async fn process_track(
     let valid = fs::metadata(&downloaded)
         .map(|stat| stat.is_file() && (MIN_BYTES..=MAX_BYTES).contains(&stat.len()))
         .unwrap_or(false)
-        && inspect_audio_file(app, &shared.coordinator, &downloaded)
+        && inspect_audio_file(app, &shared.coordinator, &downloaded, None)
             .await
             .map(|info| matches_audio_format(job.format, &info.codec, &info.ext))
             .unwrap_or(false);
@@ -613,12 +686,25 @@ async fn finish(musics: &Path, id: Option<&str>) -> Result<Option<Job>, String> 
     job.state = "completed".into();
     job.current_title = None;
     save(musics, &mut job)?;
-    remove_dir_with_retry(&musics.join(".turkify-codec-staging").join(&job.id));
+    if let Ok(staging) = staging_dir(musics, &job.id, None) {
+        remove_dir_with_retry(&staging);
+    }
     Ok(Some(job))
 }
 
 async fn run_job(app: AppHandle, shared: Arc<DownloadShared>, root: PathBuf, id: String) {
     let musics = crate::media::musics_dir(&root);
+    let _run_guard = match crate::file_lock::acquire_file_lock(
+        &musics.join(format!("{JOB_FILE}.run")),
+        crate::file_lock::LockOwner::Rust,
+        Duration::ZERO,
+    ) {
+        Ok(guard) => guard,
+        Err(_) => {
+            shared.codec_runs.lock().unwrap().remove(&id);
+            return;
+        }
+    };
     let result = async {
         let mut job = get_status(&musics)?.ok_or("invalid".to_string())?;
         if job.id != id {
@@ -628,14 +714,25 @@ async fn run_job(app: AppHandle, shared: Arc<DownloadShared>, root: PathBuf, id:
             if terminal(&job.tracks[index]) {
                 continue;
             }
-            process_track(&app, &shared, &musics, &mut job, index).await?;
+            if let Err(error) = process_track(&app, &shared, &musics, &mut job, index).await {
+                // Transient track errors are isolated like the Node runner:
+                // mark the track failed and continue with the rest. The job is
+                // only completed after every track reached a terminal state.
+                if fail_track(&musics, &mut job, index, "download_failed").is_err() {
+                    return Err(error);
+                }
+            }
+        }
+        if job.tracks.iter().any(|track| !terminal(track)) {
+            return Err("incomplete".to_string());
         }
         finish(&musics, Some(&id)).await?;
         Ok::<(), String>(())
     }
     .await;
     if result.is_err() {
-        let _ = finish(&musics, Some(&id)).await;
+        // Leave the job running: GET/retry can resume the unfinished tracks.
+        // Marking it completed here would hide the incomplete work.
     }
     shared.codec_runs.lock().unwrap().remove(&id);
 }
@@ -712,6 +809,19 @@ pub async fn handle_codec_migration_request(
         ) else {
             return Some(error(StatusCode::BAD_REQUEST, "Geçersiz ses formatı."));
         };
+        let _start_guard = match crate::file_lock::acquire_file_lock(
+            &musics.join(JOB_FILE),
+            crate::file_lock::LockOwner::Rust,
+            Duration::from_secs(10),
+        ) {
+            Ok(guard) => guard,
+            Err(_) => {
+                return Some(error(
+                    StatusCode::CONFLICT,
+                    "Başka bir format dönüştürme işlemi zaten devam ediyor.",
+                ))
+            }
+        };
         return Some(match get_status(&musics) {
             Ok(Some(job)) if job.state == "running" => error(
                 StatusCode::CONFLICT,
@@ -755,9 +865,13 @@ pub async fn handle_codec_migration_request(
                 let tracks = meta
                     .iter()
                     .filter(|(name, entry)| {
-                        files.contains(*name)
+                        safe_file_name(name)
+                            && files.contains(*name)
                             && entry.get("videoHeight").is_none()
-                            && entry.get("libraryId").is_some()
+                            && entry
+                                .get("libraryId")
+                                .and_then(Value::as_str)
+                                .is_some_and(safe_component)
                             && entry.get("origin").is_some()
                             && entry.get("externalId").is_some()
                     })
@@ -866,7 +980,9 @@ pub async fn handle_codec_migration_request(
                 "Başka bir format dönüştürme işlemi zaten devam ediyor.",
             ),
             Ok(Some(job)) if job.id == id => {
-                remove_dir_with_retry(&musics.join(".turkify-codec-staging").join(job.id));
+                if let Ok(staging) = staging_dir(&musics, &job.id, None) {
+                    remove_dir_with_retry(&staging);
+                }
                 let _ = fs::remove_file(musics.join(JOB_FILE));
                 response(StatusCode::OK, json!({"job":null}))
             }
@@ -883,4 +999,98 @@ pub async fn handle_codec_migration_request(
         StatusCode::BAD_REQUEST,
         "Geçersiz dönüştürme işlemi.",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "turkify-codec-migration-{name}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn traversal_ids_and_file_names_are_rejected() {
+        assert!(!safe_component("../outside"));
+        assert!(!safe_component("..\\outside"));
+        assert!(!safe_component("a/b"));
+        assert!(!safe_file_name("../outside"));
+        assert!(!safe_file_name("..\\outside"));
+        assert!(safe_component("b3d1f0a2-4c77-4f0e-9a1b-77c2d9e5a001"));
+        assert!(safe_file_name("song.opus"));
+    }
+
+    #[test]
+    fn staging_and_replacement_paths_stay_inside_musics() {
+        let root = root("paths");
+        let musics = root.join("Musics");
+        let outside = root.join("outside");
+        fs::create_dir_all(&musics).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let sentinel = outside.join("sentinel.txt");
+        fs::write(&sentinel, "keep").unwrap();
+
+        assert!(staging_dir(&musics, "../outside", None).is_err());
+        assert!(staging_dir(&musics, "job", Some("../../outside")).is_err());
+        assert!(valid_replacement_path(&musics, "../outside/sentinel.txt").is_none());
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep");
+
+        let valid = musics.join("ok.opus");
+        fs::write(&valid, vec![0u8; MIN_BYTES as usize]).unwrap();
+        assert_eq!(valid_replacement_path(&musics, "ok.opus"), Some(valid));
+        let small = musics.join("small.opus");
+        fs::write(&small, vec![0u8; 32]).unwrap();
+        assert!(valid_replacement_path(&musics, "small.opus").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn malicious_job_files_are_invalid_before_any_cleanup() {
+        let root = root("job");
+        let musics = root.join("Musics");
+        fs::create_dir_all(&musics).unwrap();
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let sentinel = outside.join("sentinel.txt");
+        fs::write(&sentinel, "keep").unwrap();
+
+        let job = json!({
+            "version": 1,
+            "id": "../outside",
+            "format": "opus",
+            "state": "running",
+            "createdAt": 1,
+            "updatedAt": 1,
+            "tracks": [],
+        });
+        fs::write(musics.join(JOB_FILE), serde_json::to_vec(&job).unwrap()).unwrap();
+        assert!(get_status(&musics).is_err());
+
+        let job = json!({
+            "version": 1,
+            "id": "b3d1f0a2-4c77-4f0e-9a1b-77c2d9e5a004",
+            "format": "opus",
+            "state": "running",
+            "createdAt": 1,
+            "updatedAt": 1,
+            "tracks": [{
+                "libraryId": "../../outside",
+                "title": "x",
+                "origin": "youtube",
+                "externalId": "youtube-x",
+                "oldFileName": "x.mp3",
+                "state": "pending"
+            }],
+        });
+        fs::write(musics.join(JOB_FILE), serde_json::to_vec(&job).unwrap()).unwrap();
+        assert!(get_status(&musics).is_err());
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep");
+        fs::remove_dir_all(root).unwrap();
+    }
 }

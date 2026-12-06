@@ -37,6 +37,7 @@ export function remapLibraryState(
     })),
     removedTrackIds: unique(state.removedTrackIds),
     externalTracks: remapExternalTracks(state.externalTracks ?? [], remap),
+    ...(state.clearedAt !== undefined ? { clearedAt: state.clearedAt } : {}),
   };
 }
 
@@ -67,7 +68,10 @@ function isExternalRecord(value: unknown): value is Record<string, unknown> {
  * non-arrays count as empty (old records). The client backup and the server
  * file share it.
  */
-export function cleanExternalTracks(value: unknown): ExternalTrack[] {
+export function cleanExternalTracks(
+  value: unknown,
+  keepIds?: ReadonlySet<string>,
+): ExternalTrack[] {
   if (!Array.isArray(value)) return [];
   const out: ExternalTrack[] = [];
   const seen = new Set<string>();
@@ -106,6 +110,18 @@ export function cleanExternalTracks(value: unknown): ExternalTrack[] {
     }
   }
   // Copies are appended as songs get liked: past the cap the oldest go, so a
-  // fresh like never loses its copy.
-  return out.slice(-MAX_EXTERNAL_TRACKS);
+  // fresh like never loses its copy. Liked ids stay protected even when their
+  // metadata is older than the cap; otherwise the Liked view would keep an id
+  // it can no longer render.
+  if (out.length <= MAX_EXTERNAL_TRACKS) return out;
+  const protectedTracks = keepIds
+    ? out.filter((track) => keepIds.has(track.id)).slice(-MAX_EXTERNAL_TRACKS)
+    : [];
+  const protectedIds = new Set(protectedTracks.map((track) => track.id));
+  const remaining = MAX_EXTERNAL_TRACKS - protectedTracks.length;
+  const others = remaining > 0
+    ? out.filter((track) => !protectedIds.has(track.id)).slice(-remaining)
+    : [];
+  const survivors = new Set([...protectedTracks, ...others].map((track) => track.id));
+  return out.filter((track) => survivors.has(track.id));
 }

@@ -170,7 +170,13 @@ export async function writeTrackMeta(
     `${TRACK_META_FILE}.tmp-${process.pid}-${randomUUID()}`,
   );
   try {
-    await fs.promises.writeFile(temporary, JSON.stringify(map), "utf8");
+    const handle = await fs.promises.open(temporary, "w");
+    try {
+      await handle.writeFile(JSON.stringify(map), "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await fs.promises.rename(temporary, target);
   } finally {
     await fs.promises.unlink(temporary).catch(() => undefined);
@@ -222,8 +228,9 @@ export async function saveTrackMetaEntry(
   fileName: string,
   entry: TrackMetaEntry,
   dir: string = MUSICS_DIR,
-): Promise<void> {
+): Promise<boolean> {
   try {
+    let written = false;
     await withTrackMetaLock(async () => {
       const { ok, record } = await readTrackMetaRaw(dir);
       if (!ok) {
@@ -232,9 +239,12 @@ export async function saveTrackMetaEntry(
       }
       record[fileName] = entry;
       await writeTrackMeta(record, dir);
+      written = true;
     }, dir);
+    return written;
   } catch (err) {
     console.error("Track info not written", err);
+    return false;
   }
 }
 
@@ -408,7 +418,40 @@ export interface ParsedId3Tags {
 
 /**
  * Decodes Turkish Windows-1254 / ISO-8859-9 and Latin-1 text properly.
+ *
+ * The 0x80-0x9F band is punctuation/symbols in Windows-1254, not the C1
+ * control characters a plain Latin-1 pass would leave behind.
  */
+const WINDOWS_1254_C1: Record<number, string> = {
+  0x80: "€",
+  0x82: "‚",
+  0x83: "ƒ",
+  0x84: "„",
+  0x85: "…",
+  0x86: "†",
+  0x87: "‡",
+  0x88: "ˆ",
+  0x89: "‰",
+  0x8a: "Š",
+  0x8b: "‹",
+  0x8c: "Œ",
+  0x8e: "Ž",
+  0x91: "‘",
+  0x92: "’",
+  0x93: "“",
+  0x94: "”",
+  0x95: "•",
+  0x96: "–",
+  0x97: "—",
+  0x98: "˜",
+  0x99: "™",
+  0x9a: "š",
+  0x9b: "›",
+  0x9c: "œ",
+  0x9e: "ž",
+  0x9f: "Ÿ",
+};
+
 function decodeWindows1254OrLatin1(buf: Buffer): string {
   let res = "";
   for (let i = 0; i < buf.length; i++) {
@@ -422,7 +465,7 @@ function decodeWindows1254OrLatin1(buf: Buffer): string {
       case 0xDE: res += "Ş"; break;
       case 0xFE: res += "ş"; break;
       default:
-        res += String.fromCharCode(b);
+        res += WINDOWS_1254_C1[b] ?? String.fromCharCode(b);
     }
   }
   return res;
@@ -695,7 +738,14 @@ export function parseFlacHeader(buffer: Buffer): { tags?: ParsedId3Tags; duratio
       const b15 = buffer[offset + 15];
       const b16 = buffer[offset + 16];
       const b17 = buffer[offset + 17];
-      const totalSamples = (b13 & 0x0f) * 0x100000000 + (b14 << 24) + (b15 << 16) + (b16 << 8) + b17;
+      // 36-bit totalSamples. `b14 << 24` is a signed 32-bit shift, so a
+      // value above 2^31 samples became negative or lost 2^32; multiply instead.
+      const totalSamples =
+        (b13 & 0x0f) * 0x100000000 +
+        b14 * 0x1000000 +
+        b15 * 0x10000 +
+        b16 * 0x100 +
+        b17;
 
       if (sampleRate > 0 && totalSamples > 0) {
         duration = Math.round((totalSamples / sampleRate) * 100) / 100;
@@ -805,10 +855,21 @@ export function parseM4aHeader(buffer: Buffer): { tags?: ParsedId3Tags; duration
 
 /**
  * Parses OGG Vorbis / Opus pages for tags and duration.
+ *
+ * `sampleRateHint` / `preSkipHint` let a caller that read the head
+ * identification header interpret a separate tail scan.
  */
-export function parseOggHeader(buffer: Buffer, _fileSize?: number): { tags?: ParsedId3Tags; duration?: number } {
+export function parseOggHeader(
+  buffer: Buffer,
+  _fileSize?: number,
+  sampleRateHint?: number,
+  preSkipHint?: number,
+): { tags?: ParsedId3Tags; duration?: number; sampleRate?: number; preSkip?: number } {
   let tags: ParsedId3Tags = {};
   let duration: number | undefined;
+  let sampleRate = sampleRateHint && sampleRateHint > 0 ? sampleRateHint : 0;
+  let preSkip = preSkipHint && preSkipHint > 0 ? preSkipHint : 0;
+  let lastGranule = 0;
 
   let offset = 0;
   try {
@@ -830,26 +891,53 @@ export function parseOggHeader(buffer: Buffer, _fileSize?: number): { tags?: Par
 
       if (pageDataOffset + 7 <= pageEnd) {
         const header7 = buffer.toString("ascii", pageDataOffset, pageDataOffset + 7);
-        if (header7 === "\x03vorbis") {
+        if (header7 === "\x01vorbis") {
+          // Vorbis identification header: sample rate is bytes 12-15.
+          if (pageDataOffset + 16 <= pageEnd) {
+            const rate = buffer.readUInt32LE(pageDataOffset + 12);
+            if (rate > 0) sampleRate = rate;
+          }
+        } else if (header7 === "\x03vorbis") {
           const parsed = parseVorbisComments(buffer, pageDataOffset + 7, pageEnd);
           tags = { ...tags, ...parsed };
-        } else if (header7.startsWith("OpusTags")) {
+        }
+      }
+      if (pageDataOffset + 8 <= pageEnd) {
+        const header8 = buffer.toString("ascii", pageDataOffset, pageDataOffset + 8);
+        if (header8 === "OpusHead") {
+          // Opus granules always use 48 kHz. The pre-skip is the number of
+          // leading samples that are not part of the decoded output.
+          sampleRate = 48000;
+          if (pageDataOffset + 12 <= pageEnd) {
+            preSkip = buffer.readUInt16LE(pageDataOffset + 10);
+          }
+        } else if (header8 === "OpusTags") {
           const parsed = parseVorbisComments(buffer, pageDataOffset + 8, pageEnd);
           tags = { ...tags, ...parsed };
         }
       }
 
-      if (granulePos > 0 && !duration) {
-        duration = Math.round((granulePos / 48000) * 100) / 100;
-      }
-
+      // Duration comes from the last completed granule, not the first page
+      // that happens to have a positive one.
+      if (granulePos > 0) lastGranule = granulePos;
       offset = pageEnd;
     }
   } catch {
     // Malformed Ogg stream
   }
 
-  return { tags: Object.keys(tags).length > 0 ? tags : undefined, duration };
+  const rate = sampleRate > 0 ? sampleRate : 48000;
+  if (lastGranule > 0) {
+    const samples = Math.max(0, lastGranule - (preSkip > 0 ? preSkip : 0));
+    duration = Math.round((samples / rate) * 100) / 100;
+  }
+
+  return {
+    tags: Object.keys(tags).length > 0 ? tags : undefined,
+    duration,
+    sampleRate: sampleRate > 0 ? sampleRate : undefined,
+    preSkip: preSkip > 0 ? preSkip : undefined,
+  };
 }
 
 /**
@@ -1022,7 +1110,9 @@ export async function parseAudioFileMetadata(filePath: string): Promise<ParsedId
 export async function getAudioDurationFallback(filePath: string): Promise<number | undefined> {
   try {
     const handle = await fs.promises.open(filePath, "r");
+    const ext = path.extname(filePath).toLowerCase();
     let buffer: Buffer;
+    let tail: Buffer | null = null;
     let statSize = 0;
     try {
       const stat = await handle.stat();
@@ -1030,12 +1120,22 @@ export async function getAudioDurationFallback(filePath: string): Promise<number
       buffer = Buffer.alloc(Math.min(131072, Math.max(1024, statSize)));
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
       buffer = buffer.subarray(0, bytesRead);
+      // Ogg duration lives in the last page's granule, which is usually past
+      // the head buffer. Read the tail too; the parser finds the first full
+      // page sync inside it. Other containers keep their header-only read.
+      const isOgg = ext === ".ogg" || ext === ".oga" || ext === ".opus" ||
+        buffer.toString("ascii", 0, 4) === "OggS";
+      if (isOgg && statSize > buffer.length) {
+        const tailSize = Math.min(131072, statSize);
+        const tailBuffer = Buffer.alloc(tailSize);
+        const { bytesRead: tailRead } = await handle.read(tailBuffer, 0, tailSize, statSize - tailSize);
+        tail = tailBuffer.subarray(0, tailRead);
+      }
     } finally {
       await handle.close();
     }
 
     if (buffer.length < 12) return undefined;
-    const ext = path.extname(filePath).toLowerCase();
 
     if (ext === ".wav" || (buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WAVE")) {
       const wav = parseWavHeader(buffer, statSize);
@@ -1054,7 +1154,12 @@ export async function getAudioDurationFallback(filePath: string): Promise<number
 
     if (ext === ".ogg" || ext === ".oga" || ext === ".opus" || buffer.toString("ascii", 0, 4) === "OggS") {
       const ogg = parseOggHeader(buffer, statSize);
-      if (ogg.duration && ogg.duration > 0) return ogg.duration;
+      let duration = ogg.duration;
+      if (tail) {
+        const tailOgg = parseOggHeader(tail, statSize, ogg.sampleRate, ogg.preSkip);
+        if (tailOgg.duration && tailOgg.duration > 0) duration = tailOgg.duration;
+      }
+      if (duration && duration > 0) return duration;
     }
   } catch {
     // ignore

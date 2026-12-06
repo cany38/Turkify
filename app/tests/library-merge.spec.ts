@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { mergeLibraryChanges, remapServerBase, sameLibraryState, stripOversizedCovers } from "../src/lib/library-merge";
+import { mergeLibraryChanges, purgeTracksFromLibrary, remapServerBase, sameLibraryState, stripOversizedCovers } from "../src/lib/library-merge";
 import { remapLibraryState } from "../src/lib/library-identity";
 import { readLibraryRecord, writeLibraryFile } from "../src/lib/library-store";
 import type { LibraryState, Playlist } from "../src/lib/types";
@@ -162,4 +162,112 @@ test("a save that already fits is left untouched", () => {
   });
   expect(result.dropped).toBe(false);
   expect(result.state).toBe(ok);
+});
+
+test("a local reorder never resurrects an id the other side removed", () => {
+  const base = state({ likedIds: ["a", "b", "c"] });
+  const mine = state({ likedIds: ["b", "a", "c"] });
+  const theirs = state({ likedIds: ["a", "c"] });
+  expect(mergeLibraryChanges(base, mine, theirs).likedIds).toEqual(["a", "c"]);
+
+  const playlistBase = state({
+    playlists: [list("p", ["a", "b", "c"])],
+  });
+  const playlistMine = state({
+    playlists: [list("p", ["b", "a", "c"])],
+  });
+  const playlistTheirs = state({
+    playlists: [list("p", ["a", "c"])],
+  });
+  expect(mergeLibraryChanges(playlistBase, playlistMine, playlistTheirs).playlists[0]?.trackIds).toEqual([
+    "a",
+    "c",
+  ]);
+});
+
+test("an explicit clear tombstone beats a stale null-base copy", () => {
+  const stale = state({ likedIds: ["a"], playlists: [list("p", ["a"])] });
+  const cleared = state({ clearedAt: 123 });
+  expect(mergeLibraryChanges(null, cleared, stale).likedIds).toEqual([]);
+  expect(mergeLibraryChanges(null, cleared, stale).playlists).toEqual([]);
+  expect(mergeLibraryChanges(null, stale, cleared).likedIds).toEqual([]);
+  expect(mergeLibraryChanges(null, stale, cleared).playlists).toEqual([]);
+});
+
+test("edits made after the same clear marker still merge", () => {
+  const mine = state({ likedIds: ["local"], clearedAt: 123 });
+  const theirs = state({ likedIds: ["remote"], clearedAt: 123 });
+  const merged = mergeLibraryChanges(null, mine, theirs);
+  expect(merged.likedIds).toEqual(["remote", "local"]);
+  expect(merged.clearedAt).toBe(123);
+});
+
+test("purgeTracksFromLibrary removes ids and aliases from every library surface", () => {
+  const youtube = {
+    id: "track-1",
+    source: "youtube" as const,
+    title: "Track",
+    artist: "Artist",
+    album: "Album",
+    duration: 1,
+    cover: "",
+    videoId: "video-1",
+    externalUrl: "https://www.youtube.com/watch?v=video-1",
+  };
+  const externalKeep = {
+    id: "external-keep",
+    source: "spotify" as const,
+    title: "Keep",
+    artist: "Artist",
+    album: "Album",
+    duration: 1,
+    cover: "",
+    externalUrl: "https://open.spotify.com/track/keep",
+    previewUrl: null,
+  };
+  const importedKeep = {
+    id: "imported-keep",
+    source: "spotify" as const,
+    title: "Keep",
+    artist: "Artist",
+    album: "Album",
+    duration: 1,
+    cover: "",
+  };
+  const base = state({
+    likedIds: ["track-1", "alias-1", "keep-liked"],
+    externalTracks: [youtube, externalKeep],
+    playlists: [
+      {
+        id: "p1",
+        name: "First",
+        trackIds: ["track-1", "alias-1", "keep-track"],
+        importedTracks: [
+          { ...importedKeep, id: "imported-remove", localTrackId: "track-1" },
+          importedKeep,
+        ],
+        createdAt: 1,
+      },
+      {
+        id: "p2",
+        name: "Untouched",
+        trackIds: ["keep-track"],
+        importedTracks: [{ ...importedKeep, id: "imported-other", localTrackId: "other" }],
+        createdAt: 1,
+      },
+    ],
+    removedTrackIds: ["existing"],
+  });
+
+  const next = purgeTracksFromLibrary(base, ["track-1", "alias-1"]);
+  expect(next.likedIds).toEqual(["keep-liked"]);
+  expect(next.externalTracks.map((track) => track.id)).toEqual(["external-keep"]);
+  expect(next.playlists[0].trackIds).toEqual(["keep-track"]);
+  expect(next.playlists[0].importedTracks?.map((track) => track.id)).toEqual([
+    "imported-keep",
+  ]);
+  expect(next.playlists[1]).toEqual(base.playlists[1]);
+  expect(next.removedTrackIds).toEqual(["existing", "track-1", "alias-1"]);
+  // The input is not mutated.
+  expect(base.likedIds).toEqual(["track-1", "alias-1", "keep-liked"]);
 });

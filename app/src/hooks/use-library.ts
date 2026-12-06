@@ -9,11 +9,14 @@ import type {
   PlaylistMutationResult,
 } from "../lib/types";
 import { LIBRARY_STORAGE_KEY, loadLibrary, migrateLocalIdsToDisk, saveLibrary } from "../lib/storage";
+import { DATA_DELETE_CHANNEL, DATA_DELETE_STORAGE_KEY, isDataDeleteNotice } from "../lib/data-delete";
+
+export { DATA_DELETE_CHANNEL, DATA_DELETE_STORAGE_KEY } from "../lib/data-delete";
 import { sanitizePlaylistName } from "../lib/playlist-name";
 import { toTurkishLower } from "../data/tracks";
 import { useI18n } from "../components/locale-provider";
 import { remapLibraryState } from "../lib/library-identity";
-import { mergeLibraryChanges, remapServerBase, sameLibraryState, stripOversizedCovers } from "../lib/library-merge";
+import { mergeLibraryChanges, purgeTracksFromLibrary, remapServerBase, sameLibraryState, stripOversizedCovers } from "../lib/library-merge";
 import { HISTORY_KEY, playlistHistoryKey } from "../lib/listening-history";
 
 const initialState: LibraryState = { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [] };
@@ -59,35 +62,94 @@ function hasLibraryContent(state: LibraryState): boolean {
 /** `{ state, revision }` from a library answer; an older server has no revision. */
 async function readLibraryAnswer(
   res: Response,
-): Promise<{ state: LibraryState | null; revision: number | null } | null> {
+): Promise<{ state: LibraryState | null; revision: number | null; exists: boolean } | null> {
   try {
-    const data = (await res.json()) as { state?: LibraryState | null; revision?: unknown };
+    const data = (await res.json()) as {
+      state?: LibraryState | null;
+      revision?: unknown;
+      exists?: unknown;
+    };
+    const state = data.state ?? null;
     return {
-      state: data.state ?? null,
+      state,
       revision: typeof data.revision === "number" ? data.revision : null,
+      exists: typeof data.exists === "boolean" ? data.exists : state !== null,
     };
   } catch {
     return null;
   }
 }
 
+function clearTimestamp(state: LibraryState | null | undefined): number {
+  return typeof state?.clearedAt === "number" &&
+    Number.isFinite(state.clearedAt) &&
+    state.clearedAt > 0
+    ? Math.floor(state.clearedAt)
+    : 0;
+}
+
+/**
+ * Marks a local transition to an intentionally empty library. A fresh tab
+ * never gets a marker, so its empty snapshot cannot masquerade as a clear.
+ */
+function withClearMarker(
+  snapshot: LibraryState,
+  base: LibraryState | null,
+): LibraryState {
+  if (clearTimestamp(snapshot) > 0) return snapshot;
+  if (hasLibraryContent(snapshot)) {
+    const inherited = clearTimestamp(base);
+    return inherited > 0 ? { ...snapshot, clearedAt: inherited } : snapshot;
+  }
+  if (base && hasLibraryContent(base)) {
+    return { ...snapshot, clearedAt: Date.now() };
+  }
+  const inherited = clearTimestamp(base);
+  return inherited > 0 ? { ...snapshot, clearedAt: inherited } : snapshot;
+}
+
+/** Pure merge used by adoptServerState, exported for regression tests. */
+export function mergeAdoptedLibraryState(
+  local: LibraryState,
+  server: LibraryState,
+  base: LibraryState | null,
+  preserveLocalChanges: boolean,
+): LibraryState {
+  const theirs: LibraryState = { ...server, externalTracks: server.externalTracks ?? [] };
+  if (!preserveLocalChanges) return theirs;
+  return mergeLibraryChanges(base, local, theirs);
+}
+
 /**
  * The state another tab's `storage` write should put on this page, or null
  * when it changes nothing worth adopting.
  *
- * An empty record never replaces content this page holds: a fresh tab that
- * never reached the server writes one, and taking it would drop the library
- * the other tab is still showing. A real clear reaches the server and comes
- * back through the normal read, so ignoring it here loses nothing.
+ * Local edits are merged against the last server base instead of being
+ * replaced by the incoming snapshot. An empty record without a tombstone is
+ * ignored: a fresh tab that never reached the server must not clear this page.
  */
 export function storedLibraryUpdate(
   incoming: LibraryState | null,
   current: LibraryState,
+  base: LibraryState | null = null,
 ): LibraryState | null {
   if (!incoming) return null;
-  if (!hasLibraryContent(incoming) && hasLibraryContent(current)) return null;
-  if (sameLibraryState(incoming, current)) return null;
-  return incoming;
+  if (!hasLibraryContent(incoming) && clearTimestamp(incoming) === 0) return null;
+  const next = mergeLibraryChanges(base, current, incoming);
+  if (sameLibraryState(next, current)) return null;
+  return next;
+}
+
+/** Exact cross-tab data-delete contract used by the data-delete flow. */
+export function isLibraryResetStorageEvent(
+  key: string | null,
+  newValue: string | null,
+): boolean {
+  return key === DATA_DELETE_STORAGE_KEY && newValue !== null;
+}
+
+export function isLibraryResetMessage(data: unknown): boolean {
+  return isDataDeleteNotice(data);
 }
 
 export function useLibrary() {
@@ -100,6 +162,7 @@ export function useLibrary() {
   const [externalTracks, setExternalTracks] = useState<ExternalTrack[]>(
     initialState.externalTracks,
   );
+  const [clearedAt, setClearedAt] = useState<number | undefined>(undefined);
   const [hydrated, setHydrated] = useState(false);
   const serverSaveChainRef = useRef(Promise.resolve());
   // True once a full record shows on the server/migration path; stops an
@@ -111,6 +174,12 @@ export function useLibrary() {
   // what another device or a transfer put there; pushing it used to overwrite
   // those likes and lists on the first change.
   const serverReadyRef = useRef(false);
+  // Set only by user/local mutations. A stale localStorage snapshot must not
+  // be treated as a dirty edit when the first server answer arrives.
+  const localDirtyRef = useRef(false);
+  // Set when another tab broadcasts the profile deletion; stops every save.
+  const dataDeletedRef = useRef(false);
+  const saveAbortRef = useRef<AbortController | null>(null);
   // Bumped when the server answers late and is empty, so the save effect
   // moves the local record up exactly as a first launch would.
   const [serverSaveNudge, setServerSaveNudge] = useState(0);
@@ -136,136 +205,183 @@ export function useLibrary() {
   const playlistsRef = useRef(playlists);
   const removedTrackIdsRef = useRef(removedTrackIds);
   const externalTracksRef = useRef(externalTracks);
+  const clearedAtRef = useRef<number | undefined>(clearedAt);
 
   useEffect(() => {
     likedIdsRef.current = likedIds;
     playlistsRef.current = playlists;
     removedTrackIdsRef.current = removedTrackIds;
     externalTracksRef.current = externalTracks;
-  }, [likedIds, playlists, removedTrackIds, externalTracks]);
+    clearedAtRef.current = clearedAt;
+  }, [likedIds, playlists, removedTrackIds, externalTracks, clearedAt]);
 
   const currentState = useCallback((): LibraryState => ({
     likedIds: likedIdsRef.current,
     playlists: playlistsRef.current,
     removedTrackIds: removedTrackIdsRef.current,
     externalTracks: externalTracksRef.current,
+    ...(clearedAtRef.current !== undefined ? { clearedAt: clearedAtRef.current } : {}),
   }), []);
 
+  const applyState = useCallback((next: LibraryState) => {
+    const normalized: LibraryState = {
+      ...next,
+      externalTracks: next.externalTracks ?? [],
+    };
+    likedIdsRef.current = normalized.likedIds;
+    playlistsRef.current = normalized.playlists;
+    removedTrackIdsRef.current = normalized.removedTrackIds;
+    externalTracksRef.current = normalized.externalTracks;
+    clearedAtRef.current = normalized.clearedAt;
+    setLikedIds(normalized.likedIds);
+    setPlaylists(normalized.playlists);
+    setRemovedTrackIds(normalized.removedTrackIds);
+    setExternalTracks(normalized.externalTracks);
+    setClearedAt(normalized.clearedAt);
+  }, []);
+
   /**
-   * Takes over a server record that has content; the server is the source.
-   * Changes this page made since its last sync are not dropped: they are
-   * folded into the newer state, and only then is there anything to save.
+   * Takes over a server record. The server is the source unless this page has
+   * local edits that never reached it; those edits are replayed through the
+   * same null-base-aware merge used for cross-tab updates.
    */
   const adoptServerState = useCallback((server: LibraryState, revision: number | null = null) => {
     const theirs: LibraryState = { ...server, externalTracks: server.externalTracks ?? [] };
-    const base = serverReadyRef.current ? serverBaseRef.current.state : null;
+    const base = serverBaseRef.current.state;
     const local = currentState();
-    const next = base && !sameLibraryState(base, local) ? mergeLibraryChanges(base, local, theirs) : theirs;
+    const preserveLocal = localDirtyRef.current;
+    const next = mergeAdoptedLibraryState(local, theirs, base, preserveLocal);
+    const settled = sameLibraryState(next, theirs);
     serverHasContentRef.current = true;
     serverReadyRef.current = true;
     serverBaseRef.current = { state: theirs, revision };
-    adoptedRef.current = next === theirs ? theirs : null;
-    setLikedIds(next.likedIds);
-    setPlaylists(next.playlists);
-    setRemovedTrackIds(next.removedTrackIds);
-    setExternalTracks(next.externalTracks);
+    adoptedRef.current = settled ? theirs : null;
+    if (!preserveLocal || settled) localDirtyRef.current = false;
+    applyState(next);
     saveLibrary(next);
-  }, [currentState]);
+  }, [applyState, currentState]);
 
   // Read once on the client; never write before the read commits. Cancellable
   // async init, so a StrictMode replay never lets empty state crush the record.
-  // The server file is the source: applied when present, otherwise the local
-  // record moves up on first launch. No server contact means local continues.
+  // The server file is the source when it exists (even when empty); a missing
+  // file is the only first-migration case. No server contact means local
+  // continues, and local edits are never written back without a base revision.
   useEffect(() => {
     let cancelled = false;
-    void migrateLocalIdsToDisk()
-      .then(() => loadLibrary())
-      .then(async (stored) => {
-        if (cancelled) return;
-        // The server file is the source; but "file exists" is not enough, it
-        // must be full inside. Empty file + full local record = first
-        // migration: local moves up, local is used.
-        let server: LibraryState | null = null;
-        // Only a read that answered may decide the server is empty; a failed
-        // one (dev compile, a hiccup) is retried, never taken as "empty".
-        let serverRead = false;
-        let serverRevision: number | null = null;
-        for (let attempt = 0; attempt < 3 && !serverRead && !cancelled; attempt += 1) {
-          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
-          try {
-            // A request that never answers must not hold the library unhydrated.
-            const res = await fetch("/api/library", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
-            if (res.ok) {
-              const answer = await readLibraryAnswer(res);
-              if (answer) {
-                server = answer.state;
-                serverRevision = answer.revision;
-                serverRead = true;
-              }
-            }
-          } catch {
-            // No server contact means local continues; music keeps playing.
-          }
-        }
-        if (cancelled) return;
-        const serverHas = server !== null && hasLibraryContent(server);
-        const localHas = stored !== null && hasLibraryContent(stored);
-        if (serverHas && server) {
-          adoptServerState(server, serverRevision);
-        } else {
-          if (localHas && serverRead) {
-            // Migration starts: full content on the way, drop the empty guard.
-            serverHasContentRef.current = true;
-            const migrated = await fetch("/api/library", {
-              method: "PUT",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                state: stored,
-                ...(serverRevision !== null ? { baseRevision: serverRevision } : {}),
-              }),
-            }).catch(() => null);
-            const saved = migrated?.ok ? await readLibraryAnswer(migrated) : null;
-            if (saved) serverBaseRef.current = { state: stored, revision: saved.revision };
-          } else if (serverRead) {
-            serverBaseRef.current = { state: server, revision: serverRevision };
-          }
-          serverReadyRef.current = serverRead;
-          if (stored) {
-            setLikedIds(stored.likedIds);
-            setPlaylists(stored.playlists);
-            setRemovedTrackIds(stored.removedTrackIds);
-            setExternalTracks(stored.externalTracks ?? []);
-          }
-        }
-        setHydrated(true);
-        // The server never answered: keep asking, and decide exactly as above
-        // once it does. Until then changes stay in the local copy only.
-        while (!cancelled && !serverReadyRef.current) {
-          await new Promise((resolve) => setTimeout(resolve, 3000));
-          if (cancelled || serverReadyRef.current) return;
-          try {
-            const res = await fetch("/api/library", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
-            if (!res.ok) continue;
+    void (async () => {
+      await migrateLocalIdsToDisk();
+      const stored = await loadLibrary();
+      if (cancelled) return;
+      if (stored) applyState(stored);
+
+      let server: LibraryState | null = null;
+      let serverExists = false;
+      let serverRead = false;
+      let serverRevision: number | null = null;
+      for (let attempt = 0; attempt < 3 && !serverRead && !cancelled; attempt += 1) {
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+        try {
+          // A request that never answers must not hold the library unhydrated.
+          const res = await fetch("/api/library", {
+            cache: "no-store",
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (res.ok) {
             const answer = await readLibraryAnswer(res);
-            if (!answer) continue;
-            const late = answer.state;
-            if (cancelled || serverReadyRef.current) return;
-            if (late && hasLibraryContent(late)) {
-              adoptServerState(late, answer.revision);
-            } else {
-              serverBaseRef.current = { state: late, revision: answer.revision };
-              serverReadyRef.current = true;
-              setServerSaveNudge((value) => value + 1);
+            if (answer) {
+              server = answer.state;
+              serverExists = answer.exists;
+              serverRevision = answer.revision;
+              serverRead = true;
             }
-          } catch {
-            // Still unreachable; the next round asks again.
           }
+        } catch {
+          // No server contact means local continues; music keeps playing.
         }
-      });
+      }
+      if (cancelled) return;
+
+      const localHas = stored !== null && hasLibraryContent(stored);
+      if (serverRead && serverExists && server) {
+        // A valid empty record is still an existing server state. It must not
+        // be mistaken for a first migration and overwritten by stale local data.
+        adoptServerState(server, serverRevision);
+      } else if (serverRead && !serverExists) {
+        // Missing file: seed the base before migration so every later write
+        // carries a revision, even when the migration itself fails.
+        serverBaseRef.current = { state: null, revision: serverRevision };
+        if (localHas && stored) {
+          const migrated = await fetch("/api/library", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              state: stored,
+              ...(serverRevision !== null ? { baseRevision: serverRevision } : {}),
+            }),
+            signal: AbortSignal.timeout(10_000),
+          }).catch(() => null);
+          if (!migrated || migrated.status >= 500) {
+            setLibrarySaveError("unreadable");
+          } else if (migrated.status === 413) {
+            setLibrarySaveError("tooLarge");
+          }
+          if (migrated?.status === 409) {
+            const conflict = await readLibraryAnswer(migrated);
+            if (conflict?.state && conflict.exists) {
+              adoptServerState(conflict.state, conflict.revision);
+            } else if (conflict) {
+              serverBaseRef.current = { state: null, revision: conflict.revision };
+            }
+          } else {
+            const saved = migrated?.ok ? await readLibraryAnswer(migrated) : null;
+            if (saved?.state && saved.exists) {
+              serverBaseRef.current = { state: saved.state, revision: saved.revision };
+              serverHasContentRef.current = true;
+              adoptedRef.current = sameLibraryState(saved.state, currentState())
+                ? saved.state
+                : null;
+              serverReadyRef.current = true;
+            }
+          }
+          // A failed PUT deliberately leaves serverReady=false. The polling
+          // loop below retries the read; the next save uses the base revision
+          // captured above and can never be an unconditional overwrite.
+        } else {
+          serverReadyRef.current = true;
+        }
+      }
+
+      setHydrated(true);
+      // The server never answered: keep asking, and decide exactly as above
+      // once it does. Until then changes stay in the local copy only.
+      while (!cancelled && !serverReadyRef.current) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        if (cancelled || serverReadyRef.current) return;
+        try {
+          const res = await fetch("/api/library", {
+            cache: "no-store",
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (!res.ok) continue;
+          const answer = await readLibraryAnswer(res);
+          if (!answer) continue;
+          if (cancelled || serverReadyRef.current) return;
+          if (answer.exists && answer.state) {
+            adoptServerState(answer.state, answer.revision);
+          } else if (!answer.exists) {
+            serverBaseRef.current = { state: null, revision: answer.revision };
+            serverReadyRef.current = true;
+            setServerSaveNudge((value) => value + 1);
+          }
+        } catch {
+          // Still unreachable; the next round asks again.
+        }
+      }
+    })();
     return () => {
       cancelled = true;
     };
-  }, [adoptServerState]);
+  }, [adoptServerState, applyState, currentState]);
 
   /**
    * Re-reads the library after a device transfer merged into it.
@@ -276,8 +392,8 @@ export function useLibrary() {
    * straight back over them. So this is as much about not losing the merge as
    * it is about showing it.
    *
-   * Only a server record with content replaces what is on screen; an empty
-   * read is ignored, exactly as at startup.
+   * A valid server record is adopted even when empty; an unreadable one is
+   * ignored, exactly as at startup.
    */
   useEffect(() => {
     const adopt = () => {
@@ -286,9 +402,8 @@ export function useLibrary() {
           const res = await fetch("/api/library", { cache: "no-store" });
           if (!res.ok) return;
           const answer = await readLibraryAnswer(res);
-          const server = answer?.state ?? null;
-          if (!server || !hasLibraryContent(server)) return;
-          adoptServerState(server, answer?.revision ?? null);
+          if (!answer?.exists || !answer.state) return;
+          adoptServerState(answer.state, answer.revision);
         } catch {
           // A failed read leaves the page as it was; the next one may work.
         }
@@ -308,28 +423,78 @@ export function useLibrary() {
     if (!hydrated) return;
     const onStorage = (event: StorageEvent) => {
       if (event.key !== LIBRARY_STORAGE_KEY) return;
-      const next = storedLibraryUpdate(loadLibrary(), currentState());
+      const base = serverBaseRef.current.state;
+      const next = storedLibraryUpdate(loadLibrary(), currentState(), base);
       if (!next) return;
-      likedIdsRef.current = next.likedIds;
-      playlistsRef.current = next.playlists;
-      removedTrackIdsRef.current = next.removedTrackIds;
-      externalTracksRef.current = next.externalTracks;
-      setLikedIds(next.likedIds);
-      setPlaylists(next.playlists);
-      setRemovedTrackIds(next.removedTrackIds);
-      setExternalTracks(next.externalTracks);
+      // The incoming snapshot and this page's unsaved edits are merged first;
+      // the save effect then sends the combined state with the server base.
+      applyState(next);
+      const emptyBase: LibraryState = {
+        likedIds: [],
+        playlists: [],
+        removedTrackIds: [],
+        externalTracks: [],
+      };
+      if (!sameLibraryState(next, base ?? emptyBase)) localDirtyRef.current = true;
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [hydrated, currentState]);
+  }, [hydrated, currentState, applyState]);
+
+  /**
+   * Cross-tab profile deletion. The data-delete flow broadcasts on a dedicated
+   * channel (and a storage key); once it arrives no save may leave this tab.
+   */
+  useEffect(() => {
+    const reset = () => {
+      if (dataDeletedRef.current) return;
+      dataDeletedRef.current = true;
+      saveAbortRef.current?.abort();
+      serverReadyRef.current = false;
+      localDirtyRef.current = false;
+      applyState(initialState);
+      saveLibrary(initialState);
+      window.location.reload();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (isLibraryResetStorageEvent(event.key, event.newValue)) reset();
+    };
+    window.addEventListener("storage", onStorage);
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(DATA_DELETE_CHANNEL);
+        channel.onmessage = (event) => {
+          if (isLibraryResetMessage(event.data)) reset();
+        };
+      }
+    } catch {
+      // BroadcastChannel unavailable: the storage event remains as fallback.
+    }
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      channel?.close();
+    };
+  }, [applyState]);
 
   // Never save empty state before the read commits (so user data survives).
   // The local backup always writes; the server file queues up, last state wins.
-  // An empty snapshot never moves up unless a full record showed on the server
-  // (an empty PUT from a fresh profile must not crush the full file).
+  // An empty snapshot only moves up when it carries an explicit clear marker
+  // or the server already has a record (a fresh profile cannot crush one).
   useEffect(() => {
-    if (!hydrated) return;
-    const snapshot: LibraryState = { likedIds, playlists, removedTrackIds, externalTracks };
+    if (!hydrated || dataDeletedRef.current) return;
+    const rawSnapshot: LibraryState = {
+      likedIds,
+      playlists,
+      removedTrackIds,
+      externalTracks,
+      ...(clearedAt !== undefined ? { clearedAt } : {}),
+    };
+    const snapshot = withClearMarker(rawSnapshot, serverBaseRef.current.state);
+    if (snapshot.clearedAt !== clearedAtRef.current) {
+      clearedAtRef.current = snapshot.clearedAt;
+      setClearedAt(snapshot.clearedAt);
+    }
     saveLibrary(snapshot);
     if (!serverReadyRef.current) return;
     const adopted = adoptedRef.current;
@@ -338,22 +503,30 @@ export function useLibrary() {
       adopted.likedIds === likedIds &&
       adopted.playlists === playlists &&
       adopted.removedTrackIds === removedTrackIds &&
-      adopted.externalTracks === externalTracks
+      adopted.externalTracks === externalTracks &&
+      clearTimestamp(adopted) === clearTimestamp(snapshot)
     ) {
       return;
     }
     if (!hasLibraryContent(snapshot) && !serverHasContentRef.current) return;
     serverSaveChainRef.current = serverSaveChainRef.current
       .then(async () => {
+        if (dataDeletedRef.current) return;
         // The newest state goes, whichever change queued this save, and it
-        // names the revision it builds on.
-        const latest = currentState();
+        // names the revision it builds on. Once a revision is known it is
+        // never dropped: an unconditional write could clobber another device.
         const base = serverBaseRef.current;
+        const latest = withClearMarker(currentState(), base.state);
+        if (latest.clearedAt !== clearedAtRef.current) {
+          clearedAtRef.current = latest.clearedAt;
+          setClearedAt(latest.clearedAt);
+        }
+        if (base.revision === null) {
+          setLibrarySaveError("unreadable");
+          return;
+        }
         const encodeBody = (state: LibraryState): string =>
-          JSON.stringify({
-            state,
-            ...(base.revision !== null ? { baseRevision: base.revision } : {}),
-          });
+          JSON.stringify({ state, baseRevision: base.revision });
         // A cover over the per-cover limit, or a body over the server's total
         // limit, would make the whole save fail with a 413; drop covers until
         // the encoded body fits.
@@ -362,30 +535,38 @@ export function useLibrary() {
           maxBodyBytes: MAX_LIBRARY_BODY_BYTES,
           measureBody: (state) => new TextEncoder().encode(encodeBody(state)).length,
         });
-        const res = await fetch("/api/library", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: encodeBody(payload),
-        });
+        const controller = new AbortController();
+        saveAbortRef.current = controller;
+        let res: Response;
+        try {
+          res = await fetch("/api/library", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: encodeBody(payload),
+            signal: controller.signal,
+          });
+        } finally {
+          if (saveAbortRef.current === controller) saveAbortRef.current = null;
+        }
+        if (dataDeletedRef.current) return;
         if (res.status === 409) {
           // Another device saved first: take its state with this page's
           // changes folded in; the save that follows carries both.
           const answer = await readLibraryAnswer(res);
-          if (answer?.state) {
+          if (answer?.exists && answer.state) {
             adoptServerState(answer.state, answer.revision);
             setLibrarySaveError(null);
             setLibrarySaveNotice(null);
-          } else if (answer) {
-            // No usable record on the server (missing or corrupt): build on
-            // its revision and save again, so this page's library replaces
-            // it instead of being dropped.
+          } else if (answer && !answer.exists) {
             serverBaseRef.current = { state: null, revision: answer.revision };
             setServerSaveNudge((value) => value + 1);
+          } else {
+            setLibrarySaveError("unreadable");
           }
           return;
         }
         if (res.status === 503) {
-          // Server file unreadable: same as a stateless 409, keep base and retry later.
+          // Server file unreadable: keep the base and retry later.
           setLibrarySaveError("unreadable");
           return;
         }
@@ -395,19 +576,34 @@ export function useLibrary() {
           setLibrarySaveError("tooLarge");
           return;
         }
+        if (res.status >= 500) {
+          setLibrarySaveError("unreadable");
+          return;
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const answer = await readLibraryAnswer(res);
-        if (answer) serverBaseRef.current = { state: payload, revision: answer.revision };
+        if (!answer?.state) {
+          setLibrarySaveError("unreadable");
+          return;
+        }
+        serverBaseRef.current = { state: payload, revision: answer.revision };
+        serverHasContentRef.current = true;
+        if (!dropped && sameLibraryState(currentState(), payload)) {
+          localDirtyRef.current = false;
+        }
         setLibrarySaveError(null);
         setLibrarySaveNotice(dropped ? "coverDropped" : null);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!dataDeletedRef.current) setLibrarySaveError("unreadable");
+      });
   }, [
     hydrated,
     likedIds,
     playlists,
     removedTrackIds,
     externalTracks,
+    clearedAt,
     serverSaveNudge,
     currentState,
     adoptServerState,
@@ -419,6 +615,7 @@ export function useLibrary() {
   );
 
   const toggleLike = useCallback((id: string) => {
+    localDirtyRef.current = true;
     setLikedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
@@ -426,6 +623,7 @@ export function useLibrary() {
 
   /** Drops these likes and the stream copies kept for them. */
   const unlikeIds = useCallback((ids: string[]) => {
+    localDirtyRef.current = true;
     setLikedIds((prev) => prev.filter((id) => !ids.includes(id)));
     setExternalTracks((prev) => prev.filter((t) => !ids.includes(t.id)));
   }, []);
@@ -470,6 +668,7 @@ export function useLibrary() {
           ? { cover: trimmedCover }
           : {}),
       };
+      localDirtyRef.current = true;
       setPlaylists((prev) => [...prev, playlist]);
       if (coverTooLarge) {
         return { ok: true, message: t.playlistPanel.coverTooLarge, playlist };
@@ -480,6 +679,7 @@ export function useLibrary() {
   );
 
   const deletePlaylist = useCallback((playlistId: string) => {
+    localDirtyRef.current = true;
     setPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
     // Drop the list's listening record too, so a future list reusing the id
     // does not inherit the old count.
@@ -536,6 +736,7 @@ export function useLibrary() {
           nextCover = patch.cover;
         }
       }
+      localDirtyRef.current = true;
       setPlaylists((prev) =>
         prev.map((p) =>
           p.id === playlistId ? { ...p, name: nextName, cover: nextCover } : p,
@@ -554,6 +755,7 @@ export function useLibrary() {
       if (target.trackIds.includes(trackId)) {
         return { ok: false, message: t.playlists.alreadyInList };
       }
+      localDirtyRef.current = true;
       setPlaylists((prev) =>
         prev.map((p) =>
           p.id === playlistId ? { ...p, trackIds: [...p.trackIds, trackId] } : p,
@@ -575,10 +777,12 @@ export function useLibrary() {
     });
     const trackIds = uniqueImports.map((track) => track.id);
     if (existing) {
+      localDirtyRef.current = true;
       setPlaylists((prev) => prev.map((playlist) => playlist.id === existing.id ? { ...playlist, name, cover, trackIds, importedTracks: uniqueImports } : playlist));
       return existing.id;
     }
     const playlist: Playlist = { id: `pl-spotify-${spotifyId}`, name: name.trim().slice(0, 60), cover, trackIds, importedTracks: uniqueImports, spotifyId, createdAt: Date.now() };
+    localDirtyRef.current = true;
     setPlaylists((prev) => [...prev, playlist]);
     return playlist.id;
   }, [playlists]);
@@ -594,16 +798,19 @@ export function useLibrary() {
     });
     const trackIds = uniqueImports.map((track) => track.id);
     if (existing) {
+      localDirtyRef.current = true;
       setPlaylists((prev) => prev.map((playlist) => playlist.id === existing.id ? { ...playlist, name, cover, trackIds, importedTracks: uniqueImports } : playlist));
       return existing.id;
     }
     const playlist: Playlist = { id: `pl-youtube-${youtubeId}`, name: name.trim().slice(0, 60), cover, trackIds, importedTracks: uniqueImports, youtubeId, createdAt: Date.now() };
+    localDirtyRef.current = true;
     setPlaylists((prev) => [...prev, playlist]);
     return playlist.id;
   }, [playlists]);
 
   const removeTrackFromPlaylist = useCallback(
     (playlistId: string, trackId: string) => {
+      localDirtyRef.current = true;
       setPlaylists((prev) =>
         prev.map((p) =>
           p.id === playlistId
@@ -658,6 +865,7 @@ export function useLibrary() {
               duration: track.duration,
               cover: track.cover,
             };
+      localDirtyRef.current = true;
       setPlaylists((prev) =>
         prev.map((p) =>
           p.id === playlistId
@@ -678,6 +886,7 @@ export function useLibrary() {
 
   /** Deleting a local file leaves no broken records in playlists. */
   const detachTrackEverywhere = useCallback((trackId: string) => {
+    localDirtyRef.current = true;
     setPlaylists((prev) =>
       prev.map((p) => ({
         ...p,
@@ -686,6 +895,19 @@ export function useLibrary() {
     );
     setLikedIds((prev) => prev.filter((id) => id !== trackId));
   }, []);
+
+  /**
+   * Removes a track and any caller-provided aliases from likes, stream copies,
+   * every playlist and imported-track entry, and records the ids in
+   * `removedTrackIds` so catalog/legacy merges cannot bring them back.
+   */
+  const purgeTrackEverywhere = useCallback((trackIds: string[]) => {
+    const ids = Array.from(new Set(trackIds.filter((id) => id.length > 0)));
+    if (ids.length === 0) return;
+    const next = purgeTracksFromLibrary(currentState(), ids);
+    localDirtyRef.current = true;
+    applyState(next);
+  }, [applyState, currentState]);
 
   /** Carries like/list ties to the same record when a file extension changes. */
   const remapTrackIds = useCallback((mapping: Record<string, string>): boolean => {
@@ -696,18 +918,22 @@ export function useLibrary() {
         playlists: playlistsRef.current,
         removedTrackIds: removedTrackIdsRef.current,
         externalTracks: externalTracksRef.current,
+        ...(clearedAtRef.current !== undefined ? { clearedAt: clearedAtRef.current } : {}),
       },
       mapping,
     );
-    if (!saveLibrary(next)) return false;
+    const persisted = saveLibrary(next);
+    localDirtyRef.current = true;
     likedIdsRef.current = next.likedIds;
     playlistsRef.current = next.playlists;
     removedTrackIdsRef.current = next.removedTrackIds;
     externalTracksRef.current = next.externalTracks;
+    clearedAtRef.current = next.clearedAt;
     setLikedIds(next.likedIds);
     setPlaylists(next.playlists);
     setRemovedTrackIds(next.removedTrackIds);
     setExternalTracks(next.externalTracks);
+    setClearedAt(next.clearedAt);
     // The server base has to follow the remap: a later 409 would otherwise
     // merge against the pre-remap ids and read the rename as delete + add,
     // dropping changes this page made since it last saw the server.
@@ -715,11 +941,12 @@ export function useLibrary() {
       ...serverBaseRef.current,
       state: remapServerBase(serverBaseRef.current.state, mapping),
     };
-    return true;
+    return persisted;
   }, []);
 
   /** Hides a catalog record; never touches the physical audio file. */
   const removeLibraryTrack = useCallback((trackId: string) => {
+    localDirtyRef.current = true;
     setRemovedTrackIds((prev) =>
       prev.includes(trackId) ? prev : [...prev, trackId],
     );
@@ -760,6 +987,7 @@ export function useLibrary() {
     importYoutubePlaylist,
     removeTrackFromPlaylist,
     detachTrackEverywhere,
+    purgeTrackEverywhere,
     remapTrackIds,
     removeLibraryTrack,
   };
