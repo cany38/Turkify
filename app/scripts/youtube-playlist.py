@@ -153,6 +153,7 @@ def main():
         cover = best_image_url(info.get("thumbnails"))
 
         tracks = []
+        skipped = 0
         for entry in entries:
             # Bozuk bir satir tum listeyi dusurmesin: haritalama try
             # blogunun icinde, olmayan parca atlanir.
@@ -161,6 +162,7 @@ def main():
             except Exception:
                 track = None
             if track is None:
+                skipped += 1
                 continue
             tracks.append(track)
 
@@ -172,6 +174,7 @@ def main():
                     "name": name,
                     "cover": cover,
                     "tracks": tracks,
+                    "skipped": skipped,
                 },
                 ensure_ascii=False,
             )

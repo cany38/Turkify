@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { ImportedPlaylistTrack } from "../../../../lib/types";
+import { readBodyWithinLimit } from "../../../../lib/body-limit";
 import {
   fetchSpotifyPlaylist,
   mapFetchedTracks,
@@ -7,6 +8,8 @@ import {
 import { fetchSpotifyPlaylistWeb } from "../../../../lib/spotify-web";
 
 export const dynamic = "force-dynamic";
+
+const MAX_BODY_BYTES = 64 * 1024;
 
 function extractPlaylistId(value: string): string | null {
   const trimmed = value.trim();
@@ -43,7 +46,16 @@ function mapPlaylistTrack(track: SpotifyApiPlaylistTrack): ImportedPlaylistTrack
 }
 
 export async function POST(request: NextRequest) {
-  const body = (await request.json().catch(() => null)) as { url?: string } | null;
+  const raw = await readBodyWithinLimit(request, MAX_BODY_BYTES);
+  if (raw === null) {
+    return NextResponse.json({ error: "Istek govdesi cok buyuk." }, { status: 413 });
+  }
+  let body: { url?: string } | null = null;
+  try {
+    body = JSON.parse(raw) as { url?: string };
+  } catch {
+    body = null;
+  }
   const id = typeof body?.url === "string" ? extractPlaylistId(body.url) : null;
   if (!id) {
     return NextResponse.json(
@@ -71,7 +83,7 @@ export async function POST(request: NextRequest) {
       if (fetched.tracks.length >= 95 && fetched.tracks.length <= 100) {
         try {
           const webPl = await fetchSpotifyPlaylistWeb(id);
-          if (webPl.tracks.length > 100) {
+          if (webPl.tracks.length > tracks.length) {
             playlistName = webPl.name || playlistName;
             playlistCover = webPl.cover || playlistCover;
             tracks = webPl.tracks.map((t) => ({
