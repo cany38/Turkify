@@ -1,7 +1,9 @@
 import {
+  DEFAULT_EQ,
   DEFAULT_REMIX,
   createRemixChain,
   isDefaultRemix,
+  needsAudioGraph,
   readStoredEq,
   sanitizeRemix,
 } from "./audio-effects";
@@ -16,10 +18,137 @@ import { encodeWav, wavByteLength, MAX_WAV_DATA_BYTES, WAV_HEADER_BYTES } from "
  * user heard, including the device-wide equalizer. Sound levelers are not
  * part of the export. Not a second effect pass.
  *
- * Speed applies via resampling just like during playback: the player uses
- * `preservesPitch = false`, and `playbackRate` shifts pitch the same way.
- * So slowed/sped up results match one to one.
+ * Speed applies via resampling just like during playback for songs: the player
+ * uses `preservesPitch = false`, and `playbackRate` shifts pitch the same way.
+ * A video passes `preservePitch` so its voice keeps the pitch the player
+ * preserves; the export then uses a pitch-preserving time-stretch instead of
+ * resampling. So slowed/sped up results match one to one.
  */
+
+/** Stable codes for failures the UI localizes; no hardcoded language here. */
+export type RemixRenderErrorCode = "UNSUPPORTED_AUDIO" | "WAV_TOO_LARGE";
+
+export class RemixRenderError extends Error {
+  readonly code: RemixRenderErrorCode;
+
+  constructor(code: RemixRenderErrorCode) {
+    super(code);
+    this.name = "RemixRenderError";
+    this.code = code;
+  }
+}
+
+/** Hann window used by the pitch-preserving time-stretch below. */
+function createHannWindow(length: number): Float32Array {
+  const window = new Float32Array(length);
+  const divisor = Math.max(1, length - 1);
+  for (let i = 0; i < length; i += 1) {
+    window[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / divisor);
+  }
+  return window;
+}
+
+/**
+ * Finds the analysis offset whose overlap best continues the previous grain.
+ * A short normalized correlation keeps the search cheap while aligning the
+ * waveform, which is what keeps the pitch steady instead of phasey.
+ */
+function bestOverlapOffset(
+  input: Float32Array,
+  expected: number,
+  referenceStart: number,
+  correlationLength: number,
+  searchRadius: number,
+): number {
+  const maxStart = Math.max(0, input.length - correlationLength - 1);
+  const center = Math.round(expected);
+  const from = Math.max(0, center - searchRadius);
+  const to = Math.min(maxStart, center + searchRadius);
+  const fallback = Math.max(0, Math.min(maxStart, center));
+  if (to <= from || correlationLength <= 0) return fallback;
+
+  let referenceEnergy = 0;
+  for (let i = 0; i < correlationLength; i += 2) {
+    const reference = input[referenceStart + i] ?? 0;
+    referenceEnergy += reference * reference;
+  }
+  if (referenceEnergy < 1e-9) return fallback;
+
+  let bestOffset = fallback;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  for (let candidate = from; candidate <= to; candidate += 1) {
+    let dot = 0;
+    let energy = 0;
+    for (let i = 0; i < correlationLength; i += 2) {
+      const sample = input[candidate + i] ?? 0;
+      const reference = input[referenceStart + i] ?? 0;
+      dot += sample * reference;
+      energy += sample * sample;
+    }
+    const score = dot / Math.sqrt(energy + 1e-9);
+    if (score > bestScore) {
+      bestScore = score;
+      bestOffset = candidate;
+    }
+  }
+  return bestOffset;
+}
+
+/**
+ * Time-stretches one channel without changing its pitch (WSOLA-style).
+ *
+ * `speed` has the same meaning as `HTMLMediaElement.playbackRate`: 2 plays
+ * twice as fast, 0.5 twice as slow. Grains are copied at their original
+ * sample rate, so the pitch stays put while the hop ratio changes duration.
+ */
+export function timeStretchPreservePitch(input: Float32Array, speed: number): Float32Array {
+  const rate = Number.isFinite(speed) && speed > 0 ? speed : 1;
+  if (input.length === 0) return new Float32Array(0);
+  if (Math.abs(rate - 1) < 1e-6) return new Float32Array(input);
+
+  const outputLength = Math.max(1, Math.ceil(input.length / rate));
+  const frameSize = 1024;
+  const synthesisHop = frameSize >> 1;
+  const analysisHop = synthesisHop * rate;
+  const searchRadius = Math.min(128, synthesisHop);
+  const correlationLength = Math.min(512, synthesisHop);
+  const window = createHannWindow(frameSize);
+  const output = new Float32Array(outputLength + frameSize);
+  const weight = new Float32Array(outputLength + frameSize);
+
+  let previousAnalysis = 0;
+  let first = true;
+  for (let outPosition = 0; outPosition < outputLength; outPosition += synthesisHop) {
+    let analysisPosition: number;
+    if (first) {
+      analysisPosition = 0;
+      first = false;
+    } else {
+      analysisPosition = bestOverlapOffset(
+        input,
+        previousAnalysis + analysisHop,
+        previousAnalysis + synthesisHop,
+        correlationLength,
+        searchRadius,
+      );
+    }
+    const start = Math.max(0, Math.min(input.length - frameSize, analysisPosition));
+    for (let i = 0; i < frameSize; i += 1) {
+      const sample = input[start + i] ?? 0;
+      const w = window[i] ?? 0;
+      output[outPosition + i] += sample * w;
+      weight[outPosition + i] += w;
+    }
+    previousAnalysis = start;
+  }
+
+  const result = new Float32Array(outputLength);
+  for (let i = 0; i < outputLength; i += 1) {
+    const w = weight[i] ?? 0;
+    result[i] = w > 1e-5 ? (output[i] ?? 0) / w : 0;
+  }
+  return result;
+}
 
 /** Extra render time (s) so the reverb tail is not cut mid-air. */
 export const REVERB_TAIL_SECONDS = 2;
@@ -173,12 +302,13 @@ export function remixFrameCount(
 export async function renderRemix(
   audioData: ArrayBuffer,
   settings: RemixSettings,
+  preservePitch = false,
 ): Promise<Blob> {
   const config = sanitizeRemix(settings);
   const AudioCtor = window.AudioContext;
   const OfflineCtor = window.OfflineAudioContext;
   if (typeof AudioCtor !== "function" || typeof OfflineCtor !== "function") {
-    throw new Error("Bu tarayici ses islemeyi desteklemiyor.");
+    throw new RemixRenderError("UNSUPPORTED_AUDIO");
   }
 
   // Decoding runs at the same sample rate as the playback context, so what
@@ -201,24 +331,48 @@ export async function renderRemix(
 
   const estimatedBytes = wavByteLength(frames, decoded.numberOfChannels);
   if (estimatedBytes > MAX_WAV_DATA_BYTES + WAV_HEADER_BYTES) {
-    throw new Error("Remix suresi 4GB WAV boyut limitini asiyor.");
+    throw new RemixRenderError("WAV_TOO_LARGE");
   }
 
   const offline = new OfflineCtor(decoded.numberOfChannels, frames, decoded.sampleRate);
   const source = offline.createBufferSource();
-  source.buffer = decoded;
-  source.playbackRate.value = config.speed;
+  if (preservePitch && Math.abs(config.speed - 1) > 1e-6) {
+    // A video keeps the voice pitch the player preserves; a song leaves
+    // preservePitch false and takes the resampling path below.
+    const stretchedLength = Math.max(1, Math.ceil(decoded.length / config.speed));
+    const stretched = offline.createBuffer(
+      decoded.numberOfChannels,
+      stretchedLength,
+      decoded.sampleRate,
+    );
+    for (let ch = 0; ch < decoded.numberOfChannels; ch += 1) {
+      stretched.getChannelData(ch).set(
+        timeStretchPreservePitch(decoded.getChannelData(ch), config.speed),
+      );
+    }
+    source.buffer = stretched;
+  } else {
+    source.buffer = decoded;
+    source.playbackRate.value = config.speed;
+  }
 
-  const chain = createRemixChain(offline);
-  chain.apply(config);
+  // Speed alone needs no graph; sending it through the effect chain would
+  // only add the limiter and the 0.88 effect ceiling to a clean signal.
   const storedEq = readStoredEq();
-  if (storedEq) chain.applyEq(storedEq);
-  source.connect(chain.input);
-  chain.output.connect(offline.destination);
+  const graphNeeded = needsAudioGraph(config, storedEq ?? DEFAULT_EQ);
+  const chain = graphNeeded ? createRemixChain(offline) : null;
+  if (chain) {
+    chain.apply(config);
+    if (storedEq) chain.applyEq(storedEq);
+    source.connect(chain.input);
+    chain.output.connect(offline.destination);
+  } else {
+    source.connect(offline.destination);
+  }
   source.start(0);
 
   const rendered = await offline.startRendering();
-  chain.dispose();
+  chain?.dispose();
 
   const channels: Float32Array[] = [];
   for (let ch = 0; ch < rendered.numberOfChannels; ch += 1) {

@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RemixSettings } from "../lib/audio-effects";
 import type { Track } from "../lib/types";
-import { buildRemixFileName, renderRemix } from "../lib/remix-export";
+import { buildRemixFileName, RemixRenderError, renderRemix } from "../lib/remix-export";
+import { isVideoTrack } from "../lib/podcast";
 import { getPlayableUrl } from "./use-audio-player";
 import { useI18n } from "../components/locale-provider";
 import type { Messages } from "../lib/i18n";
@@ -25,15 +26,29 @@ export interface RemixDirInfo {
 
 async function readError(response: Response, t: Messages): Promise<string> {
   try {
-    const data: unknown = await response.json();
-    if (typeof data === "object" && data !== null) {
-      const message = (data as Record<string, unknown>).error;
-      if (typeof message === "string" && message) return message;
-    }
+    // Drain the body so the connection can be reused; the server text is not
+    // shown because it is Turkish and may contain technical paths.
+    await response.json();
   } catch {
-    // Body is not JSON; fall through to the generic text below.
+    // Body is not JSON; the status below is enough for a localized message.
   }
+  if (response.status === 413) return t.remixExport.fileTooLarge;
+  if (response.status === 404) return t.remixExport.uploadNotFound;
+  if (response.status >= 500) return t.remixExport.saveFailed;
   return t.remixExport.serverError({ status: response.status });
+}
+
+/** An error whose message is already localized and safe to show. */
+class LocalizedRemixError extends Error {}
+
+function remixErrorMessage(err: unknown, t: Messages): string {
+  if (err instanceof RemixRenderError) {
+    return err.code === "UNSUPPORTED_AUDIO"
+      ? t.remixExport.unsupportedAudio
+      : t.remixExport.wavTooLarge;
+  }
+  if (err instanceof LocalizedRemixError) return err.message;
+  return t.remixExport.exportFailed;
 }
 
 /**
@@ -102,9 +117,9 @@ export function useRemixExport() {
       setStatus({ phase: "rendering" });
       try {
         const response = await fetch(url);
-        if (!response.ok) throw new Error(t.remixExport.fetchFailed);
+        if (!response.ok) throw new LocalizedRemixError(t.remixExport.fetchFailed);
         const audioData = await response.arrayBuffer();
-        const blob = await renderRemix(audioData, settings);
+        const blob = await renderRemix(audioData, settings, isVideoTrack(track));
 
         setStatus({ phase: "saving" });
         const name = buildRemixFileName(track.title, track.artist, settings);
@@ -113,14 +128,14 @@ export function useRemixExport() {
           headers: { "Content-Type": "audio/wav" },
           body: blob,
         });
-        if (!saved.ok) throw new Error(await readError(saved, t));
+        if (!saved.ok) throw new LocalizedRemixError(await readError(saved, t));
         const data: unknown = await saved.json();
         const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
         const savedName = typeof record.name === "string" ? record.name : name;
         const savedDir = typeof record.dir === "string" ? record.dir : (dirInfo?.dir ?? "");
         setStatus({ phase: "done", name: savedName, dir: savedDir });
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = remixErrorMessage(err, t);
         setStatus({ phase: "error", message: message.slice(0, 280) });
       } finally {
         runningRef.current = false;
