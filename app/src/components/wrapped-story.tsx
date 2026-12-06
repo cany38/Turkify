@@ -29,6 +29,11 @@ import {
   type WrappedAudioState,
 } from "../lib/wrapped-audio";
 import { saveWrappedCard, type WrappedCardSlide } from "../lib/wrapped-canvas";
+import {
+  markWrappedMetaNoticeSeen,
+  readWrappedMetaEnabled,
+  readWrappedMetaNoticeSeen,
+} from "../lib/wrapped-meta-settings";
 
 const SLIDE_COUNT = 6;
 const SLIDE_MS = 7_500;
@@ -46,11 +51,17 @@ interface WrappedStoryProps {
   onClose: () => void;
 }
 
-function AudioIcon({ muted }: { muted: boolean }) {
+function AudioIcon({ muted, blocked = false }: { muted: boolean; blocked?: boolean }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" className="h-5 w-5" aria-hidden="true">
-      <path d="M4 9v6h4l5 4V5L8 9H4Z" />
-      {muted ? <path d="m17 9 5 6M22 9l-5 6" /> : <path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12" />}
+      {blocked ? (
+        <path d="m9 6 8 6-8 6V6Z" />
+      ) : (
+        <>
+          <path d="M4 9v6h4l5 4V5L8 9H4Z" />
+          {muted ? <path d="m17 9 5 6M22 9l-5 6" /> : <path d="M16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12" />}
+        </>
+      )}
     </svg>
   );
 }
@@ -73,6 +84,7 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
   const paused = manualPaused || holdPaused;
   const [meta, setMeta] = useState<Record<string, WrappedMeta>>({});
   const [metaCompletion, setMetaCompletion] = useState(0);
+  const [metaNoticeVisible, setMetaNoticeVisible] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [audioState, setAudioState] = useState<WrappedAudioState>({ track: null, muted: false, blocked: false });
@@ -134,6 +146,15 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
   }, [candidates]);
 
   useEffect(() => {
+    setMetaNoticeVisible(readWrappedMetaEnabled() && !readWrappedMetaNoticeSeen());
+  }, []);
+
+  const dismissMetaNotice = useCallback(() => {
+    markWrappedMetaNoticeSeen();
+    setMetaNoticeVisible(false);
+  }, []);
+
+  useEffect(() => {
     if (metaCompletedRef.current !== candidates || stats.listeningAge === null) return;
     persistWrappedAge(storyYear, stats.listeningAge);
   }, [candidates, metaCompletion, storyYear, stats.listeningAge]);
@@ -145,6 +166,15 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
   const audioSlotsRef = useRef(audioSlots);
   audioSlotsRef.current = audioSlots;
   const hasAudio = audioSlots.some((slot) => slot !== null);
+
+  useEffect(() => {
+    if (hasAudio) return;
+    setAudioState((current) => (
+      current.track || current.blocked || current.muted
+        ? { track: null, muted: false, blocked: false }
+        : current
+    ));
+  }, [hasAudio]);
 
   useLayoutEffect(() => {
     if (!hasAudio) {
@@ -238,6 +268,12 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
         event.preventDefault();
         setSlide((current) => Math.max(0, current - 1));
       } else if (event.key === " ") {
+        const target = event.target;
+        if (target instanceof Element && target.closest(
+          'button, a, input, textarea, select, [contenteditable], [role="button"]',
+        )) {
+          return;
+        }
         event.preventDefault();
         setManualPaused((current) => !current);
       }
@@ -260,6 +296,10 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
     }
   }, [saving, slide, stats, t]);
 
+  const audioControlLabel = audioState.blocked
+    ? t.player.play
+    : audioState.muted ? t.wrapped.unmute : t.wrapped.mute;
+
   return (
     <div
       ref={stageRef}
@@ -270,7 +310,7 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
       onPointerDown={(event) => {
         pressStartedRef.current = performance.now();
         if ((event.target as HTMLElement).closest("button, a")) return;
-        if (audioState.blocked) void engineRef.current?.play(slide);
+        if (hasAudio && audioState.blocked) void engineRef.current?.play(slide);
         setHoldPaused(true);
       }}
       onPointerUp={() => setHoldPaused(false)}
@@ -310,6 +350,28 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
       </div>
       <div className="wrapped-grain" aria-hidden="true" />
 
+      {stats.hasData && metaNoticeVisible && (
+        <div
+          className="wrapped-meta-notice"
+          role="note"
+          aria-label={t.wrapped.metaNoticeTitle}
+          onPointerDown={(event) => event.stopPropagation()}
+          onPointerUp={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          onTouchStart={(event) => event.stopPropagation()}
+          onTouchEnd={(event) => event.stopPropagation()}
+        >
+          <p>{t.wrapped.metaNoticeBody}</p>
+          <button
+            type="button"
+            onClick={dismissMetaNotice}
+            className="wrapped-meta-notice__button"
+          >
+            {t.wrapped.metaNoticeDismiss}
+          </button>
+        </div>
+      )}
+
       <header className="wrapped-top">
         {stats.hasData ? (
           <div className="wrapped-progress" role="group" aria-label={t.wrapped.storyAria}>
@@ -332,16 +394,16 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
           </div>
         ) : <span />}
         <div className="wrapped-top__actions">
-          {stats.hasData && (
+          {hasAudio && (
             <button
               type="button"
               onClick={() => { void engineRef.current?.toggleMute(); }}
-              aria-label={audioState.muted ? t.wrapped.unmute : t.wrapped.mute}
-              title={audioState.muted ? t.wrapped.unmute : t.wrapped.mute}
+              aria-label={audioControlLabel}
+              title={audioControlLabel}
               className="wrapped-icon-button"
               data-testid="wrapped-mute"
             >
-              <AudioIcon muted={audioState.muted} />
+              <AudioIcon muted={audioState.muted} blocked={audioState.blocked} />
             </button>
           )}
           <button
@@ -382,7 +444,7 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
         </p>
       )}
 
-      {audioState.track && (
+      {hasAudio && !audioState.blocked && audioState.track && (
         <div className="wrapped-now-playing" data-testid="wrapped-now-playing" aria-live="polite">
           <span className="wrapped-eq" aria-hidden="true"><i /><i /><i /><i /></span>
           <span>♪ {audioState.track.artist} · {audioState.track.title}</span>

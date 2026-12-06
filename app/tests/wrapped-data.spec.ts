@@ -195,6 +195,35 @@ test("downloaded and streamed Tetoris listens merge into one Unicode song row", 
   });
 });
 
+test("a deleted download keeps its externalId so streamed history merges into one row", () => {
+  const downloaded = {
+    ...track("download-55c5fb24-bec2-481d-a2e8-e6b841f37215", "Aylin", "Night", 200),
+    title: "Transferred Song",
+    externalId: "youtube-dQw4w9WgXcQ",
+  };
+  const yearly = countedYearly(downloaded.id, 120, at(2026), downloaded);
+
+  expect(yearly["2026"].tracks[downloaded.id].externalId).toBe(downloaded.externalId);
+  expect(parseWrappedYearly(yearly)["2026"].tracks[downloaded.id].externalId).toBe(downloaded.externalId);
+
+  const stats = computeWrappedStats({
+    year: 2026,
+    tracks: [],
+    history: { [downloaded.externalId]: { count: 3, lastPlayed: at(2026) } },
+    yearly,
+  });
+
+  expect(stats.topTracks).toHaveLength(1);
+  expect(stats.topTracks[0]).toMatchObject({
+    id: downloaded.id,
+    title: "Transferred Song",
+    artist: "Aylin",
+    plays: 4,
+    seconds: 720,
+  });
+  expect(stats.totalPlays).toBe(4);
+});
+
 test("unidentifiable opaque download histories never become question-mark songs", () => {
   const known = track("youtube-known", "Known Artist", "Known Album", 180);
   const stats = computeWrappedStats({

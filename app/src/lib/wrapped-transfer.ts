@@ -124,6 +124,24 @@ export function readWrappedTransferFields(
   }, now);
 }
 
+/**
+ * Local adoption must not inherit packet limits: the user's own yearly store
+ * can legitimately hold more years/tracks than a transfer is allowed to carry.
+ */
+function readLocalWrappedFields(
+  storage: WrappedTransferStorage,
+  now: number,
+): WrappedTransferFields {
+  const wrappedYearly = parseWrappedYearly(storedJson(storage, WRAPPED_YEARLY_KEY));
+  const wrappedAge = cleanAges(storedJson(storage, WRAPPED_AGE_KEY));
+  const wrappedMetaCache = cleanMeta(storedJson(storage, WRAPPED_META_CACHE_KEY), now);
+  return {
+    ...(Object.keys(wrappedYearly).length > 0 ? { wrappedYearly } : {}),
+    ...(wrappedAge ? { wrappedAge } : {}),
+    ...(wrappedMetaCache ? { wrappedMetaCache } : {}),
+  };
+}
+
 function mergeTrack(local: WrappedYearlyTrack, remote: WrappedYearlyTrack): WrappedYearlyTrack {
   const localIsNewer = local.lastPlayed > remote.lastPlayed;
   const older = localIsNewer ? remote : local;
@@ -134,6 +152,15 @@ function mergeTrack(local: WrappedYearlyTrack, remote: WrappedYearlyTrack): Wrap
     plays: Math.max(local.plays, remote.plays),
     seconds: Math.max(local.seconds, remote.seconds),
     lastPlayed: Math.max(local.lastPlayed, remote.lastPlayed),
+  };
+}
+
+/** Two different ids that remap to one song are distinct listens, not snapshots. */
+function mergeRemappedTrack(local: WrappedYearlyTrack, remote: WrappedYearlyTrack): WrappedYearlyTrack {
+  return {
+    ...mergeTrack(local, remote),
+    plays: local.plays + remote.plays,
+    seconds: local.seconds + remote.seconds,
   };
 }
 
@@ -150,12 +177,16 @@ function mergeYearlyRecord(local: WrappedYearlyRecord, remote: WrappedYearlyReco
   };
 }
 
-function mergeYearly(local: WrappedYearlyStore, remote: WrappedYearlyStore): WrappedYearlyStore {
+function mergeYearly(
+  local: WrappedYearlyStore,
+  remote: WrappedYearlyStore,
+  bounded: boolean,
+): WrappedYearlyStore {
   const merged = { ...local };
   for (const [year, record] of Object.entries(remote)) {
     merged[year] = merged[year] ? mergeYearlyRecord(merged[year], record) : record;
   }
-  return capYearly(merged);
+  return bounded ? capYearly(merged) : merged;
 }
 
 function mergeMeta(local: WrappedMetaCache, remote: WrappedMetaCache, now: number): WrappedMetaCache | undefined {
@@ -167,19 +198,14 @@ function mergeMeta(local: WrappedMetaCache, remote: WrappedMetaCache, now: numbe
   return cleanMeta({ version: 1, entries }, now);
 }
 
-/**
- * Cumulative snapshots merge by maxima, never by addition. Receiving the same
- * packet twice therefore cannot inflate plays, seconds or hour/month buckets.
- */
-export function mergeWrappedTransferFields(
-  localInput: unknown,
-  remoteInput: unknown,
-  now = Date.now(),
+function mergeCleanWrappedFields(
+  local: WrappedTransferFields,
+  remote: WrappedTransferFields,
+  now: number,
+  boundedYearly: boolean,
 ): WrappedTransferFields {
-  const local = cleanWrappedTransferFields(localInput, now);
-  const remote = cleanWrappedTransferFields(remoteInput, now);
   const wrappedYearly = local.wrappedYearly || remote.wrappedYearly
-    ? mergeYearly(local.wrappedYearly ?? {}, remote.wrappedYearly ?? {})
+    ? mergeYearly(local.wrappedYearly ?? {}, remote.wrappedYearly ?? {}, boundedYearly)
     : undefined;
   const wrappedAge = cleanAges({ ...local.wrappedAge, ...remote.wrappedAge });
   const wrappedMetaCache = local.wrappedMetaCache || remote.wrappedMetaCache
@@ -196,6 +222,20 @@ export function mergeWrappedTransferFields(
   };
 }
 
+/**
+ * Cumulative snapshots merge by maxima, never by addition. Receiving the same
+ * packet twice therefore cannot inflate plays, seconds or hour/month buckets.
+ */
+export function mergeWrappedTransferFields(
+  localInput: unknown,
+  remoteInput: unknown,
+  now = Date.now(),
+): WrappedTransferFields {
+  const local = cleanWrappedTransferFields(localInput, now);
+  const remote = cleanWrappedTransferFields(remoteInput, now);
+  return mergeCleanWrappedFields(local, remote, now, true);
+}
+
 /** Applies the same id-remapping rule as listening history before yearly records merge. */
 export function remapWrappedTransferIds(
   input: unknown,
@@ -209,7 +249,7 @@ export function remapWrappedTransferIds(
     const tracks: Record<string, WrappedYearlyTrack> = {};
     for (const [id, track] of Object.entries(record.tracks)) {
       const target = mapping[id] ?? id;
-      tracks[target] = tracks[target] ? mergeTrack(tracks[target], track) : track;
+      tracks[target] = tracks[target] ? mergeRemappedTrack(tracks[target], track) : track;
     }
     remapped[year] = { ...record, tracks };
   }
@@ -227,7 +267,12 @@ export function adoptWrappedTransferFields(
   const present = (Object.keys(incoming) as Array<keyof WrappedTransferFields>)
     .filter((key) => incoming[key] !== undefined);
   if (present.length === 0) return true;
-  const merged = mergeWrappedTransferFields(readWrappedTransferFields(storage, now), incoming, now);
+  const merged = mergeCleanWrappedFields(
+    readLocalWrappedFields(storage, now),
+    incoming,
+    now,
+    false,
+  );
   let complete = true;
   for (const key of present) {
     const storageKey = key === "wrappedYearly"

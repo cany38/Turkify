@@ -6,6 +6,9 @@
  */
 
 import { WRAPPED_META_CACHE_KEY, type WrappedSourceTrack } from "./wrapped";
+import { readWrappedMetaEnabled } from "./wrapped-meta-settings";
+
+export * from "./wrapped-meta-settings";
 
 export const WRAPPED_META_TTL_MS = 90 * 24 * 60 * 60 * 1_000;
 const ITUNES_ENDPOINT = "https://itunes.apple.com/search";
@@ -208,7 +211,7 @@ function artistParts(value: string): string[] {
 }
 
 function artistsMatch(expected: string, actual: string): boolean {
-  if (!expected.trim()) return true;
+  if (!expected.trim()) return false;
   const expectedName = normalizeSearchText(expected).replace(/^the\s+/, "");
   const actualName = normalizeSearchText(actual).replace(/^the\s+/, "");
   if (!expectedName || !actualName) return false;
@@ -267,18 +270,24 @@ type ItunesLookup =
   | { kind: "found"; meta: WrappedMeta }
   | { kind: "miss" }
   | { kind: "retry" }
-  | { kind: "abort" };
+  | { kind: "abort" }
+  | { kind: "disabled" };
 
 interface ItunesRequestOptions {
   fetcher?: typeof fetch;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Test/tooling override; production reads the persisted privacy switch. */
+  enabled?: boolean;
 }
 
 async function requestItunesMeta(
   track: Pick<WrappedSourceTrack, "title" | "artist">,
   options: ItunesRequestOptions,
 ): Promise<ItunesLookup> {
+  // The privacy gate is the last thing before a request: no artist or title
+  // leaves the device while enrichment is disabled.
+  if (!(options.enabled ?? readWrappedMetaEnabled())) return { kind: "disabled" };
   if (options.signal?.aborted) return { kind: "abort" };
   const fetcher = options.fetcher ?? fetch;
   const controller = typeof AbortController === "undefined" ? null : new AbortController();
@@ -345,6 +354,7 @@ export async function enrichWrappedMeta(
 ): Promise<{ meta: Record<string, WrappedMeta>; cache: WrappedMetaCache }> {
   const now = options.now ?? Date.now();
   const cache = options.cache ?? loadMetaCache();
+  const enabled = options.enabled ?? readWrappedMetaEnabled();
   const fresh = freshMetaEntries(cache, now);
   const result: Record<string, WrappedMeta> = {};
   const jobs = new Map<string, { key: string; tracks: WrappedSourceTrack[] }>();
@@ -361,6 +371,7 @@ export async function enrichWrappedMeta(
     else jobs.set(key, { key, tracks: [track] });
   }
   const queue = Array.from(jobs.values());
+  if (!enabled) return { meta: result, cache };
 
   let nextCache = cache;
   const worker = async () => {
@@ -371,8 +382,9 @@ export async function enrichWrappedMeta(
         fetcher: options.fetcher,
         timeoutMs: options.timeoutMs,
         signal: options.signal,
+        enabled,
       });
-      if (lookup.kind === "abort") return;
+      if (lookup.kind === "abort" || lookup.kind === "disabled") return;
       if (lookup.kind === "retry") continue;
       if (lookup.kind === "miss") {
         nextCache = setMetaCacheMiss(nextCache, job.key, now);
