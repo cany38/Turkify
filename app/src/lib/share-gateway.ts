@@ -77,6 +77,8 @@ const gatewayGlobal = globalThis as typeof globalThis & {
     startedAt: number;
     /** Suren acilis: ayni anda gelen ikinci "Ac" ikinci bir soket acmasin. */
     starting?: Promise<number> | null;
+    /** Serializes start/stop so a stale stop cannot overwrite a new start. */
+    transition?: Promise<unknown> | null;
   };
 };
 const gatewayState = (gatewayGlobal.__turkifyShareGateway ??= {
@@ -84,7 +86,15 @@ const gatewayState = (gatewayGlobal.__turkifyShareGateway ??= {
   port: 0,
   startedAt: Date.now(),
   starting: null,
+  transition: null,
 });
+
+function serializeGateway<T>(run: () => Promise<T>): Promise<T> {
+  const previous = gatewayState.transition ?? Promise.resolve();
+  const next = previous.then(run, run);
+  gatewayState.transition = next.catch(() => undefined);
+  return next;
+}
 
 export function shareGatewayPort(): number {
   return gatewayState.port;
@@ -324,8 +334,12 @@ async function serveFile(
   const limit = VIDEO_EXTENSIONS.has(path.extname(fileName).toLowerCase())
     ? MAX_SERVED_VIDEO_BYTES
     : MAX_SERVED_BYTES;
-  if (size <= 0 || size > limit) {
+  if (size <= 0) {
     jsonError(response, 404, "Dosya okunamadi.");
+    return;
+  }
+  if (size > limit) {
+    jsonError(response, 413, "Dosya cok buyuk.");
     return;
   }
   const headers: Record<string, string> = {
@@ -396,7 +410,16 @@ function streamFile(
  * hata verir, arayuz "acilamadi" der.
  */
 export function startShareGateway(preferredPort = LAN_SHARE_PORT): Promise<number> {
-  if (gatewayState.server) return Promise.resolve(gatewayState.port);
+  return serializeGateway(() => startShareGatewayNow(preferredPort));
+}
+
+async function startShareGatewayNow(preferredPort: number): Promise<number> {
+  if (gatewayState.server) {
+    // A previous stop may have left the on-disk flag false while the socket
+    // stayed open; starting again must repair the flag, not just return.
+    await writeLanShareState(true);
+    return gatewayState.port;
+  }
   // Soket ancak dinleme basladiginda kaydediliyor; o ana kadar gelen ikinci
   // istek ayni acilisi bekler. Yoksa ikisi de "kapali" gorup biri 3404'ü,
   // digeri 3405'i aciyordu ve 3404 bir daha kapatilamiyordu.
@@ -426,7 +449,11 @@ async function openShareGateway(preferredPort: number): Promise<number> {
 }
 
 /** Paylasimi kapatir: soketi kapatir, bayragi dosyaya yazar. Anahtar ayni kalir. */
-export async function stopShareGateway(): Promise<void> {
+export function stopShareGateway(): Promise<void> {
+  return serializeGateway(() => stopShareGatewayNow());
+}
+
+async function stopShareGatewayNow(): Promise<void> {
   // Acilis surerken gelen "Kapat", acilis bitince acilan soketi kapatir.
   if (gatewayState.starting) await gatewayState.starting.catch(() => undefined);
   const current = gatewayState.server;

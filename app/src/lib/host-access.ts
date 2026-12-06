@@ -20,6 +20,14 @@
 export const LAN_COOKIE = "turkify_lan";
 export const HOST_COOKIE = "turkify_host";
 
+/**
+ * Marks a server-to-server API call (device transfer/probe). A browser cannot
+ * set this header cross-site without a CORS preflight, which this server never
+ * approves, so it is proof that a request did not come from a foreign page.
+ */
+export const API_CLIENT_HEADER = "x-turkify-client";
+export const API_CLIENT_VALUE = "1";
+
 export interface CookieReader {
   get(name: string): { value: string } | undefined;
 }
