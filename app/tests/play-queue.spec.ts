@@ -97,5 +97,10 @@ test("deleting the song playing from the queue leaves the next one waiting", () 
   state = startEntry(state, 0, "list-b");
   state = removeSong(state, "x", id);
   expect(statuses(state)).toEqual(["y:upcoming"]);
-  expect(removeSong(state, "y", id)).toEqual(emptyQueue());
+  expect(state.resume).toBe("list-b");
+
+  const resumed = startEntry(state, upcomingIndex(state), state.resume ?? "x");
+  expect(statuses(resumed)).toEqual(["y:playing"]);
+  expect(resumed.resume).toBe("list-b");
+  expect(removeSong(resumed, "y", id)).toEqual(emptyQueue());
 });
