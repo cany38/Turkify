@@ -80,11 +80,29 @@ jobs:
           zip -qry Turkify-iOS-unsigned.ipa Payload
           shasum -a 256 Turkify-iOS-unsigned.ipa
 
+      - name: Verify the update manifest matches the built app
+        working-directory: app/ios/App/build/Build/Products/Release-iphoneos
+        run: |
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" App.app/Info.plist)
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" App.app/Info.plist)
+          node -e '
+            const fs = require("fs");
+            const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const [version, build] = process.argv.slice(2);
+            if (manifest.versionName !== version || String(manifest.versionCode) !== build) {
+              console.error(`ios.json ${manifest.versionName}/${manifest.versionCode} != app ${version}/${build}`);
+              process.exit(1);
+            }
+          ' "$GITHUB_WORKSPACE/app/ios.json" "$VERSION" "$BUILD"
+          cp "$GITHUB_WORKSPACE/app/ios.json" ios.json
+
       - name: Upload the artifact
         uses: actions/upload-artifact@v4
         with:
           name: Turkify-iOS-unsigned
-          path: app/ios/App/build/Build/Products/Release-iphoneos/Turkify-iOS-unsigned.ipa
+          path: |
+            app/ios/App/build/Build/Products/Release-iphoneos/Turkify-iOS-unsigned.ipa
+            app/ios/App/build/Build/Products/Release-iphoneos/ios.json
           if-no-files-found: error
 
       - name: Upload the build log

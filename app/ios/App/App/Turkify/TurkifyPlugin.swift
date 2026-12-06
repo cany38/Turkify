@@ -116,7 +116,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             case ("/api/server", "GET"):
                 resolveJson(call, 200, [
                     "running": true,
-                    "version": "1.5.6-ios",
+                    "version": "1.5.7-ios",
                     "accessMode": "local",
                     "platform": "ios",
                 ])
@@ -163,6 +163,8 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 } else {
                     resolveJson(call, 404, TurkifySupport.jsonError("Dosya bulunamadı."))
                 }
+            case ("/api/data/delete", "POST"):
+                deleteAppData(call)
             case ("/api/media/save", "POST"):
                 try mediaSave(call, requestUrl: url, data: bodyData)
             case ("/api/download", "GET"):
@@ -234,7 +236,9 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
              ("/api/spotify/similar", "GET"),
              ("/api/youtube/verify", "POST"),
              ("/api/spotify/playlist", "POST"),
-             ("/api/youtube/playlist", "POST"):
+             ("/api/youtube/playlist", "POST"),
+             ("/api/update/status", "GET"),
+             ("/api/update/open", "POST"):
             return true
         default:
             return false
@@ -270,8 +274,35 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             playlistRoute(call, body, youtube: false)
         case ("/api/youtube/playlist", "POST"):
             playlistRoute(call, body, youtube: true)
+        case ("/api/update/status", "GET"):
+            updateStatus(call)
+        case ("/api/update/open", "POST"):
+            openUpdate(call)
         default:
             resolveJson(call, 501, TurkifySupport.jsonError("Bu özellik iOS paketine henüz bağlanmadı."))
+        }
+    }
+
+    // MARK: - Update check
+
+    /// Reads the official ios.json feed. There is no install route: the page
+    /// gets `supported: false` and the release URL to open instead.
+    private func updateStatus(_ call: CAPPluginCall) {
+        do {
+            resolveJson(call, 200, try TurkifyUpdater.status())
+        } catch {
+            resolveJson(call, 502, TurkifySupport.jsonError(error.localizedDescription))
+        }
+    }
+
+    /// User-initiated only: opens the official release page in Safari.
+    /// Nothing is downloaded or installed.
+    private func openUpdate(_ call: CAPPluginCall) {
+        let requested = TurkifySupport.parseObject(body)["url"] as? String
+        do {
+            resolveJson(call, 200, try TurkifyUpdater.openRelease(requested))
+        } catch {
+            resolveJson(call, 502, TurkifySupport.jsonError(error.localizedDescription))
         }
     }
 
@@ -750,6 +781,37 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             percent = max(0, min(99, value))
         }
         resolveJson(call, 200, ["percent": percent, "phase": "downloading"])
+    }
+
+    /// Mobile "Verileri sil": cancels downloads, clears the now-playing card and
+    /// wipes app-owned media/state plus pairings. Nothing outside the app
+    /// sandbox is touched.
+    private func deleteAppData(_ call: CAPPluginCall) {
+        _ = cancelAllDownloads()
+        TurkifyNowPlaying.shared.apply([:])
+        do {
+            let result = try TurkifyStorage.shared.clearAppManagedData()
+            try TurkifyDeviceStore.shared.clear()
+            resolveJson(call, 200, result)
+        } catch {
+            resolveJson(call, 500, TurkifySupport.jsonError(
+                "Veriler silinemedi: \(error.localizedDescription)"))
+        }
+    }
+
+    private func cancelAllDownloads() -> Int {
+        downloadLock.lock()
+        defer { downloadLock.unlock() }
+        var cancelled = 0
+        for (id, path) in downloadProgressPaths {
+            guard id.range(of: "^[A-Za-z0-9-]{1,80}$", options: .regularExpression) != nil else {
+                continue
+            }
+            downloadCancelled.insert(id)
+            FileManager.default.createFile(atPath: path + ".cancel", contents: Data())
+            cancelled += 1
+        }
+        return cancelled
     }
 
     /**
