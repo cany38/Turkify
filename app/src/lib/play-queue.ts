@@ -67,7 +67,12 @@ export function enqueue<T>(
  * resume from; stepping in from the list remembers the list song playing now.
  */
 export function startEntry<T>(state: QueueState<T>, index: number, playing: T | null): QueueState<T> {
-  return { ...state, pos: index, active: true, resume: state.active ? state.resume : playing };
+  return {
+    ...state,
+    pos: index,
+    active: true,
+    resume: state.active ? state.resume : (state.resume ?? playing),
+  };
 }
 
 /** Previous from the first queue song: back to the list song, the queue waits again. */
@@ -110,7 +115,7 @@ export function removeSong<T>(
   const pos = state.pos - removedBefore;
   const active = state.active && !playingGone;
   if (!active && pos >= entries.length) return emptyQueue();
-  return { entries, pos, active, resume: active ? state.resume : null };
+  return { entries, pos, active, resume: state.resume };
 }
 
 export type QueueRowStatus = "played" | "playing" | "upcoming";
