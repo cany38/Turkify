@@ -1,4 +1,4 @@
-import { webcrypto } from "node:crypto";
+import { pbkdf2Sync, webcrypto } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
 
@@ -11,6 +11,7 @@ import {
   revokeAccess,
   shouldBypassAccessGate,
   verifyAccessPassword,
+  type AccessGateParams,
   type AccessStorage,
 } from "../src/lib/access-gate";
 import { makeAccessGateTestParams } from "./access-gate-fixtures";
@@ -27,6 +28,30 @@ function memoryStorage(): AccessStorage & { values: Map<string, string> } {
     setItem: (key, value) => void values.set(key, value),
     removeItem: (key) => void values.delete(key),
   };
+}
+
+function nodePbkdf2Base64(input: string, params: AccessGateParams): string {
+  return pbkdf2Sync(
+    Buffer.from(input.normalize("NFC"), "utf8"),
+    Buffer.from(params.saltBase64, "base64"),
+    params.iterations,
+    32,
+    "sha256",
+  ).toString("base64");
+}
+
+async function withCryptoValue<T>(value: unknown, run: () => Promise<T>): Promise<T> {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { value, configurable: true });
+  try {
+    return await run();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(globalThis, "crypto", descriptor);
+    } else {
+      Reflect.deleteProperty(globalThis, "crypto");
+    }
+  }
 }
 
 test("test parameters accept the right password and reject a wrong one", async () => {
@@ -74,4 +99,42 @@ test("production mode never enables the Playwright bypass or test params", () =>
   expect(isAccessGateE2EMode("?access-gate-e2e=1", false)).toBe(false);
   expect(shouldBypassAccessGate("", true)).toBe(true);
   expect(isAccessGateE2EMode("?access-gate-e2e=1", true)).toBe(true);
+});
+
+test("PBKDF2 fallback matches WebCrypto when subtle is unavailable", async () => {
+  const params = await makeAccessGateTestParams();
+  for (const cryptoValue of [undefined, {}]) {
+    await withCryptoValue(cryptoValue, async () => {
+      await expect(verifyAccessPassword("test-pass-123", params)).resolves.toBe(true);
+      await expect(verifyAccessPassword("test-pass-123 ", params)).resolves.toBe(false);
+      await expect(verifyAccessPassword("wrong-pass-456", params)).resolves.toBe(false);
+    });
+  }
+});
+
+test("PBKDF2 fallback keeps NFC normalization and does not trim", async () => {
+  const params = await makeAccessGateTestParams("päss-✓");
+  await withCryptoValue(undefined, async () => {
+    await expect(verifyAccessPassword("pa\u0308ss-✓", params)).resolves.toBe(true);
+    await expect(verifyAccessPassword(" päss-✓", params)).resolves.toBe(false);
+  });
+});
+
+test("PBKDF2 fallback matches Node with the production parameters", async () => {
+  test.setTimeout(60_000);
+  const validPassword = "fallback-valid-pass";
+  const wrongPassword = "fallback-wrong-pass";
+  const validParams = {
+    ...ACCESS_GATE,
+    expectedHashBase64: nodePbkdf2Base64(validPassword, ACCESS_GATE),
+  };
+  const wrongParams = {
+    ...ACCESS_GATE,
+    expectedHashBase64: nodePbkdf2Base64(wrongPassword, ACCESS_GATE),
+  };
+  await withCryptoValue(undefined, async () => {
+    await expect(verifyAccessPassword(validPassword, validParams)).resolves.toBe(true);
+    await expect(verifyAccessPassword(wrongPassword, validParams)).resolves.toBe(false);
+    await expect(verifyAccessPassword(wrongPassword, wrongParams)).resolves.toBe(true);
+  });
 });

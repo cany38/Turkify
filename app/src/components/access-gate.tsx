@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { useI18n } from "./locale-provider";
+import type { Locale } from "../lib/i18n";
 import {
   ACCESS_GATE,
   grantAccess,
@@ -16,8 +17,25 @@ import {
 
 const TEST_BUILD = process.env.NEXT_PUBLIC_TURKIFY_ACCESS_GATE_TEST === "1";
 
+// The shared i18n dictionary has no entry for infrastructure failures; these
+// stay local so a storage/crypto problem is never reported as a wrong password.
+const FAILURE_TEXT: Record<Locale, { verify: string; storage: string }> = {
+  tr: {
+    verify: "Parola doğrulanamadı. Lütfen tekrar dene.",
+    storage: "Tarayıcı depolamasına erişilemedi. Depolama iznini kontrol edip tekrar dene.",
+  },
+  en: {
+    verify: "The password could not be verified. Please try again.",
+    storage: "Browser storage is unavailable. Check its permission and try again.",
+  },
+  az: {
+    verify: "Şifrə doğrulanmadı. Zəhmət olmasa yenidən cəhd edin.",
+    storage: "Brauzer yaddaşına giriş alınmadı. İcazəni yoxlayıb yenidən cəhd edin.",
+  },
+};
+
 export function AccessGate({ children }: { children: ReactNode }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [ready, setReady] = useState(false);
   const [granted, setGranted] = useState(false);
   const [params, setParams] = useState<AccessGateParams>(ACCESS_GATE);
@@ -26,30 +44,42 @@ export function AccessGate({ children }: { children: ReactNode }) {
   const [locked, setLocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lockTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const failureText = FAILURE_TEXT[locale];
 
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (cancelled) return;
-      if (shouldBypassAccessGate(window.location.search, TEST_BUILD)) {
-        setGranted(true);
-        setReady(true);
-        return;
+      try {
+        if (shouldBypassAccessGate(window.location.search, TEST_BUILD)) {
+          setGranted(true);
+          return;
+        }
+        const e2e = isAccessGateE2EMode(window.location.search, TEST_BUILD);
+        const injected = e2e
+          ? (window as Window & { __TURKIFY_ACCESS_GATE_TEST_PARAMS__?: AccessGateParams })
+              .__TURKIFY_ACCESS_GATE_TEST_PARAMS__
+          : undefined;
+        const selected = injected ?? ACCESS_GATE;
+        let granted = false;
+        try {
+          granted =
+            isUiUnlocked(window.localStorage) || isAccessGranted(window.localStorage, selected);
+        } catch {
+          if (!cancelled) setError(failureText.storage);
+        }
+        if (!cancelled) {
+          setParams(selected);
+          setGranted(granted);
+        }
+      } finally {
+        if (!cancelled) setReady(true);
       }
-      const e2e = isAccessGateE2EMode(window.location.search, TEST_BUILD);
-      const injected = e2e
-        ? (window as Window & { __TURKIFY_ACCESS_GATE_TEST_PARAMS__?: AccessGateParams })
-            .__TURKIFY_ACCESS_GATE_TEST_PARAMS__
-        : undefined;
-      const selected = injected ?? ACCESS_GATE;
-      setParams(selected);
-      setGranted(isUiUnlocked(window.localStorage) || isAccessGranted(window.localStorage, selected));
-      setReady(true);
     });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [failureText]);
 
   useEffect(() => () => {
     if (lockTimer.current) clearTimeout(lockTimer.current);
@@ -68,14 +98,23 @@ export function AccessGate({ children }: { children: ReactNode }) {
     setBusy(true);
     setError(null);
     try {
-      if (await verifyAccessPassword(password, params)) {
+      let verified: boolean;
+      try {
+        verified = await verifyAccessPassword(password, params);
+      } catch {
+        setError(failureText.verify);
+        return;
+      }
+      if (!verified) {
+        reject();
+        return;
+      }
+      try {
         grantAccess(window.localStorage, params);
         setGranted(true);
-      } else {
-        reject();
+      } catch {
+        setError(failureText.storage);
       }
-    } catch {
-      reject();
     } finally {
       setBusy(false);
     }
