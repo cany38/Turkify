@@ -4,6 +4,10 @@ import { useEffect, useState, type RefObject } from "react";
 
 type ViewportWindow = Window & { __turkifyImeVisible?: boolean };
 
+export function scrollBehaviorForMotionPreference(reduceMotion: boolean): ScrollBehavior {
+  return reduceMotion ? "auto" : "smooth";
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
@@ -149,7 +153,9 @@ export function useSearchViewport(
 
       // Keep search bar inside the visible viewport when virtual keyboard is open.
       if (keyboardOpen && (rect.top < viewportTop || rect.bottom > viewportTop + viewportHeight)) {
-        el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        const reduceMotion = typeof window.matchMedia === "function"
+          && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        el.scrollIntoView({ block: "nearest", behavior: scrollBehaviorForMotionPreference(reduceMotion) });
       }
     };
 
