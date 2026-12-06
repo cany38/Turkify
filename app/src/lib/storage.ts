@@ -116,7 +116,7 @@ export async function migrateLocalIdsToDisk(): Promise<void> {
 
     const stored = await getAllTracksFromDB();
     const mapping = new Map<string, string>();
-    for (const item of stored ?? []) {
+    for (const item of stored) {
       const fileName = item.fileName?.trim();
       if (fileName) mapping.set(item.id, `disk-${fileName}`);
     }
