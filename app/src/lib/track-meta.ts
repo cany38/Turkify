@@ -168,7 +168,13 @@ export async function writeTrackMeta(
     `${TRACK_META_FILE}.tmp-${process.pid}-${randomUUID()}`,
   );
   try {
-    await fs.promises.writeFile(temporary, JSON.stringify(map), "utf8");
+    const handle = await fs.promises.open(temporary, "w");
+    try {
+      await handle.writeFile(JSON.stringify(map), "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
     await fs.promises.rename(temporary, target);
   } finally {
     await fs.promises.unlink(temporary).catch(() => undefined);
@@ -220,8 +226,9 @@ export async function saveTrackMetaEntry(
   fileName: string,
   entry: TrackMetaEntry,
   dir: string = MUSICS_DIR,
-): Promise<void> {
+): Promise<boolean> {
   try {
+    let written = false;
     await withTrackMetaLock(async () => {
       const { ok, record } = await readTrackMetaRaw(dir);
       if (!ok) {
@@ -230,9 +237,12 @@ export async function saveTrackMetaEntry(
       }
       record[fileName] = entry;
       await writeTrackMeta(record, dir);
+      written = true;
     });
+    return written;
   } catch (err) {
     console.error("Track info not written", err);
+    return false;
   }
 }
 
