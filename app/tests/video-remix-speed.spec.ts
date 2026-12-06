@@ -11,6 +11,7 @@ import {
   isVideoTrack,
 } from "../src/lib/podcast";
 import { DEFAULT_REMIX, sanitizeRemix } from "../src/lib/audio-effects";
+import { timeStretchPreservePitch } from "../src/lib/remix-export";
 
 /** Uygulamadan yukari yuruyup kardes platformlari barindiran calisma alani kokunu bulur. */
 function findRepoRoot(start: string): string {
@@ -95,4 +96,33 @@ test("all 5 platform players preserve pitch dynamically for video tracks and dis
     const dlSource = fs.readFileSync(dlPath, "utf8");
     expect(dlSource).toContain('const allowAacFallback = !videoMode && requestedFormat === "opus";');
   }
+});
+
+test("video speed export keeps the pitch while changing the duration", () => {
+  const sampleRate = 44100;
+  const input = new Float32Array(sampleRate);
+  for (let i = 0; i < input.length; i += 1) {
+    input[i] = Math.sin((2 * Math.PI * 440 * i) / sampleRate);
+  }
+  for (const speed of [0.8, 1.25, 1.5, 2]) {
+    const output = timeStretchPreservePitch(input, speed);
+    expect(output.length).toBe(Math.ceil(input.length / speed));
+    let risingCrossings = 0;
+    for (let i = 1; i < output.length; i += 1) {
+      if (output[i - 1] < 0 && output[i] >= 0) risingCrossings += 1;
+    }
+    const heardHz = risingCrossings / (output.length / sampleRate);
+    expect(heardHz).toBeGreaterThan(425);
+    expect(heardHz).toBeLessThan(455);
+  }
+});
+
+test("remix export passes the video pitch flag and leaves speed-only audio off the effect path", () => {
+  const source = fs.readFileSync(path.join(process.cwd(), "src", "lib", "remix-export.ts"), "utf8");
+  expect(source).toContain("preservePitch = false");
+  expect(source).toContain("timeStretchPreservePitch(decoded.getChannelData(ch), config.speed)");
+  expect(source).toContain("needsAudioGraph(config, storedEq ?? DEFAULT_EQ)");
+
+  const hook = fs.readFileSync(path.join(process.cwd(), "src", "hooks", "use-remix-export.ts"), "utf8");
+  expect(hook).toContain("renderRemix(audioData, settings, isVideoTrack(track))");
 });

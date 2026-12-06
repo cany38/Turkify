@@ -5,11 +5,13 @@ import type { RemixSettings } from "../lib/audio-effects";
 import type { Track } from "../lib/types";
 import {
   REMIX_SINGLE_SHOT_MAX_BYTES,
+  RemixRenderError,
   chunkPlan,
   remixFileName,
   renderRemix,
 } from "../lib/remix-export";
 import type { RemixExportFormat } from "../lib/remix-export";
+import { isVideoTrack } from "../lib/podcast";
 import { getPlayableUrl } from "./use-audio-player";
 import { useI18n } from "../components/locale-provider";
 import type { Messages } from "../lib/i18n";
@@ -31,15 +33,29 @@ export interface RemixDirInfo {
 
 async function readError(response: Response, t: Messages): Promise<string> {
   try {
-    const data: unknown = await response.json();
-    if (typeof data === "object" && data !== null) {
-      const message = (data as Record<string, unknown>).error;
-      if (typeof message === "string" && message) return message;
-    }
+    // Drain the body so the connection can be reused; the server text is not
+    // shown because it is Turkish and may contain technical paths.
+    await response.json();
   } catch {
-    // Body is not JSON; fall through to the generic text below.
+    // Body is not JSON; the status below is enough for a localized message.
   }
+  if (response.status === 413) return t.remixExport.fileTooLarge;
+  if (response.status === 404) return t.remixExport.uploadNotFound;
+  if (response.status >= 500) return t.remixExport.saveFailed;
   return t.remixExport.serverError({ status: response.status });
+}
+
+/** An error whose message is already localized and safe to show. */
+class LocalizedRemixError extends Error {}
+
+function remixErrorMessage(err: unknown, t: Messages): string {
+  if (err instanceof RemixRenderError) {
+    return err.code === "UNSUPPORTED_AUDIO"
+      ? t.remixExport.unsupportedAudio
+      : t.remixExport.wavTooLarge;
+  }
+  if (err instanceof LocalizedRemixError) return err.message;
+  return t.remixExport.exportFailed;
 }
 
 /**
@@ -91,14 +107,14 @@ async function saveSingleBlob(
       body: blob,
     },
   );
-  if (!saved.ok) throw new Error(await readError(saved, t));
+  if (!saved.ok) throw new LocalizedRemixError(await readError(saved, t));
   const data: unknown = await saved.json();
   const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
   // WAV answers carry the exact byte count; converted answers carry the
   // converted size, which only has to be a plausible file.
   if (format === "wav") {
     if (record.bytes !== blob.size) {
-      throw new Error(
+      throw new LocalizedRemixError(
         t.remixExport.saveIncomplete({
           bytes: typeof record.bytes === "number" ? String(record.bytes) : "?",
           total: String(blob.size),
@@ -106,7 +122,7 @@ async function saveSingleBlob(
       );
     }
   } else if (typeof record.bytes !== "number" || record.bytes < 1024) {
-    throw new Error(t.remixExport.convertFailed({ format: format.toUpperCase() }));
+    throw new LocalizedRemixError(t.remixExport.convertFailed({ format: format.toUpperCase() }));
   }
   return readSavedRecord(data, name, fallbackDir);
 }
@@ -132,7 +148,7 @@ async function saveChunkedBlob(
   t: Messages,
 ): Promise<SavedBlob> {
   const chunks = chunkPlan(blob.size);
-  if (chunks.length === 0) throw new Error(t.remixExport.nothingToSave);
+  if (chunks.length === 0) throw new LocalizedRemixError(t.remixExport.nothingToSave);
   const uploadId = randomUploadId();
   const abort = () => {
     void fetch(`/api/remix/save?uploadId=${encodeURIComponent(uploadId)}`, {
@@ -153,15 +169,15 @@ async function saveChunkedBlob(
           body: part,
         },
       );
-      if (!saved.ok) throw new Error(await readError(saved, t));
+      if (!saved.ok) throw new LocalizedRemixError(await readError(saved, t));
       const data: unknown = await saved.json();
       const record = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
       const last = chunk.index === chunks.length - 1;
       if (last) {
-        if (record.saved !== true) throw new Error(t.remixExport.saveInterrupted);
+        if (record.saved !== true) throw new LocalizedRemixError(t.remixExport.saveInterrupted);
         if (format === "wav") {
           if (record.bytes !== blob.size) {
-            throw new Error(
+            throw new LocalizedRemixError(
               t.remixExport.saveIncomplete({
                 bytes: typeof record.bytes === "number" ? String(record.bytes) : "?",
                 total: String(blob.size),
@@ -169,13 +185,13 @@ async function saveChunkedBlob(
             );
           }
         } else if (typeof record.bytes !== "number" || record.bytes < 1024) {
-          throw new Error(t.remixExport.convertFailed({ format: format.toUpperCase() }));
+          throw new LocalizedRemixError(t.remixExport.convertFailed({ format: format.toUpperCase() }));
         }
         return readSavedRecord(data, name, fallbackDir);
       }
-      if (record.saved === true) throw new Error(t.remixExport.serverFinishedEarly);
+      if (record.saved === true) throw new LocalizedRemixError(t.remixExport.serverFinishedEarly);
     }
-    throw new Error(t.remixExport.saveInterrupted);
+    throw new LocalizedRemixError(t.remixExport.saveInterrupted);
   } catch (err) {
     abort();
     throw err;
@@ -245,9 +261,9 @@ export function useRemixExport() {
       setStatus({ phase: "rendering" });
       try {
         const response = await fetch(url);
-        if (!response.ok) throw new Error(t.remixExport.fetchFailed);
+        if (!response.ok) throw new LocalizedRemixError(t.remixExport.fetchFailed);
         const audioData = await response.arrayBuffer();
-        const blob = await renderRemix(audioData, settings);
+        const blob = await renderRemix(audioData, settings, isVideoTrack(track));
 
         setStatus({ phase: "saving" });
         const name = remixFileName(track.title, track.artist, settings, format);
@@ -258,7 +274,7 @@ export function useRemixExport() {
             : await saveChunkedBlob(name, blob, format, fallbackDir, t);
         setStatus({ phase: "done", name: result.name, dir: result.dir });
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = remixErrorMessage(err, t);
         setStatus({ phase: "error", message: message.slice(0, 280) });
       } finally {
         runningRef.current = false;

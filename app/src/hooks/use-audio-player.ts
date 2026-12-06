@@ -41,7 +41,7 @@ import {
   type QueueState,
 } from "../lib/play-queue";
 import { cancelAllFormatWork } from "../lib/format-queue";
-import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, remapListeningHistoryKeys, type ListeningHistory } from "../lib/listening-history";
+import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, remapListeningHistoryKeys, type ListeningEntry, type ListeningHistory } from "../lib/listening-history";
 import { addYearlyListen, addYearlyNonMusicSeconds, addYearlySeconds, loadWrappedYearly, remapWrappedYearlyKeys, saveWrappedYearly } from "../lib/wrapped";
 import {
   clearPlaybackSession,
@@ -92,6 +92,80 @@ const RESUME_FADE_MS = 30;
 const APPLIED_MERGE_MEMORY = 20;
 /** Longest track id accepted from another device; matches the history stores. */
 const MAX_ID_LENGTH = 512;
+
+/**
+ * Playlist history keys deleted on this device. The player keeps its own
+ * in-memory copy of the history, so a plain storage delete would be undone by
+ * the next full-snapshot write from another tab. Tombstones let every tab
+ * drop the key and keep it dropped.
+ */
+export const PLAYLIST_HISTORY_TOMBSTONES_KEY = "turkify:playlist-history-tombstones:v1";
+
+/** Merges history snapshots the way cross-tab sync needs: max count, max lastPlayed. */
+export function mergeListeningHistorySnapshots(
+  ...snapshots: (ListeningHistory | null | undefined)[]
+): ListeningHistory {
+  const merged: ListeningHistory = {};
+  for (const snapshot of snapshots) {
+    if (!snapshot || typeof snapshot !== "object") continue;
+    for (const [id, raw] of Object.entries(snapshot)) {
+      if (!id || id.length > MAX_ID_LENGTH) continue;
+      const entry = raw as Partial<ListeningEntry> | null;
+      const count = entry?.count;
+      const lastPlayed = entry?.lastPlayed;
+      if (typeof count !== "number" || !Number.isInteger(count) || count < 0) continue;
+      if (typeof lastPlayed !== "number" || !Number.isFinite(lastPlayed)) continue;
+      const previous = merged[id];
+      merged[id] = {
+        count: Math.max(previous?.count ?? 0, count),
+        lastPlayed: Math.max(previous?.lastPlayed ?? 0, lastPlayed),
+      };
+    }
+  }
+  return merged;
+}
+
+export function readPlaylistHistoryTombstones(): Record<string, number> {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return {};
+    const raw: unknown = JSON.parse(
+      window.localStorage.getItem(PLAYLIST_HISTORY_TOMBSTONES_KEY) ?? "{}",
+    );
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    const tombstones: Record<string, number> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (!key.startsWith(PLAYLIST_HISTORY_PREFIX) || key.length > MAX_ID_LENGTH) continue;
+      if (typeof value !== "number" || !Number.isFinite(value) || value < 0) continue;
+      tombstones[key] = value;
+    }
+    return tombstones;
+  } catch {
+    return {};
+  }
+}
+
+export function writePlaylistHistoryTombstones(tombstones: Record<string, number>): void {
+  try {
+    if (typeof window === "undefined" || !("localStorage" in window)) return;
+    window.localStorage.setItem(PLAYLIST_HISTORY_TOMBSTONES_KEY, JSON.stringify(tombstones));
+  } catch {
+    // Best effort: the next write still filters with whatever is readable.
+  }
+}
+
+/** Returns the same object when no key is tombstoned, so callers can skip a write. */
+export function applyPlaylistHistoryTombstones(
+  history: ListeningHistory,
+  tombstones: Record<string, number>,
+): ListeningHistory {
+  let next = history;
+  for (const key of Object.keys(tombstones)) {
+    if (!key.startsWith(PLAYLIST_HISTORY_PREFIX) || !Object.hasOwn(next, key)) continue;
+    if (next === history) next = { ...history };
+    delete next[key];
+  }
+  return next;
+}
 
 interface PendingPause {
   el: HTMLAudioElement;
@@ -295,13 +369,45 @@ export function useAudioPlayer(options: Options = {}) {
     similar: EMPTY_SIMILAR_POOL,
   });
 
+  /**
+   * Persists a history snapshot without losing another tab's writes.
+   *
+   * The latest stored snapshot and the in-memory ref are merged first, then
+   * any explicitly removed keys and playlist tombstones are applied. Every
+   * writer goes through here so a stale tab cannot restore a dropped entry.
+   */
+  const persistListeningHistory = useCallback(
+    (next: ListeningHistory, removedKeys: string[] = []): ListeningHistory => {
+      const tombstones = readPlaylistHistoryTombstones();
+      const merged = mergeListeningHistorySnapshots(
+        loadListeningHistory(),
+        listeningHistoryRef.current,
+        next,
+      );
+      for (const key of removedKeys) delete merged[key];
+      const filtered = applyPlaylistHistoryTombstones(merged, tombstones);
+      listeningHistoryRef.current = filtered;
+      setListeningHistory(filtered);
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(filtered));
+      } catch {
+        /* Keep session history if storage is unavailable. */
+      }
+      return filtered;
+    },
+    [],
+  );
+
   useEffect(() => {
     let cancelled = false;
     void Promise.resolve().then(() => {
       if (cancelled) return;
       const stored = loadListeningHistory();
-      listeningHistoryRef.current = stored;
-      setListeningHistory(stored);
+      const tombstones = readPlaylistHistoryTombstones();
+      const cleaned = applyPlaylistHistoryTombstones(stored, tombstones);
+      listeningHistoryRef.current = cleaned;
+      setListeningHistory(cleaned);
+      if (cleaned !== stored) persistListeningHistory(cleaned);
       const storedShuffle = loadShuffleMode();
       shuffleModeRef.current = storedShuffle;
       setShuffleMode(storedShuffle);
@@ -311,20 +417,25 @@ export function useAudioPlayer(options: Options = {}) {
       modesLoadedRef.current = true;
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [persistListeningHistory]);
 
   const recordListening = useCallback((id: string, counted: boolean, seconds = 30, track?: Track) => {
-    const previous = listeningHistoryRef.current[id];
-    const next = { ...listeningHistoryRef.current, [id]: {
+    const tombstones = readPlaylistHistoryTombstones();
+    // A deleted playlist must not come back through the context still playing.
+    if (id.startsWith(PLAYLIST_HISTORY_PREFIX) && Object.hasOwn(tombstones, id)) return;
+    const base = applyPlaylistHistoryTombstones(
+      mergeListeningHistorySnapshots(loadListeningHistory(), listeningHistoryRef.current),
+      tombstones,
+    );
+    const previous = base[id];
+    const next = { ...base, [id]: {
       count: (previous?.count ?? 0) + (counted ? 1 : 0), lastPlayed: Date.now(),
     } };
-    listeningHistoryRef.current = next;
-    setListeningHistory(next);
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
+    persistListeningHistory(next);
     if (counted && !id.startsWith(PLAYLIST_HISTORY_PREFIX)) {
       try { saveWrappedYearly(addYearlyListen(loadWrappedYearly(), id, Date.now(), seconds, track)); } catch { /* Wrapped stays optional. */ }
     }
-  }, []);
+  }, [persistListeningHistory]);
 
   const recordNonMusicSeconds = useCallback((seconds: number): boolean => {
     if (!Number.isFinite(seconds) || seconds <= 0) return false;
@@ -414,14 +525,8 @@ export function useAudioPlayer(options: Options = {}) {
       ...Object.entries(merged).filter(([id]) => own.has(id)),
       ...arrivals,
     ]);
-    listeningHistoryRef.current = trimmed;
-    setListeningHistory(trimmed);
-    try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(trimmed));
-    } catch {
-      /* Keep session history if storage is unavailable. */
-    }
-  }, []);
+    persistListeningHistory(trimmed);
+  }, [persistListeningHistory]);
 
   // Likes, lists and remixes already follow a track id rename; the listening
   // counts have to move with them, otherwise the song leaves Most Listened
@@ -438,12 +543,16 @@ export function useAudioPlayer(options: Options = {}) {
     if (appliedHistoryMappingRef.current === signature) return;
     appliedHistoryMappingRef.current = signature;
     // Storage is the source of truth; the ref is still empty before hydration.
-    const base = { ...loadListeningHistory(), ...listeningHistoryRef.current };
+    const base = mergeListeningHistorySnapshots(
+      loadListeningHistory(),
+      listeningHistoryRef.current,
+    );
     const next = remapListeningHistoryKeys(base, historyMapping);
     if (next) {
-      listeningHistoryRef.current = next;
-      setListeningHistory(next);
-      try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
+      // A rename removes the old key; the merge in persist must not bring it
+      // back from a stale snapshot.
+      const removed = Object.keys(historyMapping).filter((from) => !Object.hasOwn(next, from));
+      persistListeningHistory(next, removed);
     }
     const nextYearly = remapWrappedYearlyKeys(loadWrappedYearly(), historyMapping);
     if (nextYearly) saveWrappedYearly(nextYearly);
@@ -452,27 +561,65 @@ export function useAudioPlayer(options: Options = {}) {
     if (musicPending.id) musicPending.id = historyMapping[musicPending.id] ?? musicPending.id;
     const otherPending = nonMusicPendingRef.current;
     if (otherPending.id) otherPending.id = historyMapping[otherPending.id] ?? otherPending.id;
-  }, [historyMapping]);
+  }, [historyMapping, persistListeningHistory]);
 
   // A deleted playlist must leave the listening history for good: the player
   // rewrites the whole history from its ref on the next play, so clearing
-  // storage alone would resurrect the key.
+  // storage alone would resurrect the key. The tombstone also reaches the
+  // other tabs, whose refs still hold the old snapshot.
   useEffect(() => {
     const handlePlaylistDeleted = (event: Event) => {
       const detail = (event as CustomEvent<{ playlistId?: unknown }>).detail;
       const playlistId = typeof detail?.playlistId === "string" ? detail.playlistId : "";
       if (!playlistId) return;
       const key = `${PLAYLIST_HISTORY_PREFIX}${playlistId}`;
-      if (!Object.hasOwn(listeningHistoryRef.current, key)) return;
+      const tombstones = readPlaylistHistoryTombstones();
+      if (!Object.hasOwn(tombstones, key)) {
+        tombstones[key] = Date.now();
+        writePlaylistHistoryTombstones(tombstones);
+      }
       const next = { ...listeningHistoryRef.current };
       delete next[key];
-      listeningHistoryRef.current = next;
-      setListeningHistory(next);
-      try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* Keep session history if storage is unavailable. */ }
+      persistListeningHistory(next, [key]);
     };
     window.addEventListener("turkify-playlist-deleted", handlePlaylistDeleted);
     return () => window.removeEventListener("turkify-playlist-deleted", handlePlaylistDeleted);
-  }, []);
+  }, [persistListeningHistory]);
+
+  // History is written as a full snapshot, so a second tab can otherwise
+  // overwrite counts with its older copy. Merge on every storage event and
+  // keep the higher count / later timestamp for each track.
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === HISTORY_KEY) {
+        const tombstones = readPlaylistHistoryTombstones();
+        const merged = mergeListeningHistorySnapshots(
+          listeningHistoryRef.current,
+          loadListeningHistory(),
+        );
+        const next = applyPlaylistHistoryTombstones(merged, tombstones);
+        listeningHistoryRef.current = next;
+        setListeningHistory(next);
+        return;
+      }
+      if (event.key !== PLAYLIST_HISTORY_TOMBSTONES_KEY) return;
+      const tombstones = readPlaylistHistoryTombstones();
+      const merged = mergeListeningHistorySnapshots(
+        listeningHistoryRef.current,
+        loadListeningHistory(),
+      );
+      const next = applyPlaylistHistoryTombstones(merged, tombstones);
+      const removed = Object.keys(merged).filter((key) => !Object.hasOwn(next, key));
+      if (removed.length > 0) {
+        persistListeningHistory(next, removed);
+      } else {
+        listeningHistoryRef.current = next;
+        setListeningHistory(next);
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [persistListeningHistory]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const queueRef = useRef<Track[]>([]);
   /** "Add to queue" songs, kept apart from the list (see play-queue.ts). */
@@ -1999,7 +2146,7 @@ export function useAudioPlayer(options: Options = {}) {
       return;
     }
     const pool = options.pool ?? [];
-    const track = resolvePlaybackTrack(stored, pool);
+    const track = resolvePlaybackTrack(stored, pool, options.idMapping);
     if (!track) {
       clearPlaybackSession();
       restoredSessionRef.current = true;

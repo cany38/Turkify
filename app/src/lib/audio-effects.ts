@@ -317,6 +317,18 @@ export function isDefaultRemix(settings: RemixSettings): boolean {
   );
 }
 
+/**
+ * Whether the bass/reverb/limiter/ceiling path can stay bypassed.
+ *
+ * Speed is applied by the media element or buffer source, never by this
+ * graph, so a speed-only remix must not open the effect path: doing that
+ * routes the sound through the limiter and the 0.88 effect ceiling for no
+ * reason and makes an exported file quieter than what was playing.
+ */
+export function shouldBypassEffectPath(settings: RemixSettings, leveler = false): boolean {
+  return !leveler && settings.reverb === 0 && settings.bass === 0;
+}
+
 /** Returns null on invalid/missing fields; never accepts a broken value silently. */
 export function readStoredRemix(): RemixSettings | null {
   try {
@@ -1039,7 +1051,7 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     const master = Math.pow(10, -bassDb / 30);
     // The leveler lives on the effect path, so it keeps that path in use.
     const leveling = levelerOn && levelerNode !== null;
-    const shouldBypass = isDefaultRemix(next) && !leveling;
+    const shouldBypass = shouldBypassEffectPath(next, leveling);
     const bypassTarget = shouldBypass ? 1 : 0;
     const effectTarget = shouldBypass ? 0 : 1;
     const wantEffect = !shouldBypass;
