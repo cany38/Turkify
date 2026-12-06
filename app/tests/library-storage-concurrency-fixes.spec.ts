@@ -85,27 +85,29 @@ test.describe("BUG #122: .bak auto-recovery on JSON corruption", () => {
   });
 
   test("device-store recovers from .bak when device file is 0 bytes or corrupted", async () => {
-    const { resolveDataDir } = await import("../src/lib/data-dir");
-    const dataDir = resolveDataDir();
+    const dataDir = await makeTempDir("turkify-bug122-dev-");
+    const previousDataDir = process.env.TURKIFY_DATA_DIR;
+    process.env.TURKIFY_DATA_DIR = dataDir;
     const target = path.join(dataDir, DEVICE_STORE_FILE);
-
-    // Save initial state
-    await writeDevices({
-      devices: [{ id: "dev-1", name: "PC", url: "http://192.168.1.50:3400", token: "tok-1" }],
-    });
-    // Second write to ensure .bak exists
-    await writeDevices({
-      devices: [{ id: "dev-1", name: "PC", url: "http://192.168.1.50:3400", token: "tok-1" }],
-    });
-
     try {
+      // Save initial state
+      await writeDevices({
+        devices: [{ id: "dev-1", name: "PC", url: "http://192.168.1.50:3400", token: "tok-1" }],
+      });
+      // Second write to ensure .bak exists
+      await writeDevices({
+        devices: [{ id: "dev-1", name: "PC", url: "http://192.168.1.50:3400", token: "tok-1" }],
+      });
+
       // Corrupt target to 0 bytes
       await fs.writeFile(target, "", "utf8");
 
       const read = await readDevices();
       expect(read.devices.some((d) => d.id === "dev-1")).toBe(true);
     } finally {
-      // clean up test artifacts
+      if (previousDataDir === undefined) delete process.env.TURKIFY_DATA_DIR;
+      else process.env.TURKIFY_DATA_DIR = previousDataDir;
+      await fs.rm(dataDir, { recursive: true, force: true });
     }
   });
 });
