@@ -116,3 +116,69 @@ test("the track list carries each song's record, so its likes and lists still ma
   });
 });
 
+test("concurrent token creation returns one value and matches the file", async () => {
+  const { ensureLanShareToken, readLanShareToken } = await import("../src/lib/share-server");
+  await fs.rm(path.join(dataDir, ".runtime"), { recursive: true, force: true });
+
+  const values = await Promise.all(
+    Array.from({ length: 8 }, () => ensureLanShareToken()),
+  );
+
+  expect(new Set(values).size).toBe(1);
+  expect(await readLanShareToken()).toBe(values[0]);
+});
+
+test("a partial token file is repaired and the returned token matches the file", async () => {
+  const { ensureLanShareToken, readLanShareToken } = await import("../src/lib/share-server");
+  const runtime = path.join(dataDir, ".runtime");
+  await fs.mkdir(runtime, { recursive: true });
+  await fs.writeFile(path.join(runtime, "lan-token"), "short", "utf8");
+
+  const token = await ensureLanShareToken();
+
+  expect(token).toMatch(/^[A-Za-z0-9_-]{16,256}$/);
+  expect(await readLanShareToken()).toBe(token);
+  expect((await fs.readdir(runtime)).filter((name) => name.includes(".tmp-"))).toEqual([]);
+});
+
+test("starting an already running gateway repairs the on-disk sharing flag", async () => {
+  const { shareGatewayRunning, startShareGateway, stopShareGateway } = await import(
+    "../src/lib/share-gateway"
+  );
+  const { readLanShareState, writeLanShareState } = await import("../src/lib/share-server");
+  const port = 46000 + (process.pid % 500);
+
+  try {
+    await startShareGateway(port);
+    expect(shareGatewayRunning()).toBe(true);
+    await writeLanShareState(false);
+
+    await startShareGateway(port);
+
+    expect(shareGatewayRunning()).toBe(true);
+    expect((await readLanShareState()).enabled).toBe(true);
+  } finally {
+    await stopShareGateway();
+  }
+  expect((await readLanShareState()).enabled).toBe(false);
+});
+
+test("overlapping stop and start leave the socket and disk state consistent", async () => {
+  const { shareGatewayRunning, startShareGateway, stopShareGateway } = await import(
+    "../src/lib/share-gateway"
+  );
+  const { readLanShareState } = await import("../src/lib/share-server");
+  const port = 46500 + (process.pid % 500);
+
+  await startShareGateway(port);
+  try {
+    for (let round = 0; round < 5; round += 1) {
+      await Promise.all([stopShareGateway(), startShareGateway(port)]);
+      expect(shareGatewayRunning()).toBe(true);
+      expect((await readLanShareState()).enabled).toBe(true);
+    }
+  } finally {
+    await stopShareGateway();
+  }
+});
+

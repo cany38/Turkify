@@ -4,10 +4,13 @@ import { parseAudioFormat } from "../../../lib/audio-format";
 import { cleanTrackRemixMap, sanitizeEq, sanitizeRemix, isDefaultEq, isDefaultRemix } from "../../../lib/audio-effects";
 import { VIDEO_SPEED_MAX } from "../../../lib/podcast";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
+import { isHostRequest } from "../../../lib/host-access";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
+import { readLanShareState } from "../../../lib/share-server";
 import { clearStagedSettings, stageSettings, stagedSettings, type StagedBundle } from "../../../lib/staged-settings";
 import { readSharedSettings } from "../../../lib/transfer";
 import { isValidYoutubeKey } from "../../../lib/youtube-key";
+import { cleanWrappedTransferFields } from "../../../lib/wrapped-transfer";
 
 export const dynamic = "force-dynamic";
 
@@ -17,12 +20,11 @@ const NO_STORE = { "Cache-Control": "no-store" };
  * Settings staging for device transfer. Keys and settings live only in this
  * computer's browser, so every open Turkify page stages a validated copy here
  * (PUT, host-only) and keeps it current. GET goes through the pairing gate, so
- * only a paired device reads it. The gate is the pairing cookie, not the
- * sharing switch: a transfer pulls from this server's own port, which stays
- * reachable in LAN mode with the share gateway closed. Memory only: it lasts
- * until the server stops.
+ * only a paired device reads it. In LAN mode a non-host reader also needs the
+ * sharing switch on: pairing alone must not expose API keys after the owner
+ * turned sharing off. Memory only: it lasts until the server stops.
  */
-const MAX_HISTORY_ENTRIES = 500;
+const MAX_HISTORY_ENTRIES = 5_000;
 // Long enough for a `disk-<file name>` id (Windows file names reach 255
 // characters); a lower cap silently dropped long-named tracks.
 const MAX_ID_LENGTH = 512;
@@ -55,6 +57,9 @@ function cleanRemix(value: unknown): StagedBundle["remix"] {
  * from, which is why a pull from a phone arrived with no API keys at all.
  */
 export async function GET(request: NextRequest) {
+  if (!isHostRequest(request.cookies) && !(await readLanShareState()).enabled) {
+    return NextResponse.json({ error: "Paylasim kapali." }, { status: 403, headers: NO_STORE });
+  }
   // Two different questions share this route, and answering both with one
   // bundle was the bug: this device's own page kept getting its own staged
   // snapshot back - empty on a fresh machine - so a pulled bundle full of
@@ -122,6 +127,7 @@ export async function PUT(request: NextRequest) {
   if (Object.keys(trackRemix).length > 0) bundle.trackRemix = trackRemix;
   const history = cleanHistory(source.history);
   if (history && Object.keys(history).length > 0) bundle.history = history;
+  Object.assign(bundle, cleanWrappedTransferFields(source));
 
   // Everything at its default and no key: there is nothing to hand over, which
   // is not an error. The earlier bundle goes too - it used to linger, so a key
