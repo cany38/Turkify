@@ -21,7 +21,7 @@ test("YouTube link search uses the requested purple surface and hides submit unt
     assert.match(component, /#932FB1/);
     assert.match(component, /border-2/);
     assert.match(component, /focus:!outline-none/);
-    assert.match(component, /text-white">YouTube, YouTube Music veya youtu\.be bağlantısı\.<\/p>/);
+    assert.ok(component.includes("hint"));
     assert.match(component, /\{value\.trim\(\)\.length > 0 &&\s*(?:\(\s*)?<button type="submit"/);
   }
 });

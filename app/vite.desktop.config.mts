@@ -6,6 +6,9 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+const outDir = process.env.TURKIFY_DESKTOP_OUT_DIR
+  ? path.resolve(process.env.TURKIFY_DESKTOP_OUT_DIR)
+  : path.resolve(root, "dist-desktop");
 
 export default defineConfig({
   root,
@@ -14,9 +17,9 @@ export default defineConfig({
     {
       name: "desktop-index-html",
       writeBundle() {
-        const from = path.resolve(root, "dist-desktop/desktop.html");
+        const from = path.resolve(outDir, "desktop.html");
         if (fs.existsSync(from)) {
-          fs.renameSync(from, path.resolve(root, "dist-desktop/index.html"));
+          fs.renameSync(from, path.resolve(outDir, "index.html"));
         }
       },
     },
@@ -27,7 +30,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: path.resolve(root, "dist-desktop"),
+    outDir,
     emptyOutDir: true,
     rollupOptions: {
       input: path.resolve(root, "desktop.html"),

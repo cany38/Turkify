@@ -7,8 +7,24 @@ import { mergeLibraryStates, pendingTransfers, sweepPartials } from "../src/lib/
 import { alignTrackIds } from "../src/lib/transfer";
 import { saveTrackMetaEntry, readTrackMeta } from "../src/lib/track-meta";
 
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+test.afterEach(async () => {
+  await Promise.all(
+    tempDirs.splice(0).map((dir) =>
+      fs.rm(dir, { recursive: true, force: true }).catch(() => undefined),
+    ),
+  );
+});
+
 test("BUG-43: sweep keeps a real song whose name carries .part-", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "turkify-bug43-"));
+  const dir = await makeTempDir("turkify-bug43-");
   await fs.writeFile(path.join(dir, "sevdigim.part-anisi.mp3"), "real song");
   await fs.writeFile(path.join(dir, "sarki.mp3.part-9999-12345678-1234-1234-1234-123456789012"), "half");
   await fs.writeFile(path.join(dir, "normal.mp3"), "whole");
@@ -44,7 +60,7 @@ test("BUG-88a: twin with same externalId under another name is not queued", () =
 });
 
 test("BUG-88b: second remote copy cannot remap an already-claimed file", async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "turkify-bug88-"));
+  const dir = await makeTempDir("turkify-bug88-");
   await saveTrackMetaEntry(
     "9f3a.m4a",
     { title: "Dudu", artist: "Tarkan", album: "", libraryId: "lib-a", externalId: "youtube-xyz", updatedAt: 1 },

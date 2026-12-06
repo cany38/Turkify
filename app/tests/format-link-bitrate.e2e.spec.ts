@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type TestInfo } from "@playwright/test";
 
 const VIDEO_URL = "https://www.youtube.com/watch?v=VHXsXcqwOCk&pp=ygUKY2F0aGVkcmFsIA%3D%3D";
 const CACHE_KEY = "opus:youtube-VHXsXcqwOCk";
@@ -43,7 +43,7 @@ async function prepare(page: Page, codecOnly: boolean) {
   );
 }
 
-async function expectMeasuredBadge(page: Page) {
+async function expectMeasuredBadge(page: Page, testInfo: TestInfo) {
   await page.goto("/");
   await page.getByRole("button", { name: "Ara", exact: true }).click();
   await page.locator("#youtube-link-input").fill(VIDEO_URL);
@@ -52,19 +52,19 @@ async function expectMeasuredBadge(page: Page) {
   await expect(row).toBeVisible({ timeout: 60_000 });
   await expect(row).toContainText(/OPUS\s*\d+k/, { timeout: 120_000 });
   await page.screenshot({
-    path: "C:/Users/canyi/Desktop/opencode projeler/Turkify/_shell-test/shots/b1b-rozet.png",
+    path: testInfo.outputPath("b1b-rozet.png"),
     fullPage: true,
   });
 }
 
-test("pasted YouTube link shows the measured codec bitrate", async ({ page }) => {
+test("pasted YouTube link shows the measured codec bitrate", async ({ page }, testInfo) => {
   test.setTimeout(200_000);
   await prepare(page, false);
-  await expectMeasuredBadge(page);
+  await expectMeasuredBadge(page, testInfo);
 });
 
-test("a codec-only cached value is retried and replaced with the measured bitrate", async ({ page }) => {
+test("a codec-only cached value is retried and replaced with the measured bitrate", async ({ page }, testInfo) => {
   test.setTimeout(200_000);
   await prepare(page, true);
-  await expectMeasuredBadge(page);
+  await expectMeasuredBadge(page, testInfo);
 });

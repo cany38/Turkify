@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
+import { NextRequest } from "next/server";
+
+import { config as proxyConfig, proxy } from "../src/proxy";
 
 /** Uygulamadan yukari yuruyup kardes platformlari barindiran calisma alani kokunu bulur. */
 function findRepoRoot(start: string): string {
@@ -42,12 +45,34 @@ test("image optimization stays off, or the LAN pairing gate breaks every image",
   }
 });
 
-test("the pairing gate leaves Next's own build assets alone", () => {
-  const proxy = fs.readFileSync(path.resolve(__dirname, "../src/proxy.ts"), "utf8");
-  // _next/static must stay out of the matcher: those chunks carry no user data
-  // and gating them only adds a cookie check to every asset request.
-  expect(proxy).toContain("_next/static");
-  // The page itself and the manifest must stay inside it - the manifest holds
-  // the pairing token, so an unpaired device may never read it.
-  expect(proxy).not.toContain('matcher: "/api/:path*"');
+test("the pairing gate keeps the manifest and app shell behind pairing", () => {
+  const previous = process.env.TURKIFY_LAN_TOKEN;
+  process.env.TURKIFY_LAN_TOKEN = "lan-secret";
+  try {
+    const matcher = new RegExp(`^${proxyConfig.matcher}$`);
+    expect(matcher.test("/")).toBe(true);
+    expect(matcher.test("/manifest.webmanifest")).toBe(true);
+    expect(matcher.test("/_next/static/chunks/app.js")).toBe(false);
+    expect(matcher.test("/_next/image")).toBe(false);
+    expect(matcher.test("/favicon.ico")).toBe(false);
+
+    for (const path of ["/", "/manifest.webmanifest"]) {
+      const unpaired = proxy(
+        new NextRequest(`http://localhost${path}`, {
+          headers: { Host: "localhost" },
+        }),
+      );
+      expect(unpaired.status).toBe(403);
+
+      const paired = proxy(
+        new NextRequest(`http://localhost${path}`, {
+          headers: { Host: "localhost", Cookie: "turkify_lan=lan-secret" },
+        }),
+      );
+      expect(paired.status).toBe(200);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TURKIFY_LAN_TOKEN;
+    else process.env.TURKIFY_LAN_TOKEN = previous;
+  }
 });

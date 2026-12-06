@@ -1,6 +1,6 @@
 {
   "name": "app",
-  "version": "1.5.6",
+  "version": "1.5.7",
   "private": true,
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1 --port 3400",
@@ -8,10 +8,11 @@
     "start": "next start --hostname 127.0.0.1 --port 3400",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "playwright test --project=unit --project=unit-isolated",
-    "test:unit": "playwright test --project=unit --project=unit-isolated",
+    "test": "playwright test --project=unit --project=unit-isolated && npm run test:node",
+    "test:unit": "playwright test --project=unit --project=unit-isolated && npm run test:node",
+    "test:node": "node scripts/run-node-tests.mjs",
     "test:e2e": "playwright test --project=e2e",
-    "test:all": "playwright test",
+    "test:all": "playwright test && npm run test:node",
     "test:codec": "playwright test tests/audio-format.spec.ts tests/library-identity.spec.ts --workers=1",
     "test:codec-ui": "playwright test tests/codec-settings.e2e.spec.ts --workers=1",
     "desktop:build": "vite build --config vite.desktop.config.mts"

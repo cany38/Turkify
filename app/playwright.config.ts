@@ -1,6 +1,14 @@
 import { defineConfig } from "@playwright/test";
+import path from "node:path";
 
 const testPort = process.env.TURKIFY_TEST_PORT ?? "3400";
+const testUrl = `http://localhost:${testPort}`;
+const testDataDir = path.resolve(__dirname, ".test-data");
+// Test files historically carried their own fallback ports (3410/3413), which
+// could point at an unrelated app. Publish the resolved server origin so every
+// E2E target follows this config and the chosen TURKIFY_TEST_PORT.
+process.env.TURKIFY_TEST_URL ??= testUrl;
+process.env.TURKIFY_E2E_URL ??= testUrl;
 process.env.NEXT_PUBLIC_TURKIFY_ACCESS_GATE_TEST = "1";
 process.env.TURKIFY_ACCESS_GATE_URL = `http://localhost:${testPort}/?access-gate-e2e=1`;
 
@@ -23,7 +31,7 @@ export default defineConfig({
   testDir: "tests",
   workers: 1,
   reporter: "line",
-  use: { baseURL: `http://localhost:${testPort}` },
+  use: { baseURL: testUrl },
   projects: [
     // share-gateway.spec.ts points the data folder at a throwaway one, which
     // only works in a worker that has not loaded the Musics path yet; in the
@@ -37,11 +45,14 @@ export default defineConfig({
     { name: "e2e", testMatch: /(\.e2e\.spec\.ts|wrapped-ui\.spec\.ts)$/ },
   ],
   // `.e2e.spec.ts` dosyalari calisan bir dev sunucusuna karsi kosar; asagidaki
-  // `webServer` onu kendisi baslatir (zaten acik bir sunucu varsa onu kullanir).
+  // `webServer` onu kendisi baslatir. Baska bir uygulamanin portunu sessizce
+  // kullanmamak icin mevcut sunucuya baglanilmaz; TURKIFY_TEST_PORT benzersiz
+  // secilmeli.
   webServer: {
     command: `npx next dev --webpack --hostname 127.0.0.1 --port ${testPort}`,
-    url: `http://localhost:${testPort}`,
-    reuseExistingServer: true,
+    url: testUrl,
+    reuseExistingServer: false,
     timeout: 120_000,
+    env: { ...process.env, TURKIFY_DATA_DIR: testDataDir, TURKIFY_LAN_TOKEN: "", TURKIFY_HOST_TOKEN: "" },
   },
 });

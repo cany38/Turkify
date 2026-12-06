@@ -178,7 +178,11 @@ test("a failed install keeps the exact reason on screen and drops the progress b
   await markDesktop(page);
   await serveStatus(page, AVAILABLE);
   await page.route("**/api/update/install", (route) =>
-    route.fulfill({ status: 500, json: { error: "signature verification failed" } }),
+    route.fulfill({
+      status: 200,
+      contentType: "application/x-ndjson",
+      body: '{"phase":"error","error":"signature verification failed"}\n',
+    }),
   );
   await page.goto(APP_URL);
   await openSettings(page);
@@ -192,6 +196,51 @@ test("a failed install keeps the exact reason on screen and drops the progress b
     page.getByRole("alert").filter({ hasText: "signature verification failed" }),
   ).toBeVisible();
   await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Güncelle", exact: true })).toBeVisible();
+});
+
+test("an install stream without a terminal event is not success", async ({ page }) => {
+  await markDesktop(page);
+  await serveStatus(page, AVAILABLE);
+  await page.route("**/api/update/install", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/x-ndjson",
+      body: '{"phase":"download","downloaded":40,"total":100}\n',
+    }),
+  );
+  await page.goto(APP_URL);
+  await openSettings(page);
+
+  await expect(page.getByRole("heading", CARD)).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Güncelle", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Güncelle", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Update response ended before completion." }),
+  ).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Güncelle", exact: true })).toBeVisible();
+});
+
+test("a schema-less success response is not treated as installed", async ({ page }) => {
+  await markDesktop(page);
+  await serveStatus(page, AVAILABLE);
+  await page.route("**/api/update/install", (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: "{}" }),
+  );
+  await page.goto(APP_URL);
+  await openSettings(page);
+
+  await expect(page.getByRole("heading", CARD)).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Güncelle", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Güncelle", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Update response was not recognized." }),
+  ).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Güncelle", exact: true })).toBeVisible();
 });
 

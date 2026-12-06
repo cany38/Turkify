@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import fs from "node:fs/promises";
+import path from "node:path";
 
 /**
  * The two questions `/api/device-keys` answers, which used to share one answer.
@@ -14,14 +16,33 @@ import { expect, test } from "@playwright/test";
  * remix profiles and an empty Most Played.
  */
 const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3400";
+const sharedSettingsPath = path.resolve(
+  __dirname,
+  "../.test-data/Musics/.turkify-shared-settings.json",
+);
 
 test.use({ channel: "chromium" });
+
+test.beforeAll(async () => {
+  await fs.mkdir(path.dirname(sharedSettingsPath), { recursive: true });
+  await fs.writeFile(
+    sharedSettingsPath,
+    JSON.stringify({
+      audioFormat: "aac",
+      history: { "download-pulled-marker": { count: 7, lastPlayed: 2 } },
+    }),
+  );
+});
+
+test.afterAll(async () => {
+  await fs.rm(sharedSettingsPath, { force: true });
+});
 
 test("the pulled bundle is never shadowed by this device's own staging", async ({ request }) => {
   // Stage something recognisable, as every open page does on its own.
   const staged = await request.put(`${APP_URL}/api/device-keys`, {
     // The route refuses a cross-origin write, as it should.
-    headers: { Origin: APP_URL },
+    headers: { Origin: APP_URL, "x-turkify-client": "1" },
     data: { state: { audioFormat: "opus", history: { "download-staged-marker": { count: 1, lastPlayed: 1 } } } },
   });
   expect(staged.ok()).toBeTruthy();
@@ -34,16 +55,17 @@ test("the pulled bundle is never shadowed by this device's own staging", async (
   const offeredBundle = (await offered.json()).bundle as Record<string, unknown> | null;
   expect(offeredBundle).not.toBeNull();
   expect(Object.keys(offeredBundle!.history as object)).toContain("download-staged-marker");
+  expect(Object.keys(offeredBundle!.history as object)).not.toContain("download-pulled-marker");
 
-  // What this device's own page sees: only what a transfer pulled. On a
-  // machine that has never received one that is null - and null is the right
-  // answer, because the staged marker above must not appear here.
+  // What this device's own page sees: only what a transfer pulled. It must be
+  // the bundle written to disk, not the staged snapshot above.
   const mine = await request.get(`${APP_URL}/api/device-keys?pulled=1`, {
     headers: { "x-turkify-client": "1" },
   });
   expect(mine.ok()).toBeTruthy();
   const pulledBundle = (await mine.json()).bundle as Record<string, unknown> | null;
-  if (pulledBundle?.history) {
-    expect(Object.keys(pulledBundle.history as object)).not.toContain("download-staged-marker");
-  }
+  expect(pulledBundle).not.toBeNull();
+  expect(pulledBundle!.audioFormat).toBe("aac");
+  expect(Object.keys(pulledBundle!.history as object)).toContain("download-pulled-marker");
+  expect(Object.keys(pulledBundle!.history as object)).not.toContain("download-staged-marker");
 });
