@@ -84,9 +84,9 @@
 }
 
 .wrapped-aurora {
-  z-index: -3;
+  z-index: 0;
   overflow: hidden;
-  filter: blur(14px) saturate(1.55);
+  filter: saturate(1.35);
   opacity: 1;
 }
 
@@ -99,6 +99,7 @@
   height: 24%;
   mix-blend-mode: screen;
   pointer-events: none;
+  will-change: transform, opacity;
 }
 
 .wrapped-aurora::before {
@@ -107,7 +108,7 @@
     linear-gradient(101deg, transparent 0 9%, rgba(123, 97, 255, 0.44) 17%, rgba(0, 229, 255, 0.32) 29%, transparent 39% 55%, rgba(109, 255, 138, 0.3) 64%, rgba(255, 107, 157, 0.4) 75%, transparent 87%);
   filter: blur(19px);
   transform: rotate(-8deg);
-  animation: wrapped-ribbon 16s ease-in-out infinite alternate;
+  animation: wrapped-ribbon-top 16s ease-in-out infinite alternate;
 }
 
 .wrapped-aurora::after {
@@ -116,7 +117,7 @@
     linear-gradient(96deg, transparent 0 7%, rgba(0, 229, 255, 0.34) 18%, rgba(123, 97, 255, 0.45) 35%, transparent 48% 58%, rgba(255, 107, 157, 0.34) 68%, rgba(109, 255, 138, 0.34) 80%, transparent 91%);
   filter: blur(24px);
   transform: rotate(6deg);
-  animation: wrapped-ribbon 19s -8s ease-in-out infinite alternate-reverse;
+  animation: wrapped-ribbon-bottom 19s -8s ease-in-out infinite alternate-reverse;
 }
 
 .wrapped-aurora__wave {
@@ -127,6 +128,7 @@
   border-radius: 46%;
   mix-blend-mode: screen;
   animation: wrapped-wave 18s ease-in-out infinite alternate;
+  will-change: transform, opacity;
 }
 
 .wrapped-aurora__wave--one {
@@ -159,7 +161,7 @@
 }
 
 .wrapped-grain {
-  z-index: -2;
+  z-index: 1;
   opacity: 0.12;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.78' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.72'/%3E%3C/svg%3E");
   background-size: 180px 180px;
@@ -259,7 +261,7 @@
 .wrapped-viewport {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 2;
   padding: 0;
 }
 
@@ -489,10 +491,16 @@
   100% { transform: translate3d(-4%, 6%, 0) rotate(-3deg) scale(1.04); }
 }
 
-@keyframes wrapped-ribbon {
-  0% { translate: -2% -3%; scale: 1 0.94; opacity: 0.72; }
-  50% { translate: 3% 2%; scale: 1.04 1.08; opacity: 0.95; }
-  100% { translate: -1% 4%; scale: 0.98 1; opacity: 0.78; }
+@keyframes wrapped-ribbon-top {
+  0% { transform: translate3d(-2%, -3%, 0) rotate(-8deg) scale(1, 0.94); opacity: 0.72; }
+  50% { transform: translate3d(3%, 2%, 0) rotate(-8deg) scale(1.04, 1.08); opacity: 0.95; }
+  100% { transform: translate3d(-1%, 4%, 0) rotate(-8deg) scale(0.98, 1); opacity: 0.78; }
+}
+
+@keyframes wrapped-ribbon-bottom {
+  0% { transform: translate3d(2%, 3%, 0) rotate(6deg) scale(1, 0.94); opacity: 0.72; }
+  50% { transform: translate3d(-3%, -2%, 0) rotate(6deg) scale(1.04, 1.08); opacity: 0.95; }
+  100% { transform: translate3d(1%, -4%, 0) rotate(6deg) scale(0.98, 1); opacity: 0.78; }
 }
 
 @keyframes wrapped-age-wave {
@@ -543,6 +551,7 @@
   margin: 0;
   background: linear-gradient(112deg, #fff 4%, #c8b6ff 29%, #a0f0ed 53%, #ffcad4 74%, #d8f8b7 94%);
   background-clip: text;
+  background-size: 220% 100%;
   color: transparent;
   font-size: clamp(8rem, 28vw, 21rem);
   font-weight: 900;
@@ -554,11 +563,17 @@
 }
 
 .wrapped-slide.is-active .wrapped-year {
-  animation: wrapped-kinetic 900ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation:
+    wrapped-kinetic 900ms 140ms cubic-bezier(0.16, 1, 0.3, 1) both,
+    wrapped-year-shimmer 6s ease-in-out 1.1s infinite alternate;
 }
 
 .wrapped-slide.is-active .wrapped-total__number {
-  animation: wrapped-count-in 800ms 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: wrapped-count-in 800ms 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.wrapped-slide.is-active .wrapped-facts {
+  animation: wrapped-count-in 800ms 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .wrapped-total {
@@ -608,9 +623,14 @@
 }
 
 @keyframes wrapped-kinetic {
-  0% { opacity: 0; transform: translate3d(-0.08em, 0.12em, 0) skewY(5deg) scale(0.9); filter: blur(18px); }
-  60% { opacity: 1; filter: blur(0); }
-  100% { opacity: 1; transform: none; filter: blur(0); }
+  0% { opacity: 0; transform: translate3d(0, 26px, 0) skewY(4deg) scale(0.86); }
+  60% { opacity: 1; }
+  100% { opacity: 1; transform: none; }
+}
+
+@keyframes wrapped-year-shimmer {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 100% 50%; }
 }
 
 @keyframes wrapped-count-in {
@@ -991,6 +1011,7 @@
   width: 43%;
   flex-direction: column;
   gap: 6px;
+  --collage-rot: 0deg;
   animation: wrapped-collage-in 760ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
@@ -998,21 +1019,24 @@
   z-index: 1;
   top: 12%;
   left: 3%;
-  transform: rotate(-8deg);
+  --collage-rot: -8deg;
+  transform: rotate(var(--collage-rot));
 }
 
 .wrapped-collage__card--2 {
   z-index: 3;
   top: 2%;
   left: 29%;
-  transform: rotate(2deg);
+  --collage-rot: 2deg;
+  transform: rotate(var(--collage-rot));
 }
 
 .wrapped-collage__card--3 {
   z-index: 2;
   top: 18%;
   right: 0;
-  transform: rotate(9deg);
+  --collage-rot: 9deg;
+  transform: rotate(var(--collage-rot));
 }
 
 .wrapped-collage__cover {
@@ -1200,8 +1224,8 @@
 }
 
 @keyframes wrapped-collage-in {
-  0% { opacity: 0; translate: 0 -35px; scale: 0.9; }
-  100% { opacity: 1; translate: 0 0; scale: 1; }
+  0% { opacity: 0; transform: translate3d(0, -35px, 0) rotate(var(--collage-rot)) scale(0.9); }
+  100% { opacity: 1; transform: translate3d(0, 0, 0) rotate(var(--collage-rot)) scale(1); }
 }
 
 /* Slide 6 - the big 2026 recap */
@@ -1479,7 +1503,65 @@
     width: 100%;
     box-sizing: border-box;
     justify-content: flex-start;
-    padding: calc(68px + 4vh) 15px 140px;
+    padding: calc(max(16px, env(safe-area-inset-top, 0px)) + 56px) 16px calc(max(18px, var(--turkify-safe-bottom, env(safe-area-inset-bottom, 0px))) + 92px);
+  }
+
+  .wrapped-slide__inner > * {
+    margin-top: auto;
+    margin-bottom: auto;
+  }
+
+  .wrapped-intro {
+    width: 100%;
+    padding: 10px 0 14px;
+  }
+
+  .wrapped-year {
+    font-size: clamp(5.8rem, 25vw, 9.5rem);
+  }
+
+  .wrapped-aurora::before,
+  .wrapped-aurora::after {
+    left: -20vw;
+    width: 140vw;
+  }
+
+  .wrapped-aurora::before {
+    top: 15vh;
+    height: 22vh;
+  }
+
+  .wrapped-aurora::after {
+    bottom: 10vh;
+    height: 24vh;
+  }
+
+  .wrapped-aurora__wave--one {
+    top: -12vh;
+    left: -38vw;
+    width: 110vw;
+    height: 62vh;
+  }
+
+  .wrapped-aurora__wave--two {
+    top: 16vh;
+    right: -45vw;
+    width: 105vw;
+    height: 55vh;
+  }
+
+  .wrapped-aurora__wave--three {
+    bottom: -10vh;
+    left: -32vw;
+    width: 100vw;
+    height: 58vh;
+  }
+
+  .wrapped-aurora__wave--four {
+    right: -22vw;
+    bottom: 6vh;
+    width: 85vw;
+    height: 45vh;
   }
 
   .wrapped-top {
@@ -1547,6 +1629,7 @@
   }
 
   .wrapped-controls {
+    bottom: max(18px, var(--turkify-safe-bottom, env(safe-area-inset-bottom, 0px)));
     gap: 6px;
     padding: 5px;
   }
@@ -1565,7 +1648,11 @@
   .wrapped-persona__aura,
   .wrapped-age__halo,
   .wrapped-age__wave,
-  .wrapped-eq i {
+  .wrapped-eq i,
+  .wrapped-year,
+  .wrapped-total__number,
+  .wrapped-facts,
+  .wrapped-collage__card {
     animation: none;
   }
 }
