@@ -6,12 +6,15 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { ReactNode } from "react";
 import {
   DEFAULT_LOCALE,
+  LOCALE_STORAGE_KEY,
   MESSAGES,
+  parseLocale,
   readStoredLocale,
   writeStoredLocale,
 } from "../lib/i18n";
@@ -30,6 +33,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   // First render is always the default language (hydration safety); the
   // stored preference is read after mount and applied.
   const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
+  const localeChosenRef = useRef(false);
 
   // One-time read; no automatic write effect exists, so the stored
   // preference cannot be overwritten before the read lands. Cancellable async
@@ -39,12 +43,30 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
     void Promise.resolve()
       .then(() => readStoredLocale())
       .then((stored) => {
-        if (cancelled) return;
+        if (cancelled || localeChosenRef.current) return;
         if (stored !== null) setLocaleState(stored);
       });
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Another tab changing the language writes the same localStorage key.
+  // Adopt it here too instead of leaving this tab on a stale dictionary.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== LOCALE_STORAGE_KEY) return;
+      try {
+        if (event.storageArea && event.storageArea !== window.localStorage) return;
+      } catch {
+        return;
+      }
+      const next = event.key === null ? readStoredLocale() : parseLocale(event.newValue);
+      localeChosenRef.current = true;
+      setLocaleState(next ?? DEFAULT_LOCALE);
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   // Update the document language when the language changes.
@@ -54,6 +76,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
 
   // Writes happen only on user pick (no read-write race).
   const setLocale = useCallback((next: Locale) => {
+    localeChosenRef.current = true;
     setLocaleState(next);
     writeStoredLocale(next);
   }, []);

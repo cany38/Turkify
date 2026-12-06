@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "../components/wrapped.css";
 
 :root {
   --background: #121212;
@@ -45,10 +46,9 @@ body {
   outline-offset: 2px;
 }
 
-/* Arama kutusu da görünür bir odak halkası taşısın */
+/* Arama kutusunda yeşil odak çerçevesini devre dışı bırak */
 #search-input:focus-visible {
-  outline: 2px solid #1DB954;
-  outline-offset: 2px;
+  outline: none;
 }
 
 /* Range girdileri dokunmatikte rahat olsun */
@@ -63,8 +63,13 @@ input[type="range"] {
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  /* The story timer is 7.5 s; the global 0.01 ms reset must not skip its bar. */
+  .wrapped-progress__line.is-active::after {
+    animation-duration: 7.5s !important;
   }
 }
 
