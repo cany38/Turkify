@@ -261,24 +261,7 @@ export interface Messages {
     pwaImportLibraryFailed: string;
     pwaImportInvalid: string;
     pwaImportFailed: (p: { error: string }) => string;
-    serverTitle: string;
-    serverDescription: string;
-    serverRunning: string;
-    serverStopped: string;
-    serverAddress: string;
-    serverUptime: string;
-    serverVersion: (p: { version: string }) => string;
-    serverStop: string;
-    serverStopTitle: string;
-    serverStopMessage: string;
-    serverStopConfirm: string;
     serverCancel: string;
-    serverStopping: string;
-    serverUnreachable: string;
-    serverJustNow: string;
-    serverUptimeMinutes: (p: { count: number }) => string;
-    serverUptimeHours: (p: { count: number }) => string;
-    serverUptimeDays: (p: { count: number }) => string;
     codecStorageError: string;
     devicesSaveFailed: string;
     devicesSaveFailedWithReason: (p: { reason: string }) => string;
@@ -959,26 +942,9 @@ const TR: Messages = {
     pwaImportInvalid: "Bu dosya bir Turkify aktarım dosyası değil ya da bozuk.",
     pwaImportFailed: ({ error }) =>
       `İçe aktarma durdu: ${error}. Aynı dosyayı yeniden seçersen kaldığı yerden devam eder.`,
-    serverTitle: "Sunucu",
-    serverDescription:
       "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
-    serverRunning: "Çalışıyor",
-    serverStopped: "Durdu",
-    serverAddress: "Adres",
-    serverUptime: "Çalışma süresi",
-    serverVersion: (p) => `Sürüm ${p.version}`,
-    serverStop: "Sunucuyu durdur",
-    serverStopTitle: "Sunucu durdurulsun mu?",
-    serverStopMessage:
       "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
-    serverStopConfirm: "Evet, durdur",
     serverCancel: "Vazgeç",
-    serverStopping: "Durduruluyor…",
-    serverUnreachable: "Sunucuya ulaşılamıyor",
-    serverJustNow: "az önce başladı",
-    serverUptimeMinutes: (p) => `${p.count} dk`,
-    serverUptimeHours: (p) => `${p.count} sa`,
-    serverUptimeDays: (p) => `${p.count} gün`,
   },
   playlistView: {
     fallbackTitle: "Liste",
@@ -1651,26 +1617,9 @@ const EN: Messages = {
     pwaImportInvalid: "This is not a Turkify transfer file, or it is damaged.",
     pwaImportFailed: ({ error }) =>
       `Import stopped: ${error}. Choose the same file again to continue where it left off.`,
-    serverTitle: "Server",
-    serverDescription:
       "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
-    serverRunning: "Running",
-    serverStopped: "Stopped",
-    serverAddress: "Address",
-    serverUptime: "Uptime",
-    serverVersion: (p) => `Version ${p.version}`,
-    serverStop: "Stop the server",
-    serverStopTitle: "Stop the server?",
-    serverStopMessage:
       "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
-    serverStopConfirm: "Yes, stop",
     serverCancel: "Cancel",
-    serverStopping: "Stopping…",
-    serverUnreachable: "Cannot reach the server",
-    serverJustNow: "just started",
-    serverUptimeMinutes: (p) => `${p.count} min`,
-    serverUptimeHours: (p) => `${p.count} h`,
-    serverUptimeDays: (p) => `${p.count} d`,
   },
   playlistView: {
     fallbackTitle: "Playlist",
@@ -2331,26 +2280,9 @@ const AZ: Messages = {
     pwaImportInvalid: "Bu fayl Turkify köçürmə faylı deyil və ya zədələnib.",
     pwaImportFailed: ({ error }) =>
       `İdxal dayandı: ${error}. Eyni faylı yenidən seçsəniz, qaldığı yerdən davam edəcək.`,
-    serverTitle: "Server",
-    serverDescription:
       "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
-    serverRunning: "İşləyir",
-    serverStopped: "Dayanıb",
-    serverAddress: "Ünvan",
-    serverUptime: "İşləmə müddəti",
-    serverVersion: (p) => `Versiya ${p.version}`,
-    serverStop: "Serveri dayandır",
-    serverStopTitle: "Server dayandırılsın?",
-    serverStopMessage:
       "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
-    serverStopConfirm: "Bəli, dayandır",
     serverCancel: "Ləğv et",
-    serverStopping: "Dayandırılır…",
-    serverUnreachable: "Serverə çatmaq olmur",
-    serverJustNow: "indi başlayıb",
-    serverUptimeMinutes: (p) => `${p.count} dəq`,
-    serverUptimeHours: (p) => `${p.count} saat`,
-    serverUptimeDays: (p) => `${p.count} gün`,
   },
   playlistView: {
     fallbackTitle: "Pleylist",
