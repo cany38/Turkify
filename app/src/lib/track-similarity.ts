@@ -146,7 +146,6 @@ export function cleanSeedArtistAndTitle(
     const artistKey = fold(artist);
     const looksLikeChannel =
       isYouTubeLike(track) ||
-      leftKey !== artistKey ||
       /\b(?:topic|vevo|official|records|channel)\b/i.test(originalArtist);
     if (
       leftKey &&
@@ -220,12 +219,14 @@ function artistsOverlap(a: string[], b: string[]): boolean {
 }
 
 function canonicalTitle(value: string): string {
-  return fold(
-    value
-      .replace(/[([{][^)\]}]*[)\]}]/g, " ")
-      .replace(/\s+[-–—|:]\s+.*$/, " ")
-      .replace(/\b(?:feat\.?|ft\.?|featuring)\b.*$/i, " "),
+  const unbracketed = value.replace(/[([{][^)\]}]*[)\]}]/g, " ");
+  const whole = fold(unbracketed.replace(/\b(?:feat\.?|ft\.?|featuring)\b.*$/i, " "));
+  const segments = unbracketed.split(TITLE_SPLIT);
+  if (segments.length <= 1) return whole;
+  const meaningful = segments.filter(
+    (part, index) => index === 0 || !DESCRIPTOR_SEGMENT.test(part.trim()),
   );
+  return fold(meaningful.join(" ").replace(/\b(?:feat\.?|ft\.?|featuring)\b.*$/i, " ")) || whole;
 }
 
 function aliases(track: SimilarityTrack): Set<string> {

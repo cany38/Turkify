@@ -63,6 +63,14 @@ test("style tokens catch slowed, super slowed, reverb and genre decoration", () 
   expect(tokens.has("phonk")).toBe(true);
 });
 
+test("a non-YouTube hyphenated title is not mistaken for a channel upload", () => {
+  const cleaned = cleanSeedArtistAndTitle(
+    track("local", "Earth, Wind & Fire - September", "Covers"),
+  );
+  expect(cleaned.artist).toBe("Covers");
+  expect(cleaned.title).toBe("Earth, Wind & Fire - September");
+});
+
 test("same song recognises another id and a version, but not a different artist", () => {
   const seed = track("a", "Cathedral (Slowed + Reverb)", "Playboi Carti");
   expect(sameSong(seed, track("b", "Cathedral", "playboi carti"))).toBe(true);
