@@ -168,7 +168,18 @@ export function isYoutubeEnforcementSignal(output: string): boolean {
   // A bare "429" also shows up in progress lines ("429.0KiB/s", "429 bytes",
   // "duration: 429"); only an HTTP/status/error context is a real rate-limit
   // signal, the same bound the bot check uses in youtube-cooldown.
-  return /(?:http(?:\s+error)?|status(?:\s+code)?|code|error|returned)\s*:?\s*429\b/.test(lower) ||
-    /http\s+error\s+403/.test(lower) ||
-    /sign in to confirm|not a bot|too many requests|rate limit/.test(lower);
+  // Progress and "[download] Destination: ..." lines can also contain a
+  // user's title ("Rate Limit.m4a"); keep the text markers inside error,
+  // warning, HTTP, or extractor lines so a file name is never a bot wall.
+  const context = lower
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        /^\s*(?:error|warning)\s*:/.test(line) ||
+        /https?:|status(?:\s+code)?|\[youtube\]/.test(line),
+    )
+    .join("\n");
+  return /(?:http(?:\s+error)?|status(?:\s+code)?|code|error|returned)\s*:?\s*429\b/.test(context) ||
+    /http\s+error\s+403/.test(context) ||
+    /sign in to confirm|not a bot|too many requests|rate limit/.test(context);
 }

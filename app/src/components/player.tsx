@@ -56,6 +56,7 @@ import Image from "next/image";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
 import type { ShuffleMode } from "../lib/smart-queue";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
+import { resolvePlaylistMembership } from "./playlist-panel";
 import type { RemixSettings } from "../lib/audio-effects";
 import { DEFAULT_REMIX, heardSeconds, isDefaultRemix, readTrackRemixForTrack } from "../lib/audio-effects";
 import type { RemixExportFormat } from "../lib/remix-export";
@@ -164,6 +165,8 @@ interface PlayerProps {
   onToggleLike: () => void;
   menuPlaylists: Playlist[];
   playlistDurations: Map<string, number>;
+  /** Resolved playlist sizes from the library; raw ids can include stale aliases. */
+  playlistTrackCounts?: Map<string, number>;
   onAddToPlaylist: (playlistId: string, trackId: string) => string;
   onRemoveCurrent: () => void;
   menuDownloadable: boolean;
@@ -219,6 +222,7 @@ export function Player({
   onToggleLike,
   menuPlaylists,
   playlistDurations,
+  playlistTrackCounts,
   onAddToPlaylist,
   onRemoveCurrent,
   menuDownloadable,
@@ -247,6 +251,13 @@ export function Player({
   const visibleSuggestionError = useSuggestionError(suggestionError);
   const max =
     duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
+  // A stream has an object URL and no file name; a downloaded/library track is
+  // resolvable, so its raw catalog id in trackIds is a real membership.
+  const currentTrackOnDisk =
+    currentTrack?.source === "library" ||
+    (currentTrack?.source === "local" &&
+      (currentTrack.fileName !== undefined || currentTrack.objectUrl === undefined));
+  const rawPlaylistTrackIdsVisible = Boolean(currentTrackOnDisk) || menuDownloaded;
 
   const [remixOpen, setRemixOpen] = useState(false);
   const [remixSaveResult, setRemixSaveResult] = useState<{ trackId: string; ok: boolean } | null>(null);
@@ -773,8 +784,8 @@ export function Player({
           )}
         </div>
       )}
-      <div className="mx-auto flex h-16 max-w-6xl items-center gap-3 md:h-20 md:gap-4">
-        <div className="flex min-w-0 flex-1 items-center gap-3 md:max-w-xs">
+      <div className="mx-auto flex min-h-16 max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 py-1 md:h-20 md:flex-nowrap md:gap-4 md:py-0">
+        <div className="flex w-full min-w-0 items-center gap-3 md:w-auto md:max-w-xs md:flex-1">
           {currentTrack ? (
             <>
               <Image
@@ -790,8 +801,8 @@ export function Player({
                 }}
                 className="h-12 w-12 shrink-0 rounded object-cover"
               />
-              <div className="min-w-0">
-                <p className="flex min-w-0 items-center gap-2 text-sm font-medium text-white">
+              <div className="min-w-0 flex-1">
+                <p className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium text-white">
                   <MarqueeText text={currentTrack.title} />
                   {isSmartSuggestion && (
                     <span className="shrink-0 rounded-full bg-[#A855F7]/20 px-2 py-0.5 text-[11px] font-bold text-[#A855F7]">
@@ -813,7 +824,7 @@ export function Player({
           )}
         </div>
 
-        <div className="relative flex flex-col items-center gap-1 md:flex-1">
+        <div className="relative flex w-full min-w-0 flex-col items-center gap-1 md:w-auto md:flex-1">
           {(smartNotices.length > 0 || visibleSuggestionError) && (
             <div
               aria-live="polite"
@@ -838,7 +849,7 @@ export function Player({
               )}
             </div>
           )}
-          <div className="flex items-center gap-1 sm:gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-2">
             {hasVideo && (
               <button
                 type="button"
@@ -1126,15 +1137,23 @@ export function Player({
                       <div className="rounded-md bg-[#181818] p-1">
                         <ul className="plk-scroll flex max-h-52 flex-col gap-0.5 overflow-y-auto">
                           {menuPlaylists.map((p) => {
-                            const contains =
-                              p.trackIds.includes(currentTrack.id) ||
-                              (p.importedTracks ?? []).some((imp) => imp.id === currentTrack.id);
+                            const membership = resolvePlaylistMembership(p, currentTrack, {
+                              rawTrackIdsVisible: rawPlaylistTrackIdsVisible,
+                            });
+                            const contains = membership.contains;
+                            const visibleCount =
+                              playlistTrackCounts?.get(p.id) ?? playlistTrackCount(p);
                             const totalDuration = formatTotalDuration(playlistDurations.get(p.id) ?? 0, locale);
                             return (
                               <li key={p.id}>
                                 <button
                                   type="button"
-                                  onClick={() => setPickerMessage(onAddToPlaylist(p.id, currentTrack.id))}
+                                  onClick={() =>
+                                    setPickerMessage(
+                                      onAddToPlaylist(p.id, membership.toggleId),
+                                    )
+                                  }
+                                  aria-pressed={contains}
                                   className="flex min-h-[48px] w-full items-center gap-3 rounded-md px-2 py-1 text-left transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                                 >
                                   <img
@@ -1148,7 +1167,7 @@ export function Player({
                                       {p.name}
                                     </span>
                                     <span className="block truncate text-xs text-[#B3B3B3]">
-                                      {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
+                                      {t.playlistPanel.trackCount({ count: visibleCount })}
                                       {totalDuration && (
                                         <>
                                           {" "}
@@ -1205,7 +1224,7 @@ export function Player({
               max={Math.max(1, Math.floor(max))}
               step={1}
               value={Math.floor(Math.min(currentTime, Math.max(1, Math.floor(max))))}
-              disabled={!currentTrack || max <= 0}
+              disabled={!currentTrack || max <= 0 || isResolving}
               onChange={(e) => onSeek(Number(e.target.value))}
               className="player-range h-[22px] min-w-0 flex-1 accent-[#1DB954] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
             />
@@ -1263,7 +1282,7 @@ export function Player({
           max={Math.max(1, Math.floor(max))}
           step={1}
           value={Math.floor(Math.min(currentTime, Math.max(1, Math.floor(max))))}
-          disabled={!currentTrack || max <= 0}
+          disabled={!currentTrack || max <= 0 || isResolving}
           onChange={(e) => onSeek(Number(e.target.value))}
           className="h-[22px] min-w-0 flex-1 accent-[#1DB954] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
         />

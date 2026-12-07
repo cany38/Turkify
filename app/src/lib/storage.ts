@@ -5,6 +5,9 @@ import { sanitizePlaylistName } from "./playlist-name";
 
 export const LIBRARY_STORAGE_KEY = "turkify:library:v1";
 export const LIBRARY_STORAGE_VERSION = 1;
+/** Cross-tab signal that the whole local profile was deleted. */
+export const LIBRARY_RESET_KEY = "turkify:data-delete:v1";
+export const LIBRARY_RESET_CHANNEL = "turkify-data-delete";
 /** Marks that old `local-...` ids were moved to their `disk-...` counterparts. */
 export const DISK_ID_MIGRATION_KEY = "turkify:disk-id-migration:v1";
 
@@ -14,6 +17,7 @@ interface StoredLibrary {
   playlists: Playlist[];
   removedTrackIds: string[];
   externalTracks: ExternalTrack[];
+  clearedAt?: number;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -54,8 +58,19 @@ function sanitize(input: LibraryState): StoredLibrary {
     (id) => typeof id === "string" && isPersistableTrackId(id),
   );
   // External copies are not id-based; the whole record is cleaned and moved.
-  const externalTracks = cleanExternalTracks(input.externalTracks);
-  return { version: LIBRARY_STORAGE_VERSION, likedIds, playlists, removedTrackIds, externalTracks };
+  const externalTracks = cleanExternalTracks(input.externalTracks, new Set(likedIds));
+  const clearedAt =
+    typeof input.clearedAt === "number" && Number.isFinite(input.clearedAt) && input.clearedAt > 0
+      ? Math.floor(input.clearedAt)
+      : undefined;
+  return {
+    version: LIBRARY_STORAGE_VERSION,
+    likedIds,
+    playlists,
+    removedTrackIds,
+    externalTracks,
+    ...(clearedAt !== undefined ? { clearedAt } : {}),
+  };
 }
 
 export function loadLibrary(): LibraryState | null {
@@ -74,12 +89,13 @@ export function loadLibrary(): LibraryState | null {
     const removedTrackIds = isStringArray(obj.removedTrackIds)
       ? obj.removedTrackIds
       : [];
-    const cleaned = sanitize({ likedIds, playlists, removedTrackIds, externalTracks: cleanExternalTracks(obj.externalTracks) });
+    const cleaned = sanitize({ likedIds, playlists, removedTrackIds, externalTracks: cleanExternalTracks(obj.externalTracks, new Set(likedIds)), clearedAt: typeof obj.clearedAt === "number" ? obj.clearedAt : undefined });
     return {
       likedIds: cleaned.likedIds,
       playlists: cleaned.playlists,
       removedTrackIds: cleaned.removedTrackIds,
       externalTracks: cleaned.externalTracks,
+      ...(cleaned.clearedAt !== undefined ? { clearedAt: cleaned.clearedAt } : {}),
     };
   } catch {
     // A broken record must not crash the app; ignore.

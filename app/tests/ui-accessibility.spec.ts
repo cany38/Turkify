@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
 
+import fs from "node:fs";
+import path from "node:path";
+
 import { formatAzOrdinal, MESSAGES, parseLocale } from "../src/lib/i18n";
 
 test("locale parsing accepts only supported languages", () => {
@@ -93,4 +96,23 @@ test("Azerbaijani ordinal suffixes follow the final sound", () => {
     expect(formatAzOrdinal(index)).toBe(text);
     expect(MESSAGES.az.wrapped.slideAria({ index })).toBe(`${text} kart`);
   }
+});
+
+function readSource(relativePath: string): string {
+  return fs.readFileSync(path.join(process.cwd(), relativePath), "utf8");
+}
+
+test("update settings scroll uses the reduced-motion preference", () => {
+  const source = readSource("src/components/update-settings.tsx");
+  if (!source.includes("scrollIntoView")) return;
+  expect(source).toContain('window.matchMedia("(prefers-reduced-motion: reduce)").matches');
+  expect(source).toMatch(/behavior:\s*reduceMotion\s*\?\s*"auto"\s*:\s*"smooth"/);
+});
+
+test("queue scrollbar resets Chromium to the custom WebKit style", () => {
+  const css = readSource("src/app/globals.css");
+  if (!css.includes(".queue-scroll")) return;
+  expect(css).toMatch(/\.queue-scroll\s*\{[^}]*scrollbar-width:\s*auto/);
+  expect(css).toMatch(/\.queue-scroll\s*\{[^}]*scrollbar-color:\s*auto/);
+  expect(css).toContain("@supports not selector(::-webkit-scrollbar)");
 });

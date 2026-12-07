@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
+import { randomUUID } from "crypto";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
-import { MUSICS_DIR, claimExclusiveFile, sanitizeMusicFileName } from "../../../../lib/musics-dir";
+import { MUSICS_DIR, moveClaimingName, sanitizeMusicFileName } from "../../../../lib/musics-dir";
 import { hostOnlyRejection } from "../../../../lib/lan-guard";
 import {
   ALLOWED_MEDIA_EXTENSIONS,
@@ -30,6 +31,34 @@ const chunkStateStore = globalThis as typeof globalThis & {
 const nextChunkByUpload =
   chunkStateStore.__turkifyMediaChunkNext ??
   (chunkStateStore.__turkifyMediaChunkNext = new Map<string, { next: number; touchedAt: number }>());
+
+const uploadLockGlobal = globalThis as typeof globalThis & {
+  __turkifyMediaUploadLock?: Promise<void>;
+};
+
+/**
+ * One upload writer at a time. The order check, staging quota check and the
+ * write itself must be one atomic step, otherwise two requests can both pass
+ * the same `next` index or the same free-byte snapshot.
+ */
+async function withMediaUploadLock<T>(run: () => Promise<T>): Promise<T> {
+  const previous = uploadLockGlobal.__turkifyMediaUploadLock ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  uploadLockGlobal.__turkifyMediaUploadLock = tail;
+  await previous;
+  try {
+    return await run();
+  } finally {
+    release();
+    if (uploadLockGlobal.__turkifyMediaUploadLock === tail) {
+      uploadLockGlobal.__turkifyMediaUploadLock = undefined;
+    }
+  }
+}
 
 /** Raised while the body streams past MAX_BYTES; the route answers 413. */
 class BodyTooLargeError extends Error {}
@@ -199,7 +228,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ error: "Geçersiz parça bilgisi." }, { status: 400 });
       }
 
-      const stagingDir = path.join(MUSICS_DIR, ".upload-chunks");
+      return await withMediaUploadLock(async () => {
+        const stagingDir = path.join(MUSICS_DIR, ".upload-chunks");
       await fs.promises.mkdir(stagingDir, { recursive: true });
       const partPath = path.join(stagingDir, `${uploadId}.part`);
       // The order map is kept in step with the staging folder on every chunk,
@@ -282,49 +312,47 @@ export async function POST(request: NextRequest) {
       let name = desired;
       let target = path.join(MUSICS_DIR, desired);
       try {
-        const claimed = await claimExclusiveFile(MUSICS_DIR, desired);
-        name = claimed.name;
+        name = await moveClaimingName(partPath, MUSICS_DIR, desired);
         target = path.join(MUSICS_DIR, name);
-        await pipeline(fs.createReadStream(partPath), claimed.stream);
       } catch (err) {
-        await fs.promises.rm(target, { force: true }).catch(() => undefined);
         throw err;
       } finally {
         await fs.promises.rm(partPath, { force: true }).catch(() => undefined);
       }
 
       return finalizeUploadedTarget(desired, ext, target, name, totalWritten, isVideoHint);
+    });
     }
 
-    // The name is claimed by the exclusive open itself: a parallel upload
-    // holding the same name loses the claim and walks to the next suffix
-    // instead of overwriting or failing.
-    let name = desired;
-    let target = path.join(MUSICS_DIR, desired);
-    let written = 0;
-    let stream: fs.WriteStream | null = null;
-    try {
-      const claimed = await claimExclusiveFile(MUSICS_DIR, desired);
-      name = claimed.name;
-      target = path.join(MUSICS_DIR, name);
-      stream = claimed.stream;
-      written = await streamBodyToFile(body, stream);
-    } catch (err) {
-      // Only this call's own half file goes; the other writer's file, claimed
-      // under its own name, is left alone.
-      if (stream) await fs.promises.rm(target, { force: true }).catch(() => undefined);
-      if (err instanceof BodyTooLargeError) {
-        return NextResponse.json({ error: "Dosya çok büyük." }, { status: 413 });
+    // Write to an unguessable staging file first, then publish the completed
+    // bytes with an atomic claim+rename. A crash mid-upload can never leave a
+    // half-written media file in Musics.
+    return await withMediaUploadLock(async () => {
+      const stagingDir = path.join(MUSICS_DIR, ".upload-chunks");
+      await fs.promises.mkdir(stagingDir, { recursive: true });
+      const temporary = path.join(stagingDir, `${randomUUID()}.tmp`);
+      let name = desired;
+      let target = path.join(MUSICS_DIR, desired);
+      let written = 0;
+      try {
+        const stream = fs.createWriteStream(temporary, { flags: "wx" });
+        written = await streamBodyToFile(body, stream);
+        if (written < 1) {
+          await fs.promises.rm(temporary, { force: true }).catch(() => undefined);
+          return NextResponse.json({ error: "Dosya boş olamaz." }, { status: 400 });
+        }
+        name = await moveClaimingName(temporary, MUSICS_DIR, desired);
+        target = path.join(MUSICS_DIR, name);
+      } catch (err) {
+        await fs.promises.rm(temporary, { force: true }).catch(() => undefined);
+        if (err instanceof BodyTooLargeError) {
+          return NextResponse.json({ error: "Dosya çok büyük." }, { status: 413 });
+        }
+        throw err;
       }
-      throw err;
-    }
 
-    if (written < 1) {
-      await fs.promises.rm(target, { force: true }).catch(() => undefined);
-      return NextResponse.json({ error: "Dosya boş olamaz." }, { status: 400 });
-    }
-
-    return finalizeUploadedTarget(desired, ext, target, name, written, isVideoHint);
+      return finalizeUploadedTarget(desired, ext, target, name, written, isVideoHint);
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: `Klasöre yazılamadı: ${msg.slice(0, 200)}` }, { status: 500 });

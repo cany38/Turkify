@@ -7,7 +7,7 @@ import { useFormatInfo } from "../hooks/use-format-info";
 import type { DownloadState } from "../hooks/use-download";
 import type { DiscoverSide, DiscoverState } from "../hooks/use-discover";
 import type { AudioFormat } from "../lib/audio-format";
-import { buildDiscoverBlocks, type DiscoverBlock } from "../lib/discover";
+import { buildDiscoverBlocks, selectDiscoverShortSide, type DiscoverBlock } from "../lib/discover";
 import { decodeHtmlEntities } from "../lib/html-entities";
 import { sanitizeDownloadStem } from "../lib/media-formats";
 import { DEFAULT_PODCAST_QUALITY, PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
@@ -434,14 +434,9 @@ function Feed({
   const videosPerRow = wide ? 4 : 2;
   const songsPerRow = wide ? 6 : 3;
   // The side that runs out of whole rounds first is the one asked for more.
-  const short: DiscoverSide =
-    videos.length === 0
-      ? "songs"
-      : songs.length === 0
-        ? "videos"
-        : videos.length / (videosPerRow * 2) <= songs.length / (songsPerRow * 2)
-          ? "videos"
-          : "songs";
+  // An enabled but empty side still has paging rights; otherwise its first
+  // failed request would stay invisible until the other side ran dry.
+  const short: DiscoverSide = selectDiscoverShortSide(videos, songs, more);
   const finished = !more[short] || !onLoadMore;
   const blocks = useMemo(
     () => buildDiscoverBlocks(videos, songs, videosPerRow, songsPerRow, finished),

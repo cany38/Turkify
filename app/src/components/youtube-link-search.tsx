@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AudioFormat } from "../lib/audio-format";
 import type { PodcastQuality } from "../lib/podcast";
 import type { ExternalTrack, LocalTrack, Playlist, YoutubeKey } from "../lib/types";
@@ -88,12 +88,27 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
   const [hasSearched, setHasSearched] = useState(false);
   // Concurrent submits (Enter while loading) race; only the latest may paint.
   const requestIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const valueRef = useRef("");
+  const podcastRef = useRef(podcast);
+
+  useEffect(() => {
+    podcastRef.current = podcast;
+    setTrack((current) => (current ? { ...current, podcast } : current));
+  }, [podcast]);
+
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const raw = value.trim();
+    const raw = valueRef.current.trim();
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setHasSearched(true);
     setTrack(null);
     setError(null);
@@ -108,19 +123,23 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
       // if the keyless road fails, so sending it costs nothing.
       const headers: Record<string, string> = {};
       if (youtubeKey?.apiKey) headers["x-youtube-api-key"] = youtubeKey.apiKey;
-      const response = await fetch(`/api/youtube/link?url=${encodeURIComponent(raw)}`, { headers });
+      const response = await fetch(`/api/youtube/link?url=${encodeURIComponent(raw)}`, {
+        headers,
+        signal: controller.signal,
+      });
       const data = await response.json().catch(() => ({})) as { track?: ExternalTrack; error?: string; usedBackupKey?: boolean };
-      if (requestIdRef.current !== requestId) return;
+      if (requestIdRef.current !== requestId || valueRef.current.trim() !== raw) return;
       reportBackupKey(data.usedBackupKey === true);
       if (!response.ok || !data.track || data.track.source !== "youtube") {
         throw new Error(t.fetchError);
       }
-      setTrack(podcast ? { ...data.track, podcast: true } : data.track);
+      setTrack({ ...data.track, podcast: podcastRef.current });
     } catch (err) {
-      if (requestIdRef.current !== requestId) return;
+      if (controller.signal.aborted || requestIdRef.current !== requestId) return;
       setError(err instanceof Error ? err.message : t.fetchError);
     } finally {
       if (requestIdRef.current === requestId) setIsLoading(false);
+      if (abortRef.current === controller) abortRef.current = null;
     }
   };
 
@@ -128,14 +147,26 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
 
   return (
     <div className="mt-4 max-w-3xl rounded-2xl border-2 border-[#932FB1] bg-[#121212] p-3.5">
-      <form onSubmit={submit} className="flex min-h-[50px] items-center gap-2 rounded-xl border-2 border-[#932FB1] bg-[#121212] px-3 transition-colors focus-within:border-[#932FB1]">
+      <form onSubmit={submit} noValidate className="flex min-h-[50px] items-center gap-2 rounded-xl border-2 border-[#932FB1] bg-[#121212] px-3 transition-colors focus-within:border-[#932FB1]">
         <SearchIcon className="h-5 w-5 shrink-0 text-[#C981E3]" />
         <label htmlFor="youtube-link-input" className="sr-only">{t.inputLabel}</label>
         <input
           id="youtube-link-input"
-          type="url"
+          type="text"
+          inputMode="url"
           value={value}
-          onChange={(event) => { setValue(event.target.value); setError(null); setTrack(null); }}
+          onChange={(event) => {
+            const next = event.target.value;
+            valueRef.current = next;
+            requestIdRef.current += 1;
+            abortRef.current?.abort();
+            abortRef.current = null;
+            setValue(next);
+            setError(null);
+            setTrack(null);
+            setIsLoading(false);
+            setHasSearched(false);
+          }}
           placeholder={t.placeholder}
           autoComplete="off"
           className="min-h-[44px] min-w-0 flex-1 appearance-none border-0 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus:!border-0 focus:!outline-none focus:!ring-0"

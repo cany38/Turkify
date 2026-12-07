@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 
 /** The Playwright dev server for this suite; never the user's 3400 install. */
-export const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3410";
+export const APP_URL = process.env.TURKIFY_TEST_URL ?? `http://localhost:${process.env.TURKIFY_TEST_PORT ?? "3400"}`;
 
 /** The card's Releases button must point at the public, unauthenticated page. */
 export const RELEASES_URL = "https://github.com/cany38/Turkify/releases/latest";

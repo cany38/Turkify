@@ -9,6 +9,7 @@ import {
   parseM4aHeader,
   parseVorbisComments,
   parseWavHeader,
+  decodeId3Text,
 } from "../src/lib/track-meta";
 import { sanitizePlaylistName } from "../src/lib/library-store";
 import {
@@ -91,6 +92,32 @@ test.describe("1. Audio Metadata & Duration Fallback (FLAC, M4A, OGG, WAV)", () 
 
     const parsed = parseFlacHeader(buf);
     expect(parsed.duration).toBe(2);
+  });
+
+  test("FLAC totalSamples above 2^31 does not overflow the duration", () => {
+    const buf = Buffer.alloc(42);
+    buf.write("fLaC", 0, "ascii");
+    buf[4] = 0x80;
+    buf[7] = 34;
+    buf[4 + 4 + 10] = 0x0a;
+    buf[4 + 4 + 11] = 0xc4;
+    buf[4 + 4 + 12] = 0x40;
+    // totalSamples = 2^31; b14 carries the high bit that used to go negative.
+    buf[4 + 4 + 13] = 0x00;
+    buf[4 + 4 + 14] = 0x80;
+    buf[4 + 4 + 15] = 0x00;
+    buf[4 + 4 + 16] = 0x00;
+    buf[4 + 4 + 17] = 0x00;
+
+    expect(parseFlacHeader(buf).duration).toBeCloseTo(48_695.77, 2);
+  });
+
+  test("Windows-1254 punctuation and Turkish letters decode together", () => {
+    const decoded = decodeId3Text(
+      Buffer.from([0x80, 0x93, 0x94, 0x96, 0x97, 0x99, 0xd0, 0xfd]),
+      0,
+    );
+    expect(decoded).toBe("€“”–—™Ğı");
   });
 
   test("M4A header parser extracts duration from mvhd atom", () => {

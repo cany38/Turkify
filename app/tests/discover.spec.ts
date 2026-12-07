@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { buildDiscoverBlocks, dedupeBySong } from "../src/lib/discover";
+import { buildDiscoverBlocks, dedupeBySong, selectDiscoverShortSide } from "../src/lib/discover";
 import type { ExternalTrack } from "../src/lib/types";
 
 function tracks(prefix: string, count: number): ExternalTrack[] {
@@ -63,4 +63,10 @@ test("the Spotify and YouTube copies of one song are offered once", () => {
   };
   const youtube = { ...tracks("y", 1)[0], title: "Umur Doma - Gel (Official Video)", artist: "Umur Doma" };
   expect(dedupeBySong([spotify, youtube]).map((track) => track.id)).toEqual([spotify.id]);
+});
+
+test("an enabled but empty side gets the next page before the non-empty side", () => {
+  expect(selectDiscoverShortSide([], [1, 2], { videos: true, songs: true })).toBe("videos");
+  expect(selectDiscoverShortSide([1, 2], [], { videos: true, songs: true })).toBe("songs");
+  expect(selectDiscoverShortSide([], [1, 2], { videos: false, songs: true })).toBe("songs");
 });

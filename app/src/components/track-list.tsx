@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ExternalTrack, LocalTrack, Playlist, Track } from "../lib/types";
 import { formatDuration } from "../data/tracks";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
+import { resolvePlaylistMembership } from "./playlist-panel";
 import { CheckIcon, CloseIcon, DownloadIcon, HeartIcon, MusicIcon, PlusIcon, TrashIcon , PodcastBadge, SpotifyLogo, YoutubeLogo } from "./icons";
 import { useI18n } from "./locale-provider";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -52,6 +53,8 @@ interface TrackListProps {
   isPlaying: boolean;
   playlists: Playlist[];
   emptyMessage: string;
+  /** Resolved playlist sizes from the library; raw ids can include stale aliases. */
+  playlistTrackCounts?: Map<string, number>;
   isLoading?: boolean;
   /** Playlist mode: trash removes from that playlist only, no confirmation. */
   showRemove?: { playlistId: string };
@@ -71,6 +74,7 @@ export function TrackList({
   currentTrackId,
   playlists = [],
   emptyMessage,
+  playlistTrackCounts,
   isLoading = false,
   showRemove,
   hideRemove,
@@ -112,6 +116,27 @@ export function TrackList({
     }
     action();
   }, []);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+  const pickerReturnFocusRef = useRef<HTMLElement | null>(null);
+  const pickerWasOpen = useRef(false);
+
+  // Opening the picker moves focus into it; closing returns it to the row's
+  // plus button when the picker was opened from there.
+  useEffect(() => {
+    if (pickerFor !== null) {
+      pickerWasOpen.current = true;
+      const frame = requestAnimationFrame(() => {
+        pickerRef.current
+          ?.querySelector<HTMLElement>("button, input, [tabindex]")
+          ?.focus({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (pickerWasOpen.current) {
+      pickerWasOpen.current = false;
+      pickerReturnFocusRef.current?.focus({ preventScroll: true });
+    }
+  }, [pickerFor]);
 
   const handleClosePicker = useCallback(() => {
     setPickerFor(null);
@@ -560,7 +585,10 @@ export function TrackList({
               </button>
                 <button
                   type="button"
-                  onClick={() => handleTogglePicker(track.id)}
+                  onClick={(event) => {
+                    if (!pickerOpen) pickerReturnFocusRef.current = event.currentTarget;
+                    handleTogglePicker(track.id);
+                  }}
                   aria-expanded={pickerOpen}
                   aria-label={t.trackList.addToList({ title: track.title })}
                   title={t.trackList.addToListTitle}
@@ -602,7 +630,7 @@ export function TrackList({
                     {t.trackList.createFirst}
                   </p>
                 ) : (
-                  <div className="rounded-lg bg-[#181818] p-2">
+                  <div className="rounded-lg bg-[#181818] p-2" ref={pickerRef}>
                     <div className="flex items-center gap-2 pl-2 pr-1 pt-1">
                       <p className="min-w-0 flex-1 text-sm font-medium text-white">
                         {t.trackList.whichList}
@@ -619,18 +647,20 @@ export function TrackList({
                     </div>
                     <ul className="plk-scroll mt-1 flex max-h-64 flex-col gap-1 overflow-y-auto" role="list" aria-label={t.trackList.whichList}>
                       {playlists.map((p) => {
-                        const contains =
-                          p.trackIds.includes(track.id) ||
-                          (p.importedTracks ?? []).some((imp) => imp.id === track.id);
+                        const membership = resolvePlaylistMembership(p, track);
+                        const contains = membership.contains;
+                        const visibleCount =
+                          playlistTrackCounts?.get(p.id) ?? playlistTrackCount(p);
                         return (
                           <li key={p.id}>
                             <button
                               type="button"
                               onClick={() => {
-                                const message = onAddToPlaylist(p.id, track.id);
+                                const message = onAddToPlaylist(p.id, membership.toggleId);
                                 setPickerMessage(message);
                               }}
-                              aria-label={`${p.name} (${t.playlistPanel.trackCount({ count: playlistTrackCount(p) })})`}
+                              aria-pressed={contains}
+                              aria-label={`${p.name} (${t.playlistPanel.trackCount({ count: visibleCount })})`}
                               className="flex min-h-[56px] w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                             >
                               <img
@@ -644,7 +674,7 @@ export function TrackList({
                                   {p.name}
                                 </span>
                                 <span className="block text-xs text-[#B3B3B3]">
-                                  {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
+                                  {t.playlistPanel.trackCount({ count: visibleCount })}
                                 </span>
                               </span>
                               {contains ? (

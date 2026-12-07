@@ -52,10 +52,13 @@ export function QueuePanel({ queue }: { queue?: QueueState<Track> | null }) {
     prevEntryCountRef.current = entries.length;
     if (entries.length === 0) savedScrollTopRef.current = 0;
     if (!el) return;
-    if (entries.length !== previousCount && savedScrollTopRef.current > 0) {
+    if (
+      savedScrollTopRef.current > 0 &&
+      (entries.length !== previousCount || !collapsed)
+    ) {
       el.scrollTop = savedScrollTopRef.current;
     }
-  }, [entries]);
+  }, [entries, collapsed]);
 
   // Read after mount (the server render cannot know it), same pattern as the player's settings.
   useEffect(() => {

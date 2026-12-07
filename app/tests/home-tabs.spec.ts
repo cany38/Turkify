@@ -25,3 +25,11 @@ test("home liked tab includes resolved external likes that are absent from all t
   ).toEqual(likedTracks);
   expect(selectHomeTracks(allTracks, likedTracks, "all")).toEqual(allTracks);
 });
+
+test("home all excludes podcasts and video files", () => {
+  const song = track("song");
+  const video = { ...track("video"), hasVideo: true };
+  const podcast = { ...track("podcast"), podcast: true };
+
+  expect(selectHomeTracks([song, video, podcast], [], "all")).toEqual([song]);
+});

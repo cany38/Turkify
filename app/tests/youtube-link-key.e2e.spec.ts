@@ -9,11 +9,12 @@ const VALID_KEY = `AIza${"a".repeat(35)}`;
 const OTHER_KEY = `AIza${"b".repeat(35)}`;
 const KEY_STORAGE = "turkify:youtube-key:v1";
 
-async function mockShell(page: Page) {
-  await page.addInitScript(() => {
+async function mockShell(page: Page, storedKey?: string) {
+  await page.addInitScript(({ storageKey, apiKey }) => {
     localStorage.clear();
     localStorage.setItem("turkify:locale:v1", "en");
-  });
+    if (apiKey) localStorage.setItem(storageKey, JSON.stringify({ apiKey }));
+  }, { storageKey: KEY_STORAGE, apiKey: storedKey });
   await page.route("**/api/library", (route) => route.fulfill({ status: 200, json: { state: null } }));
   await page.route("**/api/media/list", (route) => route.fulfill({ status: 200, json: [] }));
   await page.route("**/api/suggest**", (route) =>
@@ -36,6 +37,13 @@ async function openSettings(page: Page) {
   await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.locator("#youtube-api-key")).toBeVisible();
+}
+
+async function openSavedSettings(page: Page) {
+  await page.goto(APP_URL);
+  await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByText("Backup key is saved.", { exact: true })).toBeVisible();
 }
 
 test("bare video ids are accepted and a changed input never paints the old link result", async ({ page }) => {
@@ -153,6 +161,40 @@ test("key save failure shows an error instead of a saved message", async ({ page
     page.getByText("The key could not be saved in this browser. Storage may be full or blocked."),
   ).toBeVisible();
   await expect(page.getByText("Key verified by YouTube and saved in this browser.")).toHaveCount(0);
+});
+
+test("a saved key can be removed", async ({ page }) => {
+  await mockShell(page, VALID_KEY);
+  await openSavedSettings(page);
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+
+  await expect(page.locator("#youtube-api-key")).toBeVisible();
+  const stored = await page.evaluate((key) => localStorage.getItem(key), KEY_STORAGE);
+  expect(stored).toBeNull();
+});
+
+test("a failed key removal keeps the saved key and shows an error", async ({ page }) => {
+  await mockShell(page, VALID_KEY);
+  await page.addInitScript((storageKey) => {
+    const original = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key: string) {
+      if (key === storageKey) throw new DOMException("SecurityError", "SecurityError");
+      return original.call(this, key);
+    };
+  }, KEY_STORAGE);
+
+  await openSavedSettings(page);
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+
+  await expect(
+    page.getByText("The key could not be removed from this browser. Storage access may be blocked."),
+  ).toBeVisible();
+  await expect(page.getByText("Backup key is saved.", { exact: true })).toBeVisible();
+  const stored = await page.evaluate((key) => localStorage.getItem(key), KEY_STORAGE);
+  expect(stored).toBe(JSON.stringify({ apiKey: VALID_KEY }));
+
+  await page.reload();
+  await openSavedSettings(page);
 });
 
 test("a verification stream that ends early settles the key step as failed", async ({ page }) => {

@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { randomUUID } from "crypto";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { checkDownloadDir, readDownloadDir } from "../../../../lib/download-dir";
 import { hostOnlyRejection } from "../../../../lib/lan-guard";
-import { sanitizeMusicFileName, uniqueTargetName } from "../../../../lib/musics-dir";
+import { sanitizeMusicFileName, uniqueTargetName, claimExclusiveFile, moveClaimingName } from "../../../../lib/musics-dir";
 import { runCommand } from "../../../../lib/external-audio";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +28,11 @@ const UPLOAD_ID_RE = /^[A-Za-z0-9-]{8,80}$/;
 
 /** Incomplete multipart uploads older than this are swept with their file. */
 const UPLOAD_TTL_MS = 30 * 60 * 1000;
+/** Hidden, restart-discoverable prefix for partial assemblies. */
+const MULTIPART_PREFIX = ".turkify-remix-";
+const MULTIPART_SUFFIX = ".part";
+const MAX_MULTIPART_UPLOADS = 16;
+const MAX_MULTIPART_STAGING_BYTES = 2 * MAX_BYTES;
 
 interface MultipartUpload {
   /** Working file on disk (always the WAV assembly). */
@@ -36,23 +42,64 @@ interface MultipartUpload {
   stem: string;
   total: number;
   count: number;
+  nextIndex: number;
   format: RemixContainer;
   updatedAt: number;
 }
 
 const uploadGlobal = globalThis as typeof globalThis & {
   __turkifyRemixUploads?: Map<string, MultipartUpload>;
+  __turkifyRemixUploadLock?: Promise<void>;
 };
 const multipartUploads =
   uploadGlobal.__turkifyRemixUploads ??= new Map<string, MultipartUpload>();
 
-/** Drops stale multipart state; their partial files go with them. */
-function sweepMultipartUploads(now: number): void {
+/** Serializes order checks with the append so duplicate indexes cannot race. */
+async function withRemixUploadLock<T>(run: () => Promise<T>): Promise<T> {
+  const previous = uploadGlobal.__turkifyRemixUploadLock ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  uploadGlobal.__turkifyRemixUploadLock = tail;
+  await previous;
+  try {
+    return await run();
+  } finally {
+    release();
+    if (uploadGlobal.__turkifyRemixUploadLock === tail) {
+      uploadGlobal.__turkifyRemixUploadLock = undefined;
+    }
+  }
+}
+
+/**
+ * Drops stale multipart state and orphaned `.part` files. The scan is by
+ * filename, not the in-memory map, so a restart cannot strand half a remix.
+ * Returns the bytes still held by partial assemblies.
+ */
+async function sweepMultipartUploads(dir: string, now: number): Promise<number> {
   for (const [id, entry] of multipartUploads) {
     if (now - entry.updatedAt <= UPLOAD_TTL_MS) continue;
     multipartUploads.delete(id);
     void fs.promises.rm(path.join(entry.dir, entry.name), { force: true }).catch(() => undefined);
   }
+  const activeNames = new Set([...multipartUploads.values()].map((entry) => entry.name));
+  const entries = await fs.promises.readdir(dir).catch(() => [] as string[]);
+  let bytes = 0;
+  for (const name of entries) {
+    if (!name.startsWith(MULTIPART_PREFIX) || !name.endsWith(MULTIPART_SUFFIX)) continue;
+    const full = path.join(dir, name);
+    const stat = await fs.promises.stat(full).catch(() => null);
+    if (!stat?.isFile()) continue;
+    if (!activeNames.has(name) && now - stat.mtimeMs > UPLOAD_TTL_MS) {
+      await fs.promises.rm(full, { force: true }).catch(() => undefined);
+      continue;
+    }
+    bytes += stat.size;
+  }
+  return bytes;
 }
 
 /** Download container the client asked for. */
@@ -76,7 +123,9 @@ function parseContainer(params: URLSearchParams, ext: string): RemixContainer | 
 /** ffmpeg binary: the bundled one first, PATH as fallback. */
 function ffmpegCommand(): string {
   try {
-    const bundled = path.join(os.homedir(), ".spotdl", "ffmpeg.exe");
+    // The launcher's tool folder, as the download and codec paths use; the
+    // Windows ".exe" name never exists here.
+    const bundled = path.join(process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl"), "ffmpeg");
     if (fs.existsSync(bundled)) return bundled;
   } catch {
     // Fall through to PATH.
@@ -98,38 +147,51 @@ async function convertWav(
 ): Promise<string> {
   const ext = format === "aac" ? ".m4a" : ".mp3";
   const codec = format === "aac" ? "aac" : "libmp3lame";
-  const outName = await uniqueTargetName(dir, `${stem}${ext}`);
   const wavTarget = path.join(dir, wavName);
+  // Reserve the final name before ffmpeg starts. Two exports of the same
+  // stem must not both write the same path with `-y`.
+  const claimed = await claimExclusiveFile(dir, `${stem}${ext}`);
+  const outName = claimed.name;
   const outTarget = path.join(dir, outName);
-  const result = await runCommand(
-    ffmpegCommand(),
-    [
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-y",
-      "-i",
-      wavTarget,
-      "-codec:a",
-      codec,
-      "-b:a",
-      CONVERT_BITRATE,
-      outTarget,
-    ],
-    CONVERT_TIMEOUT_MS,
+  await new Promise<void>((resolve) => claimed.stream.end(() => resolve()));
+  const temporary = path.join(
+    dir,
+    `${MULTIPART_PREFIX}${randomUUID()}.tmp${ext}`,
   );
-  if (result.timedOut || result.code !== 0) {
-    await fs.promises.rm(outTarget, { force: true }).catch(() => undefined);
-    throw new Error(
-      result.timedOut
-        ? `${format.toUpperCase()} dönüştürme zaman aşımına uğradı.`
-        : `${format.toUpperCase()} dönüştürülemedi, FFmpeg kurulu olmayabilir.`,
+  try {
+    const result = await runCommand(
+      ffmpegCommand(),
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-n",
+        "-i",
+        wavTarget,
+        "-codec:a",
+        codec,
+        "-b:a",
+        CONVERT_BITRATE,
+        temporary,
+      ],
+      CONVERT_TIMEOUT_MS,
     );
-  }
-  const stat = await fs.promises.stat(outTarget).catch(() => null);
-  if (!stat?.isFile() || stat.size < 1024) {
+    if (result.timedOut || result.code !== 0) {
+      throw new Error(
+        result.timedOut
+          ? `${format.toUpperCase()} dönüştürme zaman aşımına uğradı.`
+          : `${format.toUpperCase()} dönüştürülemedi, FFmpeg kurulu olmayabilir.`,
+      );
+    }
+    const stat = await fs.promises.stat(temporary).catch(() => null);
+    if (!stat?.isFile() || stat.size < 1024) {
+      throw new Error(`${format.toUpperCase()} dosyası oluşturulamadı.`);
+    }
+    await fs.promises.rename(temporary, outTarget);
+  } catch (error) {
+    await fs.promises.rm(temporary, { force: true }).catch(() => undefined);
     await fs.promises.rm(outTarget, { force: true }).catch(() => undefined);
-    throw new Error(`${format.toUpperCase()} dosyası oluşturulamadı.`);
+    throw error;
   }
   await fs.promises.rm(wavTarget, { force: true }).catch(() => undefined);
   return outName;
@@ -283,8 +345,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Dosya içeriği okunamadı." }, { status: 400 });
   }
 
-  sweepMultipartUploads(Date.now());
-
   const uploadId = params.get("uploadId")?.trim() ?? "";
   if (!uploadId) {
     return saveSingleBody(dir, desiredWav, stem, format, body);
@@ -303,6 +363,7 @@ async function saveSingleBody(
   let name = desiredWav;
   let target = path.join(dir, name);
   let written = 0;
+  let created = false;
 
   try {
     // The file handle opens before the body streams: a transient OS lock
@@ -312,10 +373,14 @@ async function saveSingleBody(
     const opened = await openExclusiveWithRetry(dir, desiredWav);
     name = opened.name;
     target = path.join(dir, name);
+    created = true;
     written = await streamBodyToFile(body, opened.stream, MAX_BYTES);
   } catch (err) {
-    // No half file may linger on disk; the user must not find a broken WAV.
-    await fs.promises.rm(target, { force: true }).catch(() => undefined);
+    // Only remove a file this request actually created; the pre-existing
+    // desired path may belong to the user.
+    if (created) {
+      await fs.promises.rm(target, { force: true }).catch(() => undefined);
+    }
     if (err instanceof BodyTooLargeError) {
       return NextResponse.json({ error: err.message }, { status: 413 });
     }
@@ -351,6 +416,20 @@ async function saveChunk(
   params: URLSearchParams,
   body: ReadableStream<Uint8Array>,
 ): Promise<NextResponse> {
+  return withRemixUploadLock(() =>
+    saveChunkLocked(dir, desiredWav, stem, format, uploadId, params, body),
+  );
+}
+
+async function saveChunkLocked(
+  dir: string,
+  desiredWav: string,
+  stem: string,
+  format: RemixContainer,
+  uploadId: string,
+  params: URLSearchParams,
+  body: ReadableStream<Uint8Array>,
+): Promise<NextResponse> {
   if (!UPLOAD_ID_RE.test(uploadId)) {
     return NextResponse.json({ error: "Geçersiz yükleme kimliği." }, { status: 400 });
   }
@@ -367,11 +446,19 @@ async function saveChunk(
     return NextResponse.json({ error: "Dosya boyutu geçersiz." }, { status: 400 });
   }
 
-  const fail = async (target: string, message: string, status: number): Promise<NextResponse> => {
+  const fail = async (
+    target: string | null,
+    message: string,
+    status: number,
+  ): Promise<NextResponse> => {
     // A failed upload leaves nothing behind: the client starts over with a
-    // fresh id, never by resuming a half file.
+    // fresh id, never by resuming a half file. A null target means the open
+    // failed before this request created anything, so a pre-existing file
+    // with the desired name must not be removed.
     multipartUploads.delete(uploadId);
-    await fs.promises.rm(target, { force: true }).catch(() => undefined);
+    if (target) {
+      await fs.promises.rm(target, { force: true }).catch(() => undefined);
+    }
     return NextResponse.json({ error: message }, { status });
   };
 
@@ -379,12 +466,35 @@ async function saveChunk(
   // same stem/container and ride the registered upload, so no request can
   // append to a file it did not start.
   if (index === 0) {
-    let name = desiredWav;
-    let target = path.join(dir, name);
+    // A repeated first chunk starts over, but the previous partial file must
+    // go with it; otherwise every retry leaks another assembly.
+    const previous = multipartUploads.get(uploadId);
+    if (previous) {
+      multipartUploads.delete(uploadId);
+      await fs.promises.rm(path.join(previous.dir, previous.name), { force: true }).catch(() => undefined);
+    }
+    const stagedBytes = await sweepMultipartUploads(dir, Date.now());
+    if (multipartUploads.size >= MAX_MULTIPART_UPLOADS) {
+      return NextResponse.json({ error: "Aynı anda çok fazla dönüştürme var." }, { status: 429 });
+    }
+    // Reserve the declared final size of every active assembly, not just the
+    // bytes that happened to arrive so far. Otherwise sixteen small first
+    // chunks can all grow past the staging budget later.
+    let reservedBytes = 0;
+    for (const entry of multipartUploads.values()) reservedBytes += entry.total;
+    if (Math.max(stagedBytes, reservedBytes) + total > MAX_MULTIPART_STAGING_BYTES) {
+      return NextResponse.json({ error: "Dönüştürme alanı doldu." }, { status: 413 });
+    }
+
+    const tempName = `${MULTIPART_PREFIX}${uploadId}-${randomUUID()}${MULTIPART_SUFFIX}`;
+    let name = tempName;
+    let target = path.join(dir, tempName);
+    let created = false;
     try {
-      const opened = await openExclusiveWithRetry(dir, desiredWav);
+      const opened = await openExclusiveWithRetry(dir, tempName);
       name = opened.name;
       target = path.join(dir, name);
+      created = true;
       const chunkBytes = await streamBodyToFile(body, opened.stream, CHUNK_BODY_MAX_BYTES);
       if (chunkBytes === 0) {
         return fail(target, "Parça boş geldi.", 400);
@@ -392,19 +502,28 @@ async function saveChunk(
       if (count === 1) {
         return finishMultipart(uploadId, dir, name, stem, format, target, total, fail);
       }
-      multipartUploads.set(uploadId, { name, dir, stem, total, count, format, updatedAt: Date.now() });
+      multipartUploads.set(uploadId, {
+        name,
+        dir,
+        stem,
+        total,
+        count,
+        nextIndex: 1,
+        format,
+        updatedAt: Date.now(),
+      });
       return NextResponse.json({ saved: false, name, dir, bytes: chunkBytes, index });
     } catch (err) {
-      if (err instanceof BodyTooLargeError) return fail(target, err.message, 413);
-      return fail(target, describeWriteError(err, target), 500);
+      if (err instanceof BodyTooLargeError) return fail(created ? target : null, err.message, 413);
+      return fail(created ? target : null, describeWriteError(err, target), 500);
     }
   }
 
   const entry = multipartUploads.get(uploadId);
   // The client echoes the working name after the first chunk; the stem and
   // container must still match the registered upload.
-  if (!entry || entry.dir !== dir || entry.stem !== stem || entry.count !== count || entry.total !== total || entry.format !== format) {
-    return NextResponse.json({ error: "Yükleme bulunamadı, baştan başla." }, { status: 404 });
+  if (!entry || entry.dir !== dir || entry.stem !== stem || entry.count !== count || entry.total !== total || entry.format !== format || entry.nextIndex !== index) {
+    return NextResponse.json({ error: "Yükleme sırası uyuşmuyor, baştan başla." }, { status: 409 });
   }
   const target = path.join(dir, entry.name);
   try {
@@ -417,9 +536,13 @@ async function saveChunk(
     if (chunkBytes === 0) {
       return fail(target, "Parça boş geldi.", 400);
     }
+    const size = (await fs.promises.stat(target)).size;
+    if (size > total) {
+      return fail(target, "Dosya bildirilen boyutu aştı, baştan başla.", 400);
+    }
     entry.updatedAt = Date.now();
+    entry.nextIndex = index + 1;
     if (index < count - 1) {
-      const size = (await fs.promises.stat(target)).size;
       if (size > MAX_BYTES) {
         return fail(target, "Dosya çok büyük.", 413);
       }
@@ -443,7 +566,7 @@ async function finishMultipart(
   format: RemixContainer,
   target: string,
   total: number,
-  fail: (target: string, message: string, status: number) => Promise<NextResponse>,
+  fail: (target: string | null, message: string, status: number) => Promise<NextResponse>,
 ): Promise<NextResponse> {
   multipartUploads.delete(uploadId);
   const size = await fs.promises.stat(target).then((s) => s.size).catch(() => -1);
@@ -454,7 +577,8 @@ async function finishMultipart(
     return fail(target, "Dosya çok küçük.", 400);
   }
   if (format === "wav") {
-    return NextResponse.json({ saved: true, name: wavName, dir, bytes: size });
+    const finalName = await moveClaimingName(target, dir, `${stem}.wav`);
+    return NextResponse.json({ saved: true, name: finalName, dir, bytes: size });
   }
   try {
     const outName = await convertWav(dir, wavName, stem, format);
@@ -478,11 +602,14 @@ export async function DELETE(request: NextRequest) {
   if (!UPLOAD_ID_RE.test(uploadId)) {
     return NextResponse.json({ error: "Geçersiz yükleme kimliği." }, { status: 400 });
   }
-  sweepMultipartUploads(Date.now());
-  const entry = multipartUploads.get(uploadId);
-  if (entry) {
-    multipartUploads.delete(uploadId);
-    await fs.promises.rm(path.join(entry.dir, entry.name), { force: true }).catch(() => undefined);
-  }
+  const { dir } = await readDownloadDir();
+  await withRemixUploadLock(async () => {
+    await sweepMultipartUploads(dir, Date.now());
+    const entry = multipartUploads.get(uploadId);
+    if (entry) {
+      multipartUploads.delete(uploadId);
+      await fs.promises.rm(path.join(entry.dir, entry.name), { force: true }).catch(() => undefined);
+    }
+  });
   return NextResponse.json({ aborted: true });
 }

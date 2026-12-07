@@ -3,6 +3,8 @@ import { expect, test } from "@playwright/test";
 import {
   addSearchHistoryEntry,
   buildSearchSuggestionItems,
+  mergeSearchHistoryEntries,
+  mergeSearchHistorySnapshots,
   parseSearchHistory,
   removeSearchHistoryEntry,
 } from "../src/lib/search-history";
@@ -114,4 +116,26 @@ test("removing a history suggestion also hides the same provider suggestion unti
     { value: "Shivers", fromHistory: true },
     { value: "Shallow", fromHistory: false },
   ]);
+});
+
+test("cross-tab merge keeps both searches once and keeps the first list's order", () => {
+  expect(mergeSearchHistoryEntries(["Shape of You", "Shivers"], ["shivers", "Yesterday"], "en"))
+    .toEqual(["Shape of You", "Shivers", "Yesterday"]);
+});
+
+test("snapshot merge keeps the other tab's searches while applying tombstones", () => {
+  expect(mergeSearchHistorySnapshots(
+    { history: ["Shape of You", "Shivers"], dismissed: ["Old"] },
+    { history: ["Yesterday", "Shivers"], dismissed: ["Shape of You"] },
+    "en",
+  )).toEqual({ history: ["Shivers", "Yesterday"], dismissed: ["Old", "Shape of You"] });
+});
+
+test("a just-submitted search reactivates its dismissed entry", () => {
+  expect(mergeSearchHistorySnapshots(
+    { history: ["Shape of You", "Shivers"], dismissed: [] },
+    { history: ["Yesterday"], dismissed: ["Shape of You"] },
+    "en",
+    "Shape of You",
+  )).toEqual({ history: ["Shape of You", "Shivers", "Yesterday"], dismissed: [] });
 });

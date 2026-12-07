@@ -62,7 +62,7 @@ interface FailureEntry {
 const cacheGlobal = globalThis as typeof globalThis & {
   __turkifyStreamUrlCache?: Map<string, CacheEntry>;
   __turkifyStreamFailCache?: Map<string, FailureEntry>;
-  __turkifyInFlightResolutions?: Map<string, Promise<ResolveOutcome>>;
+  __turkifyInFlightResolutions?: Map<string, SharedResolution>;
 };
 const urlCache = (cacheGlobal.__turkifyStreamUrlCache ??= new Map<string, CacheEntry>());
 const failCache = (cacheGlobal.__turkifyStreamFailCache ??= new Map<string, FailureEntry>());
@@ -94,10 +94,8 @@ function rememberFailure(key: string, error: string): void {
     failCache.delete(oldest.value);
   }
 }
-const inFlightResolutions = (cacheGlobal.__turkifyInFlightResolutions ??= new Map<
-  string,
-  Promise<ResolveOutcome>
->());
+const inFlightResolutions = (cacheGlobal.__turkifyInFlightResolutions ??=
+  new Map<string, SharedResolution>());
 
 export interface StreamTarget {
   cacheKey: string;
@@ -177,7 +175,7 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
     return {
       ok: true,
       value: {
-        cacheKey: `${prefix}:q:${query.toLowerCase()}${expectedDuration > 0 ? `:${expectedDuration}` : ""}`,
+        cacheKey: `${prefix}:q:${query.toLowerCase()}:${title.toLowerCase()}:${artist.toLowerCase()}${expectedDuration > 0 ? `:${expectedDuration}` : ""}`,
         target: `ytsearch1:${query}`,
         format,
         title,
@@ -430,6 +428,12 @@ export interface ResolveOutcome {
   cached: boolean;
 }
 
+interface SharedResolution {
+  promise: Promise<ResolveOutcome>;
+  controller: AbortController;
+  waiters: Map<symbol, { signal: AbortSignal; onAbort: () => void }>;
+}
+
 /**
  * Internal resolver without in-flight deduplication wrapper.
  */
@@ -477,7 +481,7 @@ async function doResolveStream(
     }
   }
 
-  const message = friendlyYoutubeError(error) ?? error;
+  const message = friendlyYoutubeError(error) ?? "Ses akışı çözülemedi.";
   if (!url && !signal.aborted) {
     rememberFailure(spec.cacheKey, message || "Ses akışı bulunamadı.");
   }
@@ -511,32 +515,70 @@ export async function resolveStream(
     return { url: null, error: "İstek iptal edildi.", aborted: true, cached: false };
   }
 
-  // BUG #092: In-flight deduplication for concurrent resolutions. The shared
-  // run gets its own controller so one caller's abort never kills it for the
-  // others; each caller waits with its own signal and only sees its own abort.
-  let shared = inFlightResolutions.get(spec.cacheKey);
-  if (!shared) {
+  // The shared run gets its own controller. Each caller registers a waiter;
+  // one caller leaving keeps the process alive for the others, and the last
+  // abort finally reaches yt-dlp through the shared controller.
+  let entry = inFlightResolutions.get(spec.cacheKey);
+  if (!entry) {
     const controller = new AbortController();
-    shared = doResolveStream(spec, controller.signal).finally(() => {
-      inFlightResolutions.delete(spec.cacheKey);
+    const created: SharedResolution = {
+      controller,
+      waiters: new Map(),
+      promise: Promise.resolve({ url: null, error: "", aborted: false, cached: false }),
+    };
+    created.promise = doResolveStream(spec, controller.signal).finally(() => {
+      for (const waiter of created.waiters.values()) {
+        waiter.signal.removeEventListener("abort", waiter.onAbort);
+      }
+      created.waiters.clear();
+      if (inFlightResolutions.get(spec.cacheKey) === created) {
+        inFlightResolutions.delete(spec.cacheKey);
+      }
     });
-    inFlightResolutions.set(spec.cacheKey, shared);
+    inFlightResolutions.set(spec.cacheKey, created);
+    entry = created;
   }
 
+  const shared = entry;
   return new Promise((resolve) => {
-    const onAbort = () => resolve({ url: null, error: "İstek iptal edildi.", aborted: true, cached: false });
-    signal.addEventListener("abort", onAbort, { once: true });
-    void shared!.then(
-      (res) => {
-        signal.removeEventListener("abort", onAbort);
-        if (!signal.aborted) resolve(res);
-      },
-      (err) => {
-        signal.removeEventListener("abort", onAbort);
-        if (!signal.aborted) {
-          resolve({ url: null, error: err instanceof Error ? err.message : String(err), aborted: false, cached: false });
+    let settled = false;
+    const token = Symbol(spec.cacheKey);
+    const cleanup = () => {
+      shared.waiters.delete(token);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const finish = (result: ResolveOutcome) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (shared.waiters.size === 0) {
+        shared.controller.abort();
+        if (inFlightResolutions.get(spec.cacheKey) === shared) {
+          inFlightResolutions.delete(spec.cacheKey);
         }
-      },
+      }
+      resolve({ url: null, error: "İstek iptal edildi.", aborted: true, cached: false });
+    };
+    shared.waiters.set(token, { signal, onAbort });
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    void shared.promise.then(
+      (res) => finish(res),
+      (err) => finish({
+        url: null,
+        error: err instanceof Error ? err.message : String(err),
+        aborted: false,
+        cached: false,
+      }),
     );
   });
 }

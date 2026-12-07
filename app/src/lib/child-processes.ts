@@ -73,10 +73,11 @@ export function killChildTree(child: ChildProcess): void {
   }
   if (process.platform === "win32") {
     try {
-      spawnSync("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
-      return;
+      const result = spawnSync("taskkill.exe", ["/pid", String(pid), "/T", "/F"], { windowsHide: true });
+      if (!result.error && result.status === 0) return;
+      // taskkill missing, denied or failed: fall through to the plain signal.
     } catch {
-      // taskkill missing or denied: fall through to the plain signal.
+      // spawnSync itself failed: fall through to the plain signal too.
     }
   } else {
     try {

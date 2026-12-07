@@ -30,6 +30,8 @@ interface ExternalResultsProps {
   onPlay?: (track: ExternalTrack) => void;
   onLoadMore?: () => void;
   isLoadingMore?: boolean;
+  /** Failed page turn; the sentinel stops and offers an explicit retry. */
+  loadMoreError?: string | null;
   hasMore?: boolean;
   /** Downloaded search ids from the info file; the button greys out from here. */
   downloadedIds?: string[];
@@ -149,6 +151,7 @@ export function ExternalResults({
   onPlay,
   onLoadMore,
   isLoadingMore = false,
+  loadMoreError = null,
   hasMore = false,
   downloadedIds,
   downloadedStems,
@@ -200,6 +203,24 @@ export function ExternalResults({
   const handleToggleQualityMenu = useCallback((trackId: string) => {
     setQualityMenuFor((curr) => (curr === trackId ? null : trackId));
   }, []);
+
+  useEffect(() => {
+    if (!qualityMenuFor) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-quality-menu]")) return;
+      setQualityMenuFor(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setQualityMenuFor(null);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [qualityMenuFor]);
 
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [prevQuery, setPrevQuery] = useState(query);
@@ -281,7 +302,7 @@ export function ExternalResults({
         // Unshown pool tracks open reluctantly; a spent pool pulls a page.
       if (visibleCount < tracks.length) {
         setVisibleCount((c) => c + PAGE_SIZE);
-      } else if (hasMore && !isLoadingMore) {
+      } else if (hasMore && !isLoadingMore && !loadMoreError) {
         void onLoadMore?.();
       }
     });
@@ -289,7 +310,7 @@ export function ExternalResults({
     return () => {
       observer.disconnect();
     };
-  }, [visibleCount, tracks.length, hasMore, isLoadingMore, onLoadMore]);
+  }, [visibleCount, tracks.length, hasMore, isLoadingMore, loadMoreError, onLoadMore]);
 
   if (isLoading) {
     return (
@@ -409,6 +430,52 @@ export function ExternalResults({
           const showError = isError && !alreadyDownloaded && !isDone;
           const liked = likedIdSet.has(track.id);
           const pickerOpen = pickerFor === track.id;
+          const aacRetryControls = (
+            <div className="flex max-w-[25rem] items-center gap-2">
+              {queued ? (
+                <div
+                  role="progressbar"
+                  aria-label={t.download.queued}
+                  className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
+                >
+                  <span className="absolute inset-y-0 left-0 w-full animate-pulse bg-[#16883F]/60" />
+                </div>
+              ) : (
+                <div
+                  role="progressbar"
+                  aria-label={t.download.downloading}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={st.percent ?? 0}
+                  className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
+                >
+                  <span
+                    className="absolute inset-y-0 left-0 bg-[#16883F]"
+                    style={{ width: `${st.percent ?? 0}%` }}
+                  />
+                </div>
+              )}
+              <span className="text-[11px] leading-tight text-[#FFCC80]">
+                {needsAacConfirmation
+                  ? t.download.opusUnavailableQuestion
+                  : t.download.opusFailedAacQuestion}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void download(track, (local) => {
+                    onDownloaded?.(local);
+                    onFeedback?.(t.download.added({ title: local.title }));
+                  }, "aac", isPodcast ? podcastQuality : undefined);
+                }}
+                aria-label={`${t.download.useAac}: ${track.title}`}
+                title={t.download.useAac}
+                className="min-h-[32px] shrink-0 rounded-full bg-[#1DB954] px-3 text-[11px] font-bold text-black hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+              >
+                {t.download.useAac}
+              </button>
+            </div>
+          );
           return (
             <li
               key={track.id}
@@ -515,7 +582,7 @@ export function ExternalResults({
               </button>
               {/* A div, not a span: the download button and the progress bar
                   carry block content, and a span may not hold a div. */}
-              <div className={`relative flex shrink-0 flex-col items-end gap-2 ${qualityMenuOpen ? "z-40" : ""}`}>
+              <div className={`relative flex shrink-0 flex-col items-end gap-2 ${qualityMenuOpen ? "z-40" : ""}`} data-quality-menu>
                 {isPodcast ? (
                   <span className="inline-flex items-center" role="img" aria-label={badgeLabel}>
                     <PodcastBadge className="h-4 w-4" />
@@ -527,6 +594,7 @@ export function ExternalResults({
                 )}
                 {downloadsEnabled && <div className="relative flex items-center gap-1">
                 {isPodcast ? (
+                  canRetryAsAac ? aacRetryControls :
                   alreadyDownloaded || isDone ? (
                     <button
                       type="button"
@@ -590,50 +658,7 @@ export function ExternalResults({
                     </>
                   )
                 ) : canRetryAsAac ? (
-                  <div className="flex max-w-[25rem] items-center gap-2">
-                    {queued ? (
-                      <div
-                        role="progressbar"
-                        aria-label={t.download.queued}
-                        className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
-                      >
-                        <span className="absolute inset-y-0 left-0 w-full animate-pulse bg-[#16883F]/60" />
-                      </div>
-                    ) : (
-                      <div
-                        role="progressbar"
-                        aria-label={t.download.downloading}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={st.percent ?? 0}
-                        className="relative h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#333333]"
-                      >
-                        <span
-                          className="absolute inset-y-0 left-0 bg-[#16883F]"
-                          style={{ width: `${st.percent ?? 0}%` }}
-                        />
-                      </div>
-                    )}
-                    <span className="text-[11px] leading-tight text-[#FFCC80]">
-                      {needsAacConfirmation
-                        ? t.download.opusUnavailableQuestion
-                        : t.download.opusFailedAacQuestion}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void download(track, (local) => {
-                          onDownloaded?.(local);
-                          onFeedback?.(t.download.added({ title: local.title }));
-                        }, "aac", isPodcast ? podcastQuality : undefined);
-                      }}
-                      aria-label={`${t.download.useAac}: ${track.title}`}
-                      title={t.download.useAac}
-                      className="min-h-[32px] shrink-0 rounded-full bg-[#1DB954] px-3 text-[11px] font-bold text-black hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
-                    >
-                      {t.download.useAac}
-                    </button>
-                  </div>
+                  aacRetryControls
                 ) : isDownloading && st.phase === "matching" ? (
                   <div role="progressbar" aria-label={t.download.matching} className="relative flex h-9 w-28 items-center justify-center overflow-hidden rounded-full bg-[#333333] text-xs font-bold text-white">
                     <span className="absolute inset-y-0 left-0 w-full animate-pulse bg-[#16883F]/60" />
@@ -801,6 +826,17 @@ export function ExternalResults({
           <p role="status" className="py-4 text-center text-[15px] text-[#B3B3B3]">
             {t.externalSearch.loadingMore}
           </p>
+        ) : loadMoreError && hasMore && onLoadMore ? (
+          <div className="flex flex-wrap items-center justify-center gap-3 py-4">
+            <p role="alert" className="text-sm text-[#FFB4BC]">{loadMoreError}</p>
+            <button
+              type="button"
+              onClick={() => onLoadMore()}
+              className="min-h-[36px] rounded-full border border-[#727272] px-4 text-sm font-bold text-white transition-colors hover:border-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+            >
+              {t.discover.retryMore}
+            </button>
+          </div>
         ) : null}
       </div>
     </div>

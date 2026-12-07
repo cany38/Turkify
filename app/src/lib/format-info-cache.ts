@@ -23,15 +23,20 @@ const DOWNLOADED_CODEC_BY_EXTENSION: Record<string, string> = {
   mp2: "mp2",
   mp3: "mp3",
   mpc: "mpc",
-  oga: "opus",
-  ogg: "opus",
   opus: "opus",
   spx: "speex",
   wav: "wav",
-  webm: "opus",
   wma: "wma",
   wv: "wavpack",
 };
+
+/**
+ * Ogg and WebM are containers, not codecs: the same extension can hold Opus
+ * or Vorbis. Do not guess from the name; the server probe (ffmpeg or the
+ * container sniffer) supplies the real codec, and the UI keeps its probe
+ * result instead of an extension-derived fallback.
+ */
+const AMBIGUOUS_CONTAINER_EXTENSIONS = new Set(["oga", "ogg", "ogv", "webm"]);
 
 /** Containers that only ever hold video; their size never estimates audio. */
 const VIDEO_ONLY_EXTS = new Set([
@@ -72,6 +77,8 @@ export function inferDownloadedFormatInfo(
 ): FormatInfo | null {
   const match = /\.([A-Za-z0-9]+)$/.exec(fileName.trim());
   const ext = match?.[1]?.toLowerCase() ?? "";
+  // Ogg/WebM do not identify their audio codec; let the probe answer.
+  if (AMBIGUOUS_CONTAINER_EXTENSIONS.has(ext)) return null;
   const codec = DOWNLOADED_CODEC_BY_EXTENSION[ext] ?? VIDEO_CONTAINER_AUDIO_CODEC[ext];
   if (!codec) return null;
   const bitrate =
@@ -92,11 +99,9 @@ const VIDEO_CONTAINER_AUDIO_CODEC: Record<string, string> = {
   mp4: "aac",
   m4v: "aac",
   mov: "aac",
-  webm: "opus",
   mkv: "aac",
   "3gp": "aac",
   "3g2": "aac",
-  ogv: "vorbis",
   avi: "mp3",
   wmv: "wma",
   flv: "aac",

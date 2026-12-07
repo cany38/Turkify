@@ -237,7 +237,7 @@ export function WeeklyPicks({
                         <button
                           type="button"
                           disabled={downloaded || downloading}
-                          onClick={() => onDownload(track, download?.stage === "needs-aac-confirmation" ? "aac" : undefined)}
+                          onClick={() => onDownload(track, download?.stage === "needs-aac-confirmation" || (download?.stage === "error" && download.aacRetryAvailable) ? "aac" : undefined)}
                           aria-label={downloaded ? `${t.download.done}: ${title}` : downloading ? `${t.download.downloading}: ${title}` : `${t.download.action} ${title}`}
                           title={downloadFailed ? download?.message ?? t.download.action : downloaded ? t.download.done : downloading ? t.download.downloading : t.download.action}
                           className={`h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#A855F7] ${

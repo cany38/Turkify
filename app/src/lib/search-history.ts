@@ -120,3 +120,55 @@ export function buildSearchSuggestionItems(
   for (const item of cleanEntries(providerSuggestions, locale)) append(item, false);
   return result;
 }
+
+export type SearchHistorySnapshot = {
+  history: string[];
+  dismissed: string[];
+};
+
+/**
+ * Merge two history lists, keeping the first list's order and appending entries
+ * only the second list has. Comparison is case-insensitive like the rest of
+ * the search-history rules.
+ */
+export function mergeSearchHistoryEntries(primary: string[], secondary: string[], locale: string) {
+  return cleanEntries([...primary, ...secondary], locale);
+}
+
+/** Alias used by callers that treat a tab's history as one merged list. */
+export const mergeSearchHistory = mergeSearchHistoryEntries;
+
+/** Remove every entry whose normalized form occurs in `excluded`. */
+export function filterSearchHistoryEntries(entries: string[], excluded: string[], locale: string) {
+  const excludedKeys = new Set(cleanEntries(excluded, locale).map((item) => normalized(item, locale)));
+  return cleanEntries(entries, locale).filter((item) => !excludedKeys.has(normalized(item, locale)));
+}
+
+/** True when `entries` holds something `stored` does not have yet. */
+export function hasNewSearchHistoryEntries(entries: string[], stored: string[], locale: string) {
+  const storedKeys = new Set(cleanEntries(stored, locale).map((item) => normalized(item, locale)));
+  return cleanEntries(entries, locale).some((item) => !storedKeys.has(normalized(item, locale)));
+}
+
+/**
+ * Merge a tab's search history with the latest stored snapshot before writing.
+ * Tombstones (dismissed entries) win over stale history, except for the search
+ * the user just submitted: that one is explicitly brought back.
+ */
+export function mergeSearchHistorySnapshots(
+  local: SearchHistorySnapshot,
+  stored: SearchHistorySnapshot,
+  locale: string,
+  reactivate?: string,
+): SearchHistoryUpdate {
+  const trimmedReactivate = reactivate?.trim();
+  const reactivateKey = trimmedReactivate ? normalized(trimmedReactivate, locale) : null;
+  const dismissed = cleanEntries([...local.dismissed, ...stored.dismissed], locale).filter(
+    (item) => !reactivateKey || normalized(item, locale) !== reactivateKey,
+  );
+  const dismissedKeys = new Set(dismissed.map((item) => normalized(item, locale)));
+  const history = cleanEntries([...local.history, ...stored.history], locale).filter(
+    (item) => !dismissedKeys.has(normalized(item, locale)),
+  );
+  return { history, dismissed };
+}

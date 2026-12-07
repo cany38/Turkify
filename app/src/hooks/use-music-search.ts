@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ExternalTrack, SearchApiResponse, YoutubeKey } from "../lib/types";
 import { reportBackupKey } from "../lib/backup-key-signal";
+import { mergeProviderWarnings } from "../lib/search-warnings";
 import { useI18n } from "../components/locale-provider";
 
 interface UseMusicSearchResult {
@@ -13,6 +14,8 @@ interface UseMusicSearchResult {
   results: ExternalTrack[];
   isLoading: boolean;
   isLoadingMore: boolean;
+  /** Set when a page turn failed; the sentinel waits for an explicit retry. */
+  loadMoreError: string | null;
   hasMore: boolean;
   error: string | null;
   hasSearched: boolean;
@@ -42,6 +45,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
   const [results, setResults] = useState<ExternalTrack[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -70,6 +74,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     loadMoreAbortRef.current?.abort();
     loadingMoreRef.current = false;
     setIsLoadingMore(false);
+    setLoadMoreError(null);
     if (trimmed.length < 2 || !sources) {
       activeQueryRef.current = "";
       nextSpotifyOffsetRef.current = undefined;
@@ -140,7 +145,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       setHasSearched(true);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(tRef.current.search.unknownError);
+      setError(err instanceof Error && err.message ? err.message : tRef.current.search.unknownError);
       setResults([]);
       setNeedsYoutubeKey(false);
       reportBackupKey(false);
@@ -160,6 +165,10 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     if (nextOffset === undefined && !nextToken) return;
     loadingMoreRef.current = true;
     setIsLoadingMore(true);
+    setLoadMoreError(null);
+    // Only a request that actually carries the YouTube cursor can refresh
+    // YouTube's key/quota flags; a Spotify-only page must not clear them.
+    const requestedYoutube = Boolean(nextToken);
     const controller = new AbortController();
     loadMoreAbortRef.current = controller;
     try {
@@ -179,10 +188,29 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       try {
         data = (raw ? JSON.parse(raw) : {}) as SearchApiResponse & { error?: string };
       } catch {
+        if (controller.signal.aborted) return;
+        // The cursor stays put; only an explicit retry (or a new query) may
+        // send the request again.
+        setLoadMoreError(tRef.current.search.invalidResponse);
         return;
       }
-      if (!res.ok) return;
       if (controller.signal.aborted) return;
+      // Page two carries the same provider metadata as page one. Keep earlier
+      // provider warnings when this page has no fresher one for that provider.
+      setWarnings((previous) => mergeProviderWarnings(previous, data.errors ?? []));
+      if (requestedYoutube || data.needsYoutubeKey === true) {
+        setNeedsYoutubeKey(data.needsYoutubeKey === true);
+      }
+      if (requestedYoutube || data.youtubeQuotaExceeded === true) {
+        setYoutubeQuotaExceeded(data.youtubeQuotaExceeded === true);
+      }
+      if (requestedYoutube || data.usedBackupKey === true) {
+        reportBackupKey(data.usedBackupKey === true);
+      }
+      if (!res.ok) {
+        setLoadMoreError(data.errors?.length ? data.errors.join(" • ") : tRef.current.search.failed);
+        return;
+      }
       const incoming = data.results ?? [];
       if (incoming.length > 0) {
         // No id enters twice; the pool grows, never overwrites.
@@ -197,7 +225,9 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       setHasMore(data.nextSpotifyOffset !== undefined || !!data.nextYoutubePageToken);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
-      // A paging error never corrupts the pool; the cursor stays put, retry works.
+      // A paging error never corrupts the pool or the cursor; the sentinel
+      // stops until the user explicitly retries or starts a new search.
+      setLoadMoreError(tRef.current.search.unknownError);
     } finally {
       loadingMoreRef.current = false;
       setIsLoadingMore(false);
@@ -225,5 +255,5 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     };
   }, []);
 
-  return { query, setQuery, submitSearch, submittedQuery: submission.query, results, isLoading, isLoadingMore, hasMore, error, hasSearched, warnings, needsYoutubeKey, youtubeQuotaExceeded, loadMore };
+  return { query, setQuery, submitSearch, submittedQuery: submission.query, results, isLoading, isLoadingMore, loadMoreError, hasMore, error, hasSearched, warnings, needsYoutubeKey, youtubeQuotaExceeded, loadMore };
 }

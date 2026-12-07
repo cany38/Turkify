@@ -709,9 +709,10 @@ export function TurkifyApp() {
     return saved;
   }, []);
 
-  const handleRemoveYoutubeKey = useCallback(() => {
-    clearYoutubeKey();
-    setYoutubeKey(null);
+  const handleRemoveYoutubeKey = useCallback(async (): Promise<boolean> => {
+    const cleared = await clearYoutubeKey();
+    if (cleared) setYoutubeKey(null);
+    return cleared;
   }, []);
 
   const library = useLibrary();
@@ -2149,6 +2150,15 @@ export function TurkifyApp() {
     );
   }, [playlistSearch, selectedPlaylistTracks]);
 
+  // Resolved track counts on list cards: imported rows may resolve to local files.
+  const playlistTrackCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const playlist of library.playlists) {
+      map.set(playlist.id, resolvePlaylistTracks(playlist).length);
+    }
+    return map;
+  }, [library.playlists, resolvePlaylistTracks]);
+
   // Total durations on list cards: count and duration come from one map.
   const playlistTotalSeconds = useMemo(() => {
     const map = new Map<string, number>();
@@ -2553,6 +2563,7 @@ export function TurkifyApp() {
                     onToggleLike={handleToggleLike}
                     onAddToPlaylist={addToPlaylistMessage}
                     onRemoveTrack={homeTab === "liked" ? handleRemoveLiked : handleRemoveTrack}
+                    playlistTrackCounts={playlistTrackCounts}
                   />
                 </div>
               </section>
@@ -3133,6 +3144,7 @@ export function TurkifyApp() {
                       onToggleLike={handleToggleLike}
                       onAddToPlaylist={addToPlaylistMessage}
                       onRemoveTrack={handleRemoveTrack}
+                      playlistTrackCounts={playlistTrackCounts}
                     />
                   </div>
                 )}
@@ -3263,6 +3275,7 @@ export function TurkifyApp() {
                       onToggleLike={handleToggleLike}
                       onAddToPlaylist={addToPlaylistMessage}
                       onRemoveTrack={handleRemoveTrack}
+                      playlistTrackCounts={playlistTrackCounts}
                     />
                   </div>
                 )}
@@ -3343,6 +3356,7 @@ export function TurkifyApp() {
                     onToggleLike={handleToggleLike}
                     onAddToPlaylist={addToPlaylistMessage}
                     onRemoveTrack={podcastTab === "liked" ? handleRemoveLiked : handleRemoveTrack}
+                    playlistTrackCounts={playlistTrackCounts}
                   />
                 </div>
               </section>
@@ -3370,6 +3384,7 @@ export function TurkifyApp() {
                     onToggleLike={handleToggleLike}
                     onAddToPlaylist={addToPlaylistMessage}
                     onRemoveTrack={handleRemoveLiked}
+                    playlistTrackCounts={playlistTrackCounts}
                   />
                 </div>
               </section>
@@ -3722,6 +3737,7 @@ export function TurkifyApp() {
                           download: playlistDownloader.download,
                           onDownloaded: handleDownloaded,
                         } : undefined}
+                        playlistTrackCounts={playlistTrackCounts}
                       />
                     </div>
                   </>
@@ -3907,6 +3923,7 @@ export function TurkifyApp() {
         onLeveler={player.setLeveler}
         levelerFailed={player.levelerFailed}
         keyboardOpen={virtualKeyboardOpen}
+        playlistTrackCounts={playlistTrackCounts}
       />
       <BackupKeyNotice />
       {downloadFeedback && (
