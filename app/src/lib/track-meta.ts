@@ -315,6 +315,8 @@ export async function ensureTrackLibraryIds(
 const PRUNE_COVER_EXTS = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 /** Age limit so a cover currently being written never gets deleted: 5 minutes. */
 const PRUNE_COVER_MIN_AGE_MS = 5 * 60 * 1000;
+/** A record younger than this may belong to a transfer about to publish. */
+const PRUNE_META_MIN_AGE_MS = 5 * 60 * 1000;
 
 async function isFileIn(dir: string, name: string): Promise<boolean> {
   try {
@@ -371,10 +373,24 @@ async function pruneOrphanedTrackDataUnlocked(
   // Fresh read before writing: no intervening download may be lost.
   const fresh = await readTrackMetaRaw(dir);
   if (!fresh.ok) return empty;
+  const pruneStartedAt = Date.now();
   let removedMeta = 0;
   for (const key of deadKeys) {
-    if (!(key in fresh.record)) continue;
+    const entry = fresh.record[key];
+    if (!entry) continue;
     if (await isFileIn(dir, key)) continue;
+    // A transfer writes meta BEFORE renaming the audio into place. A record
+    // younger than the grace period belongs to that publish, not to a
+    // hand-deleted track: pruning it would strip title/likes from the new
+    // file the moment it lands.
+    if (
+      typeof entry === "object" &&
+      entry !== null &&
+      typeof (entry as { updatedAt?: unknown }).updatedAt === "number" &&
+      pruneStartedAt - (entry as { updatedAt: number }).updatedAt < PRUNE_META_MIN_AGE_MS
+    ) {
+      continue;
+    }
     delete fresh.record[key];
     removedMeta += 1;
   }

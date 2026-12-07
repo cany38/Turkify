@@ -6,6 +6,9 @@ import { buildFormatCacheKey } from "../lib/audio-format";
 import type { AudioFormat } from "../lib/audio-format";
 import {
   readStoredFormatInfo,
+  knownFormatKeys,
+  shouldProbeFormatKey,
+  mergeFormatInfo,
   type FormatInfo,
 } from "../lib/format-info-cache";
 import {
@@ -58,7 +61,10 @@ export function useFormatInfo(
   // re-running the effect after every finished probe pushed one more waiter
   // for every row still in flight, and the queue is module level, so those
   // waiters piled up for the whole session. Delivered keys are added here.
-  const [knownKeys] = useState(() => new Set(Object.keys(infoByKey)));
+  const [knownKeys] = useState(() => new Set(knownFormatKeys(infoByKey)));
+  // Which keys got any answer at all (including a null/codec-only one), so a
+  // batch can finish even when the queue stopped retrying without a bitrate.
+  const [answeredKeys] = useState(() => new Set<string>());
   // Bumped once a probe batch is fully answered, so the effect asks for the
   // next batch; without it the effect never re-runs (knownKeys is a stable
   // Set) and rows past the first batch keep their optimistic badge all session.
@@ -75,7 +81,7 @@ export function useFormatInfo(
     const stored = readStoredFormatInfo();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the format cache lives in localStorage; merge the stored entries after render so the badges pick up the newly selected format.
     setInfoByKey((prev) => ({ ...stored, ...prev }));
-    for (const key of Object.keys(stored)) {
+    for (const key of knownFormatKeys(stored)) {
       knownKeys.add(key);
     }
   }, [audioFormat, knownKeys]);
@@ -85,7 +91,7 @@ export function useFormatInfo(
     // A row the queue already answered - but this hook never heard back from -
     // is not asked again; the badge reads it straight from the queue.
     const pending = targets.filter(
-      ({ key }) => !knownKeys.has(key) && readFormatQueueResult(key) === undefined,
+      ({ key }) => shouldProbeFormatKey(key, knownKeys, readFormatQueueResult(key)),
     );
     if (pending.length === 0) return;
 
@@ -105,10 +111,13 @@ export function useFormatInfo(
       batch.map(({ track }) => track),
       audioFormat,
       (key, info) => {
-        knownKeys.add(key);
-        setInfoByKey((prev) => (key in prev ? prev : { ...prev, [key]: info }));
+        answeredKeys.add(key);
+        // Only a measured answer counts as known: a null/codec-only reply must
+        // stay probeable, or the badge sticks on the optimistic value forever.
+        if (info !== null && info.bitrate !== null) knownKeys.add(key);
+        setInfoByKey((prev) => mergeFormatInfo(prev, key, info));
         for (const batchKey of batchKeys) {
-          if (!knownKeys.has(batchKey)) return;
+          if (!answeredKeys.has(batchKey)) return;
         }
         setBatchRevision((revision) => revision + 1);
       },
@@ -117,13 +126,23 @@ export function useFormatInfo(
       dropWaiters();
       dequeueUnwantedFormatProbes();
     };
-  }, [tracks, audioFormat, knownKeys, cancelRevision, batchRevision]);
+  }, [tracks, audioFormat, knownKeys, answeredKeys, cancelRevision, batchRevision]);
 
   const current: Record<string, FormatInfo | null> = {};
   for (const track of tracks) {
     const key = buildFormatCacheKey(audioFormat, track);
     if (key in infoByKey) {
-      current[track.id] = infoByKey[key] ?? optimisticFormat(audioFormat);
+      const cached = infoByKey[key];
+      if (cached === null || cached.bitrate === null) {
+        // Another list may have measured this key after this hook stored the
+        // codec-only answer; prefer the measured value over the stale one.
+        const measured = readFormatQueueResult(key);
+        if (measured && measured.bitrate !== null) {
+          current[track.id] = measured;
+          continue;
+        }
+      }
+      current[track.id] = cached ?? optimisticFormat(audioFormat);
       continue;
     }
     // Answered while this row had no waiter (scrolled away, another list):
