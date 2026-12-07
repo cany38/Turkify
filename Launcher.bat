@@ -26,9 +26,24 @@ powershell -NoProfile -Command "$root=$env:TURKIFY_ROOT; $app=Join-Path $root 'a
 REM PATH icindeki tirnak uyumsuzluklarini temizle ve basina node_modules bin ekle
 set "PATH=%NODE_MODULES_BIN%;%PATH:"=%"
 
-REM 1. Port zaten aciksa dogrudan arayuze git
-powershell -NoProfile -Command "try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3400,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1500); $c.Close(); if ($ok) { exit 0 } } catch { }; exit 1"
-if not errorlevel 1 goto ac
+REM 1. Port acik mi ve bu kuruluma mi ait? Baska bir uygulama 3400'u
+REM dinliyorsa Turkify sanip eslesme anahtarlarini gondermeyiz.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT_DIR%\scripts\port-owner.ps1" -Port 3400
+if %ERRORLEVEL%==0 goto ac
+if %ERRORLEVEL%==2 goto foreign_port
+if %ERRORLEVEL%==3 (
+  powershell -NoProfile -Command "try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3400,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1500); $c.Close(); if ($ok) { exit 0 } } catch { }; exit 1"
+  if not errorlevel 1 goto ac
+)
+goto launch
+
+:foreign_port
+echo Port 3400 Turkify'ye ait olmayan bir uygulama tarafindan kullaniliyor.
+echo Eslesme anahtarlari gonderilmedi. O uygulamayi kapatin ya da Durdur.bat calistirin.
+pause
+exit /b 1
+
+:launch
 
 REM 2. Cift tiklama (TOCTOU) kilit kontrolu: Baska bir pencere su an baslatiliyorsa bekle
 REM Kilit icinde baslatan surecin PID'i ve UTC zaman damgasi tutulur. Kayitli
@@ -66,7 +81,7 @@ REM Sunucu cmd.exe uzerinden degil, dogrudan npm.cmd ile baslatiliyor:
 REM '> ""...""' bicimindeki yonlendirme bosluklu yollarda sessizce hicbir sey
 REM yapmiyor (cmd 0 donup cikiyor, sunucu hic acilmiyor). PowerShell'in kendi
 REM yonlendirmesi kullaniliyor; iki akim ayri dosyalarda toplaniyor.
-powershell -NoProfile -WindowStyle Hidden -Command "$root=$env:TURKIFY_ROOT; $log=Join-Path $root '.runtime\server.log'; $err=Join-Path $root '.runtime\server.err.log'; $app=Join-Path $root 'app'; Start-Process -FilePath 'npm.cmd' -ArgumentList 'run','dev','--','-p','3400','-H','127.0.0.1' -WorkingDirectory $app -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $err"
+powershell -NoProfile -WindowStyle Hidden -Command "$root=$env:TURKIFY_ROOT; $log=Join-Path $root '.runtime\server.log'; $err=Join-Path $root '.runtime\server.err.log'; $app=Join-Path $root 'app'; $ticket=Join-Path $root '.runtime\instance'; $v=''; if (Test-Path -LiteralPath $ticket) { $v=(Get-Content -LiteralPath $ticket -Raw).Trim() }; if ($v -notmatch '^[A-Za-z0-9-]{8,80}$') { $v=[guid]::NewGuid().ToString('N'); Set-Content -LiteralPath $ticket -Value $v -Encoding ascii }; $env:TURKIFY_INSTANCE=$v; Start-Process -FilePath 'npm.cmd' -ArgumentList 'run','dev','--','-p','3400','-H','127.0.0.1' -WorkingDirectory $app -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError $err"
 powershell -NoProfile -Command "$n=0; while ($n -lt 60) { try { $c=New-Object Net.Sockets.TcpClient; $iar=$c.BeginConnect('127.0.0.1',3400,$null,$null); $ok=$iar.AsyncWaitHandle.WaitOne(1000); $c.Close(); if ($ok) { exit 0 } } catch { }; Start-Sleep -Seconds 1; $n=$n+1 }; exit 1"
 set /a "LAUNCH_ERR=%ERRORLEVEL%"
 del "%RUNTIME_DIR%\launcher.lock" 2>nul
@@ -94,5 +109,12 @@ REM dahil, eslesme cereziyle sinirliyor. Bu yuzden .runtime altindaki iki
 REM anahtarla (scripts\lan.ps1 yaziyor) eslesme adresini bir kez dogruluyoruz:
 REM LAN modu acikken adres 307 doner ve eslesme + host cerezi yazilir, kapali
 REM ya da anahtar yokken 403 doner ve duz adres acilir.
-powershell -NoProfile -Command "$root=$env:TURKIFY_ROOT; $u='http://localhost:3400'; $amp=[char]38; $lan=(Get-Content -LiteralPath (Join-Path $root '.runtime\lan-token') -Raw -ErrorAction SilentlyContinue); $key=(Get-Content -LiteralPath (Join-Path $root '.runtime\host-token') -Raw -ErrorAction SilentlyContinue); if (-not [string]::IsNullOrWhiteSpace($lan) -and -not [string]::IsNullOrWhiteSpace($key)) { $pair='{0}/api/server/pair?token={1}{2}host={3}' -f $u,$lan.Trim(),$amp,$key.Trim(); try { $q=[System.Net.HttpWebRequest]::Create($pair); $q.AllowAutoRedirect=$false; $q.Timeout=5000; $s=$q.GetResponse(); $c=[int]$s.StatusCode; $s.Close(); if ($c -ge 300 -and $c -lt 400) { $u=$pair } } catch { } }; try { Start-Process $u } catch { Start-Process 'http://localhost:3400' }"
+REM
+REM Anahtarlar yalnizca portun sahibi bu kurulum VE HTTP kimligi (.runtime\instance
+REM ile /api/server'in dondurdugu "instance") eslesirse gonderilir. Aksi halde
+REM yerel yabanci bir servise eslesme sirri sizmaz.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT_DIR%\scripts\port-owner.ps1" -Port 3400
+set "TURKIFY_OWNED="
+if not errorlevel 1 set "TURKIFY_OWNED=1"
+powershell -NoProfile -Command "$root=$env:TURKIFY_ROOT; $u='http://localhost:3400'; $amp=[char]38; $owned=($env:TURKIFY_OWNED -eq '1'); $verified=$false; try { $r=[System.Net.HttpWebRequest]::Create('http://127.0.0.1:3400/api/server'); $r.Timeout=4000; $s=$r.GetResponse(); $reader=New-Object System.IO.StreamReader($s.GetResponseStream()); $body=$reader.ReadToEnd(); $s.Close(); $reported=(($body | ConvertFrom-Json).instance); $ticket=(Get-Content -LiteralPath (Join-Path $root '.runtime\instance') -Raw -ErrorAction SilentlyContinue); if ([string]::IsNullOrWhiteSpace($reported)) { $verified=$owned } elseif (-not [string]::IsNullOrWhiteSpace($ticket) -and $reported.Trim() -eq $ticket.Trim()) { $verified=$true } } catch { }; if (-not $owned) { Write-Host 'Port 3400 Turkify disi bir surece ait gorunuyor; eslesme anahtarlari gonderilmedi.'; exit 0 }; if ($verified) { $lan=(Get-Content -LiteralPath (Join-Path $root '.runtime\lan-token') -Raw -ErrorAction SilentlyContinue); $key=(Get-Content -LiteralPath (Join-Path $root '.runtime\host-token') -Raw -ErrorAction SilentlyContinue); if (-not [string]::IsNullOrWhiteSpace($lan) -and -not [string]::IsNullOrWhiteSpace($key)) { $pair='{0}/api/server/pair?token={1}{2}host={3}' -f $u,$lan.Trim(),$amp,$key.Trim(); try { $q=[System.Net.HttpWebRequest]::Create($pair); $q.AllowAutoRedirect=$false; $q.Timeout=5000; $s=$q.GetResponse(); $c=[int]$s.StatusCode; $s.Close(); if ($c -ge 300 -and $c -lt 400) { $u=$pair } } catch { } } }; try { Start-Process $u } catch { Start-Process 'http://localhost:3400' }"
 exit /b 0

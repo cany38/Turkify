@@ -85,6 +85,13 @@ fn cleanup_stale(pid_file: &Path, app_dir: &Path) {
         return;
     }
     if !process_alive(pgid) {
+        // The group leader can die while its children (node workers, yt-dlp,
+        // ffmpeg) keep running. Looking only at the leader dropped the pidfile
+        // and left the whole group orphaned. When a member still carries this
+        // app's path, clean the group; otherwise only drop the stale ticket.
+        if group_alive(pgid) && group_matches_app(pgid, app_dir) {
+            terminate_process_group(pgid);
+        }
         let _ = fs::remove_file(pid_file);
         return;
     }
@@ -105,6 +112,73 @@ fn cleanup_stale(pid_file: &Path, app_dir: &Path) {
         terminate_process_group(pgid);
         let _ = fs::remove_file(pid_file);
     }
+}
+
+/// Whether any member of the recorded process group still runs a command
+/// from this installation. Used only when the leader is gone.
+fn group_matches_app(pgid: i32, app_dir: &Path) -> bool {
+    let needle = app_dir.to_string_lossy().to_string();
+    group_members(pgid)
+        .into_iter()
+        .any(|pid| process_command(pid as i32).is_some_and(|command| command.contains(&needle)))
+}
+
+#[cfg(target_os = "linux")]
+fn group_members(pgid: i32) -> Vec<u32> {
+    let mut members = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return members;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|value| value.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        // Fields after the last ')' are state, ppid, pgrp, ...
+        let begin = stat.rfind(')').map(|index| index + 1).unwrap_or(0);
+        let rest = &stat[begin..];
+        let pgrp = rest
+            .split_whitespace()
+            .nth(2)
+            .and_then(|value| value.parse::<i32>().ok());
+        if pgrp == Some(pgid) {
+            members.push(pid);
+        }
+    }
+    members
+}
+
+#[cfg(target_os = "macos")]
+fn group_members(pgid: i32) -> Vec<u32> {
+    let output = Command::new("ps")
+        .arg("-A")
+        .arg("-o")
+        .arg("pid=,pgid=")
+        .output()
+        .ok();
+    let Some(output) = output.filter(|output| output.status.success()) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse::<u32>().ok()?;
+            let group = parts.next()?.parse::<i32>().ok()?;
+            (group == pgid).then_some(pid)
+        })
+        .collect()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn group_members(_pgid: i32) -> Vec<u32> {
+    Vec::new()
 }
 
 fn process_alive(pid: i32) -> bool {
@@ -250,5 +324,11 @@ mod tests {
     #[test]
     fn current_process_has_a_start_token() {
         assert!(process_start_token(std::process::id()).is_some());
+    }
+
+    #[test]
+    fn a_missing_group_never_matches_this_installation() {
+        // The dead-leader path must not invent ownership evidence.
+        assert!(!group_matches_app(999_999, Path::new("/nonexistent/turkify")));
     }
 }

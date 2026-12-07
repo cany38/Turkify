@@ -1427,19 +1427,28 @@ fn parse_youtube_playlist_output(stdout: &str) -> RemoteResult<Value> {
     Ok(json!({"name":name,"cover":cover,"tracks":tracks}))
 }
 
-fn python_bin() -> String {
+/// Every interpreter a playlist script may run under, in priority order.
+///
+/// `TURKIFY_PYTHON` overrides the search; the packaged wrapper and `python`
+/// come next, and `python3` covers the interpreter the installer documents.
+fn python_candidates() -> Vec<String> {
     if let Ok(command) = env::var("TURKIFY_PYTHON") {
-        if !command.trim().is_empty() {
-            return command.trim().to_string();
+        let command = command.trim().to_string();
+        if !command.is_empty() {
+            return vec![command];
         }
     }
+    let mut candidates = Vec::new();
     if let Some(tools) = env::var_os("TURKIFY_TOOLS_DIR") {
         let candidate = PathBuf::from(tools).join("python").join("python.exe");
         if candidate.is_file() {
-            return candidate.to_string_lossy().into_owned();
+            candidates.push(candidate.to_string_lossy().into_owned());
         }
     }
-    "python".to_string()
+    candidates.push("python".to_string());
+    #[cfg(unix)]
+    candidates.push("python3".to_string());
+    candidates
 }
 
 fn script_path(root: &Path, name: &str) -> PathBuf {
@@ -1463,18 +1472,34 @@ async fn kill_playlist_child(child: &mut tokio::process::Child) {
 }
 
 async fn run_playlist_script(root: &Path, script: &str, id: &str) -> RemoteResult<String> {
-    let mut command = tokio::process::Command::new(python_bin());
-    command
-        .arg(script_path(root, script))
-        .arg(id)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
-    let mut child = command
-        .spawn()
-        .map_err(|_| RemoteError::new("Liste okunamadı: python veya yt-dlp çalıştırılamadı."))?;
+    let mut child = None;
+    for python in python_candidates() {
+        let mut command = tokio::process::Command::new(python);
+        command
+            .arg(script_path(root, script))
+            .arg(id)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        #[cfg(unix)]
+        command.process_group(0);
+        match command.spawn() {
+            Ok(spawned) => {
+                child = Some(spawned);
+                break;
+            }
+            // A missing `python` is normal on Linux; try the next name.
+            Err(_) => continue,
+        }
+    }
+    let Some(child) = child else {
+        return Err(RemoteError::new(
+            "Liste okunamadı: python veya yt-dlp çalıştırılamadı.",
+        ));
+    };
+    let mut child = child;
     let mut stdout = child.stdout.take().expect("stdout piped");
     let mut stderr = child.stderr.take().expect("stderr piped");
     let stderr_task = tauri::async_runtime::spawn(async move {

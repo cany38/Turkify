@@ -868,6 +868,27 @@ export interface RemixChain {
  * Graph (effect mode):
  * input -> bass filter -> dry path + (convolver -> wet filters) -> [leveler] -> limiter -> output
  */
+/**
+ * EQ gain automation for one band.
+ *
+ * Realtime playback smooths toward a moved band so the change never clicks.
+ * An OfflineAudioContext renders faster than real time, so setTargetAtTime
+ * would ramp from 0 dB during the first ~100 ms of the exported file; offline
+ * renders must start at the chosen gain instead.
+ */
+export function applyEqGain(
+  param: {
+    setValueAtTime(value: number, startTime: number): void;
+    setTargetAtTime(value: number, startTime: number, timeConstant: number): void;
+  },
+  gain: number,
+  realtime: boolean,
+  now: number,
+  smoothing: number,
+): void {
+  if (realtime) param.setTargetAtTime(gain, now, smoothing);
+  else param.setValueAtTime(gain, now);
+}
 export function createRemixChain(ctx: BaseAudioContext): RemixChain {
   const input = ctx.createGain();
   const output = ctx.createGain();
@@ -1107,7 +1128,9 @@ export function createRemixChain(ctx: BaseAudioContext): RemixChain {
     const now = ctx.currentTime;
     for (let i = 0; i < eqFilters.length; i += 1) {
       const filter = eqFilters[i];
-      if (filter) filter.gain.setTargetAtTime(clampFilterGain(next[i] ?? 0), now, SMOOTHING_TIME);
+      if (filter) {
+        applyEqGain(filter.gain, clampFilterGain(next[i] ?? 0), realtime, now, SMOOTHING_TIME);
+      }
     }
   }
 

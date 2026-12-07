@@ -62,6 +62,9 @@ export function useFormatInfo(
   // for every row still in flight, and the queue is module level, so those
   // waiters piled up for the whole session. Delivered keys are added here.
   const [knownKeys] = useState(() => new Set(knownFormatKeys(infoByKey)));
+  // Which keys got any answer at all (including a null/codec-only one), so a
+  // batch can finish even when the queue stopped retrying without a bitrate.
+  const [answeredKeys] = useState(() => new Set<string>());
   // Bumped once a probe batch is fully answered, so the effect asks for the
   // next batch; without it the effect never re-runs (knownKeys is a stable
   // Set) and rows past the first batch keep their optimistic badge all session.
@@ -108,10 +111,13 @@ export function useFormatInfo(
       batch.map(({ track }) => track),
       audioFormat,
       (key, info) => {
-        knownKeys.add(key);
+        answeredKeys.add(key);
+        // Only a measured answer counts as known: a null/codec-only reply must
+        // stay probeable, or the badge sticks on the optimistic value forever.
+        if (info !== null && info.bitrate !== null) knownKeys.add(key);
         setInfoByKey((prev) => mergeFormatInfo(prev, key, info));
         for (const batchKey of batchKeys) {
-          if (!knownKeys.has(batchKey)) return;
+          if (!answeredKeys.has(batchKey)) return;
         }
         setBatchRevision((revision) => revision + 1);
       },
@@ -120,13 +126,23 @@ export function useFormatInfo(
       dropWaiters();
       dequeueUnwantedFormatProbes();
     };
-  }, [tracks, audioFormat, knownKeys, cancelRevision, batchRevision]);
+  }, [tracks, audioFormat, knownKeys, answeredKeys, cancelRevision, batchRevision]);
 
   const current: Record<string, FormatInfo | null> = {};
   for (const track of tracks) {
     const key = buildFormatCacheKey(audioFormat, track);
     if (key in infoByKey) {
-      current[track.id] = infoByKey[key] ?? optimisticFormat(audioFormat);
+      const cached = infoByKey[key];
+      if (cached === null || cached.bitrate === null) {
+        // Another list may have measured this key after this hook stored the
+        // codec-only answer; prefer the measured value over the stale one.
+        const measured = readFormatQueueResult(key);
+        if (measured && measured.bitrate !== null) {
+          current[track.id] = measured;
+          continue;
+        }
+      }
+      current[track.id] = cached ?? optimisticFormat(audioFormat);
       continue;
     }
     // Answered while this row had no waiter (scrolled away, another list):

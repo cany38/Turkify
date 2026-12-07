@@ -13,13 +13,18 @@ const STARTED_AT = Date.now();
  */
 export async function GET(request: NextRequest) {
   return NextResponse.json(
-    buildServerStatus({
-      startedAt: STARTED_AT,
-      now: Date.now(),
-      version: process.env.npm_package_version ?? "0.1.0",
-      port: SERVER_PORT,
-      accessMode: isHostRequest(request.cookies) ? "local" : "lan",
-    }),
+    {
+      ...buildServerStatus({
+        startedAt: STARTED_AT,
+        now: Date.now(),
+        version: process.env.npm_package_version ?? "0.1.0",
+        port: SERVER_PORT,
+        accessMode: isHostRequest(request.cookies) ? "local" : "lan",
+      }),
+      // Launcher.bat and the desktop shell prove this is their own server by
+      // comparing this value with .runtime/instance before sending tokens.
+      instance: process.env.TURKIFY_INSTANCE ?? null,
+    },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

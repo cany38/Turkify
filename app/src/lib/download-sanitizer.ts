@@ -69,11 +69,49 @@ export function truncateByCodePoints(value: string, maxCodePoints: number): stri
   return points.slice(0, maxCodePoints).join("");
 }
 
+/** Byte length of a string in UTF-8, without relying on Node's Buffer. */
+export function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+}
+
+/**
+ * Truncates to a UTF-8 byte budget without splitting a code point.
+ *
+ * File systems cap a name at 255 BYTES, not 255 characters: 80 emoji are 320
+ * bytes even though they are only 80 code points. The stem keeps room for the
+ * extension, a " (2)" collision suffix and yt-dlp's ".f137.part" remnants.
+ */
+export function truncateByBytes(value: string, maxBytes: number): string {
+  if (utf8ByteLength(value) <= maxBytes) return value;
+  let bytes = 0;
+  let kept = "";
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    const size = code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    kept += character;
+  }
+  return kept;
+}
+
+/** Byte budget that leaves room for the extension, " (n)" and ".part". */
+export const MAX_FILE_NAME_STEM_BYTES = 200;
+
 /**
  * Sanitizes a track title, artist, or file stem into a safe filename.
  * Strips 0x00-0x1F control characters, forbidden punctuation, and escapes reserved device names.
  */
-export function sanitizeDownloadFileName(value: string, maxLength = 80): string {
+export function sanitizeDownloadFileName(
+  value: string,
+  maxLength = 80,
+  maxBytes = MAX_FILE_NAME_STEM_BYTES,
+): string {
   if (!value || typeof value !== "string") return "parca";
 
   // Clean lone surrogates, zero-width characters, control chars, and forbidden filename chars
@@ -88,17 +126,18 @@ export function sanitizeDownloadFileName(value: string, maxLength = 80): string 
 
   if (!cleaned) return "parca";
 
-  const codePoints = Array.from(cleaned);
-  if (codePoints.length <= maxLength) {
-    return escapeReservedDeviceName(cleaned);
+  let truncated = cleaned;
+  if (Array.from(cleaned).length > maxLength) {
+    // Truncate at word boundary if possible
+    truncated = truncateByCodePoints(cleaned, maxLength);
+    const lastSpace = truncated.lastIndexOf(" ");
+    truncated = stripEdgeDotsAndSpaces(
+      (lastSpace > 20 ? truncated.slice(0, lastSpace) : truncated).trim(),
+    );
   }
+  // The code-point cut above is not enough: a valid Unicode title can still
+  // exceed the file system's byte limit.
+  const byteCapped = stripEdgeDotsAndSpaces(truncateByBytes(truncated, maxBytes));
 
-  // Truncate at word boundary if possible
-  const truncated = truncateByCodePoints(cleaned, maxLength);
-  const lastSpace = truncated.lastIndexOf(" ");
-  const sliced = stripEdgeDotsAndSpaces(
-    (lastSpace > 20 ? truncated.slice(0, lastSpace) : truncated).trim(),
-  );
-
-  return escapeReservedDeviceName(sliced || "parca");
+  return escapeReservedDeviceName(byteCapped || "parca");
 }

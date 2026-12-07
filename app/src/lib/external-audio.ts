@@ -18,6 +18,8 @@ import { pythonBin } from "./python-bin";
 import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
 import { getAudioDurationFallback } from "./track-meta";
 
+import { sniffContainerCodec } from "./container-codec";
+
 const AUDIO_EXTENSIONS = [".m4a", ".opus", ".webm", ".ogg", ".oga", ".aac", ".mp3", ".flac"];
 const SPOTIFY_RESOLUTION_TTL_MS = 10 * 60 * 1000;
 
@@ -198,7 +200,9 @@ export async function resolveSpotifyMediaUrl(
 
   const trackId = trackMatch[1];
   const canonicalUrl = `https://open.spotify.com/track/${trackId}`;
-  const cacheKey = `/track/${trackId.toLowerCase()}`;
+  // Spotify ids are base62 and case-sensitive: lower-casing the key made two
+  // different tracks share one resolved media URL.
+  const cacheKey = `/track/${trackId}`;
   const cached = spotifyResolutionCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now() && !isStreamUrlExpired(cached.url)) return cached.url;
   if (cached && isStreamUrlExpired(cached.url)) spotifyResolutionCache.delete(cacheKey);
@@ -399,10 +403,7 @@ const EXTENSION_DEFAULT_CODEC: Record<string, string> = {
   ".mp3": "mp3",
   ".flac": "flac",
   ".wav": "pcm_s16le",
-  ".ogg": "vorbis",
-  ".oga": "vorbis",
   ".opus": "opus",
-  ".webm": "opus",
 };
 
 export async function inspectAudioFile(
@@ -443,7 +444,7 @@ export async function inspectAudioFile(
     }
   }
 
-  const codec = ffmpegCodec || EXTENSION_DEFAULT_CODEC[ext];
+  const codec = ffmpegCodec || (await sniffContainerCodec(filePath)) || EXTENSION_DEFAULT_CODEC[ext];
   if (!codec) {
     throw new Error("audio validation failed: codec unavailable");
   }

@@ -86,6 +86,7 @@ export async function moveClaimingName(source: string, dir: string, desired: str
   for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
     const name = await uniqueTargetName(dir, desired);
     const target = path.join(dir, name);
+    let claimed = false;
     try {
       await fs.promises.link(source, target);
       const targetStat = await fs.promises.stat(target);
@@ -93,8 +94,7 @@ export async function moveClaimingName(source: string, dir: string, desired: str
         await fs.promises.unlink(target).catch(() => undefined);
         throw new Error(`Hedef dosya boş oluşturuldu: ${target}`);
       }
-      await fs.promises.rm(source, { force: true });
-      return name;
+      claimed = true;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "EEXIST") continue;
@@ -106,12 +106,17 @@ export async function moveClaimingName(source: string, dir: string, desired: str
           await fs.promises.unlink(target).catch(() => undefined);
           throw new Error(`Hedef dosya boş oluşturuldu: ${target}`);
         }
-        await fs.promises.rm(source, { force: true });
-        return name;
+        claimed = true;
       } catch (copyErr) {
-        if ((copyErr as NodeJS.ErrnoException).code !== "EEXIST") throw copyErr;
+        if ((copyErr as NodeJS.ErrnoException).code === "EEXIST") continue;
+        throw copyErr;
       }
     }
+    if (!claimed) continue;
+    // The destination is ours now. A failure to remove the source must not
+    // send the loop back to claim a second destination for the same bytes.
+    await fs.promises.rm(source, { force: true }).catch(() => undefined);
+    return name;
   }
   throw new Error(`Dosya adı ayrılamadı: ${desired}`);
 }
@@ -127,11 +132,16 @@ export async function writeFileClaimingName(
   }
   for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
     const name = await uniqueTargetName(dir, desired);
+    const target = path.join(dir, name);
     try {
-      await fs.promises.writeFile(path.join(dir, name), data, { flag: "wx" });
+      await fs.promises.writeFile(target, data, { flag: "wx" });
       return name;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+      // "wx" creates the file before writing; a disk-full or I/O failure must
+      // not leave a half-written cover behind for the list to show forever.
+      await fs.promises.unlink(target).catch(() => undefined);
+      throw err;
     }
   }
   throw new Error(`Dosya adı ayrılamadı: ${desired}`);

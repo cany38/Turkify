@@ -545,6 +545,30 @@ export function poolForContext(pool: SimilarPool, contextKey: string): Track[] {
  * come. The Next button and the refill itself both ask this, so the button
  * is never enabled for a suggestion the refill then refuses.
  */
+/**
+ * Songs handed out as suggestions, keyed by their track id. The caller only
+ * remembers ids, so the queue keeps each suggestion's title/artist: the same
+ * song uploaded under another id (a different channel, a sped up version) must
+ * never come back a second time.
+ */
+const suggestedSongMemory = new Map<string, SongLike>();
+
+function rememberSuggestion(track: Track): void {
+  if (!track.title.trim()) return;
+  suggestedSongMemory.set(track.id, {
+    title: track.title,
+    artist: track.artist,
+    source: track.source,
+    ...("origin" in track && track.origin ? { origin: track.origin } : {}),
+  });
+  // Bounded: the oldest entries leave once the map grows past one queue's worth.
+  while (suggestedSongMemory.size > 500) {
+    const oldest = suggestedSongMemory.keys().next();
+    if (oldest.done) break;
+    suggestedSongMemory.delete(oldest.value);
+  }
+}
+
 export function refillSuggestion(
   queue: Track[],
   smartIds: Set<string>,
@@ -553,9 +577,19 @@ export function refillSuggestion(
   suggested: Set<string>,
 ): Track | undefined {
   if (!canAppendSmartSuggestion(queue, smartIds)) return undefined;
+  // A new context passes an empty set; its stale identities must not suppress
+  // suggestions there.
+  for (const id of [...suggestedSongMemory.keys()]) {
+    if (!suggested.has(id)) suggestedSongMemory.delete(id);
+  }
   const exclude = new Set([...queue.map((track) => track.id), ...suggested]);
-  const outside = excludeLibrarySongs(candidates, [...library, ...queue]);
-  return takeFreshSimilar(outside, exclude, 1)[0];
+  const previouslySuggested = [...suggested]
+    .map((id) => suggestedSongMemory.get(id))
+    .filter((track): track is SongLike => track !== undefined);
+  const outside = excludeLibrarySongs(candidates, [...library, ...queue, ...previouslySuggested]);
+  const picked = takeFreshSimilar(outside, exclude, 1)[0];
+  if (picked) rememberSuggestion(picked);
+  return picked;
 }
 
 /** Queue without its suggestions: a repeated list starts over with fresh ones. */
