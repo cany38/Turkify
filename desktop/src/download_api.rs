@@ -1456,6 +1456,9 @@ mod tests {
                     .unwrap();
                 drop(permit);
             }
+        });
+    }
+
     #[test]
     fn oversized_json_bodies_are_rejected_with_413() {
         let runtime = tokio::runtime::Builder::new_current_thread()
