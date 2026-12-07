@@ -317,6 +317,12 @@ export interface Messages {
     shuffleOn: string;
     smartShuffle: string;
     smartBadge: string;
+    smartListOnly: string;
+    smartRepeatOne: string;
+    smartFetchFailed: string;
+    smartOn: string;
+    smartOff: string;
+    radioGeneral: string;
     trackMenu: string;
     showVideo: string;
     hideVideo: string;
@@ -444,6 +450,7 @@ export interface Messages {
     collapse: string;
     expand: string;
     upcoming: (p: { count: number }) => string;
+    radioBadge: string;
   };
   remixExport: {
     buttonLabel: string;
@@ -2767,6 +2774,46 @@ for (const locale of ["tr", "en", "az"] as const) {
   if (extra.externalSearch) Object.assign(MESSAGES[locale].externalSearch, extra.externalSearch);
   if (extra.playlistPanel) Object.assign(MESSAGES[locale].playlistPanel, extra.playlistPanel);
   if (extra.download) Object.assign(MESSAGES[locale].download, extra.download);
+}
+
+const __turkifyRadioI18n: any = {
+  tr: {
+    player: {
+      smartListOnly: "Önerilen şarkılar bu bağlamda çalışmaz",
+      smartRepeatOne: "Tek şarkı tekrarı açıkken önerilen şarkılar çalmaz",
+      smartFetchFailed: "Önerilen şarkılar alınamadı",
+      smartOn: "Akıllı radyo açık",
+      smartOff: "Akıllı radyo kapalı",
+      radioGeneral: "Benzer şarkılar bitti; kitaplıktan devam ediliyor",
+    },
+    queuePanel: { radioBadge: "Radyo" },
+  },
+  en: {
+    player: {
+      smartListOnly: "Suggestions do not work in this context",
+      smartRepeatOne: "Suggestions don't play while repeat-one is on",
+      smartFetchFailed: "Couldn't load suggestions",
+      smartOn: "Smart radio on",
+      smartOff: "Smart radio off",
+      radioGeneral: "Similar songs ended; continuing from your library",
+    },
+    queuePanel: { radioBadge: "Radio" },
+  },
+  az: {
+    player: {
+      smartListOnly: "Tövsiyələr bu kontekstdə işləmir",
+      smartRepeatOne: "Tək mahnı təkrarı aktiv olanda tövsiyələr oxunmur",
+      smartFetchFailed: "Tövsiyələr yüklənmədi",
+      smartOn: "Ağıllı radio açıqdır",
+      smartOff: "Ağıllı radio bağlıdır",
+      radioGeneral: "Oxşar mahnılar bitdi; kitabxanadan davam edilir",
+    },
+    queuePanel: { radioBadge: "Radio" },
+  },
+};
+for (const locale of ["tr", "en", "az"]) {
+  Object.assign(MESSAGES[locale].player, __turkifyRadioI18n[locale].player);
+  Object.assign(MESSAGES[locale].queuePanel, __turkifyRadioI18n[locale].queuePanel);
 }
 
 /** Accepts only the three supported locales; anything else is null. */

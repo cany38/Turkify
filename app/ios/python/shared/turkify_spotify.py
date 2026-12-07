@@ -59,7 +59,7 @@ SEARCH_FLAGS = {
     "includeArtistHasConcertsField": False,
 }
 # Related artists whose top tracks follow the seed artist's own.
-SIMILAR_RELATED_ARTISTS = 3
+SIMILAR_RELATED_ARTISTS = 5
 SIMILAR_MAX_TRACKS = 30
 SIMILAR_TTL_SECONDS = 60 * 60
 # An empty answer (artist unknown to Spotify) is asked again soon; failures are never cached.
@@ -79,7 +79,7 @@ class SpotifyWebError(Exception):
 _lock = threading.Lock()
 _token: dict[str, Any] = {"value": "", "expires": 0.0}
 _hashes: dict[str, str] = {}
-_similar_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_similar_cache: dict[str, tuple[float, list[dict[str, Any]], list[str]]] = {}
 
 
 def reset_caches() -> None:
@@ -312,46 +312,80 @@ def _compact(value: Any) -> str:
     return "".join(char for char in _fold(value) if char.isalnum()) if isinstance(value, str) else ""
 
 
-def similar_seed_names(artist: str) -> list[str]:
+VERSION_ARTIST_RE = re.compile(
+    r"^(?:slowed|super\s+slowed|sped\s+up|speed\s*up|reverb|nightcore|phonk|remix|cover|live|official|audio|video|lyrics?|instrumental|acoustic|piano|8d)\b",
+    re.I,
+)
+
+
+def clean_title_artist(title: str) -> str:
+    """The artist a YouTube upload names in its title:
+    "playboi carti - cathedral (prod. yngcloud) (Reversed intro + slowed)"
+    gives "playboi carti". Channels are often only reuploaders, so the title
+    is the better seed. Version words or a placeholder give no name."""
+    match = re.match(r"^(.{1,80}?)\s+[-\u2013\u2014]\s+\S", (title or "").strip(), re.S)
+    if not match:
+        return ""
+    candidate = re.sub(r"\s*[\(\[] .*$", "", match.group(1), flags=re.S).strip()
+    candidate = re.sub(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", "", candidate, flags=re.I).strip()
+    if len(candidate) < 2 or len(candidate) > 60:
+        return ""
+    if VERSION_ARTIST_RE.match(candidate):
+        return ""
+    if re.search(r"\b(?:slowed|reverb|sped\s+up|phonk|remix|cover|lyrics?)\b", candidate, re.I):
+        return ""
+    return "" if _fold(candidate) in PLACEHOLDER_ARTISTS else candidate
+
+
+def similar_seed_names(artist: str, title: str = "") -> list[str]:
     """Names to look a seed artist up by, most specific first. A YouTube
     channel loses its " - Topic" / "VEVO" / "Official" dress; a track's
     "A, B" artist list is tried whole first ("Tyler, The Creator" is one
-    artist), then its first two parts, then its lead artist. Placeholders
-    give no names."""
+    artist), then its first two parts, then its lead artist. A title that
+    names the real artist after a channel upload is the last candidate.
+    Placeholders give no names."""
     cleaned = re.sub(r"\s*-\s*topic$", "", (artist or "").strip(), flags=re.I)
     cleaned = re.sub(r"\s*vevo$", "", cleaned, flags=re.I)
     cleaned = re.sub(r"\s+(?:official|resmi)(?:\s+(?:channel|kanal[ıi]?))?$", "", cleaned, flags=re.I).strip()
-    if not cleaned or _fold(cleaned) in PLACEHOLDER_ARTISTS:
-        return []
-    parts = [part.strip() for part in cleaned.split(",")]
     names: list[str] = []
-    for name in (cleaned, ", ".join(parts[:2]), parts[0]):
-        if name and _fold(name) not in PLACEHOLDER_ARTISTS and name not in names:
-            names.append(name)
+    if cleaned and _fold(cleaned) not in PLACEHOLDER_ARTISTS:
+        parts = [part.strip() for part in cleaned.split(",")]
+        for name in (cleaned, ", ".join(parts[:2]), parts[0]):
+            if name and _fold(name) not in PLACEHOLDER_ARTISTS and name not in names:
+                names.append(name)
+    from_title = clean_title_artist(title)
+    if from_title:
+        # "JohnnysEgo / playboi carti" names both the channel and the artist.
+        for name in [from_title, *re.split(r"\s*[/&]\s*", from_title)]:
+            if name and _fold(name) not in PLACEHOLDER_ARTISTS and name not in names:
+                names.append(name)
     return names
 
 
-def _artist_overview(fetch: Fetch, uri: str) -> tuple[list[dict[str, Any]], list[str]]:
+def _artist_overview(fetch: Fetch, uri: str) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     data = query(fetch, "queryArtistOverview", {"uri": uri, "locale": "", "includePrerelease": False})
     artist = data.get("artistUnion") if isinstance(data.get("artistUnion"), dict) else {}
     top = ((artist.get("discography") or {}).get("topTracks") or {}).get("items") or []
     related = ((artist.get("relatedContent") or {}).get("relatedArtists") or {}).get("items") or []
     tracks = [track for track in (map_track((entry or {}).get("track")) for entry in top) if track]
-    uris = [entry.get("uri") for entry in related if isinstance(entry, dict) and isinstance(entry.get("uri"), str)]
-    return tracks, [value for value in uris if value]
+    artists: list[tuple[str, str]] = []
+    for entry in related:
+        if not isinstance(entry, dict):
+            continue
+        related_uri = entry.get("uri")
+        if not isinstance(related_uri, str) or not related_uri:
+            continue
+        profile = entry.get("profile") if isinstance(entry.get("profile"), dict) else {}
+        name = profile.get("name") if isinstance(profile.get("name"), str) else ""
+        artists.append((related_uri, name.strip()))
+    return tracks, artists
 
 
-def similar_tracks(artist: str, fetch: Fetch | None = None) -> list[dict[str, Any]]:
-    """Smart mix candidates: the seed artist's top tracks first, then the top
-    tracks of its closest related artists in turns. At most 30, each once.
-
-    Only an artist whose name matches the seed counts: Spotify's first hit for
-    a channel name like "Netd Müzik" is somebody else, whose songs would be
-    suggested as if they were related. No match answers no tracks."""
-    fetch = fetch or _http
-    names = similar_seed_names(artist)
+def _similar_selection(fetch: Fetch, artist: str, title: str = "") -> tuple[list[dict[str, Any]], list[str]]:
+    """Tracks and related artist names for one seed, from the Spotify web player."""
+    names = similar_seed_names(artist, title)
     if not names:
-        return []
+        return [], []
     wanted = {_compact(name) for name in names}
     uri = None
     for name in names:
@@ -363,11 +397,12 @@ def similar_tracks(artist: str, fetch: Fetch | None = None) -> list[dict[str, An
             uri = match["uri"]
             break
     if not uri:
-        return []
+        return [], []
 
     own, related = _artist_overview(fetch, uri)
+    closest = related[:SIMILAR_RELATED_ARTISTS]
     pages: list[list[dict[str, Any]]] = []
-    for related_uri in related[:SIMILAR_RELATED_ARTISTS]:
+    for related_uri, _name in closest:
         try:
             pages.append(_artist_overview(fetch, related_uri)[0])
         except SpotifyWebError:
@@ -385,7 +420,22 @@ def similar_tracks(artist: str, fetch: Fetch | None = None) -> list[dict[str, An
         merged.append(track)
         if len(merged) >= SIMILAR_MAX_TRACKS:
             break
-    return merged
+    related_names: list[str] = []
+    for _uri, name in closest:
+        if name and name not in related_names:
+            related_names.append(name)
+    return merged, related_names
+
+
+def similar_tracks(artist: str, fetch: Fetch | None = None, title: str = "") -> list[dict[str, Any]]:
+    """Smart mix candidates: the seed artist's top tracks first, then the top
+    tracks of its five closest related artists in turns. At most 30, each once.
+
+    Only an artist whose name matches the seed counts: Spotify's first hit for
+    a channel name like "Netd Müzik" is somebody else, whose songs would be
+    suggested as if they were related. No match answers no tracks."""
+    fetch = fetch or _http
+    return _similar_selection(fetch, artist, title)[0]
 
 
 def search_tracks_json(text: str, offset: int = 0, limit: int = 10) -> str:
@@ -398,23 +448,26 @@ def search_tracks_json(text: str, offset: int = 0, limit: int = 10) -> str:
 
 
 def similar_json(artist: str, title: str = "", limit: int = 12) -> str:
-    """Bridge entry for the smart mix: {"results"} or, on failure,
-    {"results": [], "error"} with the real reason, which the player shows.
-    Candidates are cached an hour per artist, an empty answer a few minutes,
-    a failure never."""
+    """Bridge entry for the smart mix: {"results", "relatedArtists"} or, on
+    failure, {"results": [], "relatedArtists": [], "error"} with the real
+    reason, which the player shows. Candidates are cached an hour per artist,
+    an empty answer a few minutes, a failure never."""
     key = _normalize(artist)
     try:
         with _lock:
             cached = _similar_cache.get(key)
         if cached and cached[0] > time.time():
-            tracks = cached[1]
+            tracks, related_artists = cached[1], cached[2]
         else:
-            tracks = similar_tracks(artist)
+            tracks, related_artists = _similar_selection(_http, artist, title)
             ttl = SIMILAR_TTL_SECONDS if tracks else SIMILAR_EMPTY_TTL_SECONDS
             with _lock:
-                _similar_cache[key] = (time.time() + ttl, tracks)
+                _similar_cache[key] = (time.time() + ttl, tracks, related_artists)
     except Exception as error:
-        return json.dumps({"results": [], "error": str(error)[:200] or type(error).__name__}, ensure_ascii=False)
+        return json.dumps(
+            {"results": [], "relatedArtists": [], "error": str(error)[:200] or type(error).__name__},
+            ensure_ascii=False,
+        )
     seed_title = _normalize(title)
     results = [track for track in tracks if _normalize(track["title"]) != seed_title][: max(1, min(int(limit), 30))]
-    return json.dumps({"results": results}, ensure_ascii=False)
+    return json.dumps({"results": results, "relatedArtists": related_artists}, ensure_ascii=False)

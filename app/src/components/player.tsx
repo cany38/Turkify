@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import type { Playlist, RepeatMode, Track } from "../lib/types";
-import type { ShuffleMode } from "../lib/smart-queue";
+import type { ShuffleMode, SmartNotice } from "../lib/smart-queue";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import { resolvePlaylistMembership } from "./playlist-panel";
 import type { RemixSettings } from "../lib/audio-effects";
@@ -36,6 +36,7 @@ import { isYoutubeBlockError } from "../lib/youtube-block-hint";
 import { NowPlayingSheet } from "./now-playing";
 import { MobileQueuePanel } from "./mobile-queue-panel";
 import { useNavLayer } from "../lib/nav-history";
+import { SmartNoticeStack, useSmartNotices, useSuggestionError } from "./smart-notices";
 import type { QueueState } from "../lib/play-queue";
 import type { CSSProperties } from "react";
 
@@ -102,10 +103,14 @@ interface PlayerProps {
   onToggleMute: () => void;
   onNext: () => void;
   onPrev: () => void;
-  onCycleRepeat: () => void;
-  onCycleShuffle: () => void;
+  onCycleRepeat: () => SmartNotice[] | void;
+  onCycleShuffle: () => SmartNotice[] | void;
   shuffleMode: ShuffleMode;
   isSmartSuggestion: boolean;
+  /** Why the last suggestion request failed; shown briefly with its real reason. */
+  suggestionError?: { id: number; message: string } | null;
+  /** Player-initiated radio notice (general-library fallback, mode changes). */
+  radioNotice?: { id: number; kind: SmartNotice } | null;
   /** Navigation key that closes the open menu on page change. */
   navKey: string;
   /** Context line for the full-screen now-playing header. */
@@ -139,6 +144,8 @@ interface PlayerProps {
   onLeveler: (on: boolean) => void;
   levelerFailed: boolean;
   playQueue: QueueState<Track>;
+  /** External radio suggestions, highlighted in the queue. */
+  smartIds?: string[];
   keyboardOpen?: boolean;
 }
 
@@ -164,6 +171,8 @@ export function Player({
   onCycleShuffle,
   shuffleMode,
   isSmartSuggestion,
+  suggestionError,
+  radioNotice,
   navKey,
   nowPlayingContext,
   isLiked,
@@ -192,9 +201,17 @@ export function Player({
   onLeveler,
   levelerFailed,
   playQueue,
+  smartIds = [],
   keyboardOpen = false,
 }: PlayerProps) {
   const { locale, t } = useI18n();
+  const { notices: smartNotices, push: pushNotices } = useSmartNotices();
+  useEffect(() => {
+    if (radioNotice) pushNotices([radioNotice.kind]);
+  }, [radioNotice, pushNotices]);
+  const visibleSuggestionError = useSuggestionError(suggestionError);
+  const handleCycleShuffle = () => pushNotices(onCycleShuffle());
+  const handleCycleRepeat = () => pushNotices(onCycleRepeat());
   const max =
     duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
   // A stream has an object URL and no file name; a downloaded/library track is
@@ -692,7 +709,8 @@ export function Player({
         </div>
 
         <div className="flex min-w-0 flex-col md:flex-1">
-          <div className="flex flex-wrap items-center justify-center gap-1 px-3 sm:gap-1 sm:px-0">
+          <div className="relative flex flex-wrap items-center justify-center gap-1 px-3 sm:gap-1 sm:px-0">
+            <SmartNoticeStack notices={smartNotices} error={visibleSuggestionError} />
             <button
               ref={remixButtonRef}
               type="button"
@@ -711,7 +729,7 @@ export function Player({
             </button>
             <button
               type="button"
-              onClick={onCycleShuffle}
+              onClick={handleCycleShuffle}
               aria-label={
                 shuffleMode === "off"
                   ? t.player.shuffleOff
@@ -778,7 +796,7 @@ export function Player({
             </button>
             <button
               type="button"
-              onClick={onCycleRepeat}
+              onClick={handleCycleRepeat}
               data-repeat-mode={repeatMode}
               aria-label={
                 repeatMode === "off"
@@ -1118,12 +1136,12 @@ export function Player({
           player shows the same one under its menu instead. */}
       {!sheetOpen && (
         <div className="fixed top-[calc(env(safe-area-inset-top)+0.5rem)] right-3 z-[35]">
-          <MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} />
+          <MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} smartIds={smartIds} />
         </div>
       )}
       <NowPlayingSheet
         open={sheetOpen}
-        queuePanel={<MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} />}
+        queuePanel={<MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} smartIds={smartIds} />}
         onClose={() => setSheetOpen(false)}
         onOpenRemix={() => setRemixOpen(true)}
         contextKicker={nowPlayingContext?.kicker ?? ""}

@@ -71,13 +71,13 @@ test("standalone playback stays selected-first and repeat keeps the current song
   expect(contextRepeatTarget([selected, other], selected.id, false)?.id).toBe("other");
 });
 
-test("smart shuffle is list-only: search/stream contexts fall back to plain shuffle", () => {
+test("smart shuffle covers playlists, Liked, All Songs and Search radio", () => {
   expect(isListContextKey("playlist:abc")).toBe(true);
   expect(isListContextKey("liked")).toBe(true);
   expect(isListContextKey("all")).toBe(true);
   expect(isListContextKey("home:liked")).toBe(true);
-  expect(isListContextKey("local")).toBe(true);
-  expect(isListContextKey("featured")).toBe(true);
+  expect(isListContextKey("local")).toBe(false);
+  expect(isListContextKey("featured")).toBe(false);
   expect(isListContextKey("search:queen")).toBe(false);
   expect(isListContextKey("search:external:spotify-abc")).toBe(false);
   expect(isListContextKey("stream:spotify-abc")).toBe(false);
@@ -86,8 +86,8 @@ test("smart shuffle is list-only: search/stream contexts fall back to plain shuf
 
   expect(effectiveShuffleForContext("smart", "playlist:abc", false)).toBe("smart");
   expect(effectiveShuffleForContext("smart", "liked", false)).toBe("smart");
-  expect(effectiveShuffleForContext("smart", "search:queen", true)).toBe("on");
-  expect(effectiveShuffleForContext("smart", "search:queen", false)).toBe("on");
+  expect(effectiveShuffleForContext("smart", "search:queen", true)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "search:queen", false)).toBe("smart");
   expect(effectiveShuffleForContext("smart", "fallback", false)).toBe("on");
   expect(effectiveShuffleForContext("on", "search:queen", true)).toBe("on");
   expect(effectiveShuffleForContext("off", "playlist:abc", false)).toBe("off");

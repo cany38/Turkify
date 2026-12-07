@@ -1,6 +1,15 @@
 import type { Playlist, RepeatMode, Track } from "./types";
 import { PLAYLIST_HISTORY_PREFIX, type ListeningHistory } from "./listening-history";
 import { ensureWellFormed } from "./spotify-similar";
+import {
+  MIN_LOCAL_SIMILARITY_SCORE,
+  cleanSeedArtistAndTitle,
+  isRadioEligibleTrack,
+  rankSimilarOwnedTracks,
+  sameSong,
+  type RankSimilarOptions,
+  type SimilarityContext as TrackSimilarityContext,
+} from "./track-similarity";
 
 /** The shuffle button cycles three states: off, in-list, smart. */
 export type ShuffleMode = "off" | "on" | "smart";
@@ -10,10 +19,13 @@ export const REPEAT_KEY = "turkify:repeat-mode:v1";
 
 /** Two list songs play, then one suggestion. */
 export const SMART_EVERY = 2;
-/** Max suggestions in one context (iOS keeps its own smaller cap). */
-export const SMART_MAX = 6;
-/** Follow-up suggestions added in one go when the list ends. */
-export const SMART_REFILL = 1;
+/**
+ * Similar tracks fetched per playing song (the server caps at 30). Suggestions
+ * keep coming 2+1 until the playlist ends; each song change refreshes the
+ * next suggestion so it follows the song that is playing.
+ */
+export const SMART_MAX = 30;
+
 /** Candidates kept for one playlist: the playing song's first, earlier ones as a reserve. */
 export const SMART_POOL_CAP = 90;
 /** Played in the last 24h stays out of the suggestion pool. */
@@ -44,19 +56,19 @@ export function saveRepeatMode(mode: RepeatMode): void {
 }
 
 /**
- * Smart shuffle is a list-only feature. Real lists are playlists and the
- * browsable library sets (all / liked / home:liked / local / featured).
- * Anything else (search:, stream:, fallback, default, ...) plays standalone
- * and must never receive suggestions.
- *
- * iOS keeps the library sets as lists, unlike the desktop copies which open
- * smart shuffle only inside a playlist; the iOS unit test locks this in.
+ * Smart shuffle works in real lists: playlists, Liked and All Songs. Radio
+ * contexts are handled separately by `isSearchRadioContextKey`.
  */
-const LIST_CONTEXT_KEYS = new Set(["featured", "all", "home:liked", "liked", "local"]);
-
 export function isListContextKey(contextKey: string): boolean {
-  if (contextKey.startsWith(PLAYLIST_HISTORY_PREFIX)) return true;
-  return LIST_CONTEXT_KEYS.has(contextKey);
+  return contextKey.startsWith(PLAYLIST_HISTORY_PREFIX)
+    || contextKey === "liked"
+    || contextKey === "home:liked"
+    || contextKey === "all";
+}
+
+/** Search, Discover and single-seed Most Played song cards. */
+export function isSearchRadioContextKey(contextKey: string): boolean {
+  return contextKey.startsWith("search:") || contextKey.startsWith("featured:track:");
 }
 
 /**
@@ -98,22 +110,6 @@ function idsForRestore(id: string, idMapping?: Record<string, string>): string[]
   return [...ids];
 }
 
-interface RestoreIdentity {
-  id: string;
-  source: Track["source"];
-  externalId?: string;
-  fileName?: string;
-}
-
-function identityOf(track: Track): RestoreIdentity {
-  return {
-    id: track.id,
-    source: track.source,
-    externalId: track.source === "local" ? track.externalId : undefined,
-    fileName: track.source === "local" ? track.fileName : undefined,
-  };
-}
-
 function findRestoredTrackByIds(
   ids: string[],
   pool: Track[],
@@ -121,8 +117,7 @@ function findRestoredTrackByIds(
   const byId = new Map(pool.map((entry) => [entry.id, entry]));
   const byExternal = new Map<string, Track>();
   for (const entry of pool) {
-    const external = entry.source === "local" ? entry.externalId : undefined;
-    if (external) byExternal.set(external, entry);
+    if (entry.externalId) byExternal.set(entry.externalId, entry);
   }
   for (const id of ids) {
     const hit = byId.get(id) ?? byExternal.get(id);
@@ -137,12 +132,8 @@ function resolveStoredId(
   pool: Track[],
   idMapping?: Record<string, string>,
 ): Track | undefined {
-  const identity = identityOf(track);
-  if (idsForRestore(identity.id, idMapping).includes(id)) return track;
-  if (
-    identity.externalId
-    && idsForRestore(identity.externalId, idMapping).includes(id)
-  ) {
+  if (idsForRestore(track.id, idMapping).includes(id)) return track;
+  if (track.externalId && idsForRestore(track.externalId, idMapping).includes(id)) {
     return track;
   }
   // A different id resolves only through its own mapping: the restored
@@ -156,23 +147,21 @@ function alignRestoredQueue(
   options: RestoreQueueOptions,
   prependWhenMissing: boolean,
 ): Track[] {
-  const identity = identityOf(track);
   const cleaned = uniqueTracks(context);
   if (cleaned.length === 0) return [track];
-  const byFile = identity.source === "local" && identity.fileName
-    ? cleaned.findIndex((entry) => entry.source === "local" && entry.fileName === identity.fileName)
+  const byFile = track.source === "local" && track.fileName
+    ? cleaned.findIndex((entry) => entry.source === "local" && entry.fileName === track.fileName)
     : -1;
-  const trackIds = idsForRestore(identity.id, options.idMapping);
-  const externalIds = identity.externalId
-    ? idsForRestore(identity.externalId, options.idMapping)
+  const trackIds = idsForRestore(track.id, options.idMapping);
+  const externalIds = track.externalId
+    ? idsForRestore(track.externalId, options.idMapping)
     : [];
-  const index = cleaned.findIndex((entry) => {
-    const entryExternal = entry.source === "local" ? entry.externalId : undefined;
-    return trackIds.includes(entry.id)
-      || (entryExternal !== undefined && trackIds.includes(entryExternal))
-      || externalIds.includes(entry.id)
-      || (entryExternal !== undefined && externalIds.includes(entryExternal));
-  });
+  const index = cleaned.findIndex((entry) =>
+    trackIds.includes(entry.id)
+    || (entry.externalId !== undefined && trackIds.includes(entry.externalId))
+    || externalIds.includes(entry.id)
+    || (entry.externalId !== undefined && externalIds.includes(entry.externalId)),
+  );
   const slot = index >= 0 ? index : byFile;
   if (slot >= 0) {
     const next = [...cleaned];
@@ -233,6 +222,7 @@ export function restoreQueueForContext(
       imported.id,
       imported.spotifyId,
       imported.youtubeId,
+      imported.externalId,
     ].filter((value): value is string => typeof value === "string" && value.length > 0);
     for (const id of candidates) {
       const hit = resolveStoredId(id, track, pool, options.idMapping);
@@ -246,12 +236,17 @@ export function restoreQueueForContext(
 }
 
 /** Short notices the player bar shows above the shuffle/repeat buttons. */
-export type SmartNotice = "list-only" | "repeat-one";
+export type SmartNotice =
+  | "list-only"
+  | "repeat-one"
+  | "radio-general"
+  | "smart-on"
+  | "smart-off";
 
 /**
- * Why a selected purple shuffle brings no suggestions right now. Purple may
- * stay selected anywhere; outside a playlist it plays as plain shuffle, and
- * repeat-one keeps replaying the same song. Both notices can apply at once.
+ * Why a selected purple shuffle brings no suggestions right now. Search / Most
+ * Played radio is a first-class smart context, so it never gets the old
+ * playlist-only notice. Repeat-one still pauses suggestions everywhere.
  */
 export function smartShuffleNotices(
   mode: ShuffleMode,
@@ -261,22 +256,26 @@ export function smartShuffleNotices(
 ): SmartNotice[] {
   if (mode !== "smart") return [];
   const notices: SmartNotice[] = [];
-  if (standalone || !isListContextKey(contextKey)) notices.push("list-only");
+  const supported = isListContextKey(contextKey) || isSearchRadioContextKey(contextKey);
+  if (standalone && !isSearchRadioContextKey(contextKey)) notices.push("list-only");
+  else if (!supported) notices.push("list-only");
   if (repeat === "one") notices.push("repeat-one");
   return notices;
 }
 
 /**
- * Effective shuffle mode for the context: a purple selection outside a
- * playlist plays as plain green shuffle, without suggestions. The selection
- * itself is kept, so starting a playlist turns suggestions back on.
+ * Effective shuffle mode for the context. Purple works in playlists, Liked,
+ * All Songs and the Search / Most Played radio; elsewhere it stays plain
+ * green shuffle.
  */
 export function effectiveShuffleForContext(
   mode: ShuffleMode,
   contextKey: string,
   standalone: boolean,
 ): ShuffleMode {
-  if (mode === "smart" && (standalone || !isListContextKey(contextKey))) return "on";
+  if (mode !== "smart") return mode;
+  if (isSearchRadioContextKey(contextKey)) return "smart";
+  if (standalone || !isListContextKey(contextKey)) return "on";
   return mode;
 }
 
@@ -334,13 +333,13 @@ const DESCRIPTOR_WORDS = new Set([
   "single", "mono", "stereo", "bonus", "track", "deluxe", "edition", "anniversary", "expanded", "the",
   "mixed", "explicit", "clean", "session", "take",
 ]);
-const SEGMENT_SPLIT = /\s+[-–—|:~]\s+/;
+const SEGMENT_SPLIT = /\s+[-–\u2014|:~]\s+/;
 
 function foldTitle(value: string): string {
   return ensureWellFormed(value)
     .toLowerCase()
     .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[̀-ͯ]/g, "")
     // Turkish dotless i has no decomposition; map it or titles won't match.
     .replace(/ı/g, "i");
 }
@@ -689,12 +688,20 @@ export function buildStandaloneContext(current: Track, pool: Track[]): Track[] {
   return context;
 }
 
-/** A one-song standalone context loops that song; list contexts wrap normally. */
+/**
+ * A one-song standalone context loops that song; list contexts wrap normally.
+ * Search / Most Played radio is the exception: repeat-context advances to a
+ * different queued song and never replays the one that just ended.
+ */
 export function contextRepeatTarget(
   queue: Track[],
   currentId: string,
   standalone: boolean,
+  contextKey = "",
 ): Track | undefined {
+  if (standalone && isSearchRadioContextKey(contextKey)) {
+    return queue.find((track) => track.id !== currentId);
+  }
   if (standalone) return queue.find((track) => track.id === currentId);
   // A one-song list wraps onto itself: repeat-all keeps playing it.
   return queue.find((track) => track.id !== currentId) ??
@@ -749,6 +756,277 @@ export function buildShuffleOrder(
   return [startId, ...(best ?? rest)];
 }
 
+/** Options for building a Search / Discover / Most Played radio queue. */
+export interface SearchRadioOptions {
+  /** Total queue length including the seed. */
+  limit?: number;
+  /** Tracks (queue history) that must not return. */
+  excludeTracks?: Track[];
+  /** Already consumed ids, including earlier suggestions. */
+  recentIds?: Iterable<string>;
+  /** Ids of external suggestions already in the queue (for continuation). */
+  smartIds?: Iterable<string>;
+  relatedArtists?: string[] | ReadonlySet<string>;
+  skippedArtists?: string[] | ReadonlySet<string>;
+  now?: number;
+  rand?: () => number;
+  startWith?: "external" | "owned";
+  artistDiversity?: boolean;
+  /** Last fully heard song; ranking blends 70% seed + 30% anchor. */
+  driftAnchor?: Track;
+}
+
+export interface SearchRadioResult {
+  queue: Track[];
+  /** External suggestions, used by the queue's purple radio badge. */
+  smartIds: string[];
+  ownedExhausted: boolean;
+  externalExhausted: boolean;
+  /** True when general-library songs were appended after the similar pool. */
+  usedGeneralFallback: boolean;
+  /** Alias kept explicit for UI callers. */
+  generalFallback: boolean;
+  /** Queue index of the first general-library fallback track, or -1. */
+  fallbackStartIndex: number;
+}
+
+function radioIdentity(track: Track): string {
+  const clean = cleanSeedArtistAndTitle(track);
+  const normalize = (value: string) => value
+    .toLocaleLowerCase("en-US")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  return `${normalize(clean.artist)}\n${normalize(clean.title.replace(/[([{][^)\]}]*[)\]}]/g, " "))}`;
+}
+
+function uniqueRadioTracks(tracks: Track[], known: Track[]): Track[] {
+  const ids = new Set<string>();
+  const identities = new Set<string>();
+  for (const track of known) {
+    ids.add(track.id);
+    identities.add(radioIdentity(track));
+  }
+  const out: Track[] = [];
+  for (const track of tracks) {
+    if (!isRadioEligibleTrack(track)) continue;
+    const identity = radioIdentity(track);
+    if (ids.has(track.id) || identities.has(identity)) continue;
+    if (known.some((entry) => sameSong(entry, track))) continue;
+    ids.add(track.id);
+    identities.add(identity);
+    out.push(track);
+  }
+  return out;
+}
+
+function shuffledFreshTracks(
+  tracks: Track[],
+  known: Track[],
+  rand: () => number,
+  history: ListeningHistory | undefined,
+  now: number,
+): Track[] {
+  const fresh = uniqueRadioTracks(tracks, known);
+  for (let i = fresh.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    [fresh[i], fresh[j]] = [fresh[j]!, fresh[i]!];
+  }
+  // "Fresh" means not played in the recent-history window; those tracks are
+  // moved to the end rather than removed, so an exhausted library still plays.
+  return fresh
+    .map((track, index) => ({ track, index }))
+    .sort((a, b) => {
+      const aRecent = history?.[a.track.id];
+      const bRecent = history?.[b.track.id];
+      const aPenalty = aRecent && now - aRecent.lastPlayed < 30 * 60 * 1000 ? 1 : 0;
+      const bPenalty = bRecent && now - bRecent.lastPlayed < 30 * 60 * 1000 ? 1 : 0;
+      return aPenalty - bPenalty || a.index - b.index;
+    })
+    .map((entry) => entry.track);
+}
+
+function takeAlternating(
+  external: Track[],
+  owned: Track[],
+  startWith: "external" | "owned",
+  limit: number,
+): { queue: Track[]; smartIds: string[]; usedExternal: number; usedOwned: number } {
+  const queue: Track[] = [];
+  const smartIds: string[] = [];
+  let externalIndex = 0;
+  let ownedIndex = 0;
+  let side = startWith;
+  while (queue.length < limit && (externalIndex < external.length || ownedIndex < owned.length)) {
+    if (side === "external") {
+      const track = external[externalIndex];
+      if (track) {
+        queue.push(track);
+        smartIds.push(track.id);
+        externalIndex += 1;
+      } else if (ownedIndex < owned.length) {
+        queue.push(owned[ownedIndex]!);
+        ownedIndex += 1;
+      }
+      side = "owned";
+    } else {
+      const track = owned[ownedIndex];
+      if (track) {
+        queue.push(track);
+        ownedIndex += 1;
+      } else if (externalIndex < external.length) {
+        const fallback = external[externalIndex]!;
+        queue.push(fallback);
+        smartIds.push(fallback.id);
+        externalIndex += 1;
+      }
+      side = "external";
+    }
+  }
+  return { queue, smartIds, usedExternal: externalIndex, usedOwned: ownedIndex };
+}
+
+/**
+ * Builds a Search / Discover / Most Played radio queue.
+ *
+ * Smart (purple) alternates one external suggestion with one similar owned
+ * song after the seed. With no similar owned songs left it continues as pure
+ * external radio rather than inserting unrelated library rows. Smart off/on
+ * plays only similar owned songs; once that pool is exhausted it appends fresh
+ * general-library songs and points `fallbackStartIndex` at the first one.
+ */
+export function buildSearchRadioQueue(
+  seed: Track,
+  library: Track[],
+  external: Track[],
+  mode: ShuffleMode,
+  context: TrackSimilarityContext = {},
+  options: SearchRadioOptions = {},
+): SearchRadioResult {
+  const limit = Math.max(1, options.limit ?? 31);
+  const rand = options.rand ?? Math.random;
+  const now = options.now ?? context.now ?? Date.now();
+  const baseContext: TrackSimilarityContext = {
+    ...context,
+    relatedArtists: options.relatedArtists ?? context.relatedArtists,
+    skippedArtists: options.skippedArtists ?? context.skippedArtists,
+    now,
+    driftAnchor: options.driftAnchor ?? context.driftAnchor,
+  };
+  const history = context.listeningHistory;
+  const excludedTracks = [...(options.excludeTracks ?? [])];
+  const known = [seed, ...excludedTracks];
+  const recentIds = new Set(options.recentIds ?? []);
+  for (const track of known) recentIds.add(track.id);
+
+  const rankOptions: RankSimilarOptions = {
+    limit: Math.max(0, limit - 1),
+    excludeIds: recentIds,
+    excludeTracks: [seed, ...excludedTracks],
+    relatedArtists: baseContext.relatedArtists,
+    skippedArtists: baseContext.skippedArtists,
+    now,
+    artistDiversity: options.artistDiversity,
+  };
+  const owned = rankSimilarOwnedTracks(seed, library, baseContext, rankOptions);
+  const externalTracks = uniqueRadioTracks(external, [...known, ...library]).slice(0, Math.max(0, limit - 1));
+
+  if (mode === "smart") {
+    const alternation = takeAlternating(
+      externalTracks,
+      owned,
+      options.startWith ?? "external",
+      limit - 1,
+    );
+    const queue = [seed, ...alternation.queue];
+    return {
+      queue,
+      smartIds: alternation.smartIds,
+      ownedExhausted: alternation.usedOwned >= owned.length,
+      externalExhausted: alternation.usedExternal >= externalTracks.length,
+      usedGeneralFallback: false,
+      generalFallback: false,
+      fallbackStartIndex: -1,
+    };
+  }
+
+  const similar = owned.slice(0, Math.max(0, limit - 1));
+  const fallbackKnown = [seed, ...similar, ...excludedTracks];
+  const remaining = Math.max(0, limit - 1 - similar.length);
+  const general = remaining > 0
+    ? shuffledFreshTracks(library, fallbackKnown, rand, history, now).slice(0, remaining)
+    : [];
+  const queue = [seed, ...similar, ...general];
+  const usedGeneralFallback = general.length > 0;
+  return {
+    queue,
+    smartIds: [],
+    ownedExhausted: owned.length <= similar.length,
+    externalExhausted: true,
+    usedGeneralFallback,
+    generalFallback: usedGeneralFallback,
+    fallbackStartIndex: usedGeneralFallback ? 1 + similar.length : -1,
+  };
+}
+
+/**
+ * Appends the next radio batch to an existing queue. The seed is only used to
+ * rank the continuation; it is never inserted twice. Alternation resumes from
+ * the side opposite the current tail, so two external songs never meet.
+ */
+export function refillSearchRadio(
+  currentQueue: Track[],
+  seed: Track,
+  library: Track[],
+  external: Track[],
+  mode: ShuffleMode,
+  context: TrackSimilarityContext = {},
+  options: SearchRadioOptions = {},
+): SearchRadioResult {
+  const current = currentQueue.length > 0 ? currentQueue : [seed];
+  const currentSmart = new Set<string>([
+    ...(options.smartIds ?? []),
+    ...(options.smartIds ? [] : options.recentIds ?? []),
+  ]);
+  const tailIsExternal = current.length > 0 && currentSmart.has(current[current.length - 1]!.id);
+  const desiredTotal = Math.max(current.length, options.limit ?? 31);
+  const needed = Math.max(0, desiredTotal - current.length);
+  const built = buildSearchRadioQueue(seed, library, external, mode, context, {
+    ...options,
+    limit: needed + 1,
+    excludeTracks: [...(options.excludeTracks ?? []), ...current],
+    recentIds: new Set([...currentSmart, ...current.map((track) => track.id)]),
+    startWith: options.startWith ?? (mode === "smart" && tailIsExternal ? "owned" : "external"),
+  });
+  const continuation = built.queue.filter(
+    (track, index) => !(index === 0 && track.id === seed.id),
+  );
+  const appended = continuation.filter(
+    (track) => !current.some((existing) => sameSong(existing, track)),
+  );
+  const newSmartIds = built.smartIds.filter((id) =>
+    appended.some((track) => track.id === id),
+  );
+  const baseSmartIds = [...currentSmart].filter((id) =>
+    current.some((track) => track.id === id),
+  );
+  const fallbackInAppend = built.fallbackStartIndex >= 0
+    ? built.fallbackStartIndex - (built.queue.length - continuation.length)
+    : -1;
+  return {
+    queue: [...current, ...appended],
+    smartIds: [...baseSmartIds, ...newSmartIds],
+    ownedExhausted: built.ownedExhausted,
+    externalExhausted: built.externalExhausted,
+    usedGeneralFallback: built.usedGeneralFallback,
+    generalFallback: built.generalFallback,
+    fallbackStartIndex: fallbackInAppend >= 0 && fallbackInAppend < appended.length
+      ? current.length + Math.max(0, fallbackInAppend)
+      : -1,
+  };
+}
+
 /** Shuffles a playlist context while keeping the selected track first. */
 export function buildShuffledContext(
   context: Track[],
@@ -763,17 +1041,14 @@ export function buildShuffledContext(
   return order.map((id) => byId.get(id)).filter((track): track is Track => track !== undefined);
 }
 
-/*
- * iOS-only suggestion picker. The desktop copies fetch similar tracks from the
- * server per playing song; the iOS player scores its own library pool instead,
- * so it keeps these helpers alongside the shared smart-shuffle surface above.
- */
+/** iOS-compatible refill batch size. Kept as a shared export for parity. */
+export const SMART_REFILL = 1;
 
-/** Small token set for title similarity; under-3-letter tokens and fillers dropped. */
 const TITLE_STOPWORDS = new Set([
   "ve", "bir", "ile", "the", "de", "da", "mi", "mu", "feat", "ft", "vs",
 ]);
 
+/** Small token set for title similarity; under-3-letter tokens and fillers dropped. */
 export function titleTokens(title: string): Set<string> {
   const tokens = new Set<string>();
   for (const raw of title.toLocaleLowerCase("tr-TR").split(/[^a-zçğıöşü0-9]+/)) {
@@ -783,6 +1058,7 @@ export function titleTokens(title: string): Set<string> {
   return tokens;
 }
 
+/** Legacy local-connectivity context still used by the iOS player. */
 export interface SimilarityContext {
   likedIds: string[];
   playlists: Playlist[];
@@ -790,11 +1066,7 @@ export interface SimilarityContext {
   now?: number;
 }
 
-/**
- * How connected a candidate is to the songs in the seed list. Bigger score
- * means more connected: same artist weighs heaviest, sharing a list and
- * title overlap follow, likes and listen history add a light bonus.
- */
+/** How connected a candidate is to the songs in the seed list. */
 export function scoreCandidate(
   candidate: Track,
   seeds: Track[],
@@ -832,12 +1104,7 @@ export function scoreCandidate(
   return score;
 }
 
-/**
- * Picks the pool candidates most connected to the seeds. Seeds and anything
- * played in the last 24h are excluded (the recency filter relaxes when the
- * pool is too narrow). For variety the pick is random inside the top score
- * group.
- */
+/** Picks the pool candidates most connected to the seeds. */
 export function pickSuggestions(
   pool: Track[],
   seeds: Track[],

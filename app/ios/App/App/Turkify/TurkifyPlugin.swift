@@ -116,7 +116,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             case ("/api/server", "GET"):
                 resolveJson(call, 200, [
                     "running": true,
-                    "version": "1.5.7-ios",
+                    "version": "1.6.0-ios",
                     "accessMode": "local",
                     "platform": "ios",
                 ])
@@ -512,29 +512,48 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // MARK: - Smart mix
 
-    /// The artist's top tracks, then those of its neighbours - the "similar"
-    /// list the player offers while a song is playing. Python-backed, the same
-    /// module Android calls.
+    /// The artist's top tracks, then those of its five neighbours - the
+    /// "similar" list the player offers while a song is playing. Python-backed,
+    /// the same module Android calls. When Spotify knows too little about a
+    /// YouTube phonk/slowed/cover upload, the playing video's own Mix fills the
+    /// rest. A Spotify failure keeps its 502 and its real reason.
     private func similarRoute(_ call: CAPPluginCall, requestUrl: String) {
-        let artist = Self.queryValue(requestUrl, "artist").trimmingCharacters(in: .whitespaces)
-        let title = Self.queryValue(requestUrl, "title").trimmingCharacters(in: .whitespaces)
+        let artist = String(Self.queryValue(requestUrl, "artist")
+            .trimmingCharacters(in: .whitespaces).prefix(200))
+        let title = String(Self.queryValue(requestUrl, "title")
+            .trimmingCharacters(in: .whitespaces).prefix(200))
+        let rawVideoId = Self.queryValue(requestUrl, "videoId")
+            .trimmingCharacters(in: .whitespaces)
+        let videoId = TurkifySearchService.isVideoId(rawVideoId) ? rawVideoId : ""
         guard !artist.isEmpty else {
-            resolveJson(call, 200, ["results": []])
+            resolveJson(call, 200, ["results": [], "relatedArtists": []])
             return
         }
         let requested = Int(Self.queryValue(requestUrl, "limit")) ?? 0
         let limit = requested <= 0 ? 12 : min(requested, 30)
         guard TurkifyPython.shared.start() else {
-            resolveJson(call, 502, ["results": [], "error": "Benzer parça motoru bu pakete gömülü değil."])
+            resolveJson(call, 502, [
+                "results": [], "relatedArtists": [],
+                "error": "Benzer parça motoru bu pakete gömülü değil.",
+            ])
             return
         }
         switch TurkifyPython.shared.spotifySimilar(artist: artist, title: title, limit: limit) {
         case .ok(let json):
             var answer = TurkifySupport.parseObject(json)
-            if answer["results"] == nil { answer["results"] = [] }
-            resolveJson(call, answer["error"] == nil ? 200 : 502, answer)
+            var results = answer["results"] as? [[String: Any]] ?? []
+            let relatedArtists = (answer["relatedArtists"] as? [Any] ?? []).compactMap { $0 as? String }
+            let failed = answer["error"] != nil
+            if !failed && results.count < 3 && !videoId.isEmpty {
+                let mix = searchService.youtubeMix(videoId, limit)
+                results = searchService.mergeSimilarResults(
+                    results, mix, seedVideoId: videoId, limit: limit)
+            }
+            answer["results"] = results
+            answer["relatedArtists"] = relatedArtists
+            resolveJson(call, failed ? 502 : 200, answer)
         case .failed(let message):
-            resolveJson(call, 502, ["results": [], "error": message])
+            resolveJson(call, 502, ["results": [], "relatedArtists": [], "error": message])
         }
     }
 

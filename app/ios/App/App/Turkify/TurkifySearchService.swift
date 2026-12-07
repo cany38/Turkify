@@ -35,6 +35,11 @@ final class TurkifySearchService {
     /// Podcast episodes run long; the podcast road accepts up to six hours.
     private static let maxPodcastSeconds = 6 * 3600
     private static let youtubeVideoIdPattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{6,20}$")
+    private static let mixTrackLimit = 25
+    private static let mixTtlMs: Double = 60 * 60 * 1000
+    private static let mixEmptyTtlMs: Double = 5 * 60 * 1000
+    private static let mixCacheMaxEntries = 100
+    private static let mixInitialDataMarker = "var ytInitialData = "
 
     // The home page lists the web player bundles only to a desktop browser.
     private static let desktopUserAgent =
@@ -55,6 +60,8 @@ final class TurkifySearchService {
     private var spotifyToken = ""
     private var spotifyTokenExpiresMs: Double = 0
     private var operationHashes: [String: String] = [:]
+    private let mixLock = NSLock()
+    private var mixCache: [String: (expiresMs: Double, tracks: [[String: Any]])] = [:]
 
     private struct SpotifyWebError: Error {
         let message: String
@@ -431,6 +438,134 @@ final class TurkifySearchService {
         }
         let large = usable.first { ($0["url"] as? String ?? "").contains(TurkifySearchService.largeCoverMark) }
         return (large ?? first)["url"] as? String ?? TurkifySearchService.defaultCover
+    }
+
+    // MARK: - YouTube Mix fallback
+
+    static func isVideoId(_ value: String) -> Bool {
+        let range = NSRange(value.startIndex..., in: value)
+        return youtubeVideoIdPattern.firstMatch(in: value, range: range) != nil
+    }
+
+    /// The watch page whose playlist panel holds the radio list for this video.
+    private static func mixUrl(_ videoId: String) -> String {
+        let id = videoId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? videoId
+        return "https://www.youtube.com/watch?v=\(id)&list=RD\(id)"
+    }
+
+    /// Spotify's rows first, then fresh Mix rows, each song once.
+    func mergeSimilarResults(_ spotify: [[String: Any]], _ mix: [[String: Any]],
+                             seedVideoId: String, limit: Int) -> [[String: Any]] {
+        var merged: [[String: Any]] = []
+        var seen = Set<String>()
+        for track in spotify {
+            let id = track["id"] as? String ?? ""
+            if seen.insert(id).inserted { merged.append(track) }
+        }
+        for track in mix {
+            if (track["videoId"] as? String ?? "") == seedVideoId { continue }
+            let id = track["id"] as? String ?? ""
+            if seen.insert(id).inserted { merged.append(track) }
+        }
+        return Array(merged.prefix(max(0, limit)))
+    }
+
+    /// The cached Mix for a video, or an empty list when the page cannot be read.
+    func youtubeMix(_ videoId: String, _ limit: Int) -> [[String: Any]] {
+        let id = videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard TurkifySearchService.isVideoId(id) else { return [] }
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        mixLock.lock()
+        if let cached = mixCache[id] {
+            if cached.expiresMs > nowMs {
+                mixLock.unlock()
+                return cached.tracks
+            }
+            mixCache.removeValue(forKey: id)
+        }
+        mixLock.unlock()
+
+        var tracks: [[String: Any]] = []
+        if let page = try? fetchText(TurkifySearchService.mixUrl(id)), page.status == 200 {
+            tracks = parseYoutubeMixPage(page.text, id, limit)
+        }
+
+        mixLock.lock()
+        mixCache[id] = (nowMs + (tracks.isEmpty ? TurkifySearchService.mixEmptyTtlMs
+                                                : TurkifySearchService.mixTtlMs), tracks)
+        while mixCache.count > TurkifySearchService.mixCacheMaxEntries,
+              let oldest = mixCache.keys.first {
+            mixCache.removeValue(forKey: oldest)
+        }
+        mixLock.unlock()
+        return tracks
+    }
+
+    /// Every `playlistPanelVideoRenderer` in the tree, in document order.
+    private static func collectMixVideos(_ node: Any, _ out: inout [[String: Any]]) {
+        if let array = node as? [Any] {
+            for item in array { collectMixVideos(item, &out) }
+            return
+        }
+        guard let object = node as? [String: Any] else { return }
+        if let video = object["playlistPanelVideoRenderer"] as? [String: Any] { out.append(video) }
+        for value in object.values { collectMixVideos(value, &out) }
+    }
+
+    /// The JSON object that starts at `index`, brace by brace, strings skipped.
+    private static func jsonObjectPrefix(_ text: String, from index: String.Index) -> String? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var start: String.Index?
+        var cursor = index
+        while cursor < text.endIndex {
+            let character = text[cursor]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    inString = false
+                }
+            } else if character == "\"" {
+                inString = true
+            } else if character == "{" {
+                if depth == 0 { start = cursor }
+                depth += 1
+            } else if character == "}" {
+                depth -= 1
+                if depth == 0, let first = start { return String(text[first...cursor]) }
+            }
+            cursor = text.index(after: cursor)
+        }
+        return nil
+    }
+
+    /// The Mix rows from a watch page's embedded `ytInitialData`.
+    private func parseYoutubeMixPage(_ html: String, _ seedVideoId: String, _ limit: Int) -> [[String: Any]] {
+        guard let marker = html.range(of: TurkifySearchService.mixInitialDataMarker),
+              let json = TurkifySearchService.jsonObjectPrefix(html, from: marker.upperBound),
+              let data = json.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) else {
+            return []
+        }
+        var videos: [[String: Any]] = []
+        TurkifySearchService.collectMixVideos(root, &videos)
+        var tracks: [[String: Any]] = []
+        var seen = Set<String>()
+        let maxTracks = max(1, min(limit, TurkifySearchService.mixTrackLimit))
+        for video in videos {
+            guard let track = mapInnerTubeVideo(video, false) else { continue }
+            let videoId = track["videoId"] as? String ?? ""
+            if videoId.isEmpty || videoId == seedVideoId { continue }
+            let id = track["id"] as? String ?? ""
+            if !seen.insert(id).inserted { continue }
+            tracks.append(track)
+            if tracks.count >= maxTracks { break }
+        }
+        return tracks
     }
 
     // MARK: - YouTube
