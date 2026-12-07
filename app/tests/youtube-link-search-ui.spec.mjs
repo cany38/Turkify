@@ -22,7 +22,7 @@ test("YouTube link search uses the requested purple surface and hides submit unt
     assert.match(component, /border-2/);
     assert.match(component, /focus:!outline-none/);
     assert.ok(component.includes("hint"));
-    assert.match(component, /\{value\.trim\(\)\.length > 0 &&\s*(?:\(\s*)?<button type="submit"/);
+    assert.match(component, /\{value\.trim\(\)\.length > 0 &&\s*(?:\(\s*)?<button\s+type="submit"/);
   }
 });
 
