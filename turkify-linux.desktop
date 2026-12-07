@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Turkify
-Comment=Personal music app, runs locally in your browser
+Comment=Personal music app with a native Rust shell
 Exec=bash -c 'TARGET="%k"; while [ -L "$TARGET" ]; do DIR="$(cd -P "$(dirname "$TARGET")" >/dev/null 2>&1 && pwd)"; TARGET="$(readlink "$TARGET")"; [[ $TARGET != /* ]] && TARGET="$DIR/$TARGET"; done; DIR="$(cd -P "$(dirname "$TARGET")" >/dev/null 2>&1 && pwd)"; cd -- "$DIR" && exec ./Launcher.sh'
 Terminal=false
 Categories=Audio;Music;AudioVideo;

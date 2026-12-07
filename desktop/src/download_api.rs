@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, StreamBody};
+use http_body_util::{BodyExt, LengthLimitError, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::{Request, Response, StatusCode};
 use serde_json::{json, Map, Value};
@@ -24,6 +24,7 @@ use crate::settings_api::cookie;
 use crate::track_meta::{read_track_meta, read_track_meta_raw, write_track_meta};
 
 const RATE_ERROR: &str = "YouTube geçici olarak doğrulama istiyor; yeni indirme denenmedi.";
+const MAX_JSON_BODY_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone)]
 struct ProgressEntry {
@@ -273,6 +274,27 @@ pub(crate) fn error(status: StatusCode, message: &str) -> Response<ResponseBody>
     response(status, json!({"error": message}))
 }
 
+async fn read_json_body<B>(body: B) -> Result<Value, Response<ResponseBody>>
+where
+    B: http_body::Body<Data = Bytes> + Unpin,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let bytes = match Limited::new(body, MAX_JSON_BODY_BYTES).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(err) => {
+            if err.downcast_ref::<LengthLimitError>().is_some() {
+                return Err(error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Istek govdesi cok buyuk.",
+                ));
+            }
+            return Err(error(StatusCode::BAD_REQUEST, "Gecersiz istek govdesi."));
+        }
+    };
+    serde_json::from_slice::<Value>(&bytes)
+        .map_err(|_| error(StatusCode::BAD_REQUEST, "Gecersiz istek govdesi."))
+}
+
 pub(crate) fn host_only_rejection(request: &Request<Incoming>) -> Option<Response<ResponseBody>> {
     if std::env::var("TURKIFY_LAN_TOKEN")
         .unwrap_or_default()
@@ -341,16 +363,9 @@ async fn cancel_post(
     if let Some(rejection) = host_only_rejection(&request) {
         return rejection;
     }
-    let Ok(bytes) = request
-        .into_body()
-        .collect()
-        .await
-        .map(|body| body.to_bytes())
-    else {
-        return error(StatusCode::BAD_REQUEST, "Gecersiz istek govdesi.");
-    };
-    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
-        return error(StatusCode::BAD_REQUEST, "Gecersiz istek govdesi.");
+    let body = match read_json_body(request.into_body()).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection,
     };
     let Some(record) = body.as_object() else {
         return error(StatusCode::BAD_REQUEST, "Geçersiz istek gövdesi.");
@@ -433,16 +448,9 @@ async fn download_post(
     if let Some(rejection) = host_only_rejection(&request) {
         return rejection;
     }
-    let Ok(bytes) = request
-        .into_body()
-        .collect()
-        .await
-        .map(|body| body.to_bytes())
-    else {
-        return error(StatusCode::BAD_REQUEST, "Gecersiz istek govdesi.");
-    };
-    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
-        return error(StatusCode::BAD_REQUEST, "Gecersiz istek govdesi.");
+    let body = match read_json_body(request.into_body()).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection,
     };
     let empty = Map::new();
     let record = body.as_object().unwrap_or(&empty);
@@ -1448,6 +1456,25 @@ mod tests {
                     .unwrap();
                 drop(permit);
             }
+    #[test]
+    fn oversized_json_bodies_are_rejected_with_413() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let payload = vec![b'a'; MAX_JSON_BODY_BYTES + 1];
+            let body = http_body_util::Full::new(Bytes::from(payload));
+            let rejection = read_json_body(body).await.expect_err("oversized body accepted");
+            assert_eq!(rejection.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+            let ok_body = http_body_util::Full::new(Bytes::from_static(b"{\"progressId\":\"abc\"}"));
+            let parsed = read_json_body(ok_body).await.expect("small body rejected");
+            assert_eq!(parsed["progressId"], json!("abc"));
+
+            let broken = http_body_util::Full::new(Bytes::from_static(b"{not json"));
+            let rejection = read_json_body(broken).await.expect_err("broken json accepted");
+            assert_eq!(rejection.status(), StatusCode::BAD_REQUEST);
         });
     }
 }

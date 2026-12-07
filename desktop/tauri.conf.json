@@ -32,6 +32,14 @@
       "payload/tools": "tools"
     },
     "createUpdaterArtifacts": true,
+    "linux": {
+      "deb": {
+        "depends": [
+          "$auto",
+          "python3 (>= 3.12)"
+        ]
+      }
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser",

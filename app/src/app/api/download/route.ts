@@ -190,7 +190,7 @@ async function findFirstMedia(dir: string, videoOnly = false): Promise<string | 
         if (!e.isFile() || !e.name.toLowerCase().endsWith(ext)) continue;
         // yt-dlp leaves `.f137.mp4`-style stream fragments behind when a merge
         // fails; they are not the finished media.
-        if (/\.f\d+\./i.test(e.name)) continue;
+        if (/\.f\d+\.[a-z0-9]+$/i.test(e.name)) continue;
         return path.join(dir, e.name);
       }
     }
@@ -267,9 +267,12 @@ const COVER_MAX_REDIRECTS = 3;
  */
 async function fetchCoverAsset(
   coverUrl: string,
+  signal?: AbortSignal,
 ): Promise<{ data: Buffer; extension: string } | undefined> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15_000);
+  // The download's own cancellation must stop a slow cover fetch too.
+  const combined = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   try {
     let next: URL;
     try {
@@ -280,7 +283,7 @@ async function fetchCoverAsset(
     for (let hop = 0; hop <= COVER_MAX_REDIRECTS; hop++) {
       if (next.protocol !== "https:") return undefined;
       if (!isAllowedCoverHost(next.hostname)) return undefined;
-      const res = await fetch(next.toString(), { signal: controller.signal, redirect: "manual" });
+      const res = await fetch(next.toString(), { signal: combined, redirect: "manual" });
       if (res.status >= 300 && res.status < 400) {
         const location = res.headers.get("location");
         if (!location) return undefined;
@@ -294,9 +297,32 @@ async function fetchCoverAsset(
       if (!res.ok) return undefined;
       const contentType = res.headers.get("content-type") ?? "";
       if (!contentType.toLowerCase().startsWith("image/")) return undefined;
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength < 512 || buf.byteLength > 5 * 1024 * 1024) return undefined;
-      return { data: buf, extension: coverExtFor(contentType) };
+      const maxBytes = 5 * 1024 * 1024;
+      // Reject an oversized cover from its header before buffering it; when
+      // the header lies, the stream is cut at the limit so a large body never
+      // lands in memory whole.
+      const declared = Number(res.headers.get("content-length") ?? "");
+      if (Number.isFinite(declared) && declared > maxBytes) return undefined;
+      const reader = res.body?.getReader();
+      if (!reader) return undefined;
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return undefined;
+        }
+        chunks.push(value);
+      }
+      if (total < 512) return undefined;
+      return {
+        data: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total),
+        extension: coverExtFor(contentType),
+      };
     }
     return undefined;
   } catch {
@@ -449,11 +475,13 @@ export async function POST(request: NextRequest) {
       const meta = await readTrackMeta();
       const dupes = Object.entries(meta).filter(([, entry]) => entry.externalId === externalId);
       let liveDupe: string | null = null;
-      for (const [dupeName] of dupes) {
+      let liveDupeEntry: (typeof dupes)[number][1] | null = null;
+      for (const [dupeName, dupeEntry] of dupes) {
         try {
           const dupeStat = await fs.promises.stat(path.join(MUSICS_DIR, dupeName));
           if (dupeStat.isFile()) {
             liveDupe = dupeName;
+            liveDupeEntry = dupeEntry;
             break;
           }
         } catch {
@@ -463,7 +491,14 @@ export async function POST(request: NextRequest) {
       if (liveDupe) {
         releaseDownloadLock();
         return NextResponse.json(
-          { error: `Bu parça zaten kütüphanede (${liveDupe}).` },
+          {
+            error: `Bu parça zaten kütüphanede (${liveDupe}).`,
+            code: "ALREADY_IN_LIBRARY",
+            name: liveDupe,
+            fileName: liveDupe,
+            libraryId:
+              typeof liveDupeEntry?.libraryId === "string" ? liveDupeEntry.libraryId : null,
+          },
           { status: 409 },
         );
       }
@@ -633,6 +668,7 @@ export async function POST(request: NextRequest) {
     if (
       result.code !== 0 &&
       !result.aborted &&
+      !useYtDlp &&
       isAgeRestricted(`${result.stdout}\n${result.stderr}`)
     ) {
       const search = [title, artist].filter(Boolean).join(" ").trim() || query;
@@ -770,7 +806,8 @@ export async function POST(request: NextRequest) {
       const combined = `${result.stdout}\n${result.stderr}`.trim().slice(0, 800);
       return NextResponse.json({ error: `Dosya bulunamadi. ${combined}`.trim() }, { status: 502 });
     }
-    const coverAsset = cover ? await fetchCoverAsset(cover) : undefined;
+    const coverAsset = cover ? await fetchCoverAsset(cover, jobController.signal) : undefined;
+    if (jobController.signal.aborted) return abortError();
     if (!videoMode && audioFormat === "aac" && coverAsset) {
       const temporaryCover = path.join(workDir, `cover${coverAsset.extension}`);
       try {
@@ -781,6 +818,7 @@ export async function POST(request: NextRequest) {
         // The cover still lands as a separate file next to the track.
       }
     }
+    if (jobController.signal.aborted) return abortError();
 
     // Audio downloads must carry the chosen codec. A video download is not
     // checked against it: the container follows the audio codec, but the
@@ -804,6 +842,7 @@ export async function POST(request: NextRequest) {
 
     // Size is judged before the move: a rejected file must never reach the
     // Musics folder, or it shows up in the library as a recordless track.
+    if (jobController.signal.aborted) return abortError();
     const downloadedSize = (await fs.promises.stat(audioPath)).size;
     if (downloadedSize < 1024) {
       return NextResponse.json({ error: "Indirilen dosya cok kucuk, bozuk olabilir." }, { status: 502 });
@@ -815,6 +854,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Every downloaded track lands permanently in the Musics folder at the project root.
+    if (jobController.signal.aborted) return abortError();
     let storedPath = audioPath;
     let storedName = path.basename(audioPath);
     let savedToMusics = false;
@@ -825,6 +865,12 @@ export async function POST(request: NextRequest) {
       storedName = await moveClaimingName(audioPath, MUSICS_DIR, `${displayBase}${foundExt}`);
       storedPath = path.join(MUSICS_DIR, storedName);
       savedToMusics = true;
+      // The cancel may land while rename() runs; do not let the library keep
+      // a file the user cancelled.
+      if (jobController.signal.aborted) {
+        await fs.promises.rm(storedPath, { force: true }).catch(() => undefined);
+        return abortError();
+      }
     } catch (err) {
       console.error("Could not write into the Musics folder", err);
       return NextResponse.json(
@@ -849,7 +895,14 @@ export async function POST(request: NextRequest) {
           coverFile = undefined;
         }
       }
-      await saveTrackMetaEntry(storedName, {
+      if (jobController.signal.aborted) {
+        if (coverFile) {
+          await fs.promises.rm(path.join(MUSICS_DIR, coverFile), { force: true }).catch(() => undefined);
+        }
+        await fs.promises.rm(storedPath, { force: true }).catch(() => undefined);
+        return abortError();
+      }
+      const metaSaved = await saveTrackMetaEntry(storedName, {
         title: truncateCodePoints(decodedTitle || displayBase, 80),
         artist: truncateCodePoints(decodedArtist, 80),
         album: truncateCodePoints(decodedAlbum, 80),
@@ -861,6 +914,24 @@ export async function POST(request: NextRequest) {
         ...(videoMode ? { videoHeight } : {}),
         updatedAt: Date.now(),
       });
+      if (!metaSaved) {
+        if (coverFile) {
+          await fs.promises.rm(path.join(MUSICS_DIR, coverFile), { force: true }).catch(() => undefined);
+        }
+        await fs.promises.rm(storedPath, { force: true }).catch(() => undefined);
+        return NextResponse.json(
+          { error: "Parca bilgisi kaydedilemedi. Tekrar dene." },
+          { status: 500 },
+        );
+      }
+      if (jobController.signal.aborted) {
+        await removeTrackMetaEntry(storedName);
+        if (coverFile) {
+          await fs.promises.rm(path.join(MUSICS_DIR, coverFile), { force: true }).catch(() => undefined);
+        }
+        await fs.promises.rm(storedPath, { force: true }).catch(() => undefined);
+        return abortError();
+      }
     }
 
     const headers = new Headers();    headers.set("Content-Type", contentTypeForExt(path.extname(storedName)));

@@ -17,6 +17,8 @@ import { isYoutubeEnforcementSignal, YoutubeEnforcementError } from "./server-do
 import { noteYoutubeFailure } from "./youtube-cooldown";
 import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
 
+import { sniffContainerCodec } from "./container-codec";
+
 const AUDIO_EXTENSIONS = [".m4a", ".opus", ".webm", ".ogg", ".oga", ".aac", ".mp3", ".flac"];
 const SPOTIFY_RESOLUTION_TTL_MS = 10 * 60 * 1000;
 
@@ -166,7 +168,9 @@ export async function resolveSpotifyMediaUrl(
     return null;
   }
 
-  const cacheKey = parsed.pathname.toLowerCase();
+  // Spotify track ids are base62 and case-sensitive: lower-casing the cache
+  // key made two different tracks share one resolved media URL.
+  const cacheKey = parsed.pathname;
   const cached = spotifyResolutionCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.url;
 
@@ -361,10 +365,7 @@ const EXTENSION_DEFAULT_CODEC: Record<string, string> = {
   ".mp3": "mp3",
   ".flac": "flac",
   ".wav": "pcm_s16le",
-  ".ogg": "vorbis",
-  ".oga": "vorbis",
   ".opus": "opus",
-  ".webm": "opus",
 };
 
 export async function inspectAudioFile(
@@ -384,11 +385,14 @@ export async function inspectAudioFile(
     // extension's default codec. A file ffmpeg did inspect and reject still
     // throws, so corrupt audio is not waved through.
     const missing = !result.timedOut && /spawn .*ENOENT/.test(result.stderr);
-    const fallbackCodec = missing ? EXTENSION_DEFAULT_CODEC[ext] : undefined;
+    const fallbackCodec = missing
+      ? (await sniffContainerCodec(filePath)) ?? EXTENSION_DEFAULT_CODEC[ext]
+      : undefined;
     if (fallbackCodec) return { codec: fallbackCodec, ext };
     throw new Error("audio validation failed");
   }
-  const codec = /Audio:\s*([^,\s]+)/i.exec(result.stderr)?.[1]?.toLowerCase();
+  const probedCodec = /Audio:\s*([^,\s]+)/i.exec(result.stderr)?.[1]?.toLowerCase();
+  const codec = probedCodec ?? (await sniffContainerCodec(filePath));
   if (!codec) throw new Error("audio codec unavailable");
   const match = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(result.stderr);
   const duration = match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;
@@ -413,52 +417,125 @@ export interface YoutubeCandidate {
   id: string;
   /** Seconds; null when yt-dlp returned "NA". */
   duration: number | null;
+  title?: string;
+  channel?: string;
 }
 
-/** Allowed drift (seconds) for a candidate to count as the right version. */
+/** Base allowed drift (seconds) for short candidates. */
 export const DURATION_TOLERANCE_SECONDS = 3;
 
-/** Turns `id|duration` lines into candidates; broken lines are skipped. */
+/**
+ * Calculates adaptive, flexible duration tolerance based on expected song duration.
+ *
+ * Rather than a rigid static threshold (e.g. 3s), music videos, official uploads,
+ * and track remasters frequently differ by a few seconds of silence, intro logos,
+ * or outro credits. This algorithm scales tolerance proportionally:
+ * - Short tracks (< 90s): minimum 4 seconds tolerance.
+ * - Standard tracks (90s - 300s): ~4% duration tolerance (4s - 12s).
+ * - Extended tracks / podcasts (> 300s): capped up to 18 seconds.
+ */
+export function getFlexibleDurationTolerance(expectedSeconds: number): number {
+  if (!Number.isFinite(expectedSeconds) || expectedSeconds <= 0) {
+    return DURATION_TOLERANCE_SECONDS;
+  }
+  const proportional = Math.round(expectedSeconds * 0.04);
+  return Math.max(4, Math.min(18, proportional));
+}
+
+/** Turns `id|duration|title|channel` lines into candidates; broken lines are skipped. */
 export function parseYoutubeCandidates(output: string): YoutubeCandidate[] {
   const candidates: YoutubeCandidate[] = [];
   for (const line of output.split("\n")) {
-    const [rawId, rawDuration] = line.trim().split("|");
-    const id = (rawId ?? "").trim();
+    const parts = line.trim().split("|");
+    const id = (parts[0] ?? "").trim();
     if (!/^[A-Za-z0-9_-]{11}$/.test(id)) continue;
-    const seconds = Number.parseFloat((rawDuration ?? "").trim());
+    const seconds = Number.parseFloat((parts[1] ?? "").trim());
+    const title = parts[2]?.trim() || undefined;
+    const channel = parts[3]?.trim() || undefined;
     candidates.push({
       id,
       duration: Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : null,
+      ...(title ? { title } : {}),
+      ...(channel ? { channel } : {}),
     });
   }
   return candidates;
 }
 
+const UNWANTED_MATCH_RE = /\b(karaoke|cover|instrumental|enstr[uü]mantal|backing\s+track|playback|tribute|tutorial)\b/i;
+
+function isUnwantedCandidate(candidate: YoutubeCandidate, targetQuery?: string): boolean {
+  const text = `${candidate.title ?? ""} ${candidate.channel ?? ""}`.trim();
+  if (!text) return false;
+  const match = text.match(UNWANTED_MATCH_RE);
+  if (!match) return false;
+  const targetLower = (targetQuery ?? "").toLowerCase();
+  for (const matchedWord of match) {
+    if (!targetLower.includes(matchedWord.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Picks the right version among candidates.
+ * Picks the right version among candidates using an adaptive duration tolerance algorithm.
  *
  * One song has many YouTube uploads: remixes, live recordings, extended
- * edits. Titles look alike across all of them, so grabbing the first result
- * can download the wrong version. Spotify gives us the duration, so we pick
- * the closest candidate. Duration unknown keeps the old behavior: first one.
+ * edits, karaoke, instrumental or cover tracks. Titles and channels are
+ * checked to avoid karaoke/cover/instrumental mismatches, and Spotify's
+ * expected duration is matched within an adaptive, flexible tolerance window.
  */
 export function pickBestCandidate(
   candidates: YoutubeCandidate[],
   expectedDuration?: number,
+  targetQuery?: string,
 ): YoutubeCandidate | null {
   if (candidates.length === 0) return null;
-  const first = candidates[0] ?? null;
+
+  // Filter out candidates with unwanted terms (karaoke, cover, instrumental) in title or channel
+  const clean = candidates.filter((c) => !isUnwantedCandidate(c, targetQuery));
+  const pool = clean.length > 0 ? clean : candidates;
+
+  const first = pool[0] ?? candidates[0] ?? null;
   if (!expectedDuration || expectedDuration <= 0) return first;
 
-  const timed = candidates.filter((c) => c.duration !== null);
+  const timed = pool.filter((c) => c.duration !== null);
   if (timed.length === 0) return first;
 
-  const within = timed.find(
-    (c) => Math.abs((c.duration as number) - expectedDuration) <= DURATION_TOLERANCE_SECONDS,
-  );
-  if (within) return within;
+  const tolerance = getFlexibleDurationTolerance(expectedDuration);
 
-  // Nothing matched: take the closest. A wrong version beats no download.
+  // Collect all candidates falling within flexible duration tolerance
+  const withinTolerance = timed.filter(
+    (c) => Math.abs((c.duration as number) - expectedDuration) <= tolerance,
+  );
+
+  if (withinTolerance.length > 0) {
+    // Select candidate with minimum drift from expected duration.
+    // In case of equal duration drift, prefer official / audio tracks over video clips.
+    let best = withinTolerance[0];
+    let minDiff = Math.abs((best.duration as number) - expectedDuration);
+
+    for (let i = 1; i < withinTolerance.length; i++) {
+      const c = withinTolerance[i];
+      const diff = Math.abs((c.duration as number) - expectedDuration);
+      if (diff < minDiff) {
+        best = c;
+        minDiff = diff;
+      } else if (diff === minDiff) {
+        const cText = `${c.title ?? ""} ${c.channel ?? ""}`.toLowerCase();
+        const bestText = `${best.title ?? ""} ${best.channel ?? ""}`.toLowerCase();
+        const cIsAudio = cText.includes("audio") || cText.includes("official");
+        const bestIsAudio = bestText.includes("audio") || bestText.includes("official");
+        if (cIsAudio && !bestIsAudio) {
+          best = c;
+        }
+      }
+    }
+    return best;
+  }
+
+  // Nothing within flexible tolerance: take the closest from the pool.
   let closest = timed[0] as YoutubeCandidate;
   for (const candidate of timed) {
     const diff = Math.abs((candidate.duration as number) - expectedDuration);
@@ -466,9 +543,44 @@ export function pickBestCandidate(
     if (diff < bestDiff) closest = candidate;
   }
   console.warn(
-    `YouTube match missed the duration: expected ${expectedDuration}s, picked ${closest.duration}s (${closest.id}).`,
+    `YouTube match missed the duration: expected ${expectedDuration}s (tolerance ±${tolerance}s), picked ${closest.duration}s (${closest.id}).`,
   );
   return closest;
+}
+
+/**
+ * Cleans noise and metadata decorations from song titles before generating YouTube search queries.
+ * Strips "Remastered", "Live at...", "feat.", "ft.", bracketed album/version info, etc.,
+ * and sanitizes colons (':') that disrupt yt-dlp `ytsearch` syntax.
+ */
+export function sanitizeSearchTitle(title: string): string {
+  if (!title) return "";
+  let clean = title.trim();
+
+  // 1. Remove bracketed or parenthesized segments that contain metadata noise:
+  // e.g. (Remastered 2011), (Live at Wembley), (feat. DaBaby), [Deluxe Edition], (Official Audio), (2009 Remaster)
+  clean = clean.replace(
+    /\s*[([][^)\]]*(?:feat\.?|ft\.?|featuring|remaster(?:ed)?|live(?:\s+(?:at|from|in))?|deluxe|edition|anniversary|version|bonus|official|acoustic|session|mono|stereo)[^)\]]*[)\]]/gi,
+    " ",
+  );
+
+  // 2. Remove "feat. Y" / "ft. Y" / "featuring Y" outside brackets
+  clean = clean.replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.*$/i, "");
+
+  // 3. Remove trailing " - Remastered...", " - Live at...", " - Acoustic...", " - Single Version", etc.
+  clean = clean.replace(
+    /\s*[-–—|]\s*(?:(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?|live(?:\s+(?:at|from|in)\b[^-–—|]*)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|expanded(?:\s+edition)?|single\s+version|album\s+version|acoustic(?:\s+version)?|radio\s+edit|original\s+mix|instrumental|karaoke|official\s+video|official\s+audio)\s*$/i,
+    "",
+  );
+
+  // 4. Remove colon (':') because yt-dlp uses ':' as a delimiter in `ytsearch5:${query}`
+  clean = clean.replace(/:/g, " ");
+
+  // 5. Collapse extra whitespace
+  clean = clean.replace(/\s+/g, " ").trim();
+
+  // If sanitization stripped everything (e.g. title was literally "Remastered"), fall back to original
+  return clean || title.trim();
 }
 
 export async function resolveYoutubeVideoId(
@@ -478,7 +590,16 @@ export async function resolveYoutubeVideoId(
   signal?: AbortSignal,
   purpose: ChildPurpose = "download",
 ): Promise<string | null> {
-  const queries = [`${title} ${artist}`.trim(), title.trim()].filter((q, i, all) => q.length >= 2 && all.indexOf(q) === i);
+  const cleanTitle = sanitizeSearchTitle(title);
+  const cleanArtist = artist.replace(/:/g, " ").trim();
+  const rawTitle = title.replace(/:/g, " ").trim();
+
+  const queries = [
+    `${cleanTitle} ${cleanArtist}`.trim(),
+    cleanTitle.trim(),
+    `${rawTitle} ${cleanArtist}`.trim(),
+    rawTitle.trim(),
+  ].filter((q, i, all) => q.length >= 2 && all.indexOf(q) === i);
   // Duration unknown: one result is enough. Known: pull a few candidates
   // to choose from.
   const useDuration = typeof expectedDuration === "number" && expectedDuration > 0;
@@ -486,11 +607,11 @@ export async function resolveYoutubeVideoId(
     // --flat-playlist reads the result list without opening every video:
     // five candidates in ~1.5 s instead of ~8 s, durations included.
     const args = ["-m", "yt_dlp", "--no-playlist", "--flat-playlist", "--no-warnings", "--print"];
-    args.push(useDuration ? "%(id)s|%(duration)s" : "id");
+    args.push(useDuration ? "%(id)s|%(duration)s|%(title)s|%(uploader)s" : "id");
     pushCookies(args);
     const denoPath = path.join(process.env.TURKIFY_TOOLS_DIR || path.join(os.homedir(), ".spotdl"), "deno");
     if (fsSync.existsSync(denoPath)) args.push("--js-runtimes", `deno:${denoPath}`);
-    args.push(`${useDuration ? "ytsearch5" : "ytsearch1"}:${query}`);
+    args.push("--", `${useDuration ? "ytsearch5" : "ytsearch1"}:${query}`);
     const result = await runCommand(
       pythonBin(),
       args,
@@ -505,7 +626,7 @@ export async function resolveYoutubeVideoId(
       if (id) return id;
       continue;
     }
-    const best = pickBestCandidate(parseYoutubeCandidates(result.stdout), expectedDuration);
+    const best = pickBestCandidate(parseYoutubeCandidates(result.stdout), expectedDuration, query);
     if (best) return best.id;
   }
   return null;

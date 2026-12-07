@@ -134,6 +134,8 @@ struct Config {
 pub(crate) struct ShellState {
     job: Mutex<Option<PlatformJob>>,
     lock_path: PathBuf,
+    runtime: PathBuf,
+    app_dir: PathBuf,
     owns_lock: AtomicBool,
     splash_ready: AtomicBool,
     window_mode: Mutex<&'static str>,
@@ -142,14 +144,29 @@ pub(crate) struct ShellState {
     closed: AtomicBool,
     transfer: Arc<crate::transfer_state::TransferState>,
     download: Mutex<Option<Arc<crate::download_api::DownloadShared>>>,
+    dev_child: Mutex<Option<Child>>,
     pid: u32,
 }
 
+/// Directory holding `launcher.lock`. On Windows Launcher.bat keeps its lock
+/// in `<root>/.runtime`; the desktop shell must use that same file or two
+/// launchers both believe they own the start. Elsewhere the data-dir runtime
+/// is the writable location.
+fn launcher_lock_dir(root: &Path, runtime: &Path) -> PathBuf {
+    if cfg!(windows) {
+        root.join(".runtime")
+    } else {
+        runtime.to_path_buf()
+    }
+}
+
 impl ShellState {
-    fn new(runtime: &Path, server_mode: ServerMode) -> Self {
+    fn new(runtime: &Path, root: &Path, server_mode: ServerMode) -> Self {
         Self {
             job: Mutex::new(None),
-            lock_path: runtime.join("launcher.lock"),
+            lock_path: launcher_lock_dir(root, runtime).join("launcher.lock"),
+            runtime: runtime.to_path_buf(),
+            app_dir: root.join("app"),
             owns_lock: AtomicBool::new(false),
             splash_ready: AtomicBool::new(false),
             window_mode: Mutex::new(server_mode.as_str()),
@@ -158,6 +175,7 @@ impl ShellState {
             closed: AtomicBool::new(false),
             transfer: crate::transfer_state::TransferState::new(),
             download: Mutex::new(None),
+            dev_child: Mutex::new(None),
             pid: std::process::id(),
         }
     }
@@ -171,8 +189,7 @@ impl ShellState {
             }
             #[cfg(unix)]
             {
-                let runtime = self.lock_path.parent().unwrap();
-                *slot = Some(unix_proc::UnixJob::new(runtime, _app_dir)?);
+                *slot = Some(unix_proc::UnixJob::new(&self.runtime, _app_dir)?);
             }
         }
         Ok(())
@@ -230,6 +247,19 @@ impl ShellState {
         self.transfer.begin_shutdown();
         let _ = self.transfer.wait_idle(Duration::from_secs(2));
         self.job.lock().unwrap().take();
+        // Data deletion reloads the UI in this same process, so the process
+        // helpers must work again immediately: a missing job made every
+        // playback/download/ffmpeg spawn fail until the app restarted.
+        let _ = self.ensure_job(&self.app_dir);
+    }
+
+    /// Keeps the dev-mode Next child owned so its exit is reaped and not left
+    /// as a zombie; production uses the static front server instead.
+    fn retain_dev_child(&self, child: Child) {
+        if let Some(mut previous) = self.dev_child.lock().unwrap().replace(child) {
+            let _ = previous.kill();
+            let _ = previous.wait();
+        }
     }
 
     fn cleanup(&self) {
@@ -242,15 +272,16 @@ impl ShellState {
         self.stop_downloads();
         self.transfer.begin_shutdown();
         if !self.transfer.wait_idle(Duration::from_secs(2)) {
-            let runtime = self.lock_path.parent().unwrap_or_else(|| Path::new("."));
             desktop_log(
-                runtime,
+                &self.runtime,
                 "Kapanış: aktif transfer 2 sn içinde durmadı; partial temizliği yine de çalıştı.",
             );
         }
-        crate::transfer_files::sweep_partials(&crate::media::musics_dir(
-            self.lock_path.parent().unwrap_or_else(|| Path::new(".")),
-        ));
+        crate::transfer_files::sweep_partials(&crate::media::musics_dir(&self.runtime));
+        if let Some(mut child) = self.dev_child.lock().unwrap().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         self.job.lock().unwrap().take();
     }
 }
@@ -366,9 +397,14 @@ fn resolve_packaged_root(root: PathBuf) -> PathBuf {
         return root;
     }
     if let Some(prefix) = root.parent() {
-        let candidate = prefix.join("lib").join("Turkify");
-        if candidate.join("app").join("package.json").is_file() {
-            return candidate;
+        // The deb/AppImage resource directory is named after `productName`;
+        // a Beta build uses "Turkify Beta", so the production name alone sent
+        // it looking at a directory that does not exist.
+        for name in ["Turkify", "Turkify Beta"] {
+            let candidate = prefix.join("lib").join(name);
+            if candidate.join("app").join("package.json").is_file() {
+                return candidate;
+            }
         }
     }
     root
@@ -424,8 +460,14 @@ fn select_server_mode(mode: Mode, _prod_build_matches: bool) -> ServerMode {
 }
 
 fn invalid_root_message(root: &Path) -> String {
+    #[cfg(target_os = "windows")]
+    let guidance = "Turkify.exe'yi Turkify windows klasörünün içinden çalıştırın; masaüstüne taşımak yerine kısayol oluşturun.";
+    #[cfg(target_os = "macos")]
+    let guidance = "macOS'ta Turkify.app'i Turkify klasörünün içinden çalıştırın; masaüstüne taşımak yerine kısayol oluşturun.";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let guidance = "Linux'ta Launcher.sh'i Turkify klasörünün içinden çalıştırın; masaüstüne taşımak yerine kısayol oluşturun.";
     format!(
-        "Turkify klasörü bulunamadı (app\\package.json yok): {}. Turkify.exe'yi Turkify windows klasörünün içinden çalıştırın; masaüstüne taşımak yerine kısayol oluşturun.",
+        "Turkify klasörü bulunamadı (app/package.json yok): {}. {guidance}",
         root.display()
     )
 }
@@ -479,7 +521,7 @@ fn run(config: Config, argument_error: Option<String>) -> Result<(), Box<dyn std
     let launch_nonce = if error_mode {
         String::new()
     } else {
-        let nonce = prepare_launch_identity(&runtime, config.port);
+        let nonce = prepare_launch_identity(&config.root, &runtime, config.port);
         env::set_var("TURKIFY_INSTANCE", &nonce);
         nonce
     };
@@ -491,7 +533,7 @@ fn run(config: Config, argument_error: Option<String>) -> Result<(), Box<dyn std
     } else {
         select_server_mode(requested_mode(&config), true)
     };
-    let state = ShellState::new(&runtime, server_mode);
+    let state = ShellState::new(&runtime, &config.root, server_mode);
     if env::var_os("TURKIFY_TOOLS_DIR").is_none() {
         let tools = config.root.join("tools");
         if tools.is_dir() {
@@ -708,14 +750,14 @@ fn start_or_connect(
     server_mode: ServerMode,
     nonce: String,
 ) {
+    let runtime = crate::playback_api::data_dir(&config.root).join(".runtime");
     if let Some(message) = argument_error {
-        show_error(&window, &message);
+        show_error(&window, &runtime, &message);
         return;
     }
     let app_dir = config.root.join("app");
-    let runtime = crate::playback_api::data_dir(&config.root).join(".runtime");
     if !app_dir.join("package.json").is_file() {
-        show_error(&window, &invalid_root_message(&config.root));
+        show_error(&window, &runtime, &invalid_root_message(&config.root));
         return;
     }
     splash_status(&window, "Sunucu denetleniyor…");
@@ -733,6 +775,7 @@ fn start_or_connect(
         if !wait_for_server_instance(config.port, &expected, Duration::from_secs(5)) {
             show_error(
                 &window,
+                &runtime,
                 "Çalışan servisin Turkify kimliği doğrulanamadı. Başka bir uygulama bu portu kullanıyor olabilir.",
             );
             return;
@@ -742,7 +785,7 @@ fn start_or_connect(
         return;
     }
 
-    if launcher_lock_active(&runtime) {
+    if launcher_lock_active(&launcher_lock_dir(&config.root, &runtime)) {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(60) {
             splash_status(
@@ -758,6 +801,7 @@ fn start_or_connect(
                 if !wait_for_server_instance(config.port, &expected, Duration::from_secs(5)) {
                     show_error(
                         &window,
+                        &runtime,
                         "Başlatılan servisin Turkify kimliği doğrulanamadı.",
                     );
                     return;
@@ -768,7 +812,7 @@ fn start_or_connect(
             }
             thread::sleep(Duration::from_secs(1));
         }
-        let _ = fs::remove_file(runtime.join("launcher.lock"));
+        let _ = fs::remove_file(launcher_lock_dir(&config.root, &runtime).join("launcher.lock"));
     }
 
     if let Err(error) = fs::create_dir_all(&runtime)
@@ -806,9 +850,9 @@ fn new_launch_nonce() -> String {
 /// Identity the server must echo for this launch. A launcher that already
 /// started the server owns the existing ticket; otherwise this process mints
 /// a fresh per-launch nonce and exports it to the server it starts.
-fn prepare_launch_identity(runtime: &Path, port: u16) -> String {
+fn prepare_launch_identity(root: &Path, runtime: &Path, port: u16) -> String {
     let ticket = runtime.join("instance");
-    if (port_open(port) || launcher_lock_active(runtime)) && ticket.is_file() {
+    if (port_open(port) || launcher_lock_active(&launcher_lock_dir(root, runtime))) && ticket.is_file() {
         if let Some(existing) = read_nonempty(ticket) {
             return existing;
         }
@@ -894,6 +938,11 @@ fn launcher_lock_active(runtime: &Path) -> bool {
 
 fn write_own_lock(app: &AppHandle) -> io::Result<()> {
     let state = app.state::<ShellState>();
+    // Windows keeps the lock next to Launcher.bat in <root>/.runtime, which
+    // may not exist yet when only the desktop binary has been run.
+    if let Some(dir) = state.lock_path.parent() {
+        fs::create_dir_all(dir)?;
+    }
     fs::write(
         &state.lock_path,
         format!("{} {}", unix_seconds(), state.pid),
@@ -1042,6 +1091,7 @@ fn start_dev_server(app: &AppHandle, window: &WebviewWindow, config: &Config) ->
         );
         if port_open(next_port) {
             desktop_log(&runtime, "Açılış: Next portu hazır");
+            app.state::<ShellState>().retain_dev_child(child);
             return Ok(());
         }
         if let Some(status) = child.try_wait()? {
@@ -1052,6 +1102,8 @@ fn start_dev_server(app: &AppHandle, window: &WebviewWindow, config: &Config) ->
         }
         thread::sleep(Duration::from_secs(1));
     }
+    let _ = child.kill();
+    let _ = child.wait();
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
         "Sunucu 90 saniye içinde açılmadı.",
@@ -1331,6 +1383,7 @@ fn navigate_to_app(window: &WebviewWindow, runtime: &Path, port: u16, nonce: &st
     if !wait_for_server_instance(port, nonce, Duration::from_secs(3)) {
         show_error(
             window,
+            runtime,
             "Sunucu kimliği doğrulanamadı; bağlantı ve eşleştirme bilgileri gönderilmedi.",
         );
         return;
@@ -1355,7 +1408,7 @@ fn navigate_to_app(window: &WebviewWindow, runtime: &Path, port: u16, nonce: &st
             desktop_log(runtime, "Açılış: arayüze geçiş istendi");
             let _ = window.navigate(url);
         }
-        Err(error) => show_error(window, &format!("Uygulama adresi oluşturulamadı: {error}")),
+        Err(error) => show_error(window, runtime, &format!("Uygulama adresi oluşturulamadı: {error}")),
     }
 }
 
@@ -1426,9 +1479,16 @@ fn splash_status(window: &WebviewWindow, message: &str) {
     }
 }
 
-fn show_error(window: &WebviewWindow, message: &str) {
+fn error_details(runtime: &Path, message: &str) -> String {
+    format!(
+        "{message}\n\nAyrıntılar: {}",
+        runtime.join("desktop.log").display()
+    )
+}
+
+fn show_error(window: &WebviewWindow, runtime: &Path, message: &str) {
     wait_for_splash_ready(&window.app_handle());
-    let message = format!("{message}\n\nAyrıntılar: .runtime\\desktop.log");
+    let message = error_details(runtime, message);
     if let Ok(message) = serde_json::to_string(&message) {
         let _ = window.eval(format!(
             "window.turkifySplash && window.turkifySplash.error({message});"
@@ -1445,7 +1505,7 @@ fn show_server_error(window: &WebviewWindow, runtime: &Path, message: &str) {
             log_tail(&runtime.join("server.err.log"))
         ),
     );
-    show_error(window, message);
+    show_error(window, runtime, message);
 }
 
 pub fn desktop_log(runtime: &Path, message: &str) {
@@ -1673,10 +1733,37 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn launcher_lock_location_matches_the_batch_launcher_on_windows() {
+        let root = Path::new("/install/turkify");
+        let runtime = Path::new("/data/.runtime");
+        let dir = launcher_lock_dir(root, runtime);
+        #[cfg(windows)]
+        assert_eq!(dir, root.join(".runtime"));
+        #[cfg(not(windows))]
+        assert_eq!(dir, runtime.to_path_buf());
+    }
+    #[test]
     fn packaged_linux_resources_under_usr_lib_are_discovered() {
         let base = test_root("packaged-resources");
         let bin = base.join("usr").join("bin");
         let resources = base.join("usr").join("lib").join("Turkify");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(resources.join("app")).unwrap();
+        fs::write(resources.join("app").join("package.json"), "{}").unwrap();
+        let root_text = bin.to_string_lossy().to_string();
+        let config =
+            parse_args_from(arguments(&["--root", &root_text]), PathBuf::from("default")).unwrap();
+        assert_eq!(config.root, resources);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn packaged_linux_beta_resources_under_usr_lib_are_discovered() {
+        // A Beta deb/AppImage puts them under productName "Turkify Beta".
+        let base = test_root("packaged-resources-beta");
+        let bin = base.join("usr").join("bin");
+        let resources = base.join("usr").join("lib").join("Turkify Beta");
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(resources.join("app")).unwrap();
         fs::write(resources.join("app").join("package.json"), "{}").unwrap();

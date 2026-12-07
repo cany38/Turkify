@@ -1316,24 +1316,54 @@ async fn kill_spotify_script_child(child: &mut tokio::process::Child) {
 }
 
 async fn run_spotify_script(root: &Path, playlist_id: &str) -> RemoteResult<String> {
-    let python = env::var("TURKIFY_PYTHON")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "python".to_string());
-    let mut command = tokio::process::Command::new(python);
-    command
-        .arg(script_path(root))
-        .arg(playlist_id)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000);
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|_| RemoteError::new("Liste okunamadı: python veya spotDL çalıştırılamadı."))?;
+    // `TURKIFY_PYTHON` wins; otherwise the bundled wrapper, `python`, then
+    // `python3` (the interpreter the README/installer actually provide).
+    let mut candidates = Vec::new();
+    if let Ok(command) = env::var("TURKIFY_PYTHON") {
+        let command = command.trim().to_string();
+        if !command.is_empty() {
+            candidates.push(command);
+        }
+    }
+    if candidates.is_empty() {
+        if let Some(tools) = env::var_os("TURKIFY_TOOLS_DIR") {
+            let candidate = PathBuf::from(tools)
+                .join("python")
+                .join(crate::executable_name("python"));
+            if candidate.is_file() {
+                candidates.push(candidate.to_string_lossy().into_owned());
+            }
+        }
+        candidates.push("python".to_string());
+        #[cfg(unix)]
+        candidates.push("python3".to_string());
+    }
+    let mut child = None;
+    for python in candidates {
+        let mut command = tokio::process::Command::new(python);
+        command
+            .arg(script_path(root))
+            .arg(playlist_id)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        #[cfg(unix)]
+        command.process_group(0);
+        match command.spawn() {
+            Ok(spawned) => {
+                child = Some(spawned);
+                break;
+            }
+            Err(_) => continue,
+        }
+    }
+    let Some(mut child) = child else {
+        return Err(RemoteError::new(
+            "Liste okunamadı: python veya spotDL çalıştırılamadı.",
+        ));
+    };
     let mut stdout = child.stdout.take().expect("stdout piped");
     let mut stderr = child.stderr.take().expect("stderr piped");
     // Drain stderr while stdout is consumed; otherwise a chatty child fills

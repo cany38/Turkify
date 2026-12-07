@@ -13,24 +13,49 @@ use crate::media::ResponseBody;
 use crate::update_feed::{status_from_feed, UPDATER_ENDPOINT};
 
 fn target() -> &'static str {
+    // The updater plugin resolves its target as `{os}-{arch}` using the same
+    // mapping as below; a hard-coded `x86_64` hides updates on other builds
+    // and offers artifacts the plugin cannot match.
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x86_64",
+        "x86" | "i686" => "i686",
+        "aarch64" => "aarch64",
+        "arm" | "armv7" => "armv7",
+        "riscv64" => "riscv64",
+        _ => "unknown",
+    };
     #[cfg(target_os = "windows")]
     {
-        return "windows-x86_64";
+        match arch {
+            "x86_64" => "windows-x86_64",
+            "i686" => "windows-i686",
+            "aarch64" => "windows-aarch64",
+            _ => "windows-unknown",
+        }
     }
     #[cfg(target_os = "linux")]
     {
-        return "linux-x86_64";
+        match arch {
+            "x86_64" => "linux-x86_64",
+            "i686" => "linux-i686",
+            "aarch64" => "linux-aarch64",
+            "armv7" => "linux-armv7",
+            "riscv64" => "linux-riscv64",
+            _ => "linux-unknown",
+        }
     }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[cfg(target_os = "macos")]
     {
-        return "darwin-aarch64";
+        match arch {
+            "x86_64" => "darwin-x86_64",
+            "aarch64" => "darwin-aarch64",
+            _ => "darwin-unknown",
+        }
     }
-    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
-        return "darwin-x86_64";
+        "unknown"
     }
-    #[allow(unreachable_code)]
-    "unknown"
 }
 
 #[cfg(target_os = "linux")]
@@ -364,6 +389,26 @@ mod tests {
         assert!(!identifier_is_production("com.cany38.turkify.desktop.beta"));
         assert!(!identifier_is_production("com.cany38.turkify.beta"));
         assert!(!identifier_is_production("com.example.other"));
+    }
+
+    #[test]
+    fn update_target_follows_the_build_architecture() {
+        let target = target();
+        let expected_arch = match std::env::consts::ARCH {
+            "x86" | "i686" => "i686",
+            "arm" | "armv7" => "armv7",
+            other => other,
+        };
+        assert!(
+            target.ends_with(expected_arch),
+            "update target {target} does not carry the build arch {expected_arch}"
+        );
+        #[cfg(target_os = "windows")]
+        assert!(target.starts_with("windows-"));
+        #[cfg(target_os = "linux")]
+        assert!(target.starts_with("linux-"));
+        #[cfg(target_os = "macos")]
+        assert!(target.starts_with("darwin-"));
     }
 
     fn signature(version: Option<&str>) -> String {

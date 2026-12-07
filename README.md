@@ -1,68 +1,97 @@
 # Turkify for Linux
 
-Turkify is a personal music app that opens in your browser. The Linux package follows the macOS one, same Next.js app and same local server with shell scripts in place of Finder launchers. It runs on 64-bit Intel/AMD and ARM machines.
+Turkify is a local personal music app with a native Rust/Tauri shell and a static React UI. It does not run Node, Next.js or npm at runtime. The app listens on **127.0.0.1:3402** for the UI and its local Rust API.
 
-This package was put together on Windows. The layout copies the macOS beta, with the port moved to 3402 and the data folder moved to the XDG location, but no real Linux run has happened yet.
+## Packages
+
+Three runnable forms are produced:
+
+- `Turkify_1.5.7_amd64.AppImage` — portable AppImage.
+- `Turkify_1.5.7_amd64.deb` — Debian/Ubuntu package.
+- `app/` — portable folder containing `turkify-desktop`, the static UI, and bundled tools.
+
+The AppImage/deb were extracted and exercised in a fake root during the build; this build did **not** install or uninstall either package on the real system.
 
 ## Requirements
 
-Install Node.js 22 or newer, Python 3.12, FFmpeg and Deno before running setup. Use Python 3.12 specifically, with the venv module available. On Debian and Ubuntu that means the python3.12-venv package alongside it.
+- Ubuntu 24.04 / x86-64.
+- WebKitGTK 4.1 and GTK 3 runtime libraries. The deb declares `libwebkit2gtk-4.1-0` and `libgtk-3-0`.
+- System `python3` 3.12 for the bundled Python wrapper. Required Python packages are already inside `tools/python/site-packages`; the .deb declares `python3 (>= 3.12)`.
+- FUSE 2 for the AppImage: `libfuse2t64` on Ubuntu 24.04 (or `libfuse2` on older releases). Without FUSE run `./Turkify_1.5.7_amd64.AppImage --appimage-extract-and-run`.
+- A working Wayland or X11 desktop. WSLg works for native GUI startup.
 
-A browser and xdg-open handle the auto-open step.
+FFmpeg 4.4 static, Deno 2.9.7 and the Python package tree are bundled under `app/tools/`.
 
-## Setup
+## Start
 
-1. Put the `turkify linux` folder somewhere permanent and writable inside your home directory.
-2. Open a terminal there and run:
+AppImage:
 
-   ```sh
-   bash install_requirements.sh
-   ```
+```sh
+chmod +x Turkify_1.5.7_amd64.AppImage
+./Turkify_1.5.7_amd64.AppImage
+```
 
-   It installs whatever is missing and then runs `Setup.sh` for you. Node.js 22, Python 3.12 (through [uv](https://github.com/astral-sh/uv)) and Deno go under `~/.local` without sudo, and each download is a pinned version checked against its SHA-256 hash. FFmpeg comes from your distribution's package manager, so sudo may ask for your password. If `~/.local/bin` is not on your PATH yet, the script adds it to `~/.profile`; log out and back in once so the desktop shortcut sees it. If everything is already installed, `bash Setup.sh` alone does the same job.
+Portable folder:
 
-   Setup creates a local `.venv`, installs the npm packages, downloads the Python tools and builds the app for production. Your system Python stays untouched.
-3. If a `vendor/` bundle ships with the folder, setup verifies its SHA-256 manifest and installs fully offline, and without the bundle it pulls from the network instead.
+```sh
+./app/Launcher.sh
+```
 
-When setup finishes, start the app with `./Launcher.sh` or double-click `turkify-linux.desktop`. If you move the folder later, run `./Stop.sh` first and repeat setup in the new place.
+The launcher resolves symlinks, starts the native binary from its own folder and attaches to an already running local instance instead of starting a second server.
 
-## Starting and stopping
+To stop a running copy:
 
-Run `./Launcher.sh` from the folder. Your browser opens at `http://127.0.0.1:3402` and the terminal returns right away. To reach Turkify from a phone on the same Wi-Fi, open Settings and turn on the sharing switch: it starts a read-only gateway and shows the pairing URL; the iPhone steps live in the `turkify ios` folder.
+```sh
+./app/Stop.sh
+```
 
-To stop the server, run `./Stop.sh`. Closing the browser tab leaves it running. If port 3402 is taken, the launcher errors out instead of touching the other process, so stop the older copy yourself first.
+The desktop entry can be used by pointing your application launcher at `app/turkify-linux.desktop` or `Launcher.sh`.
 
-Server output goes to `.runtime/server.log` in the folder. Read that file first when something fails silently.
+## Data
 
-## Updating
+Mutable state lives under:
 
-When you receive a newer Turkify package, unzip it anywhere and run `bash update.sh` from the NEW folder. It finds your existing install under your home folder or asks for its path. It then stops that copy, writes the new code over it in place and runs `install_requirements.sh`, which rebuilds the app. Your library in `~/.local/share/Turkify`, `.runtime` (pairing tokens), `.env` files and `.venv` are never written. The folder and port stay the same, so the desktop shortcut and browser storage keep working. Data files are checked before and after. If the rebuild fails, every changed code file is restored from `.runtime/update-backup`. Delete the new folder afterwards.
+```text
+$XDG_DATA_HOME/Turkify
+```
 
-## Data and privacy
+or, when `XDG_DATA_HOME` is unset:
 
-The clean distribution starts empty. No music, likes, playlists, history, API keys or `.env` files ship with it.
+```text
+$HOME/.local/share/Turkify
+```
 
-Your music and library live under `~/.local/share/Turkify` (or `$XDG_DATA_HOME/Turkify` when that variable is set), audio files in `Musics/`. Preferences and any API keys you type in may sit in this machine's browser storage, which is no encrypted vault.
+Songs and videos are in `Musics/` below that folder. Runtime tokens, logs and the WebKit profile are in `.runtime/`.
 
-The server binds to loopback only. Keep it that way. Search and downloads contact third-party services, and a Spotify match can resolve to YouTube audio. Only fetch content you hold rights to.
+Tests and development can redirect writes with `TURKIFY_DATA_DIR`; bundled tools can be overridden with `TURKIFY_TOOLS_DIR`. Python can be overridden with `TURKIFY_PYTHON`.
 
-## Troubleshooting
+Migration from legacy Linux `Desktop/Turkify`, `Downloads/Turkify`, `Documents/Turkify` and an old app-root `Musics` folder is one-time, hash verified, non-destructive and never overwrites an existing destination. Windows and Beta data are not touched.
 
-Run `./Stop.sh` first. To see server errors directly in the terminal, start it in the foreground:
+## Delete user data
+
+Settings contains a separate **Tehlikeli bölge** section after the server controls. It requires an orange warning followed by a red confirmation. The operation stops active downloads/remixes/transfers, permanently removes user data on Linux (there is no Recycle Bin step in this Linux build), preserves the binary and app files, and cleans the WebKit profile on the next launch. A pending profile deletion is retried and is never reported as successful when it fails.
+
+## Development build
+
+Use the existing Ubuntu 24.04 Rust/Tauri/WebKitGTK toolchain. The campaign used:
 
 ```sh
 cd app
-export PATH="../.venv/bin:$PATH"
-export TURKIFY_PYTHON="$(cd ../.venv/bin && pwd)/python3"
-npm start
+npm install
+npx tsc --noEmit
+npm test
+npm run desktop:build
+
+cd ../desktop
+npx --yes --package=@tauri-apps/cli@2.12.6 tauri build
 ```
 
-Press Ctrl+C to stop it. Setup can run again without wiping music. A Node upgrade past a major version may call for a fresh setup.
+The static UI is built by Vite into `app/dist-desktop`; AUTO serves that bundle directly. Node/npm are build-time tools only.
 
-## Sharing
+## Privacy
 
-Share the complete, unused folder. After setup, `.venv`, `app/node_modules`, `app/.next`, `.runtime` and `vendor/` belong to the local install. Exclude those generated files and any personal data when passing on a used copy.
+The server binds to loopback only. Search/download features contact third-party services when used, using local API keys or cookies you configure. The package contains no personal library, cookies, API keys or signing material. Only fetch content you have rights to.
 
 ## License
 
-See [LICENSE](LICENSE) for the license terms.
+See [LICENSE](LICENSE).
