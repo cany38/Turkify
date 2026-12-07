@@ -126,7 +126,7 @@ def lan_token(state):
 
 def api_request(path, token=''):
     """The readiness probe must pass the LAN pairing gate too."""
-    headers = {}
+    headers = {'X-Turkify-Client': '1'}
     if token:
         headers['Cookie'] = 'turkify_lan=' + token
     return urllib.request.Request(URL + path, headers=headers)

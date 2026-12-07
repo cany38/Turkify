@@ -727,7 +727,7 @@ fn load_handoff(runtime: &Path, port: u16, nonce: &str) -> Option<PendingHandoff
     // repeats the check in the page so a foreign service on the same port can
     // never receive the handoff localStorage values.
     let script = format!(
-        "try {{ const expected = {expected}; const verified = (() => {{ try {{ const xhr = new XMLHttpRequest(); xhr.open('GET', '/api/server', false); xhr.send(null); if (xhr.status !== 200) return false; const body = JSON.parse(xhr.responseText); return !!body && body.instance === expected; }} catch {{ return false; }} }})(); if (location.origin === {origin} && verified && !localStorage.getItem({marker})) {{ const entries = {entries_json}; for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v); localStorage.setItem({marker}, String(Date.now())); }} }} catch {{}}"
+        "try {{ const expected = {expected}; const verified = (() => {{ try {{ const xhr = new XMLHttpRequest(); xhr.open('GET', '/api/server', false); xhr.setRequestHeader('X-Turkify-Client', '1'); xhr.send(null); if (xhr.status !== 200) return false; const body = JSON.parse(xhr.responseText); return !!body && body.instance === expected; }} catch {{ return false; }} }})(); if (location.origin === {origin} && verified && !localStorage.getItem({marker})) {{ const entries = {entries_json}; for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v); localStorage.setItem({marker}, String(Date.now())); }} }} catch {{}}"
     );
     Some(PendingHandoff { script })
 }
@@ -770,7 +770,7 @@ fn start_or_connect(
     );
     if already_running {
         let expected = read_nonempty(runtime.join("instance")).unwrap_or_else(|| nonce.clone());
-        if !wait_for_server_instance(config.port, &expected, Duration::from_secs(5)) {
+        if !wait_for_server_instance(config.port, &runtime, &expected, Duration::from_secs(5)) {
             show_error(
                 &window,
                 &runtime,
@@ -796,7 +796,7 @@ fn start_or_connect(
             if port_open(config.port) {
                 let expected =
                     read_nonempty(runtime.join("instance")).unwrap_or_else(|| nonce.clone());
-                if !wait_for_server_instance(config.port, &expected, Duration::from_secs(5)) {
+                if !wait_for_server_instance(config.port, &runtime, &expected, Duration::from_secs(5)) {
                     show_error(
                         &window,
                         &runtime,
@@ -826,7 +826,7 @@ fn start_or_connect(
     if server_mode == ServerMode::Dev {
         app.state::<ShellState>().release_lock();
     }
-    if !wait_for_server_instance(config.port, &nonce, Duration::from_secs(15)) {
+    if !wait_for_server_instance(config.port, &runtime, &nonce, Duration::from_secs(15)) {
         show_server_error(&window, &runtime, "Sunucu kimlik doğrulaması başarısız.");
         return;
     }
@@ -861,7 +861,26 @@ fn prepare_launch_identity(root: &Path, runtime: &Path, port: u16) -> String {
     nonce
 }
 
-fn fetch_server_instance(port: u16, timeout: Duration) -> Option<String> {
+fn build_server_instance_request(port: u16, lan_token: Option<&str>) -> String {
+    let cookie = lan_token
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|token| format!("Cookie: turkify_lan={token}\r\n"))
+        .unwrap_or_default();
+    format!(
+        "GET /api/server HTTP/1.1\r\nHost: localhost:{port}\r\nX-Turkify-Client: 1\r\n{cookie}Connection: close\r\n\r\n"
+    )
+}
+
+fn active_lan_token(runtime: &Path) -> Option<String> {
+    env::var("TURKIFY_LAN_TOKEN")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| read_nonempty(runtime.join("lan-token")))
+}
+
+fn fetch_server_instance(port: u16, runtime: &Path, timeout: Duration) -> Option<String> {
     let mut stream = TcpStream::connect_timeout(
         &SocketAddr::from(([127, 0, 0, 1], port)),
         timeout,
@@ -869,8 +888,8 @@ fn fetch_server_instance(port: u16, timeout: Duration) -> Option<String> {
     .ok()?;
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
-    let request =
-        format!("GET /api/server HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n");
+    let lan_token = active_lan_token(runtime);
+    let request = build_server_instance_request(port, lan_token.as_deref());
     stream.write_all(request.as_bytes()).ok()?;
     let mut response = Vec::new();
     stream.take(64 * 1024).read_to_end(&mut response).ok()?;
@@ -889,10 +908,12 @@ fn fetch_server_instance(port: u16, timeout: Duration) -> Option<String> {
         .map(str::to_string)
 }
 
-fn wait_for_server_instance(port: u16, expected: &str, timeout: Duration) -> bool {
+fn wait_for_server_instance(port: u16, runtime: &Path, expected: &str, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
-        if fetch_server_instance(port, Duration::from_millis(750)).as_deref() == Some(expected) {
+        if fetch_server_instance(port, runtime, Duration::from_millis(750)).as_deref()
+            == Some(expected)
+        {
             return true;
         }
         if Instant::now() >= deadline {
@@ -1380,7 +1401,7 @@ fn path_with_bin(app_dir: &Path) -> OsString {
 }
 
 fn navigate_to_app(window: &WebviewWindow, runtime: &Path, port: u16, nonce: &str) {
-    if !wait_for_server_instance(port, nonce, Duration::from_secs(3)) {
+    if !wait_for_server_instance(port, runtime, nonce, Duration::from_secs(3)) {
         show_error(
             window,
             runtime,
@@ -1808,5 +1829,18 @@ mod tests {
         assert_eq!(explicit.port, 3410);
         assert_eq!(default_port(&PathBuf::from("missing")), 3402);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn server_instance_probe_carries_client_header_and_optional_lan_cookie() {
+        let local = build_server_instance_request(3402, None);
+        assert!(local.contains("GET /api/server HTTP/1.1\r\n"));
+        assert!(local.contains("Host: localhost:3402\r\n"));
+        assert!(local.contains("X-Turkify-Client: 1\r\n"));
+        assert!(!local.contains("Cookie: turkify_lan="));
+
+        let lan = build_server_instance_request(3402, Some("secret-token"));
+        assert!(lan.contains("X-Turkify-Client: 1\r\n"));
+        assert!(lan.contains("Cookie: turkify_lan=secret-token\r\n"));
     }
 }
