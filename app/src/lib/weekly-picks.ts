@@ -118,7 +118,7 @@ export function pickWeeklySeeds(
     const weight = record.count * recencyWeight(record.lastPlayed, now);
     const entry = byArtist.get(lead);
     if (!entry) {
-      byArtist.set(lead, { artist: track.artist.split(",")[0].trim(), score: weight, title: track.title, best: weight });
+      byArtist.set(lead, { artist: track.artist.trim(), score: weight, title: track.title, best: weight });
     } else {
       entry.score += weight;
       if (weight > entry.best) {

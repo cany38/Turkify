@@ -82,13 +82,15 @@ export async function checkDownloadDir(dir: string): Promise<string | null> {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") {
-      // The folder may simply not exist yet; accept it when it can be made.
+      // mkdir success does not prove writability (a restrictive umask or ACL
+      // can still produce a read-only folder): re-run the same stat/access/
+      // write probe on the folder we just created.
       try {
         await fs.promises.mkdir(dir, { recursive: true });
-        return null;
       } catch {
         return "Klasör bulunamadı.";
       }
+      return checkDownloadDir(dir);
     }
     if (code === "EACCES" || code === "EPERM") return "Bu klasöre yazma izni yok.";
     return "Klasöre erişilemedi.";

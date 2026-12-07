@@ -170,7 +170,8 @@ export function useDownload(audioFormat: AudioFormat) {
         for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
           if (attempt > 0) {
             if (controller.signal.aborted || queueSignal?.aborted || cancelledRef.current.has(id)) {
-              cancelledRef.current.delete(id);
+              // Keep the flag: the bulk summary asks isCancelled() after this
+              // settles; deleting it here made a cancelled track count as failed.
               clearStateEntry(id);
               return false;
             }
@@ -192,7 +193,8 @@ export function useDownload(audioFormat: AudioFormat) {
               }, { once: true });
             });
             if (controller.signal.aborted || queueSignal?.aborted || cancelledRef.current.has(id)) {
-              cancelledRef.current.delete(id);
+              // Keep the flag: the bulk summary asks isCancelled() after this
+              // settles; deleting it here made a cancelled track count as failed.
               clearStateEntry(id);
               return false;
             }
@@ -212,7 +214,8 @@ export function useDownload(audioFormat: AudioFormat) {
           } catch {
             // Cancelling is not an error: the row goes idle, stays out of the queue count.
             if (controller.signal.aborted || cancelledRef.current.has(id)) {
-              cancelledRef.current.delete(id);
+              // Keep the flag: the bulk summary asks isCancelled() after this
+              // settles; deleting it here made a cancelled track count as failed.
               clearStateEntry(id);
               return false;
             }
@@ -256,11 +259,26 @@ export function useDownload(audioFormat: AudioFormat) {
           let youtubeBlocked = false;
           let reason = "";
           try {
-            const data = (await res.json()) as { code?: string; error?: string };
+            const data = (await res.json()) as {
+              code?: string;
+              error?: string;
+              name?: string;
+              fileName?: string;
+              libraryId?: string | null;
+            };
             // The real reason (403, bot check, too large...) instead of a bare
             // "failed"; Python/Java class names are dropped for readability.
             if (typeof data.error === "string") {
               reason = data.error.replace(/\b[A-Za-z.]*(?:Error|Exception): /g, "").trim();
+            }
+            if (data.code === "ALREADY_IN_LIBRARY" && (data.name || data.fileName)) {
+              // The first request committed the file but its response was
+              // lost. Treat the retry's duplicate answer as the success it is.
+              const headers = new Headers();
+              headers.set("X-Saved-File", encodeURIComponent(data.name ?? data.fileName ?? ""));
+              if (data.libraryId) headers.set("X-Library-Id", data.libraryId);
+              res = new Response(null, { status: 200, headers });
+              break;
             }
             if (data.code === "OPUS_UNAVAILABLE" && allowAacFallback) {
               setStates((prev) => ({
@@ -422,7 +440,7 @@ export function useDownload(audioFormat: AudioFormat) {
       } catch {
         // Cancelling is not an error: the row goes idle, stays out of the queue count.
         if (controller.signal.aborted || cancelledRef.current.has(id)) {
-          cancelledRef.current.delete(id);
+          // Keep the flag for isCancelled(); it is consumed there.
           clearStateEntry(id);
           return false;
         }
@@ -499,22 +517,40 @@ export function useDownload(audioFormat: AudioFormat) {
       callbacks?: Pick<DownloadQueueBatch<boolean>, "onTaskStart" | "onTaskSettled">,
       podcastOptionsFor?: (track: ExternalTrack) => PodcastDownloadOptions | undefined,
     ): Promise<boolean[]> => {
+      // enqueue() drops an id that is already queued and never calls back, so
+      // the bulk summary would wait forever for a task that never ran. Detect
+      // those here and settle them as skipped instead.
+      const skipped = new Set<string>();
       for (const track of tracks) {
         cancelledRef.current.delete(track.id);
         queueIdsRef.current.set(track.id, track.id);
+        if (mediaDownloadQueue.has(track.id)) skipped.add(track.id);
+      }
+      for (const track of tracks) {
+        if (!skipped.has(track.id)) continue;
+        queueIdsRef.current.delete(track.id);
+        callbacks?.onTaskSettled?.(track.id, undefined);
       }
       const queued = mediaDownloadQueue.enqueueBatch({
         id: batchId,
         priority: "normal",
-        tasks: tracks.map((track) => ({
-          id: track.id,
-          run: (signal) => performDownload(track, onSaved, undefined, undefined, signal, podcastOptionsFor?.(track)),
-        })),
+        tasks: tracks
+          .filter((track) => !skipped.has(track.id))
+          .map((track) => ({
+            id: track.id,
+            run: (signal) => performDownload(track, onSaved, undefined, undefined, signal, podcastOptionsFor?.(track)),
+          })),
         ...callbacks,
       });
       const results = await queued;
       for (const track of tracks) queueIdsRef.current.delete(track.id);
-      return results.map((result) => result === true);
+      let cursor = 0;
+      return tracks.map((track) => {
+        if (skipped.has(track.id)) return false;
+        const result = results[cursor];
+        cursor += 1;
+        return result === true;
+      });
     },
     [performDownload],
   );
