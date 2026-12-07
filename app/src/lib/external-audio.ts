@@ -273,12 +273,13 @@ export async function downloadTrackedAudio(input: {
       (result.timedOut || result.code !== 0) &&
       isSignInRequired(`${result.stdout}\n${result.stderr}`)
     ) {
-      const retryArgs = [...args];
+      const retryArgs = args.slice(0, -2);
       pushFallbackClients(retryArgs);
       // Deno only here: a JS runtime makes the default client hand back
       // addresses that answer 403 (measured 2026-11-08), and the embedded
       // player cannot solve YouTube's challenge without one.
       if (fsSync.existsSync(denoPath)) retryArgs.push("--js-runtimes", `deno:${denoPath}`);
+      retryArgs.push("--", url);
       result = await runCommand(pythonBin(), retryArgs, 120_000);
     }
     // The age gate is answered by nothing but a session, so the next road is
@@ -444,7 +445,7 @@ export async function inspectAudioFile(
     }
   }
 
-  const codec = ffmpegCodec || (await sniffContainerCodec(filePath)) || EXTENSION_DEFAULT_CODEC[ext];
+  const codec = ffmpegCodec || (await sniffContainerCodec(filePath));
   if (!codec) {
     throw new Error("audio validation failed: codec unavailable");
   }
