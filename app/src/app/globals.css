@@ -174,10 +174,12 @@ html {
   background: #1db954;
 }
 
-/* Sira paneli: ince koyu ray uzerinde mor kapsul. */
+/* Sira paneli: ince koyu ray uzerinde mor kapsul. Genel `*` kurali
+   scrollbar-color verdigi icin Chromium -webkit- stillerini yok sayar; burada
+   auto'ya cekilir ki kapsul cizilebilsin. Firefox mor cubuga duser. */
 .queue-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: #9333ea #181818;
+  scrollbar-width: auto;
+  scrollbar-color: auto;
 }
 .queue-scroll::-webkit-scrollbar {
   width: 8px;
@@ -199,4 +201,10 @@ html {
 }
 .queue-scroll::-webkit-scrollbar-thumb:hover {
   background: linear-gradient(180deg, #d8b4fe, #a855f7);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .queue-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #9333ea #181818;
+  }
 }

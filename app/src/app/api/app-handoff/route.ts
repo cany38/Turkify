@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { NextRequest, NextResponse } from "next/server";
 
-import { parseHandoffEntries } from "../../../lib/app-handoff";
+import { isAllowedHandoffOrigin, parseHandoffEntries } from "../../../lib/app-handoff";
 import { readBodyWithinLimit } from "../../../lib/body-limit";
 import { resolveDataDir } from "../../../lib/data-dir";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
@@ -21,10 +21,7 @@ function originRejection(request: NextRequest): NextResponse | null {
   const origin = request.headers.get("origin");
   if (!origin) return null;
   const host = request.headers.get("host");
-  const port = host?.includes(":")
-    ? host.slice(host.lastIndexOf(":") + 1)
-    : request.nextUrl.port;
-  if (origin === `http://localhost:${port}` || origin === `http://127.0.0.1:${port}`) return null;
+  if (isAllowedHandoffOrigin(origin, host, request.nextUrl.port)) return null;
   return NextResponse.json({ error: "Bu kaynaga izin verilmiyor." }, { status: 403 });
 }
 

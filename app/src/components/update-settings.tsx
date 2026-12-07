@@ -43,7 +43,13 @@ export function UpdateSettings({ focusToken = 0 }: Props) {
   useEffect(() => {
     if (focusToken === 0 || handledFocusRef.current === focusToken) return;
     handledFocusRef.current = focusToken;
-    sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const reduceMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    sectionRef.current?.scrollIntoView({
+      behavior: reduceMotion ? "auto" : "smooth",
+      block: "center",
+    });
     if (snapshot.status?.available === true && snapshot.status.supported === true) {
       window.setTimeout(() => setDialogOpen(true), 0);
     }

@@ -4,7 +4,9 @@ import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
 
 const MAX_CONCURRENT_COVERS = 5;
-const COVER_TIMEOUT_MS = 2_000;
+export const COVER_TIMEOUT_MS = 2_000;
+export const COVER_RETRY_DELAY_MS = 500;
+export const COVER_MAX_ATTEMPTS = 2;
 const MAX_RESOLVED_COVERS = 500;
 // Only the first covers to enter the viewport are LCP candidates; the rest are
 // fetched at low priority so they never compete with the audio stream.
@@ -61,28 +63,70 @@ function rememberCover(key: string, url: string): void {
   }
 }
 
-function preloadCover(url: string, priority: boolean): Promise<boolean> {
+export function coverRetryUrl(url: string): string {
+  if (/^(data|blob):/i.test(url)) return url;
+  const hashIndex = url.indexOf("#");
+  const base = hashIndex >= 0 ? url.slice(0, hashIndex) : url;
+  const hash = hashIndex >= 0 ? url.slice(hashIndex) : "";
+  if (base.length === 0) return url;
+  return `${base}${base.includes("?") ? "&" : "?"}turkifyCoverRetry=1${hash}`;
+}
+
+export function preloadCover(url: string, priority: boolean): Promise<boolean> {
   return new Promise((resolve) => {
-    const image = new window.Image();
+    let attempt = 0;
     let settled = false;
+    let timeoutId: number | null = null;
+    let retryId: number | null = null;
+    let image: HTMLImageElement | null = null;
+
+    const clearAttempt = (abortImage: boolean) => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (image) {
+        image.onload = null;
+        image.onerror = null;
+        if (abortImage) image.src = "";
+      }
+    };
+
     const finish = (ok: boolean) => {
       if (settled) return;
+      if (!ok && attempt + 1 < COVER_MAX_ATTEMPTS) {
+        attempt += 1;
+        clearAttempt(true);
+        retryId = window.setTimeout(() => start(attempt), COVER_RETRY_DELAY_MS);
+        return;
+      }
       settled = true;
-      window.clearTimeout(timer);
-      image.onload = null;
-      image.onerror = null;
-      if (!ok) image.src = "";
+      clearAttempt(!ok);
+      if (retryId !== null) {
+        window.clearTimeout(retryId);
+        retryId = null;
+      }
       resolve(ok);
     };
-    const timer = window.setTimeout(() => finish(false), COVER_TIMEOUT_MS);
-    image.decoding = "async";
-    // The first covers in the viewport are what the eye sees first, so they
-    // jump the connection queue; everything else stays low and never makes the
-    // audio stream wait.
-    image.fetchPriority = priority ? "high" : "low";
-    image.onload = () => finish(true);
-    image.onerror = () => finish(false);
-    image.src = url;
+
+    const start = (nextAttempt: number) => {
+      attempt = nextAttempt;
+      retryId = null;
+      clearAttempt(false);
+      const nextImage = new window.Image();
+      image = nextImage;
+      nextImage.decoding = "async";
+      // The first covers in the viewport are what the eye sees first, so they
+      // jump the connection queue; everything else stays low and never makes the
+      // audio stream wait.
+      nextImage.fetchPriority = priority ? "high" : "low";
+      nextImage.onload = () => finish(true);
+      nextImage.onerror = () => finish(false);
+      timeoutId = window.setTimeout(() => finish(false), COVER_TIMEOUT_MS);
+      nextImage.src = attempt === 0 ? url : coverRetryUrl(url);
+    };
+
+    start(0);
   });
 }
 
