@@ -1,9 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { resolveAccessMode } from "./lib/access-mode";
-import { HOST_COOKIE, LAN_COOKIE } from "./lib/host-access";
+import {
+  API_CLIENT_HEADER,
+  API_CLIENT_VALUE,
+  HOST_COOKIE,
+  LAN_COOKIE,
+} from "./lib/host-access";
 
 const PAIR_PATH = "/api/server/pair";
+
+function withFramePolicy(response: NextResponse): NextResponse {
+  response.headers.set("Content-Security-Policy", "frame-ancestors 'none'");
+  response.headers.set("X-Frame-Options", "DENY");
+  return response;
+}
 
 /**
  * GET endpoints that cost real work, change state, or hand back data a foreign
@@ -16,6 +27,7 @@ const PAIR_PATH = "/api/server/pair";
  */
 const SAME_ORIGIN_GET_PATHS = [
   "/api/stream",
+  "/api/media",
   "/api/media/list",
   "/api/library",
   "/api/devices",
@@ -94,23 +106,32 @@ export function proxy(request: NextRequest) {
   // Origin tasimaz, yukaridaki kontrol onlari gormez. Bu yollarda cross-site
   // veya yabanci Referer reddedilir; statik varliklar ve salt okuma uclari acik.
   if (needsSameOriginGate(request.nextUrl.pathname)) {
-    if (request.headers.get("sec-fetch-site") === "cross-site") {
+    const secFetchSite = request.headers.get("sec-fetch-site");
+    if (secFetchSite === "cross-site") {
       return new NextResponse("Same-origin request required", { status: 403 });
     }
-    const referer = request.headers.get("referer");
-    if (referer) {
-      let refererHost = "";
-      try {
-        refererHost = new URL(referer).host;
-      } catch {
-        refererHost = "";
-      }
-      if (refererHost !== host) {
+    if (!secFetchSite) {
+      const referer = request.headers.get("referer");
+      if (referer) {
+        let refererHost = "";
+        try {
+          refererHost = new URL(referer).host;
+        } catch {
+          refererHost = "";
+        }
+        if (!host || !refererHost || refererHost !== host) {
+          return new NextResponse("Same-origin request required", { status: 403 });
+        }
+      } else if (request.headers.get(API_CLIENT_HEADER) !== API_CLIENT_VALUE) {
+        // No Fetch Metadata and no Referer is not proof of a same-origin
+        // request: old browsers, extensions and plain HTTP clients look like
+        // this. These GETs have side effects, so require either browser
+        // provenance or the explicit server-to-server marker.
         return new NextResponse("Same-origin request required", { status: 403 });
       }
     }
   }
-  return NextResponse.next();
+  return withFramePolicy(NextResponse.next());
 }
 
 /**

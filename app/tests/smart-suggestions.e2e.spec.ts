@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { ImportedPlaylistTrack, LibraryState } from "../src/lib/types";
 
 // localhost: the dev server serves its client code to localhost only.
-const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://localhost:3403";
+const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://localhost:3420";
 
 test.use({ serviceWorkers: "block" });
 

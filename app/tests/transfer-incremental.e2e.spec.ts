@@ -11,7 +11,7 @@ import { expect, test } from "@playwright/test";
  * Every request here is answered by the test, so the machine's real library
  * and the real transfer API are never touched.
  */
-const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3403";
+const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3420";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 

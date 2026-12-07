@@ -443,7 +443,9 @@ export function PodcastVideoDock({
       const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
       const time = ratio * total;
       const half = rect.width > 0 ? PREVIEW_WIDTH / 2 / rect.width : 0.5;
-      const clamped = Math.min(Math.max(ratio, half), 1 - half);
+      // A preview wider than the bar has no room to centre on the cursor.
+      // Keep it in the middle instead of letting the clamp bounds cross.
+      const clamped = half >= 0.5 ? 0.5 : Math.min(Math.max(ratio, half), 1 - half);
       setPreview({ ratio: clamped, time });
       previewTimeRef.current = time;
       const el = previewRef.current;

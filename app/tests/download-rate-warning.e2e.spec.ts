@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3403";
+const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3420";
 const STORAGE_KEY = "turkify:download-rate-warning:v1";
 
 test.use({ viewport: { width: 900, height: 700 } });

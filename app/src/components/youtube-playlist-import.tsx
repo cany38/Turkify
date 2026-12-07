@@ -24,6 +24,9 @@ interface ImportStrings {
   importing: string;
   imported: (p: { count: number; skipped: number }) => string;
   privateHint: string;
+  errorInvalid: string;
+  errorTemporary: string;
+  errorGeneric: string;
   updateNote: string;
 }
 
@@ -38,6 +41,9 @@ const MUSIC_STRINGS: Record<Locale, ImportStrings> = {
     imported: (p: { count: number; skipped: number }) =>
       `${p.count} parça aktarıldı.` + (p.skipped > 0 ? ` ${p.skipped} kayıt atlandı.` : ""),
     privateHint: "Gizli liste aktarılamaz. YouTube’da listeyi herkese açık yapıp bağlantıyı öyle yapıştır.",
+    errorInvalid: "Geçerli bir playlist bağlantısı yapıştır.",
+    errorTemporary: "Servis şu anda yanıt vermiyor. Biraz sonra tekrar dene.",
+    errorGeneric: "Playlist okunamadı. Bağlantıyı kontrol edip tekrar dene.",
     updateNote: "Aynı YouTube listesini tekrar aktarırsan kopya oluşmaz, mevcut liste güncellenir.",
   },
   en: {
@@ -50,6 +56,9 @@ const MUSIC_STRINGS: Record<Locale, ImportStrings> = {
     imported: (p: { count: number; skipped: number }) =>
       `${p.count} tracks imported.` + (p.skipped > 0 ? ` ${p.skipped} entries skipped.` : ""),
     privateHint: "Private lists cannot be imported. Make the list public on YouTube, then paste the link.",
+    errorInvalid: "Paste a valid playlist link.",
+    errorTemporary: "The service is not responding right now. Try again shortly.",
+    errorGeneric: "The playlist could not be read. Check the link and try again.",
     updateNote: "Re-importing the same YouTube list updates it instead of duplicating.",
   },
   az: {
@@ -62,6 +71,9 @@ const MUSIC_STRINGS: Record<Locale, ImportStrings> = {
     imported: (p) =>
       `${p.count} mahnı idxal olundu.` + (p.skipped > 0 ? ` ${p.skipped} qeyd ötürüldü.` : ""),
     privateHint: "Məxfi pleylisti idxal etmək mümkün deyil. YouTube-da pleylisti hamı üçün açıq edin və keçidi yenidən yapışdırın.",
+    errorInvalid: "Etibarlı pleylist keçidi yapışdırın.",
+    errorTemporary: "Xidmət hazırda cavab vermir. Bir az sonra yenidən cəhd edin.",
+    errorGeneric: "Pleylist oxunmadı. Keçidi yoxlayıb yenidən cəhd edin.",
     updateNote: "Eyni YouTube pleylistini yenidən idxal etdikdə surət yaradılmır, mövcud pleylist yenilənir.",
   },
 };
@@ -77,6 +89,9 @@ const VIDEO_STRINGS: Record<Locale, ImportStrings> = {
     imported: (p: { count: number; skipped: number }) =>
       `${p.count} video aktarıldı.` + (p.skipped > 0 ? ` ${p.skipped} kayıt atlandı.` : ""),
     privateHint: "Gizli liste aktarılamaz. YouTube’da listeyi herkese açık yapıp bağlantıyı öyle yapıştır.",
+    errorInvalid: "Geçerli bir playlist bağlantısı yapıştır.",
+    errorTemporary: "Servis şu anda yanıt vermiyor. Biraz sonra tekrar dene.",
+    errorGeneric: "Playlist okunamadı. Bağlantıyı kontrol edip tekrar dene.",
     updateNote: "Aynı YouTube listesini tekrar aktarırsan kopya oluşmaz, mevcut liste güncellenir.",
   },
   en: {
@@ -89,6 +104,9 @@ const VIDEO_STRINGS: Record<Locale, ImportStrings> = {
     imported: (p: { count: number; skipped: number }) =>
       `${p.count} videos imported.` + (p.skipped > 0 ? ` ${p.skipped} entries skipped.` : ""),
     privateHint: "Private lists cannot be imported. Make the list public on YouTube, then paste the link.",
+    errorInvalid: "Paste a valid playlist link.",
+    errorTemporary: "The service is not responding right now. Try again shortly.",
+    errorGeneric: "The playlist could not be read. Check the link and try again.",
     updateNote: "Re-importing the same YouTube list updates it instead of duplicating.",
   },
   az: {
@@ -101,6 +119,9 @@ const VIDEO_STRINGS: Record<Locale, ImportStrings> = {
     imported: (p) =>
       `${p.count} video idxal olundu.` + (p.skipped > 0 ? ` ${p.skipped} qeyd ötürüldü.` : ""),
     privateHint: "Məxfi pleylisti idxal etmək mümkün deyil. YouTube-da pleylisti hamı üçün açıq edin və keçidi yenidən yapışdırın.",
+    errorInvalid: "Etibarlı pleylist keçidi yapışdırın.",
+    errorTemporary: "Xidmət hazırda cavab vermir. Bir az sonra yenidən cəhd edin.",
+    errorGeneric: "Pleylist oxunmadı. Keçidi yoxlayıb yenidən cəhd edin.",
     updateNote: "Eyni YouTube pleylistini yenidən idxal etdikdə surət yaradılmır, mövcud pleylist yenilənir.",
   },
 };
@@ -138,7 +159,12 @@ export function YoutubePlaylistImport({ onImport, podcast = false }: Props) {
         signal: controller.signal,
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error);
+      if (!response.ok) {
+        if (response.status === 404) throw new Error(t.privateHint);
+        if (response.status === 400) throw new Error(t.errorInvalid);
+        if (response.status === 503) throw new Error(t.errorTemporary);
+        throw new Error(t.errorGeneric);
+      }
       onImport(data.name, data.cover, data.tracks, data.id);
       setIsError(false);
       setMessage(t.imported({ count: data.tracks.length, skipped: data.skipped ?? 0 }));

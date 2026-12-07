@@ -1,4 +1,5 @@
 import type { Track } from "./types";
+import { isVideoTrack } from "./podcast";
 
 export type HomeTab = "liked" | "all";
 
@@ -15,6 +16,6 @@ export function selectHomeTracks(
   likedTracks: Track[],
   tab: HomeTab,
 ): Track[] {
-  if (tab === "all") return allTracks.filter((track) => !track.podcast);
+  if (tab === "all") return allTracks.filter((track) => !isVideoTrack(track));
   return likedTracks;
 }

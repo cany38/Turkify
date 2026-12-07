@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { dedupeBySong, leadArtist, pickVideoSeeds, seedKey, songIdentity, type DiscoverSeed } from "../lib/discover";
+import { dedupeBySong, leadArtist, pickVideoSeeds, seedKey, selectDiscoverShortSide, songIdentity, type DiscoverSeed } from "../lib/discover";
 import { fetchSimilarTracks } from "../lib/spotify-similar";
 import type { ExternalTrack, SearchApiResponse, YoutubeKey } from "../lib/types";
 import { loadVideoHistory } from "../lib/video-history";
@@ -548,8 +548,12 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
       });
       const seededSongs = new Set<string>();
       music.forEach((seed, index) => {
-        const spotifyOk = wantSpotifySongs && spotifyAnswers[index]?.status === "fulfilled";
-        const youtubeOk = wantYoutubeSongs && youtubeSongAnswers[index]?.status === "fulfilled";
+        const spotifyAnswer = wantSpotifySongs ? spotifyAnswers[index] : undefined;
+        const youtubeAnswer = wantYoutubeSongs ? youtubeSongAnswers[index] : undefined;
+        const spotifyOk =
+          spotifyAnswer?.status === "fulfilled" && spotifyAnswer.value.length > 0;
+        const youtubeOk =
+          youtubeAnswer?.status === "fulfilled" && youtubeAnswer.value.tracks.length > 0;
         if (spotifyOk || youtubeOk) seededSongs.add(seedToken(seed.artist));
       });
       seededRef.current = { videos: seededVideos, songs: seededSongs };
@@ -714,14 +718,15 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
   // error is surfaced only for the side actually waiting on it, so the other
   // side keeps loading. (The row sizes differ by width, but their 2:3 ratio
   // does not, so the comparison holds at any width.)
+  const moreVideos = !exhausted.videos;
+  const moreSongs = !exhausted.songs;
   const shortSide: DiscoverSide =
-    state.status !== "ready" || state.videos.length === 0
+    state.status !== "ready"
       ? "songs"
-      : state.songs.length === 0
-        ? "videos"
-        : 3 * state.videos.length <= 2 * state.songs.length
-          ? "videos"
-          : "songs";
+      : selectDiscoverShortSide(state.videos, state.songs, {
+          videos: moreVideos,
+          songs: moreSongs,
+        });
   const moreError = moreErrors[shortSide];
 
   return {

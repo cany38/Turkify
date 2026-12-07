@@ -30,6 +30,8 @@ interface ExternalResultsProps {
   onPlay?: (track: ExternalTrack) => void;
   onLoadMore?: () => void;
   isLoadingMore?: boolean;
+  /** Failed page turn; the sentinel stops and offers an explicit retry. */
+  loadMoreError?: string | null;
   hasMore?: boolean;
   /** Downloaded search ids from the info file; the button greys out from here. */
   downloadedIds?: string[];
@@ -131,11 +133,28 @@ function hoursUntilQuotaReset(now = new Date()): number {
   }
 }
 
-export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, downloadedVideoHeights, audioFormat, podcastQuality = DEFAULT_PODCAST_QUALITY, onPodcastQualityChange, youtubeQuotaExceeded = false, needsYoutubeKey = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError, notice, accent: accentMode = "default" }: ExternalResultsProps) {
+export function ExternalResults({ tracks, isLoading, error, warnings, query, hasSearched, onDownloaded, onFeedback, onPlay, onLoadMore, isLoadingMore = false, loadMoreError = null, hasMore = false, downloadedIds, downloadedStems, downloadedFormats, downloadedVideoHeights, audioFormat, podcastQuality = DEFAULT_PODCAST_QUALITY, onPodcastQualityChange, youtubeQuotaExceeded = false, needsYoutubeKey = false, likedIds, playlists, onToggleLike, onAddToPlaylist, downloadsEnabled = true, downloadStates: states, onDownloadTrack: download, onClearDownloadTrackError: clearError, notice, accent: accentMode = "default" }: ExternalResultsProps) {
   const { t } = useI18n();
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   // Podcast rows open a quality menu instead of downloading straight away.
   const [qualityMenuFor, setQualityMenuFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!qualityMenuFor) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-quality-menu]")) return;
+      setQualityMenuFor(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setQualityMenuFor(null);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [qualityMenuFor]);
   // Long press (phones) or right click (computers) opens the song's menu.
   const queue = useTrackQueue();
   const trackMenu = useTrackActionMenu<ExternalTrack>();
@@ -209,7 +228,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
         // Unshown pool tracks open reluctantly; a spent pool pulls a page.
       if (visibleCount < tracks.length) {
         setVisibleCount((c) => c + PAGE_SIZE);
-      } else if (hasMore && !isLoadingMore) {
+      } else if (hasMore && !isLoadingMore && !loadMoreError) {
         void onLoadMore?.();
       }
     });
@@ -217,7 +236,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
     return () => {
       observer.disconnect();
     };
-  }, [visibleCount, tracks.length, hasMore, isLoadingMore, onLoadMore]);
+  }, [visibleCount, tracks.length, hasMore, isLoadingMore, loadMoreError, onLoadMore]);
 
   if (isLoading) {
     return (
@@ -426,7 +445,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
               >
                 <PlusIcon className="h-5 w-5" />
               </button>
-              <span className={`relative flex shrink-0 flex-col items-end gap-2 ${qualityMenuOpen ? "z-40" : ""}`}>
+              <span className={`relative flex shrink-0 flex-col items-end gap-2 ${qualityMenuOpen ? "z-40" : ""}`} data-quality-menu>
                 {isPodcast ? (
                   <span className="inline-flex items-center" role="img" aria-label={badgeLabel}>
                     <PodcastBadge className="h-4 w-4" />
@@ -438,7 +457,27 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                 )}
                 {downloadsEnabled && <span className="relative flex items-center gap-1">
                 {isPodcast ? (
-                  alreadyDownloaded || isDone ? (
+                  canRetryAsAac ? (
+                    <div className="flex max-w-[25rem] items-center gap-2">
+                      <span className="text-[11px] leading-tight text-[#FFCC80]">
+                        {needsAacConfirmation
+                          ? t.download.opusUnavailableQuestion
+                          : t.download.opusFailedAacQuestion}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void download(track, (local) => {
+                            onDownloaded?.(local);
+                            onFeedback?.(t.download.added({ title: local.title }));
+                          }, "aac");
+                        }}
+                        className="min-h-[32px] shrink-0 rounded-full bg-[#1DB954] px-3 text-[11px] font-bold text-black hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+                      >
+                        {t.download.useAac}
+                      </button>
+                    </div>
+                  ) : alreadyDownloaded || isDone ? (
                     <button
                       type="button"
                       disabled
@@ -709,6 +748,17 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
           <p role="status" className="py-4 text-center text-[15px] text-[#B3B3B3]">
             {t.externalSearch.loadingMore}
           </p>
+        ) : loadMoreError && hasMore && onLoadMore ? (
+          <div className="flex flex-wrap items-center justify-center gap-3 py-4">
+            <p role="alert" className="text-sm text-[#FFB4BC]">{loadMoreError}</p>
+            <button
+              type="button"
+              onClick={() => onLoadMore()}
+              className="min-h-[36px] rounded-full border border-[#727272] px-4 text-sm font-bold text-white transition-colors hover:border-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
+            >
+              {t.discover.retryMore}
+            </button>
+          </div>
         ) : null}
       </div>
     </div>

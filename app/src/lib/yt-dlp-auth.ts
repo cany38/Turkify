@@ -22,22 +22,55 @@ export const COOKIES_FILE_NAME = "cookies.txt";
  * The Netscape-format cookies file yt-dlp should use, or null.
  *
  * Checked in this order: `TURKIFY_COOKIES` (an explicit path), then
- * `cookies.txt` in the data folder. A missing file is not an error - most
- * videos play without one.
+ * `cookies.txt` in the data folder. A missing, unreadable, or empty file is not
+ * an error - it falls back to null so anonymous extraction continues.
  */
 export function cookiesFilePath(): string | null {
   const override = process.env.TURKIFY_COOKIES?.trim();
-  if (override && fs.existsSync(override)) return override;
+  if (override && fs.existsSync(override)) {
+    try {
+      const stat = fs.statSync(override);
+      if (stat.isFile() && stat.size > 0) {
+        fs.accessSync(override, fs.constants.R_OK);
+        return override;
+      }
+    } catch {
+      // Unreadable or empty
+    }
+  }
   const candidate = path.join(resolveDataDir(), COOKIES_FILE_NAME);
-  return fs.existsSync(candidate) ? candidate : null;
+  if (fs.existsSync(candidate)) {
+    try {
+      const stat = fs.statSync(candidate);
+      if (stat.isFile() && stat.size > 0) {
+        fs.accessSync(candidate, fs.constants.R_OK);
+        return candidate;
+      }
+    } catch {
+      // Unreadable or empty
+    }
+  }
+  return null;
 }
 
-/** Appends `--cookies` when the user supplied a file. Returns whether it did. */
+/** Appends `--cookies` when the user supplied a valid readable file. Returns whether it did. */
 export function pushCookies(args: string[]): boolean {
   const file = cookiesFilePath();
   if (!file) return false;
   args.push("--cookies", file);
   return true;
+}
+
+/**
+ * Detects whether yt-dlp failed because of an invalid, malformed, or unreadable cookies file.
+ */
+export function isCookieError(output: string): boolean {
+  return (
+    /cookie/i.test(output) &&
+    /invalid|corrupt|error|fail|cannot read|unable to (?:read|parse|load)|syntax|format|malformed|empty|permission denied/i.test(
+      output,
+    )
+  );
 }
 
 /**
@@ -107,6 +140,9 @@ export function firstVideoId(stdout: string): string | null {
  * different sentences.
  */
 export function friendlyYoutubeError(output: string): string | null {
+  if (isCookieError(output)) {
+    return "YouTube cookies dosyası okunamadı veya biçimi bozuk. Anonim modda tekrar deneniyor.";
+  }
   if (isAgeRestricted(output)) {
     return "Bu parça YouTube'da yaş kısıtına takıldı ve başka bir yüklemesi bulunamadı.";
   }

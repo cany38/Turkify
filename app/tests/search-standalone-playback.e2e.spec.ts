@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://127.0.0.1:3403";
+const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://127.0.0.1:3420";
 
 test.use({ serviceWorkers: "block" });
 

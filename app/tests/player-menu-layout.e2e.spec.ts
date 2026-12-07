@@ -13,7 +13,7 @@ import { expect, test } from "@playwright/test";
  * Selectors go by role and ARIA wiring rather than by label, so the test
  * passes whichever locale the browser profile happens to be in.
  */
-const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3403";
+const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3420";
 
 // No catalog ships with the app: the library is whatever the Musics folder
 // holds, so the disk read is seeded with the track this test plays. The track

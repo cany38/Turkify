@@ -16,7 +16,7 @@ import { expect, test } from "@playwright/test";
  * API instead of the real Musics folder: the test is about stacking order,
  * not about the developer's files.
  */
-const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3403";
+const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3420";
 
 test.use({ viewport: { width: 412, height: 915 } });
 

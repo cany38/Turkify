@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { LibraryState } from "../src/lib/types";
 
 // localhost: the dev server serves its client code to localhost only.
-const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://localhost:3403";
+const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://localhost:3420";
 const SHOTS = process.env.TURKIFY_E2E_SHOTS;
 
 // Headless hides scrollbars by default; the queue panel's own one is part of what is checked.
@@ -246,6 +246,26 @@ test("a long queue stays in the top half of the screen and scrolls", async ({ pa
   if (SHOTS) await panel.screenshot({ path: `${SHOTS}/queue-scroll.png` });
   await scroller.evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
   await expect(queueRow(panel, fourth)).toBeInViewport();
+  const savedScrollTop = await scroller.evaluate((el) => el.scrollTop);
+  expect(savedScrollTop).toBeGreaterThan(0);
+
+  // Collapsing unmounts the list; expanding must put it back where it was.
+  await panel.getByRole("button", { name: "Collapse queue" }).click();
+  await expect(panel.getByRole("listitem")).toHaveCount(0);
+  await page.getByRole("button", { name: "Expand queue" }).click();
+  await expect(panel.getByRole("listitem")).toHaveCount(3);
+  await expect
+    .poll(() => scroller.evaluate((el) => el.scrollTop))
+    .toBe(savedScrollTop);
+
+  // A queue update while collapsed also keeps the saved offset on reopen.
+  await panel.getByRole("button", { name: "Collapse queue" }).click();
+  await enqueue(page, third);
+  await page.getByRole("button", { name: "Expand queue" }).click();
+  await expect(panel.getByRole("listitem")).toHaveCount(3);
+  await expect
+    .poll(() => scroller.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
 });
 
 test("collapsing the queue panel keeps only its header", async ({ page }) => {

@@ -4,7 +4,7 @@ import type { LibraryState } from "../src/lib/types";
 
 test.use({ serviceWorkers: "block" });
 
-const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://127.0.0.1:3403";
+const APP_URL = process.env.TURKIFY_E2E_URL ?? "http://127.0.0.1:3420";
 
 test.beforeEach(async ({ page }) => {
   // The labels asserted here are English; pin the locale instead of relying on

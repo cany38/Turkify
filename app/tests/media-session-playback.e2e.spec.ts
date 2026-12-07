@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3403";
+const APP_URL = process.env.TURKIFY_TEST_URL ?? "http://localhost:3420";
 
 
 // No catalog ships with the app (`LIBRARY_TRACKS` is empty): the library is
