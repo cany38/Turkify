@@ -1,6 +1,6 @@
 [package]
 name = "turkify-desktop"
-version = "1.5.7"
+version = "1.6.0"
 description = "Turkify desktop shell"
 edition = "2021"
 rust-version = "1.77.2"
