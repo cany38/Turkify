@@ -45,6 +45,28 @@ const MAX_COVER_DATA_URL_LENGTH = 2 * 1024 * 1024;
  */
 const MAX_LIBRARY_BODY_BYTES = 8 * 1024 * 1024;
 
+/** Bounds a save PUT so a hung server cannot block the save chain forever. */
+export const LIBRARY_SAVE_TIMEOUT_MS = 10_000;
+
+export function librarySaveSignal(
+  source: AbortSignal,
+  timeoutMs: number = LIBRARY_SAVE_TIMEOUT_MS,
+): AbortSignal {
+  if (typeof AbortSignal.any === "function" && typeof AbortSignal.timeout === "function") {
+    return AbortSignal.any([source, AbortSignal.timeout(timeoutMs)]);
+  }
+  // Older WebViews: the same contract by hand.
+  const controller = new AbortController();
+  const abort = () => controller.abort(source.reason);
+  if (source.aborted) abort();
+  else source.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException("Library save timed out", "TimeoutError"));
+  }, timeoutMs);
+  controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  return controller.signal;
+}
+
 function normalizeName(name: string): string {
   return toTurkishLower(name.trim());
 }
@@ -543,7 +565,10 @@ export function useLibrary() {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: encodeBody(payload),
-            signal: controller.signal,
+            // A hung server would otherwise hold the save chain forever; on
+            // timeout the fetch rejects, the catch below reports it and the
+            // next queued save runs.
+            signal: librarySaveSignal(controller.signal),
           });
         } finally {
           if (saveAbortRef.current === controller) saveAbortRef.current = null;
