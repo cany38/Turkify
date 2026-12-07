@@ -3,10 +3,40 @@ import fs from "fs";
 import path from "path";
 import { MUSICS_DIR } from "../../../../lib/musics-dir";
 import { ALLOWED_MEDIA_EXTENSIONS } from "../../../../lib/media-formats";
-import { readTrackMeta, removeTrackMetaEntry } from "../../../../lib/track-meta";
+import { isSafeCoverFileName, readTrackMetaRaw, withTrackMetaLock, writeTrackMeta } from "../../../../lib/track-meta";
 import { hostOnlyRejection } from "../../../../lib/lan-guard";
 
 export const dynamic = "force-dynamic";
+
+/** A cover written moments ago may belong to an upload still in flight. */
+const COVER_DELETE_MIN_AGE_MS = 5 * 60 * 1000;
+
+function asMetaRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function sameMetaRecord(a: unknown, b: unknown): boolean {
+  const left = asMetaRecord(a);
+  const right = asMetaRecord(b);
+  if (!left || !right) return left === right;
+  return (
+    left.updatedAt === right.updatedAt &&
+    left.coverFile === right.coverFile &&
+    left.libraryId === right.libraryId &&
+    left.title === right.title &&
+    left.artist === right.artist
+  );
+}
+
+function hasCoverReference(meta: Record<string, unknown>, coverFile: string): boolean {
+  const target = coverFile.toLowerCase();
+  return Object.values(meta).some((value) => {
+    const entry = asMetaRecord(value);
+    return typeof entry?.coverFile === "string" && entry.coverFile.toLowerCase() === target;
+  });
+}
 
 /**
  * Deletes one file from the `Musics` folder.
@@ -59,32 +89,63 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Dosya bulunamadı." }, { status: 404 });
   }
 
-  // Read the record before the audio goes: a concurrent list read drops the
-  // record the moment the file disappears, and the cover name would be lost
-  // with it, leaving the image orphaned on disk.
-  const meta = await readTrackMeta();
-  const coverFile = meta[fileName]?.coverFile;
-  // A transfer can hand two songs the same picture; it goes with the last one.
-  const sharedCover = coverFile
-    ? Object.entries(meta).some(
-        ([name, entry]) =>
-          name !== fileName && entry.coverFile?.toLowerCase() === coverFile.toLowerCase(),
-      )
-    : false;
+  // Serialize with metadata writers (uploads/downloads save through the same
+  // lock). The audio unlink and the metadata/cover cleanup are one critical
+  // section, so a concurrent upload cannot have its fresh record or cover
+  // removed by this delete.
+  return withTrackMetaLock(async () => {
+    const before = await readTrackMetaRaw();
+    const beforeEntry = before.ok ? asMetaRecord(before.record[fileName]) : null;
+    // Metadata is editable on disk: only a plain image file name may be
+    // unlinked as a cover, never another track's audio or a dotfile.
+    const rawCover = beforeEntry?.coverFile;
+    const coverFile =
+      isSafeCoverFileName(rawCover) && rawCover.toLowerCase() !== fileName.toLowerCase()
+        ? rawCover
+        : undefined;
 
-  try {
-    await fs.promises.unlink(target);
-  } catch (err) {
+    try {
+      await fs.promises.unlink(target);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return NextResponse.json({ error: `Silinemedi: ${msg.slice(0, 200)}` }, { status: 500 });
+    }
+
+    // If the info file could not be read, keep the evidence and leave the
+    // metadata/cover alone; the audio itself is already gone.
+    if (!before.ok) return NextResponse.json({ deleted: true });
+
+    // Re-read after the audio is gone. A writer that replaced the record while
+    // this delete was queued must not have its new metadata removed.
+    const after = await readTrackMetaRaw();
+    if (!after.ok) return NextResponse.json({ deleted: true });
+    const current = after.record;
+    const currentEntry = asMetaRecord(current[fileName]);
+    if (beforeEntry && sameMetaRecord(currentEntry, beforeEntry)) {
+      delete current[fileName];
+      try {
+        await writeTrackMeta(current);
+      } catch {
+        // The audio is gone; a failed metadata write must not take the cover
+        // of a record that may still reference it.
+        return NextResponse.json({ deleted: true });
+      }
+    }
+
+    // Only remove a cover no current record references. A freshly written
+    // cover may belong to an upload whose metadata is still in flight, so
+    // leave young files for the normal orphan cleanup instead.
+    if (coverFile && !hasCoverReference(current, coverFile)) {
+      const coverPath = path.join(MUSICS_DIR, coverFile);
+      const coverStat = await fs.promises.stat(coverPath).catch(() => null);
+      if (coverStat?.isFile() && Date.now() - coverStat.mtimeMs >= COVER_DELETE_MIN_AGE_MS) {
+        await fs.promises.unlink(coverPath).catch(() => undefined);
+      }
+    }
+
+    return NextResponse.json({ deleted: true });
+  }).catch((err) => {
     const msg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: `Silinemedi: ${msg.slice(0, 200)}` }, { status: 500 });
-  }
-
-  // The cover image and info record go with the audio file; no orphan files
-  // or dead records pile up in the folder. Both delete best-effort.
-  if (coverFile && !sharedCover) {
-    await fs.promises.unlink(path.join(MUSICS_DIR, coverFile)).catch(() => undefined);
-  }
-  await removeTrackMetaEntry(fileName);
-
-  return NextResponse.json({ deleted: true });
+  });
 }
