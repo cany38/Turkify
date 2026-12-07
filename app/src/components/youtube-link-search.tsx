@@ -113,7 +113,7 @@ export function YoutubeLinkSearch(p: Props) {
         <label htmlFor="youtube-link-input" className="sr-only">{strings.inputLabel}</label>
         <input
           id="youtube-link-input"
-          type="text"
+          type="url"
           inputMode="url"
           value={value}
           onChange={(e) => {

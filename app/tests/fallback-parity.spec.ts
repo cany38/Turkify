@@ -26,3 +26,9 @@ test("context restore covers podcast, featured and weekly queues", () => {
     expect(app).toContain(`contextKey === "${key}"`);
   }
 });
+
+test("spotify import failures use localized messages instead of raw server text", () => {
+  const source = read("src/components/spotify-playlist-import.tsx");
+  expect(source).not.toContain("data?.error");
+  expect(source).toContain("errorInvalid");
+});

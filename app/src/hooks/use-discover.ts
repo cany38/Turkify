@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { dedupeBySong, leadArtist, pickVideoSeeds, seedKey, selectDiscoverShortSide, songIdentity, type DiscoverSeed } from "../lib/discover";
+import { dedupeBySong, hasUsableItems, hasUsableYoutubeTracks, leadArtist, needsSongSeedSearch, pickVideoSeeds, seedKey, selectDiscoverShortSide, songIdentity, type DiscoverSeed } from "../lib/discover";
 import { fetchSimilarTracks } from "../lib/spotify-similar";
 import type { ExternalTrack, SearchApiResponse, YoutubeKey } from "../lib/types";
 import { loadVideoHistory } from "../lib/video-history";
@@ -57,7 +57,8 @@ interface SessionFeed {
   warnings: string[];
   builtAt: number;
   pages: DiscoverPages;
-  seeded: { videos: string[]; songs: string[] };
+  /** Seeds each provider actually covered; a failed or empty side stays retryable. */
+  seeded: { videos: string[]; songs: string[]; spotifySongs?: string[]; youtubeSongs?: string[] };
   exhausted: { videos: boolean; songs: boolean };
 }
 
@@ -190,6 +191,7 @@ async function fetchYoutube(seed: string, apiKey: string, signal: AbortSignal, p
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const raw = await res.text();
   const data = raw ? (JSON.parse(raw) as SearchApiResponse) : { results: [] };
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   const results = Array.isArray(data.results) ? data.results : [];
   // The search answers 200 with its reason when YouTube refused; an empty list
   // with a reason is a failure, not a seed with nothing to offer.
@@ -271,6 +273,7 @@ function appendFresh(side: ExternalTrack[], other: ExternalTrack[], fresh: Exter
 /** Spotify's similar tracks for one seed; a silent empty answer counts as a failure. */
 async function fetchSpotifySongs(seed: DiscoverSeed, signal: AbortSignal): Promise<ExternalTrack[]> {
   const answer = await fetchSimilarTracks(seed.artist, seed.title, SONG_ANSWER_SIZE, signal);
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   if (answer.error && answer.tracks.length === 0) throw new Error(answer.error);
   return answer.tracks;
 }
@@ -281,6 +284,7 @@ async function fetchTrending(kind: "music" | "general", apiKey: string, signal: 
   if (apiKey) headers["x-youtube-api-key"] = apiKey;
   const res = await fetch(`/api/youtube/trending?kind=${kind}`, { signal, headers });
   const data = (await res.json().catch(() => ({}))) as { results?: unknown; error?: unknown };
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
   if (!res.ok) throw new Error(typeof data.error === "string" && data.error ? data.error : `HTTP ${res.status}`);
   return Array.isArray(data.results) ? (data.results as ExternalTrack[]) : [];
 }
@@ -320,7 +324,12 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
   const stateRef = useRef(state);
   const sourcesRef = useRef(sources);
   const pagesRef = useRef<DiscoverPages>(NO_PAGES);
-  const seededRef = useRef<{ videos: Set<string>; songs: Set<string> }>({ videos: new Set(), songs: new Set() });
+  const seededRef = useRef<{
+    videos: Set<string>;
+    songs: Set<string>;
+    spotifySongs: Set<string>;
+    youtubeSongs: Set<string>;
+  }>({ videos: new Set(), songs: new Set(), spotifySongs: new Set(), youtubeSongs: new Set() });
   const emptyLoadsRef = useRef({ videos: 0, songs: 0 });
   const moreAbortRef = useRef<AbortController | null>(null);
   /** The build in flight, kept so a hidden pane's work is not thrown away. */
@@ -379,7 +388,12 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
     const kept = !force && session?.key === feedKey ? session : null;
     if (kept) {
       pagesRef.current = kept.pages;
-      seededRef.current = { videos: new Set(kept.seeded.videos), songs: new Set(kept.seeded.songs) };
+      seededRef.current = {
+        videos: new Set(kept.seeded.videos),
+        songs: new Set(kept.seeded.songs),
+        spotifySongs: new Set(kept.seeded.spotifySongs ?? kept.seeded.songs),
+        youtubeSongs: new Set(kept.seeded.youtubeSongs ?? kept.seeded.songs),
+      };
       emptyLoadsRef.current = { videos: 0, songs: 0 };
       setExhausted(kept.exhausted);
       setState({ status: "ready", videos: kept.videos, songs: kept.songs, warnings: kept.warnings, builtAt: kept.builtAt });
@@ -396,7 +410,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
 
     session = null;
     pagesRef.current = NO_PAGES;
-    seededRef.current = { videos: new Set(), songs: new Set() };
+    seededRef.current = { videos: new Set(), songs: new Set(), spotifySongs: new Set(), youtubeSongs: new Set() };
     emptyLoadsRef.current = { videos: 0, songs: 0 };
     setExhausted({ videos: !wantVideos, songs: !wantSongs });
     if (!wantSongs && !wantVideos) {
@@ -492,7 +506,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
       // holds the whole page on the skeleton.
       let published = false;
       const publishPartial = (): void => {
-        if (signal.aborted || published) return;
+        if (signal.aborted || buildRef.current?.controller !== controller || published) return;
         const { videos, songs, warnings } = build();
         if (videos.length === 0 && songs.length === 0) return;
         published = true;
@@ -521,7 +535,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
           publishPartial();
         }),
       ]);
-      if (signal.aborted) return;
+      if (signal.aborted || buildRef.current?.controller !== controller) return;
 
       const { videos, songs, warnings } = build();
       if (videos.length === 0 && songs.length === 0) {
@@ -546,7 +560,10 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
       videoAnswers.forEach((answer, index) => {
         if (answer.status === "fulfilled") seededVideos.add(seedToken(videoSeedList[index]));
       });
-      const seededSongs = new Set<string>();
+      // Keep provider success separate: a seed that came back empty from one
+      // service must still be retryable there when the other service answered.
+      const seededSpotifySongs = new Set<string>();
+      const seededYoutubeSongs = new Set<string>();
       music.forEach((seed, index) => {
         const spotifyAnswer = wantSpotifySongs ? spotifyAnswers[index] : undefined;
         const youtubeAnswer = wantYoutubeSongs ? youtubeSongAnswers[index] : undefined;
@@ -554,9 +571,17 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
           spotifyAnswer?.status === "fulfilled" && spotifyAnswer.value.length > 0;
         const youtubeOk =
           youtubeAnswer?.status === "fulfilled" && youtubeAnswer.value.tracks.length > 0;
-        if (spotifyOk || youtubeOk) seededSongs.add(seedToken(seed.artist));
+        const artist = seedToken(seed.artist);
+        if (spotifyOk) seededSpotifySongs.add(artist);
+        if (youtubeOk) seededYoutubeSongs.add(artist);
       });
-      seededRef.current = { videos: seededVideos, songs: seededSongs };
+      const seededSongs = new Set([...seededSpotifySongs, ...seededYoutubeSongs]);
+      seededRef.current = {
+        videos: seededVideos,
+        songs: seededSongs,
+        spotifySongs: seededSpotifySongs,
+        youtubeSongs: seededYoutubeSongs,
+      };
       session = {
         key: feedKey,
         videos,
@@ -564,13 +589,18 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
         warnings,
         builtAt,
         pages: pagesRef.current,
-        seeded: { videos: [...seededRef.current.videos], songs: [...seededRef.current.songs] },
+        seeded: {
+          videos: [...seededRef.current.videos],
+          songs: [...seededRef.current.songs],
+          spotifySongs: [...seededRef.current.spotifySongs],
+          youtubeSongs: [...seededRef.current.youtubeSongs],
+        },
         exhausted: { videos: !wantVideos, songs: !wantSongs },
       };
       setState({ status: "ready", videos, songs, warnings, builtAt });
     })()
       .catch((err: unknown) => {
-        if (signal.aborted) return;
+        if (signal.aborted || buildRef.current?.controller !== controller) return;
         setState({ status: "error", error: simplifyReason(err instanceof Error ? err.message : String(err)) });
       })
       .finally(() => {
@@ -598,19 +628,30 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
       return;
     }
     const wanted = sourcesRef.current;
-    const seeded = seededRef.current[side];
+    const seeded = seededRef.current;
     const pool = side === "videos" ? [...current.videos, ...current.songs] : [...current.songs, ...current.videos];
     const newSeeds: string[] = [];
     for (const track of pool) {
       if (newSeeds.length >= NEW_SEEDS_PER_LOAD) break;
       const artist = leadArtist(track);
-      if (!artist || seeded.has(artist) || newSeeds.includes(artist)) continue;
+      if (!artist || newSeeds.includes(artist)) continue;
+      const done = side === "videos"
+        ? seeded.videos.has(artist)
+        : !needsSongSeedSearch(artist, wanted, { spotify: seeded.spotifySongs, youtube: seeded.youtubeSongs });
+      if (done) continue;
       newSeeds.push(artist);
     }
     const youtubeEntries: [string, string][] = wanted.youtube
-      ? [...Object.entries(pagesRef.current[side]), ...newSeeds.map((seed): [string, string] => [seed, ""])]
+      ? [
+          ...Object.entries(pagesRef.current[side]),
+          ...newSeeds
+            .filter((seed) => side === "videos" || !seeded.youtubeSongs.has(seed))
+            .map((seed): [string, string] => [seed, ""]),
+        ]
       : [];
-    const spotifySeeds = side === "songs" && wanted.spotify ? newSeeds.slice(0, SPOTIFY_SEEDS_PER_LOAD) : [];
+    const spotifySeeds = side === "songs" && wanted.spotify
+      ? newSeeds.filter((seed) => !seeded.spotifySongs.has(seed)).slice(0, SPOTIFY_SEEDS_PER_LOAD)
+      : [];
     if (youtubeEntries.length === 0 && spotifySeeds.length === 0) {
       setExhausted((previous) => ({ ...previous, [side]: true }));
       if (session) session.exhausted = { ...session.exhausted, [side]: true };
@@ -619,6 +660,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
 
     const controller = new AbortController();
     moreAbortRef.current = controller;
+    const isCurrent = () => !controller.signal.aborted && moreAbortRef.current === controller;
     const apiKey = keyRef.current;
     const turn = limiter(YOUTUBE_CONCURRENCY);
     const spotifyTurn = limiter(SPOTIFY_CONCURRENCY);
@@ -633,7 +675,7 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
       ),
     ])
       .then(([youtubeAnswers, spotifyAnswers]) => {
-        if (controller.signal.aborted) return;
+        if (!isCurrent()) return;
         const nextPages: DiscoverPages = {
           ...pagesRef.current,
           [side]: pagesOf(
@@ -643,13 +685,22 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
           ),
         };
         pagesRef.current = nextPages;
-        // A seed is only marked searched when it answered: one whose request
-        // failed stays open, so the next load can try it again.
+        // Mark only the provider that returned usable rows. An empty or failed
+        // answer stays retryable even when the other provider succeeded.
         youtubeAnswers.forEach((answer, index) => {
-          if (answer.status === "fulfilled") seeded.add(youtubeEntries[index][0]);
+          if (!hasUsableYoutubeTracks(answer, side === "videos" ? undefined : (track) => !track.podcast)) return;
+          const seed = youtubeEntries[index][0];
+          if (side === "videos") seeded.videos.add(seed);
+          else {
+            seeded.youtubeSongs.add(seed);
+            seeded.songs.add(seed);
+          }
         });
         spotifyAnswers.forEach((answer, index) => {
-          if (answer.status === "fulfilled") seeded.add(spotifySeeds[index]);
+          if (!hasUsableItems(answer)) return;
+          const seed = spotifySeeds[index];
+          seeded.spotifySongs.add(seed);
+          seeded.songs.add(seed);
         });
 
         const youtubeFresh = flattenPages(youtubeAnswers).filter((track) => side === "videos" || !track.podcast);
@@ -694,7 +745,12 @@ export function useDiscover({ ready, active, musicSeeds, sources, youtubeKey }: 
           session.videos = videos;
           session.songs = songs;
           session.pages = nextPages;
-          session.seeded = { videos: [...seededRef.current.videos], songs: [...seededRef.current.songs] };
+          session.seeded = {
+            videos: [...seededRef.current.videos],
+            songs: [...seededRef.current.songs],
+            spotifySongs: [...seededRef.current.spotifySongs],
+            youtubeSongs: [...seededRef.current.youtubeSongs],
+          };
         }
         if (added) setState({ ...latest, videos, songs });
       })

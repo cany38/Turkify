@@ -249,6 +249,8 @@ export interface Messages {
     shareServerBatteryHint: string;
     shareServerFailed: string;
     shareServerSettingsFailed: (p: { error: string }) => string;
+    shareServerBackgroundNote: string;
+    shareServerStoppedNote: string;
     pwaImportTitle: string;
     pwaImportDescription: string;
     pwaImportSteps: string;
@@ -942,8 +944,8 @@ const TR: Messages = {
     pwaImportInvalid: "Bu dosya bir Turkify aktarım dosyası değil ya da bozuk.",
     pwaImportFailed: ({ error }) =>
       `İçe aktarma durdu: ${error}. Aynı dosyayı yeniden seçersen kaldığı yerden devam eder.`,
-      "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
-      "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
+    shareServerBackgroundNote: "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
+    shareServerStoppedNote: "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
     serverCancel: "Vazgeç",
   },
   playlistView: {
@@ -1617,8 +1619,8 @@ const EN: Messages = {
     pwaImportInvalid: "This is not a Turkify transfer file, or it is damaged.",
     pwaImportFailed: ({ error }) =>
       `Import stopped: ${error}. Choose the same file again to continue where it left off.`,
-      "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
-      "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
+    shareServerBackgroundNote: "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
+    shareServerStoppedNote: "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
     serverCancel: "Cancel",
   },
   playlistView: {
@@ -2280,8 +2282,8 @@ const AZ: Messages = {
     pwaImportInvalid: "Bu fayl Turkify köçürmə faylı deyil və ya zədələnib.",
     pwaImportFailed: ({ error }) =>
       `İdxal dayandı: ${error}. Eyni faylı yenidən seçsəniz, qaldığı yerdən davam edəcək.`,
-      "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
-      "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
+    shareServerBackgroundNote: "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
+    shareServerStoppedNote: "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
     serverCancel: "Ləğv et",
   },
   playlistView: {

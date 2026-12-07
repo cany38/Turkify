@@ -12,6 +12,31 @@ export interface DiscoverBlock {
  * has paging rights too; otherwise its first failed request would stay
  * invisible until the other side ran dry.
  */
+/**
+ * True only when a provider actually returned usable rows. An empty fulfilled
+ * answer is not a search that can be skipped: a later pass should retry it.
+ */
+export function hasUsableItems<T>(answer: PromiseSettledResult<readonly T[]> | undefined): boolean {
+  return answer?.status === "fulfilled" && answer.value.length > 0;
+}
+
+/** YouTube equivalents carry their rows under tracks; podcasts do not seed songs. */
+export function hasUsableYoutubeTracks(
+  answer: PromiseSettledResult<{ tracks: readonly ExternalTrack[] }> | undefined,
+  usable: (track: ExternalTrack) => boolean = () => true,
+): boolean {
+  return answer?.status === "fulfilled" && answer.value.tracks.some(usable);
+}
+
+/** A song seed still needs a pass while either wanted provider has not covered it. */
+export function needsSongSeedSearch(
+  artist: string,
+  sources: { spotify: boolean; youtube: boolean },
+  seeded: { spotify: ReadonlySet<string>; youtube: ReadonlySet<string> },
+): boolean {
+  return (sources.spotify && !seeded.spotify.has(artist)) || (sources.youtube && !seeded.youtube.has(artist));
+}
+
 export function selectDiscoverShortSide(
   videos: readonly unknown[],
   songs: readonly unknown[],
