@@ -5,6 +5,10 @@ import nextTs from "eslint-config-next/typescript";
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
+  {
+    files: ["tests/**/*.spec.ts"],
+    rules: { "@next/next/no-assign-module-variable": "off" },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:
@@ -12,6 +16,7 @@ const eslintConfig = defineConfig([
     "android/**/build/**",
     "android/app/src/main/assets/public/**",
     "dist-mobile/**",
+    "dist-desktop/**",
     "ios/App/App/public/**",
     "out/**",
     "next-env.d.ts",
