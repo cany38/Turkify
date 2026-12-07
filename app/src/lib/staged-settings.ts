@@ -1,3 +1,5 @@
+import type { WrappedTransferFields } from "./wrapped-transfer";
+
 /**
  * The settings bundle this device offers a paired device: its API key, audio
  * settings, per-song remixes and listening history.
@@ -11,7 +13,7 @@
  * it and the code that serves it can be compiled into separate bundles, each
  * with its own copy of this module.
  */
-export interface StagedBundle {
+export interface StagedBundle extends WrappedTransferFields {
   youtube?: { apiKey: string };
   audioFormat?: "aac" | "opus";
   eq?: number[];

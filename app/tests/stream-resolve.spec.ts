@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { forgetStreamUrl } from "../src/lib/stream-resolve";
+import { forgetStreamUrl, readStreamTarget } from "../src/lib/stream-resolve";
 
 /**
  * Spotify onerisi cozulurken adres iki anahtara yaziliyor: satirin sorgu
@@ -30,4 +30,20 @@ test("bilinmeyen anahtar hicbir seye dokunmaz", () => {
   cache.set("aac:v:keepme1234", { url: "https://live.example/c", expiresAt: Date.now() + 60_000 });
   forgetStreamUrl("aac:q:missing");
   expect(cache.size).toBe(1);
+});
+
+test("sorgu onbellegi baslik ve sanatciyi da ayirt eder", () => {
+  const base = new URLSearchParams("q=Ayni%20Sarki&format=opus&duration=201");
+  base.set("title", "Ayni Sarki");
+  base.set("artist", "Birinci Sanatci");
+  const first = readStreamTarget(base);
+  const otherArtist = readStreamTarget(
+    new URLSearchParams("q=Ayni%20Sarki&format=opus&duration=201&title=Ayni%20Sarki&artist=Ikinci%20Sanatci"),
+  );
+  expect(first.ok).toBe(true);
+  expect(otherArtist.ok).toBe(true);
+  if (!first.ok || !otherArtist.ok) return;
+  expect(first.value.cacheKey).toContain("birinci sanatci");
+  expect(otherArtist.value.cacheKey).toContain("ikinci sanatci");
+  expect(first.value.cacheKey).not.toBe(otherArtist.value.cacheKey);
 });

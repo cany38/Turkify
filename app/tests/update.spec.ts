@@ -56,6 +56,11 @@ test("status payload is read strictly, including the release notes", () => {
       available: true,
       version: "1.1.0",
       notes: "Sesi daha net yapan yeni motor.",
+      notes_i18n: {
+        tr: "Sesi daha net yapan yeni motor.",
+        en: "A clearer sound engine.",
+        az: "",
+      },
       date: "2026-12-01T00:00:00Z",
       supported: true,
     }),
@@ -64,6 +69,7 @@ test("status payload is read strictly, including the release notes", () => {
     available: true,
     version: "1.1.0",
     notes: "Sesi daha net yapan yeni motor.",
+    notesI18n: { tr: "Sesi daha net yapan yeni motor.", en: "A clearer sound engine." },
     date: "2026-12-01T00:00:00Z",
     supported: true,
   });
@@ -122,12 +128,12 @@ test("an explicit percent wins and an error needs its real message", () => {
   expect(parseInstallEvent({ phase: "later" })).toBeNull();
 });
 
-test("the automatic check waits about 15 seconds and the test hook is test-build only", () => {
-  expect(UPDATE_START_DELAY_MS).toBe(15_000);
-  expect(updateCheckDelayMs("", false)).toBe(15_000);
-  expect(updateCheckDelayMs("?update-check-now=1", false)).toBe(15_000);
+test("the automatic check waits about 2 seconds and the test hook is test-build only", () => {
+  expect(UPDATE_START_DELAY_MS).toBe(2_000);
+  expect(updateCheckDelayMs("", false)).toBe(2_000);
+  expect(updateCheckDelayMs("?update-check-now=1", false)).toBe(2_000);
   expect(updateCheckDelayMs("?update-check-now=1", true)).toBe(0);
-  expect(updateCheckDelayMs("?other=1", true)).toBe(15_000);
+  expect(updateCheckDelayMs("?other=1", true)).toBe(2_000);
 });
 
 test("the server's own error text is kept instead of a generic fallback", () => {

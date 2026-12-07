@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { formatDuration } from "../data/tracks";
 import { queueRows, upcomingIndex, type QueueState } from "../lib/play-queue";
 import type { Track } from "../lib/types";
@@ -35,6 +35,23 @@ function Cover({ track, className }: { track: Track; className: string }) {
 export function QueuePanel({ queue }: { queue: QueueState<Track> }) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollTopRef = useRef(0);
+  const entries = queue.entries;
+  const prevEntryCountRef = useRef(entries.length);
+
+  // The list is long and updates while scrolled. Keep the viewport where the
+  // user left it, including when the panel was collapsed in the meantime.
+  useLayoutEffect(() => {
+    const el = scrollContainerRef.current;
+    const previousCount = prevEntryCountRef.current;
+    prevEntryCountRef.current = entries.length;
+    if (entries.length === 0) savedScrollTopRef.current = 0;
+    if (!el) return;
+    if (savedScrollTopRef.current > 0 && (entries.length !== previousCount || !collapsed)) {
+      el.scrollTop = savedScrollTopRef.current;
+    }
+  }, [entries, collapsed]);
 
   // Read after mount (the server render cannot know it), same pattern as the player's settings.
   useEffect(() => {
@@ -98,7 +115,13 @@ export function QueuePanel({ queue }: { queue: QueueState<Track> }) {
         </button>
       </div>
       {!collapsed && (
-        <div className="queue-scroll min-h-0 overflow-y-auto pr-1 pb-3 pl-4">
+        <div
+          ref={scrollContainerRef}
+          onScroll={(event) => {
+            savedScrollTopRef.current = event.currentTarget.scrollTop;
+          }}
+          className="queue-scroll min-h-0 overflow-y-auto pr-1 pb-3 pl-4"
+        >
           <ol className="flex flex-col gap-1">
             {queueRows(queue).map(({ entry, status }) => (
               <li

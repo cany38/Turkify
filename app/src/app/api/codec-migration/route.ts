@@ -72,8 +72,13 @@ function ensureRunning(id: string): void {
   const running = service
     .run(id)
     .then(() => undefined)
-    .catch((error) => {
+    .catch(async (error) => {
       console.error("Format dönüştürme durdu", error);
+      try {
+        await service.finish(id);
+      } catch {
+        // ignore
+      }
     })
     .finally(() => {
       activeRuns.delete(id);
@@ -81,10 +86,13 @@ function ensureRunning(id: string): void {
   activeRuns.set(id, running);
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
   try {
     const job = await service.getStatus();
-    if (job?.state === "running") ensureRunning(job.id);
+    // GET is a read-only status probe. Resuming work belongs to the
+    // host-only POST command, never to a status refresh.
     return NextResponse.json({ job: publicStatus(job) }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json(
@@ -122,6 +130,10 @@ export async function POST(request: NextRequest) {
     if (body.action === "dismiss" && typeof body.id === "string") {
       await service.dismiss(body.id);
       return NextResponse.json({ job: null });
+    }
+    if (body.action === "finish" && typeof body.id === "string") {
+      const job = await service.finish(body.id);
+      return NextResponse.json({ job: publicStatus(job) });
     }
     return NextResponse.json({ error: "Geçersiz dönüştürme işlemi." }, { status: 400 });
   } catch (error) {

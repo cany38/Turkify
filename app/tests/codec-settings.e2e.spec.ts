@@ -229,3 +229,54 @@ test("migration progress, manual upload note and failures remain visible", async
   await expect(page.getByText("İndirilemeyen Şarkı")).toBeVisible({ timeout: 12_000 });
   await expect(page.getByRole("button", { name: "Başarısızları tekrar dene" })).toBeVisible();
 });
+
+test("failed codec storage keeps the confirmation open with an error", async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key === "turkify:audio-format:v1") {
+        throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      }
+      return original.call(this, key, value);
+    };
+  });
+  await page.goto(APP_URL);
+  await openSettings(page);
+
+  await page.getByRole("radio", { name: /AAC/ }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.getByRole("button", { name: "Yalnızca bundan sonra" }).click();
+
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Ses formatı kaydedilemedi" }),
+  ).toBeVisible();
+  await expect(page.getByRole("radio", { name: /Opus/ })).toHaveAttribute("aria-checked", "true");
+
+  await page.getByRole("dialog").getByRole("button", { name: "Vazgeç", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("radio", { name: /AAC/ }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Ses formatı kaydedilemedi" }),
+  ).toHaveCount(0);
+});
+
+test("codec radio group supports arrow-key navigation and focus", async ({ page }) => {
+  await page.goto(APP_URL);
+  await openSettings(page);
+
+  const opus = page.getByRole("radio", { name: /Opus/ });
+  const aac = page.getByRole("radio", { name: /AAC/ });
+  await expect(opus).toHaveAttribute("aria-checked", "true");
+  await expect(aac).toHaveAttribute("tabindex", "-1");
+
+  await opus.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Yalnızca bundan sonra" })).toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(aac).toBeFocused();
+});
