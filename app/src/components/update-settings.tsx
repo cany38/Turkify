@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import { UPDATER_ENABLED } from "../lib/build-flavor";
 import { formatUpdateDate, RELEASES_URL } from "../lib/update";
@@ -24,13 +24,20 @@ import { useI18n } from "./locale-provider";
  * timer: the single startup check lives in the notice/root, and opening
  * Settings only fills in an answer that has not arrived yet.
  */
-export function UpdateSettings() {
+interface Props {
+  /** Increments when the top-right notice sends the user here. */
+  focusToken?: number;
+}
+
+export function UpdateSettings({ focusToken = 0 }: Props) {
   const { locale, t } = useI18n();
   const snapshot = useSyncExternalStore(
     subscribeUpdate,
     getUpdateSnapshot,
     getServerUpdateSnapshot,
   );
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const handledFocusRef = useRef(0);
 
   useEffect(() => {
     if (!UPDATER_ENABLED) return;
@@ -40,6 +47,18 @@ export function UpdateSettings() {
       void checkForUpdates();
     }
   }, []);
+
+  useEffect(() => {
+    if (focusToken === 0 || handledFocusRef.current === focusToken) return;
+    handledFocusRef.current = focusToken;
+    const reduceMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    sectionRef.current?.scrollIntoView({
+      behavior: reduceMotion ? "auto" : "smooth",
+      block: "center",
+    });
+  }, [focusToken]);
 
   // A browser (the iPhone PWA included) has no desktop marker; Beta is off.
   if (!UPDATER_ENABLED || snapshot.host !== true || snapshot.routePresent === false) {
@@ -56,9 +75,10 @@ export function UpdateSettings() {
     install.progress?.phase === "download" && percent !== null
       ? t.updates.downloadProgress({ percent })
       : t.updates.installing;
+  const notes = status?.notesI18n?.[locale] ?? status?.notes ?? null;
 
   return (
-    <section aria-labelledby="update-settings-title" className="mt-8">
+    <section ref={sectionRef} aria-labelledby="update-settings-title" className="mt-8">
       <h2 id="update-settings-title" className="text-xl font-bold sm:text-2xl">
         {t.updates.title}
       </h2>
@@ -111,13 +131,13 @@ export function UpdateSettings() {
             <p className="text-sm font-bold text-[#1DB954]">
               {t.updates.availableTitle({ version: status.version ?? "" })}
             </p>
-            {status.notes !== null && (
+            {notes !== null && (
               <>
                 <h3 className="mt-3 text-xs font-semibold uppercase tracking-wide text-[#8A8A8A]">
                   {t.updates.notesLabel}
                 </h3>
                 <p className="mt-1 whitespace-pre-line text-sm leading-6 text-[#E6E6E6]">
-                  {status.notes}
+                  {notes}
                 </p>
               </>
             )}
@@ -174,7 +194,7 @@ export function UpdateSettings() {
           </div>
         )}
 
-        {status !== null && supported && !available && snapshot.checked && (
+        {status !== null && supported && !available && snapshot.checked && snapshot.error === null && (
           <p className="mt-3 text-sm text-[#B3B3B3]">{t.updates.upToDate}</p>
         )}
       </div>
