@@ -19,3 +19,9 @@ test("external tracks use localized unknown title and artist fallbacks", () => {
 test("the viewport opts into safe-area cover", () => {
   expect(read("src/app/layout.tsx")).toContain('viewportFit: "cover"');
 });
+
+test("spotify import failures use localized messages instead of raw server text", () => {
+  const source = read("src/components/spotify-playlist-import.tsx");
+  expect(source).not.toContain("data?.error");
+  expect(source).toContain("errorInvalid");
+});

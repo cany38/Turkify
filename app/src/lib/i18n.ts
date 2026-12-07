@@ -249,6 +249,8 @@ export interface Messages {
     shareServerDesktopTitle: string;
     shareServerDesktopDescription: string;
     shareServerFirewallHint: string;
+    shareServerBackgroundNote: string;
+    shareServerStoppedNote: string;
     transferExportTitle: string;
     transferExportDescription: string;
     transferExportSummary: (p: { tracks: number; covers: number; size: string }) => string;
@@ -917,8 +919,8 @@ const TR: Messages = {
       "Dosyayı AirDrop, iCloud Drive ya da başka bir yolla iPhone'a gönderip Dosyalar'a kaydet. Sonra iPhone'daki Turkify'da Ayarlar → Cihazlar → Bilgisayardan içe aktar'ı seç.",
     transferExportKeysWarning: "Dosyada API anahtarların açık olarak durur. Kimseyle paylaşma, içe aktardıktan sonra sil.",
     transferExportUnavailable: "Aktarım bilgisi alınamadı.",
-      "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
-      "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
+    shareServerBackgroundNote: "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
+    shareServerStoppedNote: "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
   },
   playlistView: {
     fallbackTitle: "Liste",
@@ -1562,8 +1564,8 @@ const EN: Messages = {
       "Send the file to the iPhone with AirDrop, iCloud Drive or any other route and save it in Files. Then in Turkify on the iPhone choose Settings → Devices → Import from computer.",
     transferExportKeysWarning: "The file holds your API keys in plain text. Do not share it, and delete it after importing.",
     transferExportUnavailable: "Could not read transfer details.",
-      "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
-      "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
+    shareServerBackgroundNote: "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
+    shareServerStoppedNote: "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
   },
   playlistView: {
     fallbackTitle: "Playlist",
@@ -2195,8 +2197,8 @@ const AZ: Messages = {
       "Faylı AirDrop, iCloud Drive və ya başqa yolla iPhone-a göndərib Fayllar-da saxlayın. Sonra iPhone-dakı Turkify-da Ayarlar → Cihazlar → Kompyuterdən idxal et seçin.",
     transferExportKeysWarning: "Faylda API açarlarınız açıq şəkildə saxlanılır. Heç kimlə paylaşmayın, idxaldan sonra silin.",
     transferExportUnavailable: "Köçürmə məlumatı alına bilmədi.",
-      "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
-      "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
+    shareServerBackgroundNote: "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
+    shareServerStoppedNote: "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
   },
   playlistView: {
     fallbackTitle: "Pleylist",

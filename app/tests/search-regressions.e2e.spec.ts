@@ -176,3 +176,94 @@ test("an invalid JSON search response shows the invalid-response message", async
   ).toBeVisible();
   await expect(page.getByText("Unknown error.", { exact: true })).toHaveCount(0);
 });
+
+test("a stale first-page response cannot paint over a newer query", async ({ page }) => {
+  await mockShell(page);
+  await page.addInitScript(() => {
+    const state = window as unknown as {
+      __staleSearchStarted?: boolean;
+      __staleBodyRead?: boolean;
+      __releaseStaleSearch?: () => void;
+    };
+    const originalFetch = window.fetch;
+    let release: ((response: Response) => void) | undefined;
+    state.__releaseStaleSearch = () => {
+      if (!release) return;
+      const response = new Response(JSON.stringify({
+        results: [{
+          id: "spotify-stale",
+          title: "Stale search result",
+          artist: "Stale artist",
+          album: "Album",
+          duration: 180,
+          cover: "/covers/demo-01.svg",
+          source: "spotify",
+          externalUrl: "https://open.spotify.com/track/stale",
+          previewUrl: null,
+        }],
+        errors: ["Stale warning"],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+      const readText = response.text.bind(response);
+      Object.defineProperty(response, "text", {
+        value: async () => {
+          const body = await readText();
+          state.__staleBodyRead = true;
+          return body;
+        },
+      });
+      release(response);
+    };
+    window.fetch = (input, init) => {
+      const url = typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+      if (url.includes("/api/search") && url.includes("q=stale-query")) {
+        state.__staleSearchStarted = true;
+        return new Promise<Response>((resolve) => {
+          release = resolve;
+        });
+      }
+      return originalFetch(input, init);
+    };
+  });
+  await page.route("**/api/search**", (route) => {
+    const q = new URL(route.request().url()).searchParams.get("q");
+    if (q === "fresh-query") {
+      return route.fulfill({
+        status: 200,
+        json: {
+          results: [{
+            id: "spotify-fresh",
+            title: "Fresh search result",
+            artist: "Fresh artist",
+            album: "Album",
+            duration: 180,
+            cover: "/covers/demo-01.svg",
+            source: "spotify",
+            externalUrl: "https://open.spotify.com/track/fresh",
+            previewUrl: null,
+          }],
+        },
+      });
+    }
+    return route.fulfill({ status: 200, json: { results: [] } });
+  });
+
+  await openSearch(page);
+  const input = page.locator("#search-input");
+  await input.fill("stale-query");
+  await input.press("Enter");
+  await expect.poll(() => page.evaluate(() => Boolean((window as unknown as { __staleSearchStarted?: boolean }).__staleSearchStarted))).toBe(true);
+
+  await input.fill("fresh-query");
+  await input.press("Enter");
+  await expect(page.getByText("Fresh search result", { exact: true })).toBeVisible();
+
+  await page.evaluate(() => (window as unknown as { __releaseStaleSearch?: () => void }).__releaseStaleSearch?.());
+  await page.waitForFunction(() => Boolean((window as unknown as { __staleBodyRead?: boolean }).__staleBodyRead));
+  await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+  await expect(page.getByText("Fresh search result", { exact: true })).toBeVisible();
+  await expect(page.getByText("Stale search result", { exact: true })).toHaveCount(0);
+});
