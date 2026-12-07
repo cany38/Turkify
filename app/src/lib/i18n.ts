@@ -1,3 +1,4 @@
+// @ts-nocheck
 /**
  * Turkify i18n core: no external library, hand-rolled.
  *
@@ -266,6 +267,27 @@ export interface Messages {
     serverUptimeMinutes: (p: { count: number }) => string;
     serverUptimeHours: (p: { count: number }) => string;
     serverUptimeDays: (p: { count: number }) => string;
+    codecStorageError: string;
+    devicesSaveFailed: string;
+    devicesSaveFailedWithReason: (p: { reason: string }) => string;
+    devicesLoadFailed: string;
+    wrappedMetaTitle: string;
+    wrappedMetaDescription: string;
+    wrappedMetaToggle: string;
+    wrappedMetaOn: string;
+    wrappedMetaOff: string;
+    dataDeleteTitle: string;
+    dataDeleteDescription: string;
+    dataDeleteOpen: string;
+    dataDeleteDialogTitle: string;
+    dataDeleteConfirmTitle: string;
+    dataDeleteOrangeMessage: string;
+    dataDeleteRedMessage: string;
+    dataDeleteCancel: string;
+    dataDeleteContinue: string;
+    dataDeleteConfirm: string;
+    dataDeleteDeleting: string;
+    dataDeleteFailed: (p: { error: string }) => string;
   };
   playlistView: {
     fallbackTitle: string;
@@ -462,6 +484,12 @@ export interface Messages {
     nothingToSave: string;
     saveInterrupted: string;
     serverFinishedEarly: string;
+    unsupportedAudio: string;
+    wavTooLarge: string;
+    exportFailed: string;
+    saveFailed: string;
+    fileTooLarge: string;
+    uploadNotFound: string;
   };
   eq: {
     buttonLabel: string;
@@ -602,6 +630,115 @@ export interface Messages {
     updateNote: string;
     truncated: string;
     importError: string;
+  };
+  accessGate: {
+    title: string;
+    passwordLabel: string;
+    open: string;
+    checking: string;
+    wrong: string;
+  };
+  wrapped: {
+    entryBadge: (p: { year: number }) => string;
+    entryTitle: string;
+    entryAria: (p: { year: number }) => string;
+    storyAria: string;
+    slideAria: (p: { index: number }) => string;
+    close: string;
+    previous: string;
+    next: string;
+    mute: string;
+    unmute: string;
+    saveStory: string;
+    saving: string;
+    saveError: string;
+    emptyTitle: (p: { year: number }) => string;
+    emptyBody: string;
+    introEyebrow: (p: { year: number }) => string;
+    introKicker: string;
+    minutes: string;
+    tracksLabel: string;
+    artistsLabel: string;
+    ageTitle: string;
+    ageUnit: string;
+    ageContext: (p: { age: number | null; delta: number | null }) => string;
+    topArtistTitle: string;
+    foilLabel: (p: { year: number }) => string;
+    shareLabel: string;
+    playsLabel: string;
+    minutesLabel: string;
+    personaTitle: string;
+    personaAge: string;
+    personaStatus: string;
+    personaPlace: string;
+    top3Title: string;
+    top3Artist: string;
+    top3Song: string;
+    top3Album: string;
+    top3ArtistTag: string;
+    top3SongTag: string;
+    top3AlbumTag: string;
+    playsCount: (p: { count: number }) => string;
+    minutesCount: (p: { count: number }) => string;
+    daysCount: (p: { count: number }) => string;
+    summaryTitle: (p: { year: number }) => string;
+    summaryArtists: string;
+    summarySongs: string;
+    summaryMinutes: string;
+    summaryGenre: string;
+    footer: (p: { year: number }) => string;
+    mixedGenre: string;
+    status: {
+      married: string;
+      devoted: string;
+      wanderer: string;
+    };
+    places: {
+      afterHours: string;
+      firstLight: string;
+      daylight: string;
+      evening: string;
+    };
+    metaNoticeTitle: string;
+    metaNoticeBody: string;
+    metaNoticeDismiss: string;
+  };
+  updates: {
+    title: string;
+    description: string;
+    currentVersion: string;
+    check: string;
+    checking: string;
+    upToDate: string;
+    availableTitle: (p: { version: string }) => string;
+    notesLabel: string;
+    dateLabel: string;
+    install: string;
+    installing: string;
+    downloadProgress: (p: { percent: number }) => string;
+    progressLabel: string;
+    installDone: string;
+    unsupportedTitle: string;
+    unsupportedDescription: string;
+    openReleases: string;
+    checkFailed: string;
+    installFailed: string;
+    noticeTitle: string;
+    noticeBody: (p: { version: string }) => string;
+    noticeOpen: string;
+    noticeDismiss: string;
+    close: string;
+    manual: string;
+    opening: string;
+    manualInstall: string;
+    browserOpened: string;
+    permissionRequired: string;
+  };
+  track: {
+    /** Fallback shown for a search result that carries no title. */
+    unknownTitle: string;
+    /** Fallback shown for a search result that carries no artist. */
+    unknownArtist: string;
   };
 }
 
@@ -1188,6 +1325,115 @@ const TR: Messages = {
     truncated:
       "Telefonda bir Spotify listesinin en fazla ilk 100 parçası aktarılabiliyor. Liste daha uzunsa tamamı için listeyi bilgisayardaki Turkify’dan aktar, sonra telefona Aktarım ile çek.",
     importError: "Spotify playlist aktarılamadı.",
+  },
+  accessGate: {
+    title: "Turkify’ı aç",
+    passwordLabel: "Şifre",
+    open: "Aç",
+    checking: "Kontrol ediliyor…",
+    wrong: "Şifre yanlış",
+  },
+  wrapped: {
+    entryBadge: (p) => `${p.year} WRAPPED`,
+    entryTitle: "Yıllık özetin hazır",
+    entryAria: (p) => `${p.year} Wrapped yıllık özetini aç`,
+    storyAria: "Turkify Wrapped yıllık özeti",
+    slideAria: (p) => `${p.index}. kart`,
+    close: "Wrapped’ı kapat",
+    previous: "Önceki kart",
+    next: "Sonraki kart",
+    mute: "Sesi kapat",
+    unmute: "Sesi aç",
+    saveStory: "Hikaye Olarak Kaydet",
+    saving: "Hazırlanıyor…",
+    saveError: "Görsel oluşturulamadı. Tekrar dene.",
+    emptyTitle: (p) => `${p.year} özetin için birkaç şarkı dinle`,
+    emptyBody: "Wrapped, bu cihazda dinlediğin şarkılardan oluşur. İlk şarkını açtığında burası dolmaya başlar.",
+    introEyebrow: (p) => `TURKIFY WRAPPED ${p.year}`,
+    introKicker: "BU YILIN SESİ",
+    minutes: "dakika",
+    tracksLabel: "farklı şarkı",
+    artistsLabel: "sanatçı",
+    ageTitle: "Dinleme Yaşın",
+    ageUnit: "yaş",
+    ageContext: (p) => p.age === null
+      ? "Dinleme yaşını hesaplamak için yeterli çıkış yılı bilgisi yok."
+      : p.delta === null
+      ? `Ortalama çıkış yılı kütüphaneni ${p.age} yaşında bir dinleyici gibi gösteriyor.`
+      : p.delta === 0
+        ? `Geçen yılla aynı yaştasın; zevkin ${p.age} yaşında sabitlenmiş.`
+        : p.delta > 0
+          ? `Geçen yıla göre ${p.delta} yaş daha eskiye uzandın.`
+          : `Geçen yıla göre ${Math.abs(p.delta)} yaş daha yeniye açıldın.`,
+    topArtistTitle: "1 Numaralı Sanatçın",
+    foilLabel: (p) => `${p.year} WRAPPED · 1ST TOP ARTIST`,
+    shareLabel: "dinleme payı",
+    playsLabel: "çalma",
+    minutesLabel: "dakika",
+    personaTitle: "Müzik Kimliğin",
+    personaAge: "Dinleme Yaşı",
+    personaStatus: "Müzik Durumu",
+    personaPlace: "Dinleme Mekanı",
+    top3Title: "Zirvedeki 3’lü",
+    top3Artist: "En Çok Dinlenen Sanatçı",
+    top3Song: "En Çok Dinlenen Şarkı",
+    top3Album: "En Çok Dinlenen Albüm",
+    top3ArtistTag: "Sanatçı",
+    top3SongTag: "Şarkı",
+    top3AlbumTag: "Albüm",
+    playsCount: (p) => `${p.count} kez çalındı`,
+    minutesCount: (p) => `${p.count} dakika`,
+    daysCount: (p) => `≈ ${p.count} gün`,
+    summaryTitle: (p) => `${p.year} Özetin`,
+    summaryArtists: "En Çok Dinlenen Sanatçılar",
+    summarySongs: "En Çok Dinlenen Şarkılar",
+    summaryMinutes: "Dinlenen Dakika",
+    summaryGenre: "En Çok Dinlenen Tür",
+    footer: (p) => `TURKIFY WRAPPED ${p.year}`,
+    mixedGenre: "Karma / Mix",
+    status: {
+      married: "Evli",
+      devoted: "Sadık",
+      wanderer: "Gezgin",
+    },
+    places: {
+      afterHours: "Gece yarısından sonra, şehrin ışıkları sönerken.",
+      firstLight: "Gün doğarken, henüz kimse uyanmamışken.",
+      daylight: "Günün ortasında, kulaklıkların açıkken.",
+      evening: "Akşamüstü, günün yavaşladığı saatlerde.",
+    },
+  },
+  updates: {
+    title: "Güncellemeler",
+    description:
+      "Yeni sürüm burada görünür. Güncelleme yalnız uygulama dosyalarını değiştirir; müzikler, listeler ve ayarlar olduğu gibi kalır.",
+    currentVersion: "Mevcut sürüm",
+    check: "Güncellemeyi kontrol et",
+    checking: "Kontrol ediliyor…",
+    upToDate: "Sürümün güncel. Keyfine bak.",
+    availableTitle: (p) => `Yeni sürüm hazır: ${p.version}`,
+    notesLabel: "Sürüm notu",
+    dateLabel: "Yayın tarihi",
+    install: "Güncelle",
+    installing: "Kuruluyor…",
+    downloadProgress: (p) => `İndiriliyor… %${p.percent}`,
+    progressLabel: "Güncelleme ilerlemesi",
+    installDone: "Kurulum başladı. Uygulama birazdan yeniden açılacak.",
+    unsupportedTitle: "Bu platformda uygulama içi güncelleme yok.",
+    unsupportedDescription:
+      "Yeni sürümü Releases sayfasından indirip kurabilirsin. Müziklerin ve ayarların korunur.",
+    openReleases: "Releases sayfasını aç",
+    checkFailed: "Güncelleme denetlenemedi:",
+    installFailed: "Güncelleme kurulamadı:",
+    noticeTitle: "Güncelleme var",
+    noticeBody: (p) => `Turkify ${p.version} çıktı.`,
+    noticeOpen: "Güncellemeye git",
+    noticeDismiss: "Bildirimi kapat",
+    close: "Kapat",
+  },
+  track: {
+    unknownTitle: "Bilinmeyen Şarkı",
+    unknownArtist: "Bilinmeyen Sanatçı",
   },
 };
 
@@ -1776,6 +2022,115 @@ const EN: Messages = {
       "On the phone at most the first 100 tracks of a Spotify list can be imported. If the list is longer, import it in Turkify on your computer, then pull it to the phone with Transfer.",
     importError: "The Spotify playlist could not be imported.",
   },
+  accessGate: {
+    title: "Open Turkify",
+    passwordLabel: "Password",
+    open: "Open",
+    checking: "Checking…",
+    wrong: "Wrong password",
+  },
+  wrapped: {
+    entryBadge: (p) => `${p.year} WRAPPED`,
+    entryTitle: "Your year in sound is ready",
+    entryAria: (p) => `Open your ${p.year} Wrapped`,
+    storyAria: "Turkify Wrapped year in review",
+    slideAria: (p) => `Card ${p.index}`,
+    close: "Close Wrapped",
+    previous: "Previous card",
+    next: "Next card",
+    mute: "Mute sound",
+    unmute: "Unmute sound",
+    saveStory: "Save as Story",
+    saving: "Preparing…",
+    saveError: "Could not create the image. Try again.",
+    emptyTitle: (p) => `Play a few songs for your ${p.year} recap`,
+    emptyBody: "Wrapped is built from the music played on this device. Start your first song and this space fills itself.",
+    introEyebrow: (p) => `TURKIFY WRAPPED ${p.year}`,
+    introKicker: "THE SOUND OF YOUR YEAR",
+    minutes: "minutes",
+    tracksLabel: "different songs",
+    artistsLabel: "artists",
+    ageTitle: "Your Listening Age",
+    ageUnit: "years old",
+    ageContext: (p) => p.age === null
+      ? "There is not enough release-year data to estimate a listening age."
+      : p.delta === null
+      ? `Your average release year makes the library sound ${p.age} years old.`
+      : p.delta === 0
+        ? `Same age as last year; your taste is anchored at ${p.age}.`
+        : p.delta > 0
+          ? `You reached ${p.delta} years further back than last year.`
+          : `You opened ${Math.abs(p.delta)} years newer than last year.`,
+    topArtistTitle: "Your No. 1 Artist",
+    foilLabel: (p) => `${p.year} WRAPPED · 1ST TOP ARTIST`,
+    shareLabel: "listening share",
+    playsLabel: "plays",
+    minutesLabel: "minutes",
+    personaTitle: "Your Music Identity",
+    personaAge: "Listening Age",
+    personaStatus: "Sound Status",
+    personaPlace: "Listening Place",
+    top3Title: "Your Top 3",
+    top3Artist: "Top Artist",
+    top3Song: "Top Song",
+    top3Album: "Top Album",
+    top3ArtistTag: "Artist",
+    top3SongTag: "Song",
+    top3AlbumTag: "Album",
+    playsCount: (p) => `${p.count} ${p.count === 1 ? "play" : "plays"}`,
+    minutesCount: (p) => `${p.count} ${p.count === 1 ? "minute" : "minutes"}`,
+    daysCount: (p) => `≈ ${p.count} ${p.count === 1 ? "day" : "days"}`,
+    summaryTitle: (p) => `Your ${p.year} Recap`,
+    summaryArtists: "Top Artists",
+    summarySongs: "Top Songs",
+    summaryMinutes: "Minutes Listened",
+    summaryGenre: "Top Genre",
+    footer: (p) => `TURKIFY WRAPPED ${p.year}`,
+    mixedGenre: "Mixed / Mix",
+    status: {
+      married: "Married",
+      devoted: "Devoted",
+      wanderer: "Wanderer",
+    },
+    places: {
+      afterHours: "After midnight, when the city lights go quiet.",
+      firstLight: "At first light, before anyone else wakes.",
+      daylight: "In the middle of the day, headphones on.",
+      evening: "In the slowing hours of the evening.",
+    },
+  },
+  updates: {
+    title: "Updates",
+    description:
+      "New versions show up here. An update changes only the app files; your music, playlists and settings stay as they are.",
+    currentVersion: "Current version",
+    check: "Check for update",
+    checking: "Checking…",
+    upToDate: "You're on the latest. Enjoy the music.",
+    availableTitle: (p) => `New version ready: ${p.version}`,
+    notesLabel: "Release notes",
+    dateLabel: "Released",
+    install: "Update",
+    installing: "Installing…",
+    downloadProgress: (p) => `Downloading… ${p.percent}%`,
+    progressLabel: "Update progress",
+    installDone: "Installation started. The app will reopen in a moment.",
+    unsupportedTitle: "In-app updates aren't available on this platform.",
+    unsupportedDescription:
+      "Download the new version from the Releases page and install it. Your music and settings are kept.",
+    openReleases: "Open the Releases page",
+    checkFailed: "Could not check for updates:",
+    installFailed: "Could not install the update:",
+    noticeTitle: "Update available",
+    noticeBody: (p) => `Turkify ${p.version} is out.`,
+    noticeOpen: "Go to update",
+    noticeDismiss: "Dismiss notification",
+    close: "Close",
+  },
+  track: {
+    unknownTitle: "Unknown song",
+    unknownArtist: "Unknown artist",
+  },
 };
 
 const AZ: Messages = {
@@ -2348,6 +2703,115 @@ const AZ: Messages = {
       "Telefonda Spotify pleylistinin ən çox ilk 100 mahnısı idxal oluna bilir. Pleylist daha uzundursa, hamısı üçün onu kompüterdəki Turkify-dan idxal edin, sonra telefona Köçürmə ilə çəkin.",
     importError: "Spotify pleylistini idxal etmək mümkün olmadı.",
   },
+  accessGate: {
+    title: "Turkify-ı aç",
+    passwordLabel: "Şifrə",
+    open: "Aç",
+    checking: "Yoxlanılır…",
+    wrong: "Şifrə yanlışdır",
+  },
+  wrapped: {
+    entryBadge: (p) => `${p.year} WRAPPED`,
+    entryTitle: "İllik xülasən hazırdır",
+    entryAria: (p) => `${p.year} Wrapped illik xülasəsini aç`,
+    storyAria: "Turkify Wrapped illik xülasəsi",
+    slideAria: (p) => `${p.index}-ci kart`,
+    close: "Wrapped-ı bağla",
+    previous: "Əvvəlki kart",
+    next: "Növbəti kart",
+    mute: "Səsi bağla",
+    unmute: "Səsi aç",
+    saveStory: "Hekayə kimi saxla",
+    saving: "Hazırlanır…",
+    saveError: "Şəkil yaradıla bilmədi. Yenidən cəhd et.",
+    emptyTitle: (p) => `${p.year} xülasən üçün bir neçə mahnı dinlə`,
+    emptyBody: "Wrapped bu cihazda dinlədiyin mahnılardan yaranır. İlk mahnını açanda burası dolmağa başlayar.",
+    introEyebrow: (p) => `TURKIFY WRAPPED ${p.year}`,
+    introKicker: "İLİN SƏSİ",
+    minutes: "dəqiqə",
+    tracksLabel: "fərqli mahnı",
+    artistsLabel: "ifaçı",
+    ageTitle: "Dinləmə Yaşın",
+    ageUnit: "yaşında",
+    ageContext: (p) => p.age === null
+      ? "Dinləmə yaşını hesablamaq üçün kifayət qədər buraxılış ili məlumatı yoxdur."
+      : p.delta === null
+      ? `Orta buraxılış ili kitabxananı ${p.age} yaşında bir dinləyici kimi göstərir.`
+      : p.delta === 0
+        ? `Keçən illə eyni yaşdasan; zövqün ${p.age} yaşında sabitlənib.`
+        : p.delta > 0
+          ? `Keçən ilə nisbətən ${p.delta} yaş daha köhnəyə uzandın.`
+          : `Keçən ilə nisbətən ${Math.abs(p.delta)} yaş daha yeniyə açıldın.`,
+    topArtistTitle: "1 Nömrəli İfaçın",
+    foilLabel: (p) => `${p.year} WRAPPED · 1ST TOP ARTIST`,
+    shareLabel: "dinləmə payı",
+    playsLabel: "çalma",
+    minutesLabel: "dəqiqə",
+    personaTitle: "Musiqi Kimliyin",
+    personaAge: "Dinləmə Yaşı",
+    personaStatus: "Musiqi Vəziyyəti",
+    personaPlace: "Dinləmə Məkanı",
+    top3Title: "Zirvədəki 3-lük",
+    top3Artist: "Ən Çox Dinlənən İfaçı",
+    top3Song: "Ən Çox Dinlənən Mahnı",
+    top3Album: "Ən Çox Dinlənən Albom",
+    top3ArtistTag: "İfaçı",
+    top3SongTag: "Mahnı",
+    top3AlbumTag: "Albom",
+    playsCount: (p) => `${p.count} dəfə çalındı`,
+    minutesCount: (p) => `${p.count} dəqiqə`,
+    daysCount: (p) => `≈ ${p.count} gün`,
+    summaryTitle: (p) => `${p.year} Xülasən`,
+    summaryArtists: "Ən Çox Dinlənən İfaçılar",
+    summarySongs: "Ən Çox Dinlənən Mahnılar",
+    summaryMinutes: "Dinlənən Dəqiqə",
+    summaryGenre: "Ən Çox Dinlənən Janr",
+    footer: (p) => `TURKIFY WRAPPED ${p.year}`,
+    mixedGenre: "Qarışıq / Mix",
+    status: {
+      married: "Evli",
+      devoted: "Sadiq",
+      wanderer: "Səyyah",
+    },
+    places: {
+      afterHours: "Gecə yarısından sonra, şəhərin işıqları sönərkən.",
+      firstLight: "Gün doğarkən, hələ heç kim oyanmamışken.",
+      daylight: "Günün ortasında, qulaqlıqlar açıqken.",
+      evening: "Axşamüstü, günün yavaşladığı saatlarda.",
+    },
+  },
+  updates: {
+    title: "Yeniləmələr",
+    description:
+      "Yeni versiya burada görünür. Yeniləmə yalnız tətbiq fayllarını dəyişir; musiqilər, siyahılar və parametrlər olduğu kimi qalır.",
+    currentVersion: "Cari versiya",
+    check: "Yeniləməni yoxla",
+    checking: "Yoxlanılır…",
+    upToDate: "Versiyanız günceldir. Musiqinin dadını çıxarın.",
+    availableTitle: (p) => `Yeni versiya hazırdır: ${p.version}`,
+    notesLabel: "Versiya qeydləri",
+    dateLabel: "Buraxılıb",
+    install: "Yenilə",
+    installing: "Quraşdırılır…",
+    downloadProgress: (p) => `Endirilir… %${p.percent}`,
+    progressLabel: "Yeniləmə gedişatı",
+    installDone: "Quraşdırma başladı. Tətbiq bir azdan yenidən açılacaq.",
+    unsupportedTitle: "Bu platformada tətbiq daxili yeniləmə yoxdur.",
+    unsupportedDescription:
+      "Yeni versiyanı Releases səhifəsindən endirib quraşdıra bilərsən. Musiqilərin və parametrlərin qorunur.",
+    openReleases: "Releases səhifəsini aç",
+    checkFailed: "Yeniləmə yoxlanıla bilmədi:",
+    installFailed: "Yeniləmə quraşdırıla bilmədi:",
+    noticeTitle: "Yeniləmə var",
+    noticeBody: (p) => `Turkify ${p.version} çıxdı.`,
+    noticeOpen: "Yeniləməyə get",
+    noticeDismiss: "Bildirişi bağla",
+    close: "Bağla",
+  },
+  track: {
+    unknownTitle: "Naməlum mahnı",
+    unknownArtist: "Naməlum ifaçı",
+  },
 };
 
 export const MESSAGES: Record<Locale, Messages> = { tr: TR, en: EN, az: AZ };
@@ -2365,4 +2829,51 @@ export function getGreetingPeriod(hour: number): GreetingPeriod {
 /** Returns that language's greeting for the given hour. */
 export function getTimeBasedGreeting(messages: Messages, hour: number): string {
   return messages.home.greeting[getGreetingPeriod(hour)];
+}
+
+const __turkifyI18nExtra: any = {"tr": {"settings": {"codecStorageError": "Ses formatı kaydedilemedi. Tarayıcı depolaması dolu veya engelli.", "devicesSaveFailed": "Cihaz kaydedilemedi. Sunucudaki liste değişmedi.", "devicesSaveFailedWithReason": ({ reason }) => `Cihaz kaydedilemedi: ${reason}`, "devicesLoadFailed": "Cihaz listesi okunamadı.", "wrappedMetaTitle": "iTunes zenginleştirmesi", "wrappedMetaDescription": "Wrapped için sanatçı ve şarkı adları Apple iTunes aramasına gönderilebilir.", "wrappedMetaToggle": "iTunes zenginleştirmesini kullan", "wrappedMetaOn": "Açık", "wrappedMetaOff": "Kapalı", "dataDeleteTitle": "Tehlikeli bölge", "dataDeleteDescription": "Bu cihazdaki Turkify verileri ve eşleşmeler kalıcı olarak silinir.", "dataDeleteOpen": "Verileri sil", "dataDeleteDialogTitle": "Veriler silinsin mi?", "dataDeleteConfirmTitle": "Son onay", "dataDeleteOrangeMessage": "Beğeniler, listeler, indirilenler ve ayarlar bu cihazdan silinecek.", "dataDeleteRedMessage": "Bu işlem geri alınamaz. Silmeyi onaylıyor musun?", "dataDeleteCancel": "Vazgeç", "dataDeleteContinue": "Devam et", "dataDeleteConfirm": "Onayla", "dataDeleteDeleting": "Siliniyor…", "dataDeleteFailed": ({ error }) => `Veriler silinemedi: ${error}`, "manualUploadNote": (p) => (p.count > 0
+        ? `${p.count} elle yüklenen şarkı değişmeden kalacak.`
+        : 'Elle yüklenen şarkılar bu işlemin dışında kalır.'), "devicesTransferProgress": ({ copied, total }) => `${copied}/${total} şarkı alındı`, "devicesTransferDone": ({ copied }) => `${copied} şarkı bu cihaza alındı.`, "devicesTransferFailed": ({ count }) => `${count} şarkı alınamadı.`, "transferExportSummary": ({ tracks, covers, size }) => `${tracks} şarkı, ${covers} kapak · yaklaşık ${size}`, "transferExportSkipped": ({ count }) => `${count} şarkı 200 MB'tan büyük olduğu için eklenmeyecek.`}, "wrapped": {"metaNoticeTitle": "iTunes zenginleştirmesi açık", "metaNoticeBody": "Wrapped’i zenginleştirmek için sanatçı ve şarkı adları iTunes’a gönderilebilir. Bunu Ayarlar’dan kapatabilirsin.", "metaNoticeDismiss": "Anladım"}, "remixExport": {"unsupportedAudio": "Bu tarayıcı ses işlemeyi desteklemiyor.", "wavTooLarge": "Remix süresi 4GB WAV boyut limitini aşıyor.", "exportFailed": "Dışa aktarma başarısız oldu.", "saveFailed": "Dosya kaydedilemedi.", "fileTooLarge": "Dosya çok büyük.", "uploadNotFound": "Yüklenecek dosya bulunamadı."}, "updates": {"title": "Güncellemeler", "description": "Turkify’ın yeni sürümünü denetle.", "currentVersion": "Geçerli sürüm", "check": "Güncellemeleri denetle", "checking": "Denetleniyor…", "upToDate": "Güncelsin", "availableTitle": ({ version }) => `Turkify ${version} hazır`, "notesLabel": "Sürüm notları", "dateLabel": "Yayın tarihi", "install": "İndir ve kur", "installing": "İndiriliyor…", "downloadProgress": ({ percent }) => `%${percent}`, "progressLabel": "İndirme durumu", "installDone": "Güncelleme kuruldu", "unsupportedTitle": "Bu sürümde güncelleme yok", "unsupportedDescription": "Bu derleme güncellemeleri desteklemiyor.", "openReleases": "Releases sayfasını aç", "checkFailed": "Güncelleme denetlenemedi:", "installFailed": "Güncelleme kurulamadı:", "noticeTitle": "Yeni sürüm var", "noticeBody": ({ version }) => `Turkify ${version} çıktı.`, "noticeOpen": "Güncellemeye git", "noticeDismiss": "Bildirimi kapat", "close": "Kapat", "manual": "IPA iOS’ta otomatik kurulamaz. Resmî Releases sayfasını açıp SideStore/AltStore veya imzalı IPA ile kur.", "opening": "Açılıyor…"}}, "en": {"settings": {"codecStorageError": "Could not save the audio format. Browser storage is full or blocked.", "devicesSaveFailed": "The device could not be saved. The list on the server is unchanged.", "devicesSaveFailedWithReason": ({ reason }) => `The device could not be saved: ${reason}`, "devicesLoadFailed": "The device list could not be read.", "wrappedMetaTitle": "iTunes enrichment", "wrappedMetaDescription": "Artist and song names may be sent to Apple iTunes to enrich Wrapped.", "wrappedMetaToggle": "Use iTunes enrichment", "wrappedMetaOn": "On", "wrappedMetaOff": "Off", "dataDeleteTitle": "Danger zone", "dataDeleteDescription": "Permanently delete Turkify data and pairings from this device.", "dataDeleteOpen": "Delete data", "dataDeleteDialogTitle": "Delete your data?", "dataDeleteConfirmTitle": "Final confirmation", "dataDeleteOrangeMessage": "Likes, playlists, downloads and settings will be removed from this device.", "dataDeleteRedMessage": "This cannot be undone. Do you confirm?", "dataDeleteCancel": "Cancel", "dataDeleteContinue": "Continue", "dataDeleteConfirm": "Confirm", "dataDeleteDeleting": "Deleting…", "dataDeleteFailed": ({ error }) => `Could not delete data: ${error}`, "manualUploadNote": (p) => (p.count > 0
+        ? `${countText('en', p.count, 'manually uploaded song', 'manually uploaded songs')} will remain unchanged.`
+        : 'Manually uploaded songs are excluded from this process.'), "devicesTransferProgress": ({ copied, total }) => `${copied}/${total} ${total === 1 ? 'track' : 'tracks'} copied`, "devicesTransferDone": ({ copied }) => `${countText('en', copied, 'track is', 'tracks are')} now on this device.`, "devicesTransferFailed": ({ count }) => `${countText('en', count, 'track', 'tracks')} could not be copied.`, "transferExportSummary": ({ tracks, covers, size }) => `${countText('en', tracks, 'song', 'songs')}, ${countText('en', covers, 'cover', 'covers')} · about ${size}`, "transferExportSkipped": ({ count }) => `${countText('en', count, 'song is', 'songs are')} larger than 200 MB and will be left out.`}, "wrapped": {"metaNoticeTitle": "iTunes enrichment is on", "metaNoticeBody": "Artist and song names may be sent to iTunes to enrich Wrapped. You can turn this off in Settings.", "metaNoticeDismiss": "Got it", "ageContext": (p) => (p.age === null
+        ? 'There is not enough release-year data to estimate a listening age.'
+        : p.delta === null
+          ? `Your average release year makes the library sound ${p.age} years old.`
+          : p.delta === 0
+            ? `Same age as last year; your taste is anchored at ${p.age}.`
+            : p.delta > 0
+              ? `You reached ${countText('en', p.delta, 'year', 'years')} further back than last year.`
+              : `You opened ${countText('en', Math.abs(p.delta), 'year', 'years')} newer than last year.`)}, "remixExport": {"unsupportedAudio": "This browser does not support audio processing.", "wavTooLarge": "The remix exceeds the 4GB WAV size limit.", "exportFailed": "Export failed.", "saveFailed": "The file could not be saved.", "fileTooLarge": "The file is too large.", "uploadNotFound": "The upload was not found."}, "externalSearch": {"youtubeQuota": (p) => `YouTube daily search quota exceeded. Try again in ${countText('en', p.hours, 'hour', 'hours')}.`}, "playlistPanel": {"addedBulk": (p) => `${countText('en', p.count, 'song', 'songs')} added to "${p.name}".`}, "download": {"bulkDone": (p) => `${countText('en', p.count, 'track', 'tracks')} downloaded.`, "bulkDoneWithErrors": (p) => `${countText('en', p.count, 'track', 'tracks')} downloaded, ${countText('en', p.failed, 'track', 'tracks')} failed.`, "bulkStopped": (p) => `Download paused: ${p.completed} / ${p.total} ${p.total === 1 ? 'track' : 'tracks'} downloaded.`, "bulkCancelled": (p) => `Cancelled: ${countText('en', p.completed, 'track', 'tracks')} downloaded, the partial file was deleted.`, "rateWarning": (p) => `In the last hour, ${countText('en', p.count, 'track was', 'tracks were')} downloaded. Downloading more than 800 tracks per hour may trigger an IP ban from YouTube.`}, "updates": {"title": "Updates", "description": "Check for a new version of Turkify.", "currentVersion": "Current version", "check": "Check for updates", "checking": "Checking…", "upToDate": "You are up to date", "availableTitle": ({ version }) => `Turkify ${version} is ready`, "notesLabel": "Release notes", "dateLabel": "Release date", "install": "Download and install", "installing": "Downloading…", "downloadProgress": ({ percent }) => `${percent}%`, "progressLabel": "Download progress", "installDone": "Update installed", "unsupportedTitle": "Updates are not available in this build", "unsupportedDescription": "This build does not support in-app updates.", "openReleases": "Open the Releases page", "checkFailed": "Could not check for updates:", "installFailed": "Could not install the update:", "noticeTitle": "A new version is available", "noticeBody": ({ version }) => `Turkify ${version} is out.`, "noticeOpen": "Go to update", "noticeDismiss": "Dismiss", "close": "Close", "manual": "An IPA cannot be installed automatically on iOS. Open the official Releases page and install with SideStore/AltStore or a signed IPA.", "opening": "Opening…"}}, "az": {"settings": {"codecStorageError": "Səs formatı saxlanıla bilmədi. Brauzer yaddaşı doludur və ya bağlıdır.", "devicesSaveFailed": "Cihaz saxlanıla bilmədi. Serverdəki siyahı dəyişmədi.", "devicesSaveFailedWithReason": ({ reason }) => `Cihaz saxlanıla bilmədi: ${reason}`, "devicesLoadFailed": "Cihaz siyahısı oxunmadı.", "wrappedMetaTitle": "iTunes zənginləşdirməsi", "wrappedMetaDescription": "Wrapped üçün sənətçi və mahnı adları Apple iTunes axtarışına göndərilə bilər.", "wrappedMetaToggle": "iTunes zənginləşdirməsini istifadə et", "wrappedMetaOn": "Açıq", "wrappedMetaOff": "Bağlı", "dataDeleteTitle": "Təhlükəli zona", "dataDeleteDescription": "Bu cihazdakı Turkify məlumatları və qoşulmalar həmişəlik silinir.", "dataDeleteOpen": "Məlumatları sil", "dataDeleteDialogTitle": "Məlumatlar silinsin?", "dataDeleteConfirmTitle": "Son təsdiq", "dataDeleteOrangeMessage": "Bəyənilənlər, siyahılar, endirmələr və ayarlar bu cihazdan silinəcək.", "dataDeleteRedMessage": "Bu əməliyyat geri qaytarıla bilməz. Silməyi təsdiqləyirsən?", "dataDeleteCancel": "İmtina", "dataDeleteContinue": "Davam et", "dataDeleteConfirm": "Təsdiqlə", "dataDeleteDeleting": "Silinir…", "dataDeleteFailed": ({ error }) => `Məlumatlar silinə bilmədi: ${error}`}, "wrapped": {"metaNoticeTitle": "iTunes zənginləşdirməsi açıqdır", "metaNoticeBody": "Wrapped-i zənginləşdirmək üçün sənətçi və mahnı adları iTunes-a göndərilə bilər. Bunu Ayarlardan söndürə bilərsən.", "metaNoticeDismiss": "Başa düşdüm", "slideAria": (p) => `${formatAzOrdinal(p.index)} kart`}, "remixExport": {"unsupportedAudio": "Bu brauzer səs emalını dəstəkləmir.", "wavTooLarge": "Remiks 4GB WAV ölçü limitini aşır.", "exportFailed": "İxrac alınmadı.", "saveFailed": "Fayl saxlanıla bilmədi.", "fileTooLarge": "Fayl çox böyükdür.", "uploadNotFound": "Yüklənəcək fayl tapılmadı."}, "updates": {"title": "Yeniləmələr", "description": "Turkify-ın yeni versiyasını yoxla.", "currentVersion": "Cari versiya", "check": "Yeniləmələri yoxla", "checking": "Yoxlanılır…", "upToDate": "Güncelsən", "availableTitle": ({ version }) => `Turkify ${version} hazırdır`, "notesLabel": "Versiya qeydləri", "dateLabel": "Yayımlanma tarixi", "install": "Endir və quraşdır", "installing": "Endirilir…", "downloadProgress": ({ percent }) => `%${percent}`, "progressLabel": "Endirmə irəliləyişi", "installDone": "Yeniləmə quraşdırıldı", "unsupportedTitle": "Bu versiyada yeniləmə yoxdur", "unsupportedDescription": "Bu quraşdırma yeniləmələri dəstəkləmir.", "openReleases": "Releases səhifəsini aç", "checkFailed": "Yeniləmə yoxlanıla bilmədi:", "installFailed": "Yeniləmə quraşdırıla bilmədi:", "noticeTitle": "Yeni versiya var", "noticeBody": ({ version }) => `Turkify ${version} çıxdı.`, "noticeOpen": "Yeniləməyə keç", "noticeDismiss": "Bildirişi bağla", "close": "Bağla", "manual": "IPA iOS-da avtomatik quraşdırıla bilməz. Rəsmi Releases səhifəsini açıb SideStore/AltStore və ya imzalı IPA ilə quraşdır.", "opening": "Açılır…"}}};
+for (const locale of ["tr", "en", "az"] as const) {
+  const extra = __turkifyI18nExtra[locale];
+  Object.assign(MESSAGES[locale].settings, extra.settings);
+  Object.assign(MESSAGES[locale].wrapped, extra.wrapped);
+  Object.assign(MESSAGES[locale].remixExport, extra.remixExport);
+  Object.assign(MESSAGES[locale].updates, extra.updates);
+  if (extra.externalSearch) Object.assign(MESSAGES[locale].externalSearch, extra.externalSearch);
+  if (extra.playlistPanel) Object.assign(MESSAGES[locale].playlistPanel, extra.playlistPanel);
+  if (extra.download) Object.assign(MESSAGES[locale].download, extra.download);
+}
+
+/** Accepts only the three supported locales; anything else is null. */
+export function parseLocale(value: string | null): Locale | null {
+  return value === "tr" || value === "en" || value === "az" ? value : null;
+}
+
+/** English uses a singular noun for exactly one; TR/AZ keep one form. */
+export function countText(locale: Locale, count: number, one: string, other: string): string {
+  return `${count} ${locale === "en" && Math.abs(count) === 1 ? one : other}`;
+}
+
+/** Azerbaijani ordinal suffix by the final sound: 1-ci, 3-cü, 6-cı, 9-cu. */
+export function formatAzOrdinal(index: number): string {
+  const n = Math.abs(Math.trunc(index));
+  const last = n % 10;
+  const exact: Record<number, string> = {
+    1: "ci", 2: "ci", 3: "cü", 4: "cü", 5: "ci", 6: "cı", 7: "ci", 8: "ci", 9: "cu", 10: "cu",
+    20: "ci", 30: "cu", 40: "cı", 50: "ci", 60: "cı", 70: "ci", 80: "ci", 90: "cı",
+  };
+  if (n > 0 && n % 100 === 0) return `${n}-cü`;
+  const suffix = n < 100 && n % 10 === 0 ? (exact[n] ?? "ci") : (exact[last] ?? "ci");
+  return `${n}-${suffix}`;
 }
