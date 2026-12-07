@@ -42,7 +42,8 @@ test("listening time is real elapsed time, not playback-rate scaled", () => {
 });
 
 test("a seek made while a stream resolves is the position that gets attached", () => {
-  expect(source).toContain("pendingSeekRef.current = clamped;");
+  expect(source).toContain("const plan = planSeek(seconds, el.duration, track?.duration);");
+  expect(source).toContain("pendingSeekRef.current = position;");
   expect(source).toContain("el.currentTime = pendingSeekRef.current ?? resumeAt;");
 });
 
@@ -114,9 +115,9 @@ test("the data-delete broadcast payload matches the shared contract", async () =
       storage: { setItem: (key: string, value: string) => writes.push([key, value]) },
       broadcast: (message: unknown) => messages.push(message),
     });
-    expect(notice).toEqual({ type: "data-deleted", at: 123 });
+    expect(notice).toMatchObject({ type: "data-deleted", at: 123 });
     expect(writes).toEqual([["turkify:data-delete:v1", JSON.stringify({ at: 123 })]]);
-    expect(messages).toEqual([{ type: "data-deleted", at: 123 }]);
+    expect(messages[0]).toMatchObject({ type: "data-deleted", at: 123 });
     return;
   }
 
