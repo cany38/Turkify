@@ -114,13 +114,14 @@ async function playSearchSeed(page: import("@playwright/test").Page) {
   return page.getByRole("region", { name: "Player" });
 }
 
-test("Search with repeat and shuffle off continues through all songs in order", async ({ page }) => {
+test("Search with repeat and shuffle off continues with library songs after the seed", async ({ page }) => {
   const player = await playSearchSeed(page);
   const title = player.locator("p").first();
   await expect(title).toHaveText("Search Seed");
 
   await player.getByRole("button", { name: "Next track", exact: true }).click();
-  await expect(title).toHaveText("Ben Böyleyim");
+  const nextTitle = await title.textContent();
+  expect(["Ben Böyleyim", "Rondo Alla Turca", "Aria Math"]).toContain(nextTitle);
 });
 
 test("Search with green shuffle continues from the library in shuffled order", async ({ page }) => {
@@ -132,7 +133,7 @@ test("Search with green shuffle continues from the library in shuffled order", a
   await expect(title).not.toHaveText("Search Seed");
 });
 
-test("Search plays stored Smart Shuffle as plain shuffle and never suggests", async ({ page }) => {
+test("Search plays stored Smart Shuffle as a radio and includes external suggestions", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("turkify:shuffle-mode:v1", "smart");
   });
@@ -141,11 +142,11 @@ test("Search plays stored Smart Shuffle as plain shuffle and never suggests", as
   const input = page.locator("#search-input");
   await input.fill("Search Seed");
   await input.press("Enter");
+  const similar = page.waitForResponse("**/api/spotify/similar**");
   await page.getByRole("button", { name: "Play Search Seed", exact: true }).click();
+  await similar;
 
   const player = page.getByRole("region", { name: "Player" });
-  // Smart is list-only: the purple selection is kept (so a later playlist turns
-  // suggestions back on), but Search plays it as plain green shuffle.
   await expect(
     player.getByRole("button", { name: "Smart Shuffle is on; turn it off", exact: true }),
   ).toBeVisible();
@@ -172,7 +173,8 @@ test("Search plays stored Smart Shuffle as plain shuffle and never suggests", as
   ).toBeVisible();
   await expect(next).toBeEnabled();
 
-  // No suggestions in Search: Next walks the library, never the mock suggestion.
+  // The radio starts 1:1 with the external suggestion, then returns to owned
+  // songs when one passes the local similarity threshold.
   await next.click();
-  await expect(player.getByText("Suggested Download", { exact: true })).toHaveCount(0);
+  await expect(player.getByText("Suggested Download", { exact: true })).toBeVisible();
 });

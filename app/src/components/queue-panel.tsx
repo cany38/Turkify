@@ -37,7 +37,14 @@ function Cover({ track, className }: { track: Track; className: string }) {
  * queue has songs: played ones dim, the one playing has a purple tint, and
  * the rest wait below it. Collapsing keeps just the header.
  */
-export function QueuePanel({ queue }: { queue?: QueueState<Track> | null }) {
+export function QueuePanel({
+  queue,
+  smartIds = [],
+}: {
+  queue?: QueueState<Track> | null;
+  /** External radio suggestions; they carry a purple radio badge. */
+  smartIds?: string[];
+}) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -137,30 +144,40 @@ export function QueuePanel({ queue }: { queue?: QueueState<Track> | null }) {
           className="queue-scroll min-h-0 overflow-y-auto pr-1 pb-3 pl-4"
         >
           <ol className="flex flex-col gap-1" aria-label={t.queuePanel.title}>
-            {rows.map(({ entry, status }) => (
-              <li
-                key={entry.key}
-                aria-current={status === "playing" ? "true" : undefined}
-                className={`flex items-center gap-3 rounded-md px-2 py-1.5 transition-colors ${
-                  status === "playing"
-                    ? "bg-[#A855F7]/15 ring-2 ring-inset ring-[#A855F7]/55"
-                    : status === "played"
-                      ? "opacity-40"
-                      : ""
-                }`}
-              >
-                <Cover track={entry.track} className="h-10 w-10 shrink-0 rounded object-cover" />
-                <div className="min-w-0 flex-1">
-                  <p className={`truncate text-sm text-white ${status === "playing" ? "font-bold" : ""}`}>
-                    {entry.track?.title ?? "?"}
-                  </p>
-                  <p className="truncate text-xs text-[#B3B3B3]">{entry.track?.artist ?? ""}</p>
-                </div>
-                <span className="shrink-0 text-xs text-[#B3B3B3] tabular-nums">
-                  {formatDuration(entry.track?.duration ?? 0)}
-                </span>
-              </li>
-            ))}
+            {rows.map(({ entry, status }) => {
+              const radio = smartIds.includes(entry.track.id);
+              return (
+                <li
+                  key={entry.key}
+                  aria-current={status === "playing" ? "true" : undefined}
+                  className={`flex items-center gap-3 rounded-md px-2 py-1.5 transition-colors ${
+                    status === "playing"
+                      ? "bg-[#A855F7]/15 ring-2 ring-inset ring-[#A855F7]/55"
+                      : radio
+                        ? "bg-[#A855F7]/10 ring-1 ring-inset ring-[#A855F7]/40"
+                        : status === "played"
+                          ? "opacity-40"
+                          : ""
+                  }`}
+                >
+                  <Cover track={entry.track} className="h-10 w-10 shrink-0 rounded object-cover" />
+                  <div className="min-w-0 flex-1">
+                    <p className={`truncate text-sm text-white ${status === "playing" ? "font-bold" : ""}`}>
+                      {entry.track?.title ?? "?"}
+                    </p>
+                    <p className="truncate text-xs text-[#B3B3B3]">{entry.track?.artist ?? ""}</p>
+                  </div>
+                  {radio && (
+                    <span className="shrink-0 rounded-full bg-[#A855F7] px-2 py-0.5 text-[10px] font-bold text-white">
+                      {t.queuePanel.radioBadge}
+                    </span>
+                  )}
+                  <span className="shrink-0 text-xs text-[#B3B3B3] tabular-nums">
+                    {formatDuration(entry.track?.duration ?? 0)}
+                  </span>
+                </li>
+              );
+            })}
           </ol>
         </div>
       )}

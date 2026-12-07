@@ -51,6 +51,7 @@ import {
 } from "../lib/playback-session";
 import {
   SMART_MAX,
+  buildSearchRadioQueue,
   buildStandaloneContext,
   buildShuffledContext,
   buildShuffleOrder,
@@ -62,8 +63,10 @@ import {
   findRhythmSlot,
   interleaveSuggestions,
   mergeSimilarPools,
+  refillSearchRadio,
   upcomingOtherArtists,
   isListContextKey,
+  isSearchRadioContextKey,
   isExpandableContextKey,
   restoreQueueForContext,
   loadRepeatMode,
@@ -78,6 +81,8 @@ import {
   type ShuffleMode,
   type SimilarPool,
 } from "../lib/smart-queue";
+import { cleanSeedArtistAndTitle, isRadioEligibleTrack, type SimilarityContext } from "../lib/track-similarity";
+import type { WrappedMetaCache } from "../lib/wrapped-meta";
 import { fetchSimilarTracks, toStreamedTrack } from "../lib/spotify-similar";
 import type { AudioFormat } from "../lib/audio-format";
 import { markPlaybackAudioSession } from "../lib/audio-session";
@@ -400,6 +405,8 @@ interface Options {
   idMapping?: Record<string, string>;
   /** Reuses the app's live playlist/liked/all/local track resolver on restore. */
   resolveContextTracks?: (contextKey: string) => Track[];
+  /** Wrapped genre/album/year cache used by local radio similarity. */
+  wrappedMetaCache?: WrappedMetaCache;
 }
 
 export function useAudioPlayer(options: Options = {}) {
@@ -451,12 +458,41 @@ export function useAudioPlayer(options: Options = {}) {
   /** Raw context without suggestions; the queue rebuilds from here on mode change. */
   const contextTracksRef = useRef<Track[]>([]);
   /** Similarity inputs; read via ref in non-render events. */
-  const similarityRef = useRef<{ likedIds: string[]; playlists: Playlist[]; pool: Track[]; similar: SimilarPool }>({
+  const similarityRef = useRef<{
+    likedIds: string[];
+    playlists: Playlist[];
+    pool: Track[];
+    similar: SimilarPool;
+    wrappedMetaCache?: WrappedMetaCache;
+  }>({
     likedIds: [],
     playlists: [],
     pool: [],
     similar: EMPTY_SIMILAR_POOL,
   });
+  /** Original Search/Most Played seed; radio stays anchored to it. */
+  const radioSeedRef = useRef<Track | null>(null);
+  /** Last fully heard song, used as the 30% drift anchor. */
+  const radioAnchorRef = useRef<Track | null>(null);
+  const radioExternalPoolRef = useRef<Track[]>([]);
+  const radioRelatedArtistsRef = useRef<string[]>([]);
+  const radioSkippedArtistsRef = useRef<Set<string>>(new Set());
+  const radioRequestRef = useRef(0);
+  const radioFetchKeyRef = useRef("");
+  const radioAbortRef = useRef<AbortController | null>(null);
+  const radioRebuildRef = useRef<() => void>(() => {});
+  const radioFallbackIndexRef = useRef(-1);
+  const radioFallbackNotifiedRef = useRef(false);
+  const radioRefillGuardRef = useRef("");
+  const radioRefillRef = useRef<() => boolean>(() => false);
+  const radioFallbackCheckRef = useRef<() => void>(() => {});
+  const playStartedAtRef = useRef<{ id: string; at: number } | null>(null);
+  const [radioNotice, setRadioNotice] = useState<{ id: number; kind: SmartNotice } | null>(null);
+  const radioNoticeSeqRef = useRef(0);
+  const pushRadioNotice = useCallback((kind: SmartNotice) => {
+    radioNoticeSeqRef.current += 1;
+    setRadioNotice({ id: radioNoticeSeqRef.current, kind });
+  }, []);
 
   /**
    * Persists a history snapshot without losing another tab's writes.
@@ -773,8 +809,9 @@ export function useAudioPlayer(options: Options = {}) {
       playlists: options.playlists ?? [],
       pool: options.pool ?? [],
       similar: similarPool,
+      wrappedMetaCache: options.wrappedMetaCache,
     };
-  }, [options.likedIds, options.playlists, options.pool, similarPool]);
+  }, [options.likedIds, options.playlists, options.pool, options.wrappedMetaCache, similarPool]);
   const startPlaybackRef = useRef<(track: Track, nextQueue: Track[], startAt?: number) => void>(() => {});
   /** Gives a failed stream track its one silent re-resolve; false once used. */
   const retryStreamOnceRef = useRef((track: Track): boolean => {
@@ -961,6 +998,9 @@ export function useAudioPlayer(options: Options = {}) {
     // A queue song is not the list's: suggestions wait for the list to resume.
     if (queueActive) return;
     const seed = currentTrack;
+    // A streamed YouTube upload keeps its exact id: the server uses it for the
+    // keyless YouTube Mix fallback when Spotify knows too little about it.
+    const seedVideoId = seed.id.startsWith("youtube-") ? seed.id.slice("youtube-".length) : undefined;
     const format = options.similarFormat ?? "aac";
     const requestId = ++similarRequestRef.current;
     const controller = new AbortController();
@@ -979,7 +1019,13 @@ export function useAudioPlayer(options: Options = {}) {
     };
     void (async () => {
       try {
-        const own = await fetchSimilarTracks(seed.artist, seed.title, SMART_MAX, controller.signal);
+        const own = await fetchSimilarTracks(
+          seed.artist,
+          seed.title,
+          SMART_MAX,
+          controller.signal,
+          seedVideoId,
+        );
         if (stale()) return;
         if (own.error) {
           reportError(own.error);
@@ -1014,6 +1060,59 @@ export function useAudioPlayer(options: Options = {}) {
     })();
     return () => controller.abort();
   }, [currentTrack, shuffleMode, contextKey, options.similarFormat, queueActive]);
+
+  // Search / Discover / Most Played radio: one fetch per seed supplies external
+  // suggestions in smart mode and related-artist hints in every mode. The local
+  // queue is already playing before this request starts; the answer only
+  // refreshes the upcoming slots and never interrupts the current song.
+  useEffect(() => {
+    if (!isSearchRadioContextKey(contextKey) || !currentTrack) return;
+    if (!isRadioEligibleTrack(currentTrack)) return;
+    const seed = radioSeedRef.current ?? currentTrack;
+    if (!isRadioEligibleTrack(seed)) return;
+    const fetchKey = `${contextKey}\n${seed.id}`;
+    if (radioFetchKeyRef.current === fetchKey) return;
+    radioFetchKeyRef.current = fetchKey;
+    radioAbortRef.current?.abort();
+    radioExternalPoolRef.current = [];
+    radioRelatedArtistsRef.current = [];
+    const cleaned = cleanSeedArtistAndTitle(seed);
+    const seedVideoId = seed.id.startsWith("youtube-")
+      ? seed.id.slice("youtube-".length)
+      : undefined;
+    const format = options.similarFormat ?? "aac";
+    const requestId = ++radioRequestRef.current;
+    const controller = new AbortController();
+    radioAbortRef.current = controller;
+    void (async () => {
+      const result = await fetchSimilarTracks(
+        cleaned.artist || seed.artist,
+        cleaned.title || seed.title,
+        SMART_MAX,
+        controller.signal,
+        seedVideoId,
+      );
+      if (radioRequestRef.current !== requestId || controller.signal.aborted) return;
+      if (contextKeyRef.current !== contextKey || radioSeedRef.current?.id !== seed.id) return;
+      if (result.error) {
+        similarErrorSeqRef.current += 1;
+        setSimilarError({ id: similarErrorSeqRef.current, message: result.error });
+        return;
+      }
+      radioExternalPoolRef.current = result.tracks
+        .map((track) => toStreamedTrack(track, format))
+        .filter(isRadioEligibleTrack);
+      radioRelatedArtistsRef.current = result.relatedArtists ?? [];
+      radioRefillGuardRef.current = "";
+      radioRebuildRef.current();
+    })();
+  }, [contextKey, currentTrack, options.similarFormat]);
+
+  useEffect(() => () => {
+    radioAbortRef.current?.abort();
+    radioAbortRef.current = null;
+    radioRequestRef.current += 1;
+  }, []);
 
   /**
    * Lazy Web Audio setup: only at a user-initiated play, and only once the
@@ -1186,6 +1285,84 @@ export function useAudioPlayer(options: Options = {}) {
     return built;
   }, []);
 
+  const radioSimilarityContext = useCallback((): SimilarityContext => {
+    const sim = similarityRef.current;
+    return {
+      likedIds: sim.likedIds,
+      playlists: sim.playlists,
+      pool: sim.pool,
+      listeningHistory: listeningHistoryRef.current,
+      wrappedMetaCache: sim.wrappedMetaCache,
+      relatedArtists: radioRelatedArtistsRef.current,
+      skippedArtists: [...radioSkippedArtistsRef.current],
+      now: Date.now(),
+      driftAnchor: radioAnchorRef.current ?? undefined,
+    };
+  }, []);
+
+  /**
+   * Rebuilds the upcoming radio slots without touching the playing song.
+   * `replaceUpcoming` false appends a batch (auto-refill); true swaps the
+   * future after a mode change or a fresh external answer.
+   */
+  const refreshRadioQueue = useCallback((
+    mode: ShuffleMode = shuffleModeRef.current,
+    replaceUpcoming = true,
+  ): boolean => {
+    if (!isSearchRadioContextKey(contextKeyRef.current)) return false;
+    const seed = radioSeedRef.current;
+    const current = currentRef.current;
+    if (!seed || !current || !isRadioEligibleTrack(seed)) return false;
+    const queue = queueRef.current;
+    const at = queue.findIndex((track) => track.id === current.id);
+    const prefix = at >= 0 ? queue.slice(0, at + 1) : [current];
+    const base = replaceUpcoming ? prefix : queue;
+    const baseIds = new Set(base.map((track) => track.id));
+    const baseSmartIds = smartIdsRef.current.filter((id) => baseIds.has(id));
+    const radioMode = mode === "smart" ? "smart" : "off";
+    const desiredTotal = Math.max(base.length + 1, base.length + 24);
+    const result = refillSearchRadio(
+      base,
+      seed,
+      similarityRef.current.pool.filter(canPlayTrack),
+      radioExternalPoolRef.current,
+      radioMode,
+      radioSimilarityContext(),
+      {
+        limit: desiredTotal,
+        smartIds: baseSmartIds,
+        recentIds: new Set([...baseIds, ...suggestedMemoryRef.current.ids]),
+        driftAnchor: radioAnchorRef.current ?? undefined,
+        relatedArtists: radioRelatedArtistsRef.current,
+        skippedArtists: [...radioSkippedArtistsRef.current],
+      },
+    );
+    const nextQueue = result.queue;
+    queueRef.current = nextQueue;
+    setQueue(nextQueue);
+    applySmartIds(result.smartIds);
+    applyOrder(null, nextQueue.findIndex((track) => track.id === current.id));
+    radioFallbackIndexRef.current = result.fallbackStartIndex;
+    return nextQueue.length > queue.length;
+  }, [applyOrder, applySmartIds, radioSimilarityContext]);
+
+  radioRebuildRef.current = refreshRadioQueue;
+  radioRefillRef.current = () => refreshRadioQueue(shuffleModeRef.current, false);
+
+  const checkRadioFallback = useCallback(() => {
+    if (radioFallbackNotifiedRef.current) return;
+    const fallbackAt = radioFallbackIndexRef.current;
+    if (fallbackAt < 0) return;
+    const current = currentRef.current;
+    if (!current) return;
+    const at = queueRef.current.findIndex((track) => track.id === current.id);
+    if (at >= fallbackAt) {
+      radioFallbackNotifiedRef.current = true;
+      pushRadioNotice("radio-general");
+    }
+  }, [pushRadioNotice]);
+  radioFallbackCheckRef.current = checkRadioFallback;
+
   // Each answer for the playing song refreshes the next unplayed suggestion,
   // so a suggestion follows the song right before it rather than one played
   // long ago; with none queued ahead it lands on the first rhythm slot after
@@ -1231,6 +1408,7 @@ export function useAudioPlayer(options: Options = {}) {
 
   const startPlayback = useCallback((track: Track, nextQueue: Track[], startAt = 0) => {
     if (dataDeletedRef.current) return;
+    playStartedAtRef.current = { id: track.id, at: performance.now() };
     cancelDelayedToggle();
     // A fade-out in flight must not pause the track that starts now.
     cancelPendingPause(pendingPauseRef);
@@ -1520,6 +1698,17 @@ export function useAudioPlayer(options: Options = {}) {
    * plays immediately.
    */
   const tryRefill = useCallback((): boolean => {
+    if (isSearchRadioContextKey(contextKeyRef.current)) {
+      const before = queueRef.current.length;
+      if (!refreshRadioQueue(shuffleModeRef.current, false)) return false;
+      const current = currentRef.current;
+      const nextQueue = queueRef.current;
+      const at = current ? nextQueue.findIndex((track) => track.id === current.id) : -1;
+      const next = at >= 0 ? nextQueue.slice(at + 1).find(canPlayTrack) : undefined;
+      if (!next || nextQueue.length <= before) return false;
+      startPlayback(next, nextQueue);
+      return true;
+    }
     if (shuffleModeRef.current !== "smart") return false;
     if (standaloneContextRef.current || !isListContextKey(contextKeyRef.current)) return false;
     const sim = similarityRef.current;
@@ -1547,7 +1736,7 @@ export function useAudioPlayer(options: Options = {}) {
     if (order) applyOrder([...order, ...suggestions.map((s) => s.id)], order.length);
     startPlayback(suggestions[0]!, nextEffective);
     return true;
-  }, [applyOrder, applySmartIds, startPlayback]);
+  }, [applyOrder, applySmartIds, refreshRadioQueue, startPlayback]);
 
   /** One step in shuffled order from `from`; falls back safely when out of order. */
   const stepOrdered = useCallback((direction: 1 | -1, from: Track | null = currentRef.current): void => {
@@ -1688,6 +1877,9 @@ export function useAudioPlayer(options: Options = {}) {
       const justCounted = !session.counted && session.seconds >= watchMark;
       if (justCounted) {
         session.counted = true;
+        if (isSearchRadioContextKey(contextKeyRef.current) && isRadioEligibleTrack(track)) {
+          radioAnchorRef.current = track;
+        }
         if (!video) {
           recordListening(track.id, true, Math.max(1, session.seconds), track);
           recordPlaylistFromContext(true);
@@ -1747,6 +1939,19 @@ export function useAudioPlayer(options: Options = {}) {
       if (bucket !== persistedTimeBucketRef.current) {
         persistedTimeBucketRef.current = bucket;
         persistPlaybackSession(track, contextKeyRef.current, position);
+      }
+      if (isSearchRadioContextKey(contextKeyRef.current)) {
+        radioFallbackCheckRef.current();
+        const radioQueue = queueRef.current;
+        const at = radioQueue.findIndex((entry) => entry.id === track.id);
+        const remaining = at >= 0 ? radioQueue.length - at - 1 : 0;
+        if (at >= 0 && remaining <= 2) {
+          const guard = `${track.id}:${radioQueue.length}:${smartIdsRef.current.length}`;
+          if (radioRefillGuardRef.current !== guard) {
+            radioRefillGuardRef.current = guard;
+            radioRefillRef.current();
+          }
+        }
       }
     };
 
@@ -1892,9 +2097,18 @@ export function useAudioPlayer(options: Options = {}) {
         return;
       }
 
+      if (isSearchRadioContextKey(contextKeyRef.current)) {
+        // Radio is continuous in repeat-off and repeat-context. Repeat-one was
+        // handled above; reaching the end refills instead of wrapping a short
+        // queue back onto the song that just ended.
+        if (tryRefillRef.current()) return;
+        setIsPlaying(false);
+        return;
+      }
+
       if (repeatModeRef.current === "context") {
         if (restartSmartListRef.current(listCur)) return;
-        const first = contextRepeatTarget(q, listCur.id, standaloneContextRef.current);
+        const first = contextRepeatTarget(q, listCur.id, standaloneContextRef.current, contextKeyRef.current);
         if (first) {
           startPlaybackRef.current(first, q);
           return;
@@ -2113,6 +2327,32 @@ export function useAudioPlayer(options: Options = {}) {
       contextKeyRef.current,
       standaloneContextRef.current,
     );
+    if (isSearchRadioContextKey(contextKeyRef.current)) {
+      const start = context.find((track) => track.id === startId) ?? currentRef.current;
+      if (start && isRadioEligibleTrack(start)) {
+        radioSeedRef.current = start;
+        const built = buildSearchRadioQueue(
+          start,
+          similarityRef.current.pool.filter(canPlayTrack),
+          radioExternalPoolRef.current,
+          effectiveMode === "smart" ? "smart" : "off",
+          radioSimilarityContext(),
+          {
+            limit: 31,
+            driftAnchor: radioAnchorRef.current ?? undefined,
+            relatedArtists: radioRelatedArtistsRef.current,
+            skippedArtists: [...radioSkippedArtistsRef.current],
+          },
+        );
+        contextTracksRef.current = [start];
+        queueRef.current = built.queue;
+        setQueue(built.queue);
+        applySmartIds(built.smartIds.filter((id) => built.queue.some((track) => track.id === id)));
+        applyOrder(null, built.queue.findIndex((track) => track.id === start.id));
+        radioFallbackIndexRef.current = built.fallbackStartIndex;
+        return;
+      }
+    }
     const playbackContext = buildPlaybackContext(
       context,
       startId,
@@ -2138,7 +2378,7 @@ export function useAudioPlayer(options: Options = {}) {
     const playableIds = effective.filter(canPlayTrack).map((t) => t.id);
     const order = buildShuffleOrder(playableIds, startId, listeningHistoryRef.current);
     applyOrder(order, Math.max(0, order.indexOf(startId)));
-  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext]);
+  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext, radioSimilarityContext]);
 
   const playTracks = useCallback(
     (
@@ -2157,6 +2397,28 @@ export function useAudioPlayer(options: Options = {}) {
       standaloneContextRef.current = standalone;
       contextKeyRef.current = contextKey;
       setContextKey(contextKey);
+      if (isSearchRadioContextKey(contextKey) && isRadioEligibleTrack(start)) {
+        const previousSeed = radioSeedRef.current;
+        radioSeedRef.current = start;
+        if (previousSeed?.id !== start.id) {
+          radioExternalPoolRef.current = [];
+          radioRelatedArtistsRef.current = [];
+        }
+        radioAnchorRef.current = null;
+        radioSkippedArtistsRef.current = new Set();
+        radioFallbackIndexRef.current = -1;
+        radioFallbackNotifiedRef.current = false;
+        radioRefillGuardRef.current = "";
+        radioFetchKeyRef.current = "";
+        radioRequestRef.current += 1;
+      } else {
+        radioSeedRef.current = null;
+        radioFallbackIndexRef.current = -1;
+        radioFetchKeyRef.current = "";
+        radioAbortRef.current?.abort();
+        radioAbortRef.current = null;
+        radioRequestRef.current += 1;
+      }
       // Purple stays selected outside a playlist; setupContext plays it as
       // plain shuffle there and suggestions return in the next playlist.
       if (!canPlayTrack(start)) {
@@ -2257,6 +2519,17 @@ export function useAudioPlayer(options: Options = {}) {
       // Built the way a tap builds it, so shuffle (and purple's shuffled
       // base) survives a reload; the list used to come back in plain order
       // under a lit shuffle button.
+      if (isSearchRadioContextKey(storedContextKey) && isRadioEligibleTrack(track)) {
+        radioSeedRef.current = track;
+        radioAnchorRef.current = null;
+        radioSkippedArtistsRef.current = new Set();
+        radioFallbackIndexRef.current = -1;
+        radioFallbackNotifiedRef.current = false;
+        radioFetchKeyRef.current = "";
+      } else {
+        radioSeedRef.current = null;
+        radioFallbackIndexRef.current = -1;
+      }
       setupContext(nextQueue, track.id);
       setFallbackQueue(pool);
       setContextKey(storedContextKey);
@@ -2549,8 +2822,10 @@ export function useAudioPlayer(options: Options = {}) {
   const canWrapContext =
     listTrack !== null &&
     playableQueue.some((t) => t.id !== listTrack.id);
+  const radioActive = isSearchRadioContextKey(contextKey) && listTrack !== null;
   /** Whether a queue-end refill could add a suggestion right now. */
   const smartMayRefill = useMemo(() => {
+    if (radioActive) return true;
     if (shuffleMode !== "smart" || queue.length === 0) return false;
     if (!isListContextKey(contextKey)) return false;
     // Same question the refill asks, with the same suggestion memory.
@@ -2561,17 +2836,17 @@ export function useAudioPlayer(options: Options = {}) {
       options.pool ?? [],
       new Set(suggestedSnapshot),
     ) !== undefined;
-  }, [shuffleMode, contextKey, options.pool, queue, smartIds, similarPool, suggestedSnapshot]);
+  }, [radioActive, shuffleMode, contextKey, options.pool, queue, smartIds, similarPool, suggestedSnapshot]);
   const orderedActive = orderIds !== null;
-  // Purple outside a playlist plays as plain shuffle, so only a playlist
-  // counts as "smart" for the buttons below.
+  // Purple outside a playlist/radio plays as plain shuffle, so only those
+  // contexts count as "smart" for the buttons below.
   const smartInPlaylist = shuffleMode === "smart" && isListContextKey(contextKey);
   // Repeat-one restarts the same song on next/previous, so both stay enabled.
   const repeatOneActive = repeatMode === "one" && currentTrack !== null;
   // Repeat-all wraps a list onto itself, a one-song list included; the ended
   // handler restarts that song, so Next has to be able to do the same.
   const canRepeatContext = repeatMode === "context" && listTrack !== null;
-  const canGoNext = repeatOneActive || canRepeatContext || hasUpcoming(playQueue) || (orderedActive
+  const canGoNext = repeatOneActive || canRepeatContext || radioActive || hasUpcoming(playQueue) || (orderedActive
     ? repeatMode !== "off" || orderPos < orderIds.length - 1 || smartMayRefill
     : repeatMode === "off"
       ? (currentIndex >= 0 && currentIndex < playableQueue.length - 1) ||
@@ -2592,6 +2867,17 @@ export function useAudioPlayer(options: Options = {}) {
    */
   const advance = useCallback((afterDelete = false) => {
     if (dataDeletedRef.current) return;
+    if (!afterDelete && isSearchRadioContextKey(contextKeyRef.current)) {
+      const current = currentRef.current;
+      const started = playStartedAtRef.current;
+      if (current && started?.id === current.id) {
+        const elapsed = (performance.now() - started.at) / 1000;
+        if (elapsed >= 0 && elapsed < 15) {
+          const artist = cleanSeedArtistAndTitle(current).artist;
+          if (artist) radioSkippedArtistsRef.current.add(artist);
+        }
+      }
+    }
     // Repeat-one (purple) keeps the same song: next restarts it from the top.
     if (!afterDelete && repeatModeRef.current === "one" && currentRef.current) {
       startPlayback(currentRef.current, queueRef.current);
@@ -2654,11 +2940,17 @@ export function useAudioPlayer(options: Options = {}) {
       startPlayback(nextInContext, queueRef.current);
       return;
     }
+    if (isSearchRadioContextKey(contextKeyRef.current)) {
+      // Radio never wraps the current queue: the refill appends a fresh batch,
+      // or playback stops when every source is exhausted.
+      tryRefill();
+      return;
+    }
     if (repeatModeRef.current !== "off") {
       if (restartSmartList(from)) return;
       // A one-song list wraps onto itself; `find` alone would come back empty.
       const first = playableQueue.find((t) => t.id !== from?.id) ??
-        contextRepeatTarget(playableQueue, from?.id ?? "", standaloneContextRef.current);
+        contextRepeatTarget(playableQueue, from?.id ?? "", standaloneContextRef.current, contextKeyRef.current);
       if (first) startPlayback(first, queueRef.current);
       return;
     }
@@ -2960,6 +3252,16 @@ export function useAudioPlayer(options: Options = {}) {
       standaloneContextRef.current,
       repeatModeRef.current,
     );
+    if (isSearchRadioContextKey(contextKeyRef.current)) {
+      const cur = listCurrent();
+      if (cur) refreshRadioQueue(next, true);
+      const modeNotice: SmartNotice[] = next === "smart"
+        ? ["smart-on"]
+        : previous === "smart"
+          ? ["smart-off"]
+          : [];
+      return [...new Set([...notices, ...modeNotice])];
+    }
     const effective = effectiveShuffleForContext(next, contextKeyRef.current, standaloneContextRef.current);
     const previousEffective = effectiveShuffleForContext(previous, contextKeyRef.current, standaloneContextRef.current);
     // Green to purple outside a playlist plays the same: keep the order as it is.
@@ -3001,7 +3303,7 @@ export function useAudioPlayer(options: Options = {}) {
     const order = buildShuffleOrder(playableIds, cur.id, listeningHistoryRef.current);
     applyOrder(order, Math.max(0, order.indexOf(cur.id)));
     return notices;
-  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext, listCurrent]);
+  }, [applyOrder, applySmartIds, buildEffectiveQueue, buildPlaybackContext, listCurrent, refreshRadioQueue]);
 
   const cycleRepeatMode = useCallback((): SmartNotice[] => {
     const next: RepeatMode = repeatModeRef.current === "off"
@@ -3017,6 +3319,11 @@ export function useAudioPlayer(options: Options = {}) {
       effectiveShuffleForContext(shuffleModeRef.current, contextKeyRef.current, standaloneContextRef.current) === "smart"
       ? ["repeat-one"]
       : [];
+    if (isSearchRadioContextKey(contextKeyRef.current)) {
+      // The queue stays continuous; repeat-one is enforced by the ended
+      // handler, while off/context both advance through radio refills.
+      return notices;
+    }
     const cur = listCurrent();
     if (!standaloneContextRef.current || !cur) return notices;
     if (next !== "off") {
@@ -3304,6 +3611,7 @@ export function useAudioPlayer(options: Options = {}) {
     shuffleMode,
     smartIds,
     similarError,
+    radioNotice,
     contextKey,
     remix,
     setRemix,
