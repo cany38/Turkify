@@ -29,11 +29,6 @@ import {
   type WrappedAudioState,
 } from "../lib/wrapped-audio";
 import { saveWrappedCard, type WrappedCardSlide } from "../lib/wrapped-canvas";
-import {
-  markWrappedMetaNoticeSeen,
-  readWrappedMetaEnabled,
-  readWrappedMetaNoticeSeen,
-} from "../lib/wrapped-meta-settings";
 
 const SLIDE_COUNT = 6;
 const SLIDE_MS = 7_500;
@@ -84,7 +79,6 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
   const paused = manualPaused || holdPaused;
   const [meta, setMeta] = useState<Record<string, WrappedMeta>>({});
   const [metaCompletion, setMetaCompletion] = useState(0);
-  const [metaNoticeVisible, setMetaNoticeVisible] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [audioState, setAudioState] = useState<WrappedAudioState>({ track: null, muted: false, blocked: false });
@@ -129,7 +123,7 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
           if (!cancelled) setMeta((previous) => ({ ...previous, ...immediate }));
         }, 0)
       : null;
-    void enrichWrappedMeta(candidates, { cache, signal: controller.signal }).then((result) => {
+    void enrichWrappedMeta(candidates, { cache, signal: controller.signal, enabled: true }).then((result) => {
       if (cancelled) return;
       saveMetaCache(result.cache);
       metaCompletedRef.current = candidates;
@@ -144,15 +138,6 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
       if (immediateTimer !== null) window.clearTimeout(immediateTimer);
     };
   }, [candidates]);
-
-  useEffect(() => {
-    setMetaNoticeVisible(readWrappedMetaEnabled() && !readWrappedMetaNoticeSeen());
-  }, []);
-
-  const dismissMetaNotice = useCallback(() => {
-    markWrappedMetaNoticeSeen();
-    setMetaNoticeVisible(false);
-  }, []);
 
   useEffect(() => {
     if (metaCompletedRef.current !== candidates || stats.listeningAge === null) return;
@@ -349,28 +334,6 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
         <span className="wrapped-aurora__wave wrapped-aurora__wave--four" />
       </div>
       <div className="wrapped-grain" aria-hidden="true" />
-
-      {stats.hasData && metaNoticeVisible && (
-        <div
-          className="wrapped-meta-notice"
-          role="note"
-          aria-label={t.wrapped.metaNoticeTitle}
-          onPointerDown={(event) => event.stopPropagation()}
-          onPointerUp={(event) => event.stopPropagation()}
-          onClick={(event) => event.stopPropagation()}
-          onTouchStart={(event) => event.stopPropagation()}
-          onTouchEnd={(event) => event.stopPropagation()}
-        >
-          <p>{t.wrapped.metaNoticeBody}</p>
-          <button
-            type="button"
-            onClick={dismissMetaNotice}
-            className="wrapped-meta-notice__button"
-          >
-            {t.wrapped.metaNoticeDismiss}
-          </button>
-        </div>
-      )}
 
       <header className="wrapped-top">
         {stats.hasData ? (

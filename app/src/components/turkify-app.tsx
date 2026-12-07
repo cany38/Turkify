@@ -58,7 +58,6 @@ import { YoutubePlaylistImport } from "./youtube-playlist-import";
 import { DeviceSettings } from "./device-settings";
 import { ShareServerSettings } from "./share-server-settings";
 import { DataDeleteSettings } from "./data-delete-settings";
-import { WrappedMetaSettings } from "./wrapped-meta-settings";
 import { loadMetaCache, type WrappedMetaCache } from "../lib/wrapped-meta";
 import { useDownload } from "../hooks/use-download";
 import { useWeeklyPicks } from "../hooks/use-weekly-picks";
@@ -3779,8 +3778,6 @@ export function TurkifyApp() {
                   <LocaleSwitcher />
                 </div>
               </section>
-
-              <WrappedMetaSettings />
 
               <CodecSettings
                 audioFormat={codecPreference.audioFormat}
