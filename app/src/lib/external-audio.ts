@@ -239,7 +239,7 @@ export async function downloadTrackedAudio(input: {
       (result.timedOut || result.code !== 0) &&
       isSignInRequired(`${result.stdout}\n${result.stderr}`)
     ) {
-      const retryArgs = [...args];
+      const retryArgs = args.slice(0, -2);
       pushFallbackClients(retryArgs);
       // The JS runtime rides the fallback only: with one attached the default
       // client hands back addresses that answer 403 (measured 2026-11-08),
@@ -393,7 +393,7 @@ export async function inspectAudioFile(
     // throws, so corrupt audio is not waved through.
     const missing = !result.timedOut && /spawn .*ENOENT/.test(result.stderr);
     const fallbackCodec = missing
-      ? (await sniffContainerCodec(filePath)) ?? EXTENSION_DEFAULT_CODEC[ext]
+      ? await sniffContainerCodec(filePath)
       : undefined;
     if (fallbackCodec) return { codec: fallbackCodec, ext };
     throw new Error("audio validation failed");

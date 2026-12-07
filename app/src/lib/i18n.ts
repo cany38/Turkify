@@ -249,6 +249,8 @@ export interface Messages {
     shareServerBatteryHint: string;
     shareServerFailed: string;
     shareServerSettingsFailed: (p: { error: string }) => string;
+    shareServerBackgroundNote: string;
+    shareServerStoppedNote: string;
     codecStorageError: string;
     devicesSaveFailed: string;
     devicesSaveFailedWithReason: (p: { reason: string }) => string;
@@ -937,8 +939,8 @@ const TR: Messages = {
     shareServerBatteryHint: "Aktarım sürerken bu telefonu kilitleyebilirsin; paylaşım bildirimi açık kaldığı sürece devam eder.",
     shareServerFailed: "Paylaşım açılamadı.",
     shareServerSettingsFailed: ({ error }) => `Anahtar ve ayarlar paylaşılamadı: ${error}`,
-      "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
-      "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
+    shareServerBackgroundNote: "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
+    shareServerStoppedNote: "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
   },
   playlistView: {
     fallbackTitle: "Liste",
@@ -1615,8 +1617,8 @@ const EN: Messages = {
     shareServerBatteryHint: "You can lock this phone while the transfer runs; it continues as long as the sharing notification is up.",
     shareServerFailed: "Sharing could not be started.",
     shareServerSettingsFailed: ({ error }) => `Your key and settings could not be shared: ${error}`,
-      "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
-      "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
+    shareServerBackgroundNote: "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
+    shareServerStoppedNote: "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
   },
   playlistView: {
     fallbackTitle: "Playlist",
@@ -2281,8 +2283,8 @@ const AZ: Messages = {
     shareServerBatteryHint: "Köçürmə gedərkən telefonu kilidləyə bilərsən; paylaşım bildirişi açıq qaldıqca davam edir.",
     shareServerFailed: "Paylaşım açıla bilmədi.",
     shareServerSettingsFailed: ({ error }) => `Açar və ayarlar paylaşıla bilmədi: ${error}`,
-      "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
-      "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
+    shareServerBackgroundNote: "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
+    shareServerStoppedNote: "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
   },
   playlistView: {
     fallbackTitle: "Pleylist",

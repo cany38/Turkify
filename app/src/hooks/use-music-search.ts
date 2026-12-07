@@ -124,8 +124,8 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       } catch {
         throw new Error(tRef.current.search.invalidResponse);
       }
+      if (controller.signal.aborted || abortRef.current !== controller || activeQueryRef.current !== trimmed) return;
       if (!res.ok) {
-        if (controller.signal.aborted) return;
         setNeedsYoutubeKey(data.needsYoutubeKey === true);
         setError(tRef.current.search.failed);
         setResults([]);
@@ -133,7 +133,6 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
         setHasMore(false);
         return;
       }
-      if (controller.signal.aborted) return;
       setResults(data.results);
       nextSpotifyOffsetRef.current = data.nextSpotifyOffset;
       nextYoutubePageTokenRef.current = data.nextYoutubePageToken;
@@ -145,6 +144,7 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       setHasSearched(true);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
+      if (abortRef.current !== controller || activeQueryRef.current !== trimmed) return;
       setError(err instanceof Error && err.message ? err.message : tRef.current.search.unknownError);
       setResults([]);
       setNeedsYoutubeKey(false);
@@ -171,6 +171,10 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
     const requestedYoutube = Boolean(nextToken);
     const controller = new AbortController();
     loadMoreAbortRef.current = controller;
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      loadMoreAbortRef.current === controller &&
+      activeQueryRef.current === activeQuery;
     try {
       const headers: Record<string, string> = {};
       if (youtubeApiKeyRef.current) {
@@ -188,13 +192,13 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       try {
         data = (raw ? JSON.parse(raw) : {}) as SearchApiResponse & { error?: string };
       } catch {
-        if (controller.signal.aborted) return;
+        if (!isCurrent()) return;
         // The cursor stays put; only an explicit retry (or a new query) may
         // send the request again.
         setLoadMoreError(tRef.current.search.invalidResponse);
         return;
       }
-      if (controller.signal.aborted) return;
+      if (!isCurrent()) return;
       // Page two carries the same provider metadata as page one. Keep earlier
       // provider warnings when this page has no fresher one for that provider.
       setWarnings((previous) => mergeProviderWarnings(previous, data.errors ?? []));
@@ -225,12 +229,15 @@ export function useMusicSearch(youtubeKey: YoutubeKey | null, sources = "spotify
       setHasMore(data.nextSpotifyOffset !== undefined || !!data.nextYoutubePageToken);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return;
+      if (!isCurrent()) return;
       // A paging error never corrupts the pool or the cursor; the sentinel
       // stops until the user explicitly retries or starts a new search.
       setLoadMoreError(tRef.current.search.unknownError);
     } finally {
-      loadingMoreRef.current = false;
-      setIsLoadingMore(false);
+      if (loadMoreAbortRef.current === controller) {
+        loadingMoreRef.current = false;
+        setIsLoadingMore(false);
+      }
     }
   }, [sources]);
 
