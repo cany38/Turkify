@@ -259,24 +259,6 @@ export interface Messages {
     transferExportSteps: string;
     transferExportKeysWarning: string;
     transferExportUnavailable: string;
-    serverTitle: string;
-    serverDescription: string;
-    serverRunning: string;
-    serverStopped: string;
-    serverAddress: string;
-    serverUptime: string;
-    serverVersion: (p: { version: string }) => string;
-    serverStop: string;
-    serverStopTitle: string;
-    serverStopMessage: string;
-    serverStopConfirm: string;
-    serverCancel: string;
-    serverStopping: string;
-    serverUnreachable: string;
-    serverJustNow: string;
-    serverUptimeMinutes: (p: { count: number }) => string;
-    serverUptimeHours: (p: { count: number }) => string;
-    serverUptimeDays: (p: { count: number }) => string;
     codecStorageError: string;
     devicesSaveFailed: string;
     devicesSaveFailedWithReason: (p: { reason: string }) => string;
@@ -935,26 +917,8 @@ const TR: Messages = {
       "Dosyayı AirDrop, iCloud Drive ya da başka bir yolla iPhone'a gönderip Dosyalar'a kaydet. Sonra iPhone'daki Turkify'da Ayarlar → Cihazlar → Bilgisayardan içe aktar'ı seç.",
     transferExportKeysWarning: "Dosyada API anahtarların açık olarak durur. Kimseyle paylaşma, içe aktardıktan sonra sil.",
     transferExportUnavailable: "Aktarım bilgisi alınamadı.",
-    serverTitle: "Sunucu",
-    serverDescription:
       "Müziklerin bu bilgisayardaki Turkify sunucusundan gelir. Pencere görmezsin; her şey arka planda çalışır.",
-    serverRunning: "Çalışıyor",
-    serverStopped: "Durdu",
-    serverAddress: "Adres",
-    serverUptime: "Çalışma süresi",
-    serverVersion: (p) => `Sürüm ${p.version}`,
-    serverStop: "Sunucuyu durdur",
-    serverStopTitle: "Sunucu durdurulsun mu?",
-    serverStopMessage:
       "Müzik çalma durur ve uygulama açılmaz. Tekrar açmak için Turkify kısayolunu çalıştırman gerekir.",
-    serverStopConfirm: "Evet, durdur",
-    serverCancel: "Vazgeç",
-    serverStopping: "Durduruluyor…",
-    serverUnreachable: "Sunucuya ulaşılamıyor",
-    serverJustNow: "az önce başladı",
-    serverUptimeMinutes: (p) => `${p.count} dk`,
-    serverUptimeHours: (p) => `${p.count} sa`,
-    serverUptimeDays: (p) => `${p.count} gün`,
   },
   playlistView: {
     fallbackTitle: "Liste",
@@ -1598,26 +1562,8 @@ const EN: Messages = {
       "Send the file to the iPhone with AirDrop, iCloud Drive or any other route and save it in Files. Then in Turkify on the iPhone choose Settings → Devices → Import from computer.",
     transferExportKeysWarning: "The file holds your API keys in plain text. Do not share it, and delete it after importing.",
     transferExportUnavailable: "Could not read transfer details.",
-    serverTitle: "Server",
-    serverDescription:
       "Your music comes from the Turkify server on this computer. You never see a window; everything runs in the background.",
-    serverRunning: "Running",
-    serverStopped: "Stopped",
-    serverAddress: "Address",
-    serverUptime: "Uptime",
-    serverVersion: (p) => `Version ${p.version}`,
-    serverStop: "Stop the server",
-    serverStopTitle: "Stop the server?",
-    serverStopMessage:
       "Playback stops and the app will not open. To start again, run the Turkify shortcut.",
-    serverStopConfirm: "Yes, stop",
-    serverCancel: "Cancel",
-    serverStopping: "Stopping…",
-    serverUnreachable: "Cannot reach the server",
-    serverJustNow: "just started",
-    serverUptimeMinutes: (p) => `${p.count} min`,
-    serverUptimeHours: (p) => `${p.count} h`,
-    serverUptimeDays: (p) => `${p.count} d`,
   },
   playlistView: {
     fallbackTitle: "Playlist",
@@ -2249,26 +2195,8 @@ const AZ: Messages = {
       "Faylı AirDrop, iCloud Drive və ya başqa yolla iPhone-a göndərib Fayllar-da saxlayın. Sonra iPhone-dakı Turkify-da Ayarlar → Cihazlar → Kompyuterdən idxal et seçin.",
     transferExportKeysWarning: "Faylda API açarlarınız açıq şəkildə saxlanılır. Heç kimlə paylaşmayın, idxaldan sonra silin.",
     transferExportUnavailable: "Köçürmə məlumatı alına bilmədi.",
-    serverTitle: "Server",
-    serverDescription:
       "Mahnılarınız bu kompüterdəki Turkify serverindən gəlir. Heç bir pəncərə görmürsünüz; hər şey arxada işləyir.",
-    serverRunning: "İşləyir",
-    serverStopped: "Dayanıb",
-    serverAddress: "Ünvan",
-    serverUptime: "İşləmə müddəti",
-    serverVersion: (p) => `Versiya ${p.version}`,
-    serverStop: "Serveri dayandır",
-    serverStopTitle: "Server dayandırılsın?",
-    serverStopMessage:
       "Musiqi dayanır və tətbiq açılmır. Yenidən başlatmaq üçün Turkify qısayolunu işlədin.",
-    serverStopConfirm: "Bəli, dayandır",
-    serverCancel: "Ləğv et",
-    serverStopping: "Dayandırılır…",
-    serverUnreachable: "Serverə çatmaq olmur",
-    serverJustNow: "indi başlayıb",
-    serverUptimeMinutes: (p) => `${p.count} dəq`,
-    serverUptimeHours: (p) => `${p.count} saat`,
-    serverUptimeDays: (p) => `${p.count} gün`,
   },
   playlistView: {
     fallbackTitle: "Pleylist",
