@@ -152,7 +152,7 @@ export function YoutubeLinkSearch({ enabled, youtubeKey, audioFormat, downloaded
         <label htmlFor="youtube-link-input" className="sr-only">{t.inputLabel}</label>
         <input
           id="youtube-link-input"
-          type="text"
+          type="url"
           inputMode="url"
           value={value}
           onChange={(event) => {

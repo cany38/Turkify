@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { buildDiscoverBlocks, dedupeBySong, selectDiscoverShortSide } from "../src/lib/discover";
+import { buildDiscoverBlocks, dedupeBySong, hasUsableItems, hasUsableYoutubeTracks, needsSongSeedSearch, selectDiscoverShortSide } from "../src/lib/discover";
 import type { ExternalTrack } from "../src/lib/types";
 
 function tracks(prefix: string, count: number): ExternalTrack[] {
@@ -69,4 +69,22 @@ test("an enabled but empty side gets the next page before the non-empty side", (
   expect(selectDiscoverShortSide([], [1, 2], { videos: true, songs: true })).toBe("videos");
   expect(selectDiscoverShortSide([1, 2], [], { videos: true, songs: true })).toBe("songs");
   expect(selectDiscoverShortSide([], [1, 2], { videos: false, songs: true })).toBe("songs");
+});
+
+test("an empty or failed provider answer never counts as a usable seed search", () => {
+  expect(hasUsableItems({ status: "fulfilled", value: [] })).toBe(false);
+  expect(hasUsableItems({ status: "rejected", reason: new Error("no") })).toBe(false);
+  expect(hasUsableItems({ status: "fulfilled", value: [tracks("one", 1)[0]] })).toBe(true);
+  expect(hasUsableYoutubeTracks({ status: "fulfilled", value: { tracks: [] } })).toBe(false);
+  const podcast = { ...tracks("pod", 1)[0], podcast: true };
+  expect(hasUsableYoutubeTracks({ status: "fulfilled", value: { tracks: [podcast] } }, (track) => !track.podcast)).toBe(false);
+  expect(hasUsableYoutubeTracks({ status: "fulfilled", value: { tracks: [tracks("song", 1)[0]] } }, (track) => !track.podcast)).toBe(true);
+});
+
+test("a song seed stays retryable until every wanted provider covered it", () => {
+  const both = { spotify: true, youtube: true };
+  expect(needsSongSeedSearch("artist", both, { spotify: new Set(["artist"]), youtube: new Set(["artist"]) })).toBe(false);
+  expect(needsSongSeedSearch("artist", both, { spotify: new Set(["artist"]), youtube: new Set() })).toBe(true);
+  expect(needsSongSeedSearch("artist", both, { spotify: new Set(), youtube: new Set(["artist"]) })).toBe(true);
+  expect(needsSongSeedSearch("artist", { spotify: true, youtube: false }, { spotify: new Set(["artist"]), youtube: new Set() })).toBe(false);
 });
