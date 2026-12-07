@@ -8,6 +8,23 @@ export interface DiscoverBlock {
 }
 
 /**
+ * Which side of the feed the next page should fill. An enabled but empty side
+ * has paging rights too; otherwise its first failed request would stay
+ * invisible until the other side ran dry.
+ */
+export function selectDiscoverShortSide(
+  videos: readonly unknown[],
+  songs: readonly unknown[],
+  more: { videos: boolean; songs: boolean },
+): "videos" | "songs" {
+  if (more.videos && videos.length === 0) return "videos";
+  if (more.songs && songs.length === 0) return "songs";
+  if (videos.length === 0) return "songs";
+  if (songs.length === 0) return "videos";
+  return 3 * videos.length <= 2 * songs.length ? "videos" : "songs";
+}
+
+/**
  * Splits `items` into blocks of `size`, dropping a row that does not fill so
  * the two-row pattern never breaks. A list too short to fill even one row is
  * handled by the caller, which shows it rather than an empty feed.
@@ -172,7 +189,7 @@ function normalizeTitle(title: string): string {
  * Song" then folds like Spotify's "Song" by "A, B".
  */
 function stripArtistPrefix(title: string, names: string[]): string {
-  const segment = title.match(/^(.*?)\s+[-–—]\s+(.+)$/);
+  const segment = title.match(/^(.*?)\s+[-–\u2014]\s+(.+)$/);
   if (!segment) return title;
   const head = segment[1] ?? "";
   const rest = segment[2] ?? "";

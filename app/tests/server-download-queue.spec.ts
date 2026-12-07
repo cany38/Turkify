@@ -110,3 +110,10 @@ test("lets a codec slot overtake normal work that is only waiting for pacing", a
 
   expect(order).toEqual(["codec", "normal-next"]);
 });
+
+test("progress and destination lines are not enforcement signals", () => {
+  expect(isYoutubeEnforcementSignal("[download] Destination: Rate Limit.m4a")).toBe(false);
+  expect(isYoutubeEnforcementSignal("[download] 429.0KiB/s")).toBe(false);
+  expect(isYoutubeEnforcementSignal("[download] 429 bytes")).toBe(false);
+  expect(isYoutubeEnforcementSignal("ERROR: HTTP Error 429: Too Many Requests")).toBe(true);
+});

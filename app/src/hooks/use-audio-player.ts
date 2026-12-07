@@ -40,6 +40,7 @@ import {
   type QueueState,
 } from "../lib/play-queue";
 import { cancelAllFormatWork } from "../lib/format-queue";
+import { createTrackedTimeout, type TrackedTimeout } from "../lib/tracked-timeout";
 import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, remapListeningHistoryKeys, type ListeningEntry, type ListeningHistory } from "../lib/listening-history";
 import { addYearlyListen, addYearlyNonMusicSeconds, addYearlySeconds, loadWrappedYearly, remapWrappedYearlyKeys, saveWrappedYearly } from "../lib/wrapped";
 import {
@@ -259,6 +260,29 @@ export function getPlayableUrl(track: Track | null | undefined): string | undefi
 export function canPlayTrack(track: Track | null | undefined): boolean {
   const url = getPlayableUrl(track);
   return typeof url === "string" && url.length > 0;
+}
+
+export interface SeekPlan {
+  position: number;
+  /** False while the element has no duration yet; the caller must queue it. */
+  applyToElement: boolean;
+}
+
+/**
+ * Plans a user seek. A stream whose metadata has not arrived has no finite
+ * duration, but the requested position is still meaningful: keep it for the
+ * metadata/attach path instead of dropping it.
+ */
+export function planSeek(
+  seconds: number,
+  elementDuration: number,
+  trackDuration: number | undefined,
+): SeekPlan | null {
+  if (!Number.isFinite(seconds)) return null;
+  const elementReady = Number.isFinite(elementDuration) && elementDuration > 0;
+  const max = elementReady ? elementDuration : (trackDuration ?? 0);
+  const position = max > 0 ? Math.max(0, Math.min(seconds, max)) : Math.max(0, seconds);
+  return { position, applyToElement: elementReady };
 }
 
 /**
@@ -734,6 +758,7 @@ export function useAudioPlayer(options: Options = {}) {
   const currentRef = useRef<Track | null>(null);
   const currentTimeRef = useRef(0);
   const pendingSeekRef = useRef<number | null>(null);
+  const delayedToggleRef = useRef<TrackedTimeout | null>(null);
   const loadedTrackIdRef = useRef<string | null>(null);
   const persistedTimeBucketRef = useRef(-1);
   const restoredSessionRef = useRef(false);
@@ -801,6 +826,7 @@ export function useAudioPlayer(options: Options = {}) {
   const [playerError, setPlayerError] = useState<string | null>(null);
   /** Remote source address resolving: audio has not started but there is no error either. */
   const [isResolving, setIsResolving] = useState(false);
+  const isResolvingRef = useRef(false);
   // First render is always DEFAULT_REMIX (hydration safety); the stored value
   // is read async after mount and applied.
   const [remix, setRemixState] = useState<RemixSettings>(DEFAULT_REMIX);
@@ -977,6 +1003,7 @@ export function useAudioPlayer(options: Options = {}) {
     requestRef.current += 1;
     resolveAbortRef.current?.abort();
     resolveAbortRef.current = null;
+    isResolvingRef.current = false;
     setIsResolving(false);
     cancelAllFormatWork();
     const el = audioRef.current;
@@ -1042,8 +1069,13 @@ export function useAudioPlayer(options: Options = {}) {
     return interleaveSuggestions(context, suggestions);
   }, []);
 
+  const cancelDelayedToggle = useCallback(() => {
+    delayedToggleRef.current?.cancel();
+  }, []);
+
   const startPlayback = useCallback((track: Track, nextQueue: Track[], startAt = 0) => {
     if (dataDeletedRef.current) return;
+    cancelDelayedToggle();
     // A fade-out in flight must not pause the track that starts now.
     cancelPendingPause(pendingPauseRef);
     listeningSessionRef.current = { seconds: 0, counted: false, started: false };
@@ -1071,6 +1103,7 @@ export function useAudioPlayer(options: Options = {}) {
     // too, and the new track never queues behind it.
     resolveAbortRef.current?.abort();
     resolveAbortRef.current = null;
+    isResolvingRef.current = false;
     setIsResolving(false);
     cancelAllFormatWork();
     const url = getPlayableUrl(track);
@@ -1110,6 +1143,8 @@ export function useAudioPlayer(options: Options = {}) {
 
     const attachAndPlay = () => {
     try {
+      window.clearTimeout(graphSuspendTimerRef.current);
+      const ctx = audioCtxRef.current;
       // Before switching sources the pipeline resets fully: when the old load
       // hangs half-done/stalled, the browser can silently reject the new src
       // (stuck at readyState 0). Empty src + load() drops the old state for sure.
@@ -1140,34 +1175,51 @@ export function useAudioPlayer(options: Options = {}) {
         // handleLoadedMetadata applies the stored position once metadata lands.
       }
       expectingPlayRef.current = true;
-      const promise = el.play();
-      if (promise && typeof promise.catch === "function") {
-        promise.catch((err: unknown) => {
-          // Stale event: when we already moved to another track, write no error.
-          if (requestRef.current !== myRequest) return;
-          expectingPlayRef.current = false;
-          const name = getPlayErrorName(err);
-          if (name === "AbortError") return;
-          if (name === "NotSupportedError") {
-            if (retryStreamOnceRef.current(track)) return;
+      const executePlay = () => {
+        const promise = el.play();
+        if (promise && typeof promise.catch === "function") {
+          promise.catch((err: unknown) => {
+            // Stale event: when we already moved to another track, write no error.
+            if (requestRef.current !== myRequest) return;
+            expectingPlayRef.current = false;
+            const name = getPlayErrorName(err);
+            if (name === "AbortError") return;
+            if (name === "NotSupportedError") {
+              if (retryStreamOnceRef.current(track)) return;
+              setIsPlaying(false);
+              setPlayerError(getUnplayableMessage(track, errorsRef.current));
+              return;
+            }
+            // A source error (handleError) already present must not be
+            // overwritten with the generic message.
+            try {
+              if (el.error) return;
+            } catch {
+              // ignore
+            }
             setIsPlaying(false);
-            setPlayerError(getUnplayableMessage(track, errorsRef.current));
-            return;
-          }
-          // A source error (handleError) already present must not be
-          // overwritten with the generic message.
-          try {
-            if (el.error) return;
-          } catch {
-            // ignore
-          }
-          setIsPlaying(false);
-          setPlayerError(
-            name === "NotAllowedError"
-              ? errorsRef.current.blocked
-              : errorsRef.current.startFailed,
-          );
-        });
+            setPlayerError(
+              name === "NotAllowedError"
+                ? errorsRef.current.blocked
+                : errorsRef.current.startFailed,
+            );
+          });
+        }
+      };
+
+      if (ctx && ctx.state === "suspended") {
+        ctx.resume()
+          .then(() => {
+            if (requestRef.current === myRequest) {
+              rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
+              executePlay();
+            }
+          })
+          .catch(() => {
+            if (requestRef.current === myRequest) executePlay();
+          });
+      } else {
+        executePlay();
       }
       } catch {
       if (requestRef.current !== myRequest) return;
@@ -1191,6 +1243,7 @@ export function useAudioPlayer(options: Options = {}) {
       }
       const controller = new AbortController();
       resolveAbortRef.current = controller;
+      isResolvingRef.current = true;
       setIsResolving(true);
       // Badge probes must not start new yt-dlp runs meanwhile; the user is
       // waiting for sound, not a codec label.
@@ -1229,7 +1282,10 @@ export function useAudioPlayer(options: Options = {}) {
         .finally(() => {
           releasePriority();
           if (resolveAbortRef.current === controller) resolveAbortRef.current = null;
-          if (requestRef.current === myRequest) setIsResolving(false);
+          if (requestRef.current === myRequest) {
+            isResolvingRef.current = false;
+            setIsResolving(false);
+          }
         });
       return;
     }
@@ -1513,15 +1569,14 @@ export function useAudioPlayer(options: Options = {}) {
       applySpeedToElement(el, remixRef.current.speed, isVideoTrack(currentRef.current));
       const ctx = audioCtxRef.current;
       if (ctx && ctx.state !== "closed") {
-        try {
-          void ctx.resume().catch(() => {
-            // ignore
-          });
-        } catch {
-          // ignore
+        if (ctx.state === "suspended") {
+          void ctx.resume().then(() => {
+            rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
+          }).catch(() => {});
+        } else {
+          // A faded pause left the fade gain at zero.
+          rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
         }
-        // A faded pause left the fade gain at zero.
-        rampFadeGain(ctx, fadeGainRef.current, 1, RESUME_FADE_MS);
       }
       setIsPlaying(true);
       const track = currentRef.current;
@@ -1532,6 +1587,10 @@ export function useAudioPlayer(options: Options = {}) {
       setIsPlaying(false);
       const track = currentRef.current;
       if (track) persistPlaybackSession(dataDeletedRef, track, contextKeyRef.current, currentTimeRef.current);
+      if (isResolvingRef.current) {
+        window.clearTimeout(graphSuspendTimerRef.current);
+        return;
+      }
       // A paused element still feeds a running AudioContext, which keeps an
       // output stream open. Android then reports "playing" over Bluetooth and
       // the headset's next tap arrives as PAUSE. Suspending closes the stream;
@@ -1925,6 +1984,7 @@ export function useAudioPlayer(options: Options = {}) {
       standalone = false,
     ) => {
       if (dataDeletedRef.current) return;
+      cancelDelayedToggle();
       const start = tracks.find((t) => t.id === startId);
       if (!start) return;
       fallbackQueueRef.current = fallbackTracks;
@@ -1944,6 +2004,7 @@ export function useAudioPlayer(options: Options = {}) {
         requestRef.current += 1;
         resolveAbortRef.current?.abort();
         resolveAbortRef.current = null;
+        isResolvingRef.current = false;
         setIsResolving(false);
         cancelAllFormatWork();
         loadedTrackIdRef.current = null;
@@ -2188,6 +2249,7 @@ export function useAudioPlayer(options: Options = {}) {
 
   const toggle = useCallback(() => {
     if (dataDeletedRef.current) return;
+    cancelDelayedToggle();
     const el = audioRef.current;
     const track = currentRef.current;
     if (!el || !track) return;
@@ -2244,19 +2306,44 @@ export function useAudioPlayer(options: Options = {}) {
     }
   }, [ensureAudioGraph, startPlayback]);
 
+  /**
+   * Runs a toggle after a delay, but only if nothing else takes over playback
+   * first. A new play action or a playing/track state change cancels it.
+   */
+  const scheduleDelayedToggle = useCallback((delayMs: number) => {
+    if (!delayedToggleRef.current) {
+      delayedToggleRef.current = createTrackedTimeout<number>(
+        (callback, ms) => window.setTimeout(callback, ms),
+        (handle) => window.clearTimeout(handle),
+      );
+    }
+    delayedToggleRef.current.schedule(() => {
+      toggle();
+    }, delayMs);
+  }, [toggle]);
+
+  useEffect(() => {
+    cancelDelayedToggle();
+  }, [isPlaying, currentTrack?.id, cancelDelayedToggle]);
+
+  useEffect(() => () => cancelDelayedToggle(), [cancelDelayedToggle]);
+
   const seekTo = useCallback((seconds: number) => {
     if (dataDeletedRef.current) return;
     const el = audioRef.current;
-    if (!el || !Number.isFinite(el.duration)) return;
-    const max = el.duration;
-    const clamped = Math.max(0, Math.min(seconds, max || 0));
-    pendingSeekRef.current = clamped;
+    if (!el) return;
+    const track = currentRef.current;
+    if (!track && !(Number.isFinite(el.duration) && el.duration > 0)) return;
+    const plan = planSeek(seconds, el.duration, track?.duration);
+    if (!plan) return;
+    const { position, applyToElement } = plan;
+    pendingSeekRef.current = position;
+    currentTimeRef.current = position;
+    setCurrentTime(position);
+    if (track) persistPlaybackSession(dataDeletedRef, track, contextKeyRef.current, position);
+    if (!applyToElement) return;
     try {
-      el.currentTime = clamped;
-      currentTimeRef.current = clamped;
-      setCurrentTime(clamped);
-      const track = currentRef.current;
-      if (track) persistPlaybackSession(dataDeletedRef, track, contextKeyRef.current, clamped);
+      el.currentTime = position;
     } catch {
       // pass silently when seeking is unsupported
     }
@@ -3023,6 +3110,8 @@ export function useAudioPlayer(options: Options = {}) {
     playTracks,
     toggle,
     seekTo,
+    scheduleDelayedToggle,
+    cancelDelayedToggle,
     setVolume,
     toggleMute,
     playNext,

@@ -85,9 +85,9 @@ test("only the native iOS shell is an update host", () => {
   ).toBe(false);
 });
 
-test("the startup check keeps the shipped 15 second delay", () => {
-  expect(UPDATE_START_DELAY_MS).toBe(15_000);
-  expect(updateCheckDelayMs("?update-check-now=1", false)).toBe(15_000);
+test("the startup check waits about 2 seconds", () => {
+  expect(UPDATE_START_DELAY_MS).toBe(2_000);
+  expect(updateCheckDelayMs("?update-check-now=1", false)).toBe(2_000);
   expect(updateCheckDelayMs("?update-check-now=1", true)).toBe(0);
 });
 

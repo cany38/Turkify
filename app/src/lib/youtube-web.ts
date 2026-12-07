@@ -1,4 +1,4 @@
-import type { YoutubeTrack } from "./types";
+import type { YoutubeTrack } from "./types.ts";
 
 /**
  * YouTube search and video lookup without the Data API.

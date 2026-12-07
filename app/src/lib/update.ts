@@ -22,7 +22,7 @@ export const IOS_MANIFEST_URL =
 export const RELEASES_URL = "https://github.com/cany38/Turkify/releases/latest";
 
 /** The one automatic check runs this long after the app comes up. */
-export const UPDATE_START_DELAY_MS = 15_000;
+export const UPDATE_START_DELAY_MS = 2_000;
 
 export interface UpdateStatus {
   current: string;
@@ -33,6 +33,8 @@ export interface UpdateStatus {
   /** CFBundleVersion advertised by ios.json. */
   versionCode: number | null;
   notes: string | null;
+  /** Localized release notes keyed by locale, with `notes` as the fallback. */
+  notesI18n: Record<string, string> | null;
   date: string | null;
   /** Official release page validated by the native side. */
   url: string | null;
@@ -48,6 +50,14 @@ function text(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function localizedNotes(value: unknown): Record<string, string> | null {
+  if (!isRecord(value)) return null;
+  const entries = Object.entries(value)
+    .map(([locale, note]) => [locale, text(note)] as const)
+    .filter((entry): entry is readonly [string, string] => entry[1] !== null);
+  return entries.length > 0 ? Object.fromEntries(entries) : null;
 }
 
 function positiveInt(value: unknown): number | null {
@@ -111,6 +121,7 @@ export function parseUpdateStatus(value: unknown): UpdateStatus | null {
     version,
     versionCode,
     notes: text(value.notes),
+    notesI18n: localizedNotes(value.notes_i18n),
     date: text(value.date),
     url,
     supported: value.supported,

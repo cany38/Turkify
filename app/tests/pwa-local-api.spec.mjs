@@ -173,3 +173,48 @@ test("PWA local API accepts wide audio formats and chunked video uploads", async
   assert.equal(mp4Item.video, true);
   assert.equal(mp4Item.size, 7);
 });
+
+test("PWA local API deletes video files together with their metadata records", async () => {
+  const localApi = await loadLocalApi();
+  for (const ext of ["mp4", "mkv", "mov", "webm"]) {
+    const repository = createMemoryRepository();
+    const runtimeFetch = localApi?.createPwaRuntimeFetch(
+      async () => new Response("unexpected server request", { status: 500 }),
+      repository,
+      { createObjectUrl: () => `blob:pwa/clip.${ext}` },
+    );
+    assert.equal(typeof runtimeFetch, "function");
+    const fileName = `clip.${ext}`;
+    const saved = await runtimeFetch(
+      `https://turkify.example/api/media/save?name=${fileName}&video=1`,
+      { method: "POST", body: new Blob([new Uint8Array(32)], { type: "video/mp4" }) },
+    );
+    assert.equal(saved.status, 200);
+    const stored = (await repository.list())[0];
+    stored.meta = {
+      title: "Clip",
+      artist: "Camera",
+      album: "Videos",
+      duration: 1,
+      video: true,
+    };
+
+    const before = await (await runtimeFetch("https://turkify.example/api/media/list")).json();
+    assert.equal(before.length, 1);
+    assert.equal(before[0].fileName, fileName);
+    if (ext === "mp4") assert.equal(before[0].video, true);
+
+    const removed = await runtimeFetch("https://turkify.example/api/media/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName }),
+    });
+    assert.equal(removed.status, 200);
+    assert.deepEqual(await removed.json(), { deleted: true });
+    assert.deepEqual(await repository.list(), []);
+    assert.deepEqual(
+      await (await runtimeFetch("https://turkify.example/api/media/list")).json(),
+      [],
+    );
+  }
+});

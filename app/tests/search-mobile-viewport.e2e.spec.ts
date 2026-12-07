@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const APP_URL = process.env.TURKIFY_E2E_URL ?? process.env.TURKIFY_TEST_URL ?? "http://localhost:3404";
+const APP_URL = process.env.TURKIFY_E2E_URL ?? process.env.TURKIFY_TEST_URL ?? `http://localhost:${process.env.TURKIFY_TEST_PORT ?? "3404"}`;
 
 test.use({
   serviceWorkers: "block",
@@ -146,4 +146,39 @@ test("youtube link box has no purple backlight, matches #121212 background, and 
   expect(styles.formBg).toBe("rgb(18, 18, 18)");
   expect(styles.formShadow).toBe("none");
   expect(styles.placeholderColor).toBe(styles.searchPlaceholderColor);
+});
+
+test("pinch zoom does not hide the mobile chrome while search is focused", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.clear();
+    localStorage.setItem("turkify:locale:v1", "en");
+  });
+  await page.route("**/api/library", (route) => route.fulfill({ status: 200, json: { state: null } }));
+  await page.route("**/api/media/list", (route) => route.fulfill({ status: 200, json: [] }));
+  await page.route("**/api/suggest**", (route) => route.fulfill({
+    status: 200,
+    json: { suggestions: [] },
+  }));
+  await page.route("**/api/search**", (route) => route.fulfill({ status: 200, json: { results: [] } }));
+
+  await page.goto(APP_URL);
+  await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
+  const mobileNav = page.getByRole("navigation", { name: "Mobile navigation" });
+  const playerRegion = page.getByRole("region", { name: "Player" });
+  await mobileNav.getByRole("button", { name: "Search", exact: true }).click();
+  const input = page.locator("#search-input");
+  await input.focus();
+  await expect(page.locator("header")).toBeVisible();
+  await expect(mobileNav).toBeVisible();
+  await expect(playerRegion).toBeVisible();
+
+  const client = await page.context().newCDPSession(page);
+  await client.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+  await expect.poll(() => page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeGreaterThan(1.01);
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+
+  await expect(page.locator("header")).toBeVisible();
+  await expect(mobileNav).toBeVisible();
+  await expect(playerRegion).toBeVisible();
+  await client.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
 });

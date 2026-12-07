@@ -1,7 +1,10 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import type { YtVerifyEvent } from "../../../../lib/youtube-verify";
+import { readBodyWithinLimit } from "../../../../lib/body-limit";
 
 export const dynamic = "force-dynamic";
+
+const MAX_BODY_BYTES = 64 * 1024;
 
 const VIDEOS_URL = "https://www.googleapis.com/youtube/v3/videos";
 /** A hung Google endpoint must not hold the verification stream open. */
@@ -46,8 +49,12 @@ function describeKeyError(status: number, body: string): string {
 
 export async function POST(request: NextRequest) {
   let apiKey = "";
+  const raw = await readBodyWithinLimit(request, MAX_BODY_BYTES);
+  if (raw === null) {
+    return NextResponse.json({ error: "Istek govdesi cok buyuk." }, { status: 413 });
+  }
   try {
-    const body = (await request.json()) as { apiKey?: unknown };
+    const body = JSON.parse(raw) as { apiKey?: unknown };
     if (typeof body.apiKey === "string") apiKey = body.apiKey.trim();
   } catch {
     // A broken body trips the empty check below.

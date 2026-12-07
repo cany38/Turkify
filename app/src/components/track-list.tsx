@@ -1,9 +1,10 @@
 ﻿"use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ExternalTrack, LocalTrack, Playlist, Track } from "../lib/types";
 import { formatDuration } from "../data/tracks";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
+import { resolvePlaylistMembership } from "./playlist-panel";
 import { CheckIcon, CloseIcon, DownloadIcon, HeartIcon, PlusIcon, TrashIcon , PodcastBadge, SpotifyLogo, YoutubeLogo } from "./icons";
 import { useI18n } from "./locale-provider";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -44,6 +45,10 @@ interface TrackListProps {
   isPlaying: boolean;
   playlists: Playlist[];
   emptyMessage: string;
+  /** Shows a loading skeleton while the disk library is scanned. */
+  isLoading?: boolean;
+  /** Resolved playlist sizes from the library; raw ids can include stale aliases. */
+  playlistTrackCounts?: Map<string, number>;
   /** Playlist mode: trash removes from that playlist only, no confirmation. */
   showRemove?: { playlistId: string };
   /** Hides the row's trash (the liked list removes via the heart); the long-press menu still offers delete. */
@@ -62,6 +67,8 @@ export function TrackList({
   currentTrackId,
   playlists,
   emptyMessage,
+  isLoading = false,
+  playlistTrackCounts,
   showRemove,
   hideRemove,
   onPlay,
@@ -80,6 +87,55 @@ export function TrackList({
   const [pendingRemove, setPendingRemove] = useState<Track | null>(null);
   const [visibleFormatIds, setVisibleFormatIds] = useState<string[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
+  const scrollPosRef = useRef<number | null>(null);
+  const prevTrackCountRef = useRef(tracks.length);
+
+  // Removing a row shortens the document; keep the viewport where the user
+  // was instead of letting the browser jump towards the top.
+  useEffect(() => {
+    if (tracks.length < prevTrackCountRef.current && scrollPosRef.current !== null) {
+      const targetY = scrollPosRef.current;
+      scrollPosRef.current = null;
+      requestAnimationFrame(() => {
+        window.scrollTo({ top: targetY, behavior: "instant" as ScrollBehavior });
+      });
+    }
+    prevTrackCountRef.current = tracks.length;
+  }, [tracks.length]);
+
+  const preserveScrollAndExecute = useCallback((action: () => void, blurActive = true) => {
+    scrollPosRef.current = window.scrollY || document.documentElement.scrollTop;
+    if (blurActive && listRef.current?.contains(document.activeElement)) {
+      (document.activeElement as HTMLElement)?.blur();
+    }
+    action();
+  }, []);
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+  const pickerReturnFocusRef = useRef<HTMLElement | null>(null);
+  const pickerWasOpen = useRef(false);
+
+  // Opening the picker moves focus into it; closing returns it to the row's
+  // plus button when the picker was opened from there.
+  useEffect(() => {
+    if (pickerFor !== null) {
+      pickerWasOpen.current = true;
+      const frame = requestAnimationFrame(() => {
+        pickerRef.current
+          ?.querySelector<HTMLElement>("button, input, [tabindex]")
+          ?.focus({ preventScroll: true });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (pickerWasOpen.current) {
+      pickerWasOpen.current = false;
+      pickerReturnFocusRef.current?.focus({ preventScroll: true });
+    }
+  }, [pickerFor]);
+
+  const closePicker = useCallback(() => {
+    setPickerFor(null);
+    setPickerMessage(null);
+  }, []);
   // Long press (phones) or right click (computers) opens the song's menu.
   const queue = useTrackQueue();
   const trackMenu = useTrackActionMenu<Track>();
@@ -145,6 +201,30 @@ export function TrackList({
     formatTargets,
     downloadTools?.audioFormat ?? DEFAULT_AUDIO_FORMAT,
   );
+
+  if (isLoading) {
+    return (
+      <ul
+        aria-label={t.trackList.listLabel}
+        aria-busy="true"
+        className="flex flex-col gap-1 py-2"
+      >
+        {Array.from({ length: 6 }, (_, index) => (
+          <li
+            key={index}
+            className="flex min-h-[64px] items-center gap-3 rounded-lg px-2 py-2 sm:px-4"
+          >
+            <span className="h-12 w-12 shrink-0 animate-pulse rounded bg-[#282828]" />
+            <span className="flex min-w-0 flex-1 flex-col gap-2">
+              <span className="h-4 w-48 max-w-[70%] animate-pulse rounded bg-[#282828]" />
+              <span className="h-3 w-32 max-w-[50%] animate-pulse rounded bg-[#202020]" />
+            </span>
+            <span className="h-3 w-10 shrink-0 animate-pulse rounded bg-[#202020]" />
+          </li>
+        ))}
+      </ul>
+    );
+  }
 
   if (tracks.length === 0) {
     return (
@@ -439,7 +519,8 @@ export function TrackList({
               </button>
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={(event) => {
+                    if (!pickerOpen) pickerReturnFocusRef.current = event.currentTarget;
                     setPickerFor(pickerOpen ? null : track.id);
                     setPickerMessage(null);
                   }}
@@ -455,9 +536,11 @@ export function TrackList({
                     type="button"
                     onClick={() => {
                       if (showRemove && onRemoveFromPlaylist) {
-                        onRemoveFromPlaylist(showRemove.playlistId, track.id);
+                        preserveScrollAndExecute(() =>
+                          onRemoveFromPlaylist(showRemove.playlistId, track.id),
+                        );
                       } else {
-                        setPendingRemove(track);
+                        preserveScrollAndExecute(() => setPendingRemove(track), false);
                       }
                     }}
                     aria-label={
@@ -486,17 +569,14 @@ export function TrackList({
                     {t.trackList.createFirst}
                   </p>
                 ) : (
-                  <div className="rounded-lg bg-[#181818] p-2">
+                  <div className="rounded-lg bg-[#181818] p-2" ref={pickerRef}>
                     <div className="flex items-center gap-2 pl-2 pr-1 pt-1">
                       <p className="min-w-0 flex-1 text-sm font-medium text-white">
                         {t.trackList.whichList}
                       </p>
                       <button
                         type="button"
-                        onClick={() => {
-                          setPickerFor(null);
-                          setPickerMessage(null);
-                        }}
+                        onClick={closePicker}
                         aria-label={t.trackList.closePicker}
                         title={t.trackList.closePicker}
                         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:bg-[#282828] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
@@ -506,18 +586,20 @@ export function TrackList({
                     </div>
                     <ul className="plk-scroll mt-1 flex max-h-64 flex-col gap-1 overflow-y-auto">
                       {playlists.map((p) => {
-                        const contains =
-                          p.trackIds.includes(track.id) ||
-                          (p.importedTracks ?? []).some((imp) => imp.id === track.id);
+                        const membership = resolvePlaylistMembership(p, track);
+                        const contains = membership.contains;
+                        const visibleCount =
+                          playlistTrackCounts?.get(p.id) ?? playlistTrackCount(p);
                         return (
                           <li key={p.id}>
                             <button
                               type="button"
                               onClick={() => {
-                                const message = onAddToPlaylist(p.id, track.id);
+                                const message = onAddToPlaylist(p.id, membership.toggleId);
                                 setPickerMessage(message);
                               }}
-                              aria-label={`${p.name} (${t.playlistPanel.trackCount({ count: playlistTrackCount(p) })})`}
+                              aria-pressed={contains}
+                              aria-label={`${p.name} (${t.playlistPanel.trackCount({ count: visibleCount })})`}
                               className="flex min-h-[56px] w-full items-center gap-3 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                             >
                               <img
@@ -531,7 +613,7 @@ export function TrackList({
                                   {p.name}
                                 </span>
                                 <span className="block text-xs text-[#B3B3B3]">
-                                  {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
+                                  {t.playlistPanel.trackCount({ count: visibleCount })}
                                 </span>
                               </span>
                               {contains ? (
@@ -583,13 +665,19 @@ export function TrackList({
             onToggleLike={() => onToggleLike(likeState.id)}
             onAddToPlaylist={() => {
               trackMenu.close();
+              pickerReturnFocusRef.current = null;
               setPickerFor(track.id);
               setPickerMessage(null);
             }}
             onRemove={() => {
               trackMenu.close();
-              if (showRemove && onRemoveFromPlaylist) onRemoveFromPlaylist(showRemove.playlistId, track.id);
-              else setPendingRemove(track);
+              if (showRemove && onRemoveFromPlaylist) {
+                preserveScrollAndExecute(() =>
+                  onRemoveFromPlaylist(showRemove.playlistId, track.id),
+                );
+              } else {
+                preserveScrollAndExecute(() => setPendingRemove(track), false);
+              }
             }}
           />
         );
@@ -601,7 +689,7 @@ export function TrackList({
           confirmLabel={t.trackList.removeConfirmAction}
           cancelLabel={t.trackList.removeConfirmCancel}
           onConfirm={() => {
-            onRemoveTrack(pendingRemove);
+            preserveScrollAndExecute(() => onRemoveTrack(pendingRemove));
             setPendingRemove(null);
           }}
           onCancel={() => setPendingRemove(null)}

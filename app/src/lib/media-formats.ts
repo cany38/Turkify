@@ -94,4 +94,4 @@ export function isSupportedMediaFileName(fileName: string): boolean {
  * stable and guarantees the "already downloaded" check matches the file the
  * server actually wrote.
  */
-export { sanitizeDownloadFileName as sanitizeDownloadStem } from "./download-sanitizer";
+export { sanitizeDownloadFileName as sanitizeDownloadStem } from "./download-sanitizer.ts";

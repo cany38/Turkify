@@ -1,9 +1,21 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server.js";
 
-import { resolveAccessMode } from "./lib/access-mode";
-import { HOST_COOKIE, LAN_COOKIE } from "./lib/host-access";
+import { resolveAccessMode } from "./lib/access-mode.ts";
+import {
+  API_CLIENT_HEADER,
+  API_CLIENT_VALUE,
+  HOST_COOKIE,
+  LAN_COOKIE,
+} from "./lib/host-access.ts";
+import { hostedPwaResponse, pwaHostingEnabled } from "./lib/pwa-hosts.ts";
 
 const PAIR_PATH = "/api/server/pair";
+
+function withFramePolicy(response: NextResponse): NextResponse {
+  response.headers.set("Content-Security-Policy", "frame-ancestors 'none'");
+  response.headers.set("X-Frame-Options", "DENY");
+  return response;
+}
 
 /**
  * GET endpoints that cost real work, change state, or hand back data a foreign
@@ -16,6 +28,7 @@ const PAIR_PATH = "/api/server/pair";
  */
 const SAME_ORIGIN_GET_PATHS = [
   "/api/stream",
+  "/api/media",
   "/api/media/list",
   "/api/library",
   "/api/devices",
@@ -60,21 +73,26 @@ function needsSameOriginGate(pathname: string): boolean {
  * on this machine, so the owner is unaffected.
  */
 export function proxy(request: NextRequest) {
-  const token = process.env.TURKIFY_LAN_TOKEN;
-  // Loopback-only binding keeps other machines out, but not other websites:
-  // a page whose domain re-resolves to 127.0.0.1 (DNS rebinding) arrives
-  // with its own name as Host and a matching Origin. Without LAN mode only a
-  // loopback name can be this computer's own browser.
-  if (!token && resolveAccessMode(request.headers.get("host")) !== "local") {
-    return new NextResponse("Unknown host", { status: 403 });
-  }
-  if (token) {
-    const paired = request.cookies.get(LAN_COOKIE)?.value === token;
-    const pairing =
-      request.nextUrl.pathname === PAIR_PATH &&
-      request.nextUrl.searchParams.get("token") === token;
-    if (!paired && !pairing) {
-      return new NextResponse("LAN pairing required", { status: 403 });
+  const hosted = hostedPwaResponse(request);
+  if (hosted) return withFramePolicy(hosted);
+
+  if (!pwaHostingEnabled()) {
+    const token = process.env.TURKIFY_LAN_TOKEN;
+    // Loopback-only binding keeps other machines out, but not other websites:
+    // a page whose domain re-resolves to 127.0.0.1 (DNS rebinding) arrives
+    // with its own name as Host and a matching Origin. Without LAN mode only a
+    // loopback name can be this computer's own browser.
+    if (!token && resolveAccessMode(request.headers.get("host")) !== "local") {
+      return new NextResponse("Unknown host", { status: 403 });
+    }
+    if (token) {
+      const paired = request.cookies.get(LAN_COOKIE)?.value === token;
+      const pairing =
+        request.nextUrl.pathname === PAIR_PATH &&
+        request.nextUrl.searchParams.get("token") === token;
+      if (!paired && !pairing) {
+        return new NextResponse("LAN pairing required", { status: 403 });
+      }
     }
   }
   const host = request.headers.get("host") ?? "";
@@ -88,23 +106,32 @@ export function proxy(request: NextRequest) {
   // such paths on a cross-site marker or a foreign Referer; plain reads and
   // static assets stay open.
   if (needsSameOriginGate(request.nextUrl.pathname)) {
-    if (request.headers.get("sec-fetch-site") === "cross-site") {
+    const secFetchSite = request.headers.get("sec-fetch-site");
+    if (secFetchSite === "cross-site") {
       return new NextResponse("Same-origin request required", { status: 403 });
     }
-    const referer = request.headers.get("referer");
-    if (referer) {
-      let refererHost = "";
-      try {
-        refererHost = new URL(referer).host;
-      } catch {
-        refererHost = "";
-      }
-      if (refererHost !== host) {
+    if (!secFetchSite) {
+      const referer = request.headers.get("referer");
+      if (referer) {
+        let refererHost = "";
+        try {
+          refererHost = new URL(referer).host;
+        } catch {
+          refererHost = "";
+        }
+        if (!host || !refererHost || refererHost !== host) {
+          return new NextResponse("Same-origin request required", { status: 403 });
+        }
+      } else if (request.headers.get(API_CLIENT_HEADER) !== API_CLIENT_VALUE) {
+        // No Fetch Metadata and no Referer is not proof of a same-origin
+        // request: old browsers, extensions and plain HTTP clients look like
+        // this. These GETs have side effects, so require either browser
+        // provenance or the explicit server-to-server marker.
         return new NextResponse("Same-origin request required", { status: 403 });
       }
     }
   }
-  return NextResponse.next();
+  return withFramePolicy(NextResponse.next());
 }
 
 /**

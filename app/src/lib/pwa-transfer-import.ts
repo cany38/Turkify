@@ -6,6 +6,7 @@ import {
   type PwaAudioRecord,
   type PwaTrackMeta,
 } from "./pwa-audio-store.ts";
+import { remapWrappedTransferIds } from "./wrapped-transfer.ts";
 
 /**
  * Reads the file a computer makes with Settings → Devices → "Send to iPhone"
@@ -516,6 +517,7 @@ export async function importTransferArchive(
     const bundle: Record<string, unknown> = { ...manifest.settings };
     if (isRecord(bundle.history)) bundle.history = remapKeys(bundle.history, remoteMapping);
     if (isRecord(bundle.trackRemix)) bundle.trackRemix = remapKeys(bundle.trackRemix, remoteMapping);
+    Object.assign(bundle, remapWrappedTransferIds(bundle, remoteMapping, now()));
     try {
       storage.setItem(PWA_TRANSFER_SETTINGS_KEY, JSON.stringify(bundle));
       result.settings = true;

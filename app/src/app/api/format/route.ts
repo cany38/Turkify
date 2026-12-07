@@ -8,6 +8,7 @@ import { resolveYoutubeVideoId, runCommand } from "../../../lib/external-audio";
 import { takeBadgeSlot, youtubeCooldownRemaining } from "../../../lib/youtube-cooldown";
 import { pushCookies } from "../../../lib/yt-dlp-auth";
 import { pythonBin } from "../../../lib/python-bin";
+import { parseProbeFormatLine } from "../../../lib/format-probe";
 import type { AudioFormat } from "../../../lib/audio-format";
 import { pushJsRuntimeArgs } from "../../../lib/js-runtime";
 
@@ -61,7 +62,7 @@ async function probe(
     "-m",
     "yt_dlp",
     "--print",
-    "%(acodec)s|%(abr)s|%(ext)s|%(asr)s",
+    "%(acodec)s|%(abr)s|%(tbr)s|%(ext)s|%(asr)s|%(filesize)s|%(filesize_approx)s|%(duration)s",
     "-f",
     getYtDlpSelector(format),
     "--no-warnings",
@@ -78,18 +79,9 @@ async function probe(
     .map((l) => l.trim())
     .find((l) => l.includes("|"));
   if (!line) return null;
-  const [codec, abr, ext, asr] = line.split("|");
-  if (!codec || codec === "NA" || codec === "none") return null;
-  const bitrate = abr && abr !== "NA" ? Math.round(parseFloat(abr)) : null;
-  const sampleRate = asr && asr !== "NA" ? parseInt(asr, 10) : null;
-  const normalizedExt = ext && ext !== "NA" ? ext : "";
-  if (!matchesAudioFormat(format, codec, normalizedExt)) return null;
-  return {
-    codec,
-    bitrate: Number.isFinite(bitrate as number) ? bitrate : null,
-    ext: normalizedExt,
-    sampleRate: Number.isFinite(sampleRate as number) ? sampleRate : null,
-  };
+  const info = parseProbeFormatLine(line);
+  if (!info || !matchesAudioFormat(format, info.codec, info.ext)) return null;
+  return info;
 }
 
 /** Format of the video found by falling back to the title when the full query comes back empty. */

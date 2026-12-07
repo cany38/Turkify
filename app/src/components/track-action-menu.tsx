@@ -19,6 +19,7 @@ import type { QueueResult } from "../lib/play-queue";
 import type { ExternalTrack, Track } from "../lib/types";
 import { CheckIcon, CloseIcon, HeartIcon, PlusIcon, TrashIcon } from "./icons";
 import { useI18n } from "./locale-provider";
+import { useNavLayer } from "../lib/nav-history";
 import { TrackCover } from "./track-cover";
 
 /** How a song list reaches the player's queue; null where there is no player. */
@@ -227,7 +228,12 @@ export function TrackActionMenu({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const queueRef = useRef<HTMLButtonElement | null>(null);
   const closeTimerRef = useRef<number | undefined>(undefined);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const [result, setResult] = useState<QueueResult | null>(null);
+
+  // The card is one back level: back closes it like a tap outside, and every
+  // other close path (tap, scroll, Escape, its own X) releases the level again.
+  useNavLayer("track-action-menu", true, onClose);
 
   // Placed after measuring: above the finger when there is room, so the hand
   // does not cover it, and never past an edge of the screen.
@@ -244,8 +250,26 @@ export function TrackActionMenu({
     card.style.visibility = "visible";
   }, [x, y]);
 
+  // Remember where focus came from before moving it into the card. Removing the
+  // portal would otherwise drop focus on <body> and lose the user's place.
   useEffect(() => {
+    const active = document.activeElement;
+    returnFocusRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : null;
     queueRef.current?.focus({ preventScroll: true });
+    return () => {
+      const target = returnFocusRef.current;
+      const card = cardRef.current;
+      const current = document.activeElement;
+      if (!target || !document.contains(target)) return;
+      // Leave focus alone when it already moved somewhere outside the menu
+      // (the playlist picker a menu action opened, for example).
+      if (current && current !== document.body && card && !card.contains(current)) return;
+      target.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
     };
@@ -300,7 +324,7 @@ export function TrackActionMenu({
           ? s.unplayable
           : s.queueShort;
   const iconButton =
-    "flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#2A2A2A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]";
+    "flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[#2A2A2A] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]";
 
   if (typeof document === "undefined") return null;
   return createPortal(
@@ -330,16 +354,21 @@ export function TrackActionMenu({
           onClick={onClose}
           aria-label={s.close}
           title={s.close}
-          className="absolute -right-2 -top-2 flex h-7 w-7 items-center justify-center rounded-full bg-[#3A3A3A] text-[#B3B3B3] shadow-[0_4px_16px_rgba(0,0,0,0.5)] transition-colors hover:bg-[#505050] hover:text-white focus-visible:outline-2 focus-visible:outline-white"
+          className="absolute -right-3 -top-3 flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-white"
         >
-          <CloseIcon className="h-4 w-4" />
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#3A3A3A] shadow-[0_4px_16px_rgba(0,0,0,0.5)] transition-colors hover:bg-[#505050]">
+            <CloseIcon className="h-4 w-4" />
+          </span>
         </button>
+        <span role="status" aria-live="polite" className="sr-only">
+          {result ? queueText : ""}
+        </span>
         <button
           ref={queueRef}
           type="button"
           onClick={queue}
-          aria-label={s.queue}
-          title={s.queue}
+          aria-label={result ? queueText : s.queue}
+          title={result ? queueText : s.queue}
           className="flex h-14 w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-2xl bg-[#7E2099] px-1 text-white ring-1 ring-inset ring-white/15 transition hover:bg-[#8E2AAC] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white active:scale-95"
         >
           {result === "queued" ? <CheckIcon className="h-6 w-6" /> : <QueueIcon className="h-6 w-6" />}

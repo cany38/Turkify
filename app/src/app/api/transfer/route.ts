@@ -2,19 +2,44 @@ import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 
 import { readDevices } from "../../../lib/device-store";
+import { isHostRequest } from "../../../lib/host-access";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { MUSICS_DIR } from "../../../lib/musics-dir";
-import { cancelTransfer, startTransfer, transferJobs } from "../../../lib/transfer";
+import { cancelTransfer, startTransfer, transferJobs, type TransferJob } from "../../../lib/transfer";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 const NO_STORE = { "Cache-Control": "no-store" };
 
+const PUBLIC_ERROR_MESSAGES = {
+  error: "Aktarim basarisiz.",
+  lastError: "Bazi ogeler aktarilamadi.",
+  syncError: "Kutuphane esitlenemedi.",
+  settingsError: "Ayarlar alinamadi.",
+} as const;
+
+/**
+ * A paired device only needs to know that a step failed, not the host's local
+ * paths or OS error text. Keep the host's own detailed view intact.
+ */
+function publicJob(job: TransferJob | null): TransferJob | null {
+  if (!job) return null;
+  const safe = { ...job } as TransferJob & Record<string, unknown>;
+  for (const [key, message] of Object.entries(PUBLIC_ERROR_MESSAGES)) {
+    if (typeof safe[key] === "string" && safe[key]) safe[key] = message;
+  }
+  return safe;
+}
+
 /** Progress for the running or last transfer. */
-export async function GET() {
+export async function GET(request: NextRequest) {
   const jobs = [...transferJobs.values()].sort((a, b) => b.startedAt - a.startedAt);
-  return NextResponse.json({ job: jobs[0] ?? null }, { headers: NO_STORE });
+  const job = jobs[0] ?? null;
+  return NextResponse.json(
+    { job: isHostRequest(request.cookies) ? job : publicJob(job) },
+    { headers: NO_STORE },
+  );
 }
 
 /**

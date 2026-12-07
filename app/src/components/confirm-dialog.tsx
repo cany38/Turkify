@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { useNavLayer } from "../lib/nav-history";
 
 interface ConfirmDialogProps {
   title: string;
@@ -31,6 +32,10 @@ export function ConfirmDialog({
   const cancelRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+
+  // A confirmation is a level of its own: back cancels it, exactly like the
+  // backdrop or its Cancel button, so nothing is deleted by a back press.
+  useNavLayer("confirm-dialog", true, onCancel);
 
   useEffect(() => {
     openerRef.current = (document.activeElement as HTMLElement) ?? null;
