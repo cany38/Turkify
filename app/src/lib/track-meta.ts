@@ -53,6 +53,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const COVER_FILE_EXTENSIONS = new Set([
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+  ".gif",
+  ".avif",
+  ".bmp",
+]);
+
+/**
+ * A cover lives next to the audio as one plain image file name. Metadata can
+ * be edited on disk, so reject paths, dotfiles and non-image extensions before
+ * any cleanup uses the name to delete something.
+ */
+export function isSafeCoverFileName(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.startsWith(".")) return false;
+  if (value.includes("/") || value.includes("\\")) return false;
+  if (/[\x00-\x1F\x7F]/.test(value)) return false;
+  if (path.basename(value) !== value) return false;
+  return COVER_FILE_EXTENSIONS.has(path.extname(value).toLowerCase());
+}
+
 /** Broken or foreign-field records are filtered so they never break the list. */
 export function isMetaEntry(value: unknown): value is TrackMetaEntry {
   if (!isRecord(value)) return false;
@@ -62,11 +86,7 @@ export function isMetaEntry(value: unknown): value is TrackMetaEntry {
   if (value.origin !== undefined && value.origin !== "spotify" && value.origin !== "youtube") {
     return false;
   }
-  if (value.coverFile !== undefined) {
-    if (typeof value.coverFile !== "string") return false;
-    const base = path.basename(value.coverFile);
-    if (base !== value.coverFile || base.startsWith(".")) return false;
-  }
+  if (value.coverFile !== undefined && !isSafeCoverFileName(value.coverFile)) return false;
   if (value.externalId !== undefined) {
     if (typeof value.externalId !== "string") return false;
     if (value.externalId.length === 0 || value.externalId.length > 120) return false;
@@ -130,7 +150,14 @@ export async function readTrackMeta(dir: string = MUSICS_DIR): Promise<TrackMeta
     const out: TrackMetaMap = {};
     for (const [key, value] of Object.entries(parsed)) {
       if (!key || key.startsWith(".") || path.basename(key) !== key || /[\x00-\x1F\x7F]/.test(key)) continue;
-      if (isMetaEntry(value)) out[key] = value;
+      if (isMetaEntry(value)) {
+        out[key] = value;
+      } else if (isRecord(value) && value.coverFile !== undefined) {
+        // A bad cover name must not cost the track its title; only the
+        // cover reference is dropped.
+        const { coverFile: _unsafe, ...rest } = value;
+        if (isMetaEntry(rest)) out[key] = rest;
+      }
     }
     return out;
   } catch {

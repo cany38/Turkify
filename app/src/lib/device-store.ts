@@ -58,6 +58,31 @@ export class InvalidDevicePayloadError extends Error {
   }
 }
 
+/**
+ * The backup of the current list could not be refreshed, so the new list was
+ * not committed: target and `.bak` stay one generation apart instead of the
+ * backup silently falling two writes behind and restoring a stale list.
+ */
+export class DeviceBackupError extends Error {
+  constructor(cause: unknown) {
+    super(`Device list backup failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = "DeviceBackupError";
+    (this as { cause?: unknown }).cause = cause;
+  }
+}
+
+/** Writes `data` to `destination` through a unique temp file and a rename. */
+async function writeAtomically(destination: string, data: string): Promise<void> {
+  const temporary = `${destination}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    await fs.writeFile(temporary, data, "utf8");
+    await fs.rename(temporary, destination);
+  } finally {
+    // A failed rename must not leave a token-bearing temp file.
+    await fs.unlink(temporary).catch(() => undefined);
+  }
+}
+
 function configPath(): string {
   return path.join(resolveDataDir(), DEVICE_STORE_FILE);
 }
@@ -155,6 +180,16 @@ export function writeDevices(input: unknown): Promise<DeviceFile> {
   return run;
 }
 
+function isValidDeviceJson(raw: string): boolean {
+  const trimmed = raw.replace(/^\uFEFF/, "").trim();
+  if (trimmed.length === 0) return false;
+  try {
+    return validateDeviceFile(JSON.parse(trimmed)).valid;
+  } catch {
+    return false;
+  }
+}
+
 async function writeDevicesUnlocked(input: unknown): Promise<DeviceFile> {
   const source = (input ?? {}) as Record<string, unknown>;
   if (!isRecord(input) || !Array.isArray(source.devices)) {
@@ -177,38 +212,33 @@ async function writeDevicesUnlocked(input: unknown): Promise<DeviceFile> {
   try {
     await fs.writeFile(temporary, JSON.stringify(payload), "utf8");
 
-    // Maintain .bak backup of existing file ONLY IF IT IS VALID and not corrupted
+    // The current valid list becomes the backup BEFORE the new one replaces
+    // it. If that refresh fails the write stops here: committing anyway would
+    // leave a `.bak` two generations old that recovery would later restore.
+    let existing: string | null = null;
     try {
-      const existing = await fs.readFile(target, "utf8");
-      if (existing.trim().length > 0) {
-        const parsedExisting = JSON.parse(existing.replace(/^\uFEFF/, ""));
-        if (validateDeviceFile(parsedExisting).valid) {
-          const bakTmp = `${backup}.tmp-${process.pid}-${randomUUID()}`;
-          try {
-            await fs.writeFile(bakTmp, existing, "utf8");
-            await fs.rename(bakTmp, backup);
-          } catch {
-            // Keep the previous backup; the target is still committed below.
-          } finally {
-            // A failed rename must not leave a token-bearing temp file.
-            await fs.unlink(bakTmp).catch(() => undefined);
-          }
-        }
+      existing = await fs.readFile(target, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw new DeviceBackupError(err);
+    }
+    if (existing !== null && isValidDeviceJson(existing)) {
+      try {
+        await writeAtomically(backup, existing);
+      } catch (err) {
+        throw new DeviceBackupError(err);
       }
-    } catch {
-      // ignore
     }
 
     await fs.rename(temporary, target);
 
-    // If no backup exists yet, keep initial valid backup
-    try {
-      const bakExists = await fs.stat(backup).then(() => true).catch(() => false);
-      if (!bakExists) {
-        await fs.writeFile(backup, JSON.stringify(payload), "utf8");
-      }
-    } catch {
-      // ignore
+    // First write ever (or a corrupt target): seed the backup with the list
+    // just committed. The commit already happened, so a failure here is only
+    // logged; the next write retries it.
+    const bakExists = await fs.stat(backup).then(() => true).catch(() => false);
+    if (!bakExists) {
+      await writeAtomically(backup, JSON.stringify(payload)).catch((err) => {
+        console.error("Device list backup could not be created", err);
+      });
     }
   } finally {
     await fs.unlink(temporary).catch(() => undefined);
