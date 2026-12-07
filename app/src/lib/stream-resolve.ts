@@ -46,14 +46,20 @@ interface FailureEntry {
 
 type DirectResolveResult = { url: string | null; error: string; aborted: boolean };
 
+interface SharedResolve {
+  promise: Promise<DirectResolveResult>;
+  controller: AbortController;
+  waiters: Map<symbol, { signal: AbortSignal; onAbort: () => void }>;
+}
+
 const cacheGlobal = globalThis as typeof globalThis & {
   __turkifyStreamUrlCache?: Map<string, CacheEntry>;
   __turkifyStreamFailCache?: Map<string, FailureEntry>;
-  __turkifyStreamInFlight?: Map<string, Promise<DirectResolveResult>>;
+  __turkifyStreamInFlight?: Map<string, SharedResolve>;
 };
 const urlCache = (cacheGlobal.__turkifyStreamUrlCache ??= new Map<string, CacheEntry>());
 const failCache = (cacheGlobal.__turkifyStreamFailCache ??= new Map<string, FailureEntry>());
-const inFlight = (cacheGlobal.__turkifyStreamInFlight ??= new Map<string, Promise<DirectResolveResult>>());
+const inFlight = (cacheGlobal.__turkifyStreamInFlight ??= new Map<string, SharedResolve>());
 
 function rememberUrl(key: string, url: string, expiresAt = Date.now() + CACHE_TTL_MS): void {
   const now = Date.now();
@@ -164,7 +170,7 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
       value: {
         // The length is part of the key: it picks the video, so an older
         // match made without it never answers a request that has it.
-        cacheKey: `${prefix}:q:${query.toLowerCase()}${expectedDuration > 0 ? `:${expectedDuration}` : ""}`,
+        cacheKey: `${prefix}:q:${query.toLowerCase()}:${title.toLowerCase()}:${artist.toLowerCase()}${expectedDuration > 0 ? `:${expectedDuration}` : ""}`,
         target: `ytsearch1:${query}`,
         format,
         title,
@@ -320,34 +326,67 @@ async function getDirectUrl(
   if (cached && now < cached.expiresAt) return { url: cached.url, error: "", aborted: false };
   if (signal.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
 
-  let shared = inFlight.get(cacheKey);
-  if (!shared) {
+  let entry = inFlight.get(cacheKey);
+  if (!entry) {
     const controller = new AbortController();
-    shared = resolveDirectUrl(target, selector, controller.signal, alternateQuery)
+    const created: SharedResolve = {
+      controller,
+      waiters: new Map(),
+      promise: Promise.resolve({ url: null, error: "", aborted: false }),
+    };
+    created.promise = resolveDirectUrl(target, selector, controller.signal, alternateQuery)
       .then((resolved) => {
         if (resolved.url) rememberUrl(cacheKey, resolved.url);
         return resolved;
       })
       .finally(() => {
-        inFlight.delete(cacheKey);
+        for (const waiter of created.waiters.values()) {
+          waiter.signal.removeEventListener("abort", waiter.onAbort);
+        }
+        created.waiters.clear();
+        if (inFlight.get(cacheKey) === created) inFlight.delete(cacheKey);
       });
-    inFlight.set(cacheKey, shared);
+    inFlight.set(cacheKey, created);
+    entry = created;
   }
 
+  const shared = entry;
   return new Promise((resolve) => {
-    const onAbort = () => resolve({ url: null, error: "İstek iptal edildi.", aborted: true });
+    let settled = false;
+    const token = Symbol(cacheKey);
+    const cleanup = () => {
+      shared.waiters.delete(token);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const finish = (result: DirectResolveResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (shared.waiters.size === 0) {
+        shared.controller.abort();
+        if (inFlight.get(cacheKey) === shared) inFlight.delete(cacheKey);
+      }
+      resolve({ url: null, error: "İstek iptal edildi.", aborted: true });
+    };
+    shared.waiters.set(token, { signal, onAbort });
     signal.addEventListener("abort", onAbort, { once: true });
-    void shared!.then(
-      (res) => {
-        signal.removeEventListener("abort", onAbort);
-        if (!signal.aborted) resolve(res);
-      },
-      (err) => {
-        signal.removeEventListener("abort", onAbort);
-        if (!signal.aborted) {
-          resolve({ url: null, error: err instanceof Error ? err.message : String(err), aborted: false });
-        }
-      },
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    void shared.promise.then(
+      (res) => finish(res),
+      (err) => finish({
+        url: null,
+        error: err instanceof Error ? err.message : String(err),
+        aborted: false,
+      }),
     );
   });
 }
@@ -487,7 +526,7 @@ export async function resolveStream(
 
   // The raw yt-dlp text stays inside the resolve chain (the fallback steps
   // read it); what leaves the module is the app's own wording.
-  const message = friendlyYoutubeError(error) ?? error;
+  const message = friendlyYoutubeError(error) ?? "Ses akışı çözülemedi.";
   if (!url && !signal.aborted) {
     rememberFailure(spec.cacheKey, message || "Ses akışı bulunamadı.");
   }
