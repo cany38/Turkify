@@ -87,3 +87,22 @@ test("remix export passes the video pitch flag and leaves speed-only audio off t
   const hook = fs.readFileSync(path.join(process.cwd(), "src", "hooks", "use-remix-export.ts"), "utf8");
   expect(hook).toContain("renderRemix(audioData, settings, isVideoTrack(track))");
 });
+
+test("audio-only .webm stays audio while real video containers stay video", () => {
+  const audioWebm = { id: "disk-audio-webm", source: "local", fileName: "song.webm" };
+  expect(isVideoTrack(audioWebm)).toBe(false);
+  expect(isVideoTrack({ ...audioWebm, hasVideo: false })).toBe(false);
+  expect(isVideoTrack({ ...audioWebm, podcast: false })).toBe(false);
+
+  // A real video .webm is recognised by its metadata, not by the ambiguous
+  // container alone.
+  expect(isVideoTrack({ id: "disk-video-webm", source: "local", fileName: "movie.webm", hasVideo: true })).toBe(true);
+  expect(isVideoTrack({ id: "disk-video-webm-meta", source: "local", fileName: "movie.webm", videoHeight: 720 })).toBe(true);
+  expect(isVideoTrack({ id: "disk-mp4", source: "local", fileName: "movie.mp4" })).toBe(true);
+  expect(isVideoTrack({ id: "disk-mkv", source: "local", fileName: "movie.mkv" })).toBe(true);
+  expect(isVideoTrack({ id: "disk-mov", source: "local", fileName: "movie.mov" })).toBe(true);
+
+  // Explicit audio-only metadata wins even over a video-only container.
+  expect(isVideoTrack({ id: "disk-audio-mp4", source: "local", fileName: "sound.mp4", hasVideo: false })).toBe(false);
+  expect(isVideoTrack({ id: "catalog-mp4", source: "library", fileName: "sound.mp4" })).toBe(false);
+});
