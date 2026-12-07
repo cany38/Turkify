@@ -2,7 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { nextDeleteStage, publishDataDeleted, type DataDeleteStage } from "../lib/data-delete";
+import {
+  clearLocalProfileData,
+  nextDeleteStage,
+  publishDataDeleteFailed,
+  publishDataDeleted,
+  type DataDeleteStage,
+} from "../lib/data-delete";
 import { revokeAccess } from "../lib/access-gate";
 import { useI18n } from "./locale-provider";
 
@@ -119,10 +125,18 @@ export function DataDeleteSettings() {
         // The server-side deletion is already done. Reload still resets the
         // in-memory session even when storage is blocked.
       }
-      publishDataDeleted(Date.now());
+      const at = Date.now();
+      try {
+        clearLocalProfileData(window.localStorage, at);
+      } catch {
+        // The server-side deletion is already done; the reload still drops
+        // the in-memory library.
+      }
+      publishDataDeleted(at);
       setDeleteStage("done");
       window.location.reload();
     } catch (error) {
+      publishDataDeleteFailed(Date.now());
       setDeleteError(error instanceof Error ? error.message : String(error));
       setDeleteBusy(false);
     }

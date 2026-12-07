@@ -541,8 +541,11 @@ pub(crate) fn read_record(musics: &Path) -> io::Result<StoredRecord> {
     if let Ok(backup_bytes) = fs::read(&backup) {
         if let Some(parsed) = parse_json(&backup_bytes) {
             if let Some(state) = sanitize_library_state(&parsed) {
+                // Read-only on purpose: GET runs without the library lock, and
+                // writing the backup over the target here could land after a
+                // locked PUT and roll it back. The next locked write replaces
+                // the broken target atomically.
                 let revision = revision(&parsed, 1);
-                let _ = fs::write(&target, &backup_bytes);
                 return Ok(StoredRecord {
                     state: Some(state),
                     revision,
@@ -749,5 +752,28 @@ mod tests {
     fn invalid_state_is_rejected() {
         assert!(sanitize_library_state(&json!({"likedIds": []})).is_none());
         assert!(sanitize_library_state(&Value::Null).is_none());
+    }
+
+    #[test]
+    fn backup_recovery_on_read_never_writes_the_target() {
+        let musics = std::env::temp_dir().join(format!(
+            "turkify-library-read-only-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&musics).unwrap();
+        let target = musics.join(".turkify-library.json");
+        fs::write(&target, "{broken").unwrap();
+        fs::write(
+            musics.join(".turkify-library.json.bak"),
+            r#"{"version":1,"revision":4,"likedIds":["a"],"playlists":[],"removedTrackIds":[],"externalTracks":[]}"#,
+        )
+        .unwrap();
+
+        let record = read_record(&musics).unwrap();
+        assert_eq!(record.revision, 4);
+        assert_eq!(record.state.unwrap()["likedIds"], json!(["a"]));
+        // GET runs without the lock; only a locked write may touch the file.
+        assert_eq!(fs::read_to_string(&target).unwrap(), "{broken");
+        let _ = fs::remove_dir_all(musics);
     }
 }

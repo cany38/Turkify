@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 
 use crate::media::{content_type, musics_dir, ResponseBody};
 use crate::track_meta::{read_track_meta, remove_track_meta_entry};
+use crate::transfer_peer::safe_cover_name;
 
 fn json_response(status: StatusCode, value: Value) -> Response<ResponseBody> {
     let body = serde_json::to_vec(&value).unwrap();
@@ -73,6 +74,12 @@ pub fn delete_named_file(root: &Path, raw_name: &str) -> Response<ResponseBody> 
         .get(file_name)
         .and_then(|entry| entry.get("coverFile"))
         .and_then(Value::as_str)
+        // Metadata is editable on disk: only a plain image name is ever
+        // unlinked as a cover, never another track's audio or a path.
+        .filter(|cover| {
+            safe_cover_name(cover).as_deref() == Some(*cover)
+                && !cover.eq_ignore_ascii_case(file_name)
+        })
         .map(str::to_string);
     let shared_cover = cover.as_ref().is_some_and(|cover| {
         meta.iter().any(|(name, entry)| {
@@ -183,6 +190,40 @@ mod tests {
         assert!(!musics.join("shared.jpg").exists());
         let meta = std::fs::read_to_string(musics.join(".turkify-meta.json")).unwrap();
         assert_eq!(meta, "{}");
+        std::env::remove_var("TURKIFY_DATA_DIR");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unsafe_cover_names_in_meta_are_never_unlinked() {
+        let root = root("unsafe-cover");
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::env::set_var("TURKIFY_DATA_DIR", &root);
+        let musics = root.join("Musics");
+        std::fs::write(musics.join("a.mp3"), b"a").unwrap();
+        std::fs::write(musics.join("b.mp3"), b"b").unwrap();
+        std::fs::write(musics.join("c.mp3"), b"c").unwrap();
+        std::fs::write(musics.join("victim.mp3"), b"victim").unwrap();
+        std::fs::write(musics.join("notes.txt"), b"notes").unwrap();
+        std::fs::write(root.join("outside.jpg"), b"outside").unwrap();
+        std::fs::write(
+            musics.join(".turkify-meta.json"),
+            r#"{
+              "a.mp3":{"title":"a","artist":"","album":"","coverFile":"victim.mp3","updatedAt":1},
+              "b.mp3":{"title":"b","artist":"","album":"","coverFile":"notes.txt","updatedAt":1},
+              "c.mp3":{"title":"c","artist":"","album":"","coverFile":"../outside.jpg","updatedAt":1}
+            }"#,
+        )
+        .unwrap();
+        for name in ["a.mp3", "b.mp3", "c.mp3"] {
+            assert_eq!(delete_named_file(&root, name).status(), StatusCode::OK);
+            assert!(!musics.join(name).exists());
+        }
+        assert!(musics.join("victim.mp3").exists());
+        assert!(musics.join("notes.txt").exists());
+        assert!(root.join("outside.jpg").exists());
         std::env::remove_var("TURKIFY_DATA_DIR");
         std::fs::remove_dir_all(root).unwrap();
     }

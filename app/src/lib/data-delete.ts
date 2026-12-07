@@ -8,6 +8,18 @@ export const DATA_DELETE_STORAGE_KEY = "turkify:data-delete:v1";
 export interface DataDeleteNotice {
   type: "data-deleted";
   at: number;
+  /** false when the server-side delete failed; listeners still stop writes. */
+  ok?: boolean;
+  /** The publishing page. BroadcastChannel also reaches listeners there. */
+  origin?: string;
+}
+
+/** Identifies this page; set once per document load. */
+const PAGE_ORIGIN = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+/** True for a notice this page published itself. */
+export function isOwnDataDeleteNotice(notice: DataDeleteNotice): boolean {
+  return notice.origin === PAGE_ORIGIN;
 }
 
 export function isDataDeleteNotice(value: unknown): value is DataDeleteNotice {
@@ -16,7 +28,9 @@ export function isDataDeleteNotice(value: unknown): value is DataDeleteNotice {
   return (
     record.type === "data-deleted" &&
     typeof record.at === "number" &&
-    Number.isFinite(record.at)
+    Number.isFinite(record.at) &&
+    (record.ok === undefined || typeof record.ok === "boolean") &&
+    (record.origin === undefined || typeof record.origin === "string")
   );
 }
 
@@ -27,20 +41,19 @@ export interface DataDeleteBroadcastTarget {
   broadcast?: (message: DataDeleteNotice) => void;
 }
 
-/**
- * Announces a completed profile deletion to every other tab.
- *
- * The BroadcastChannel message and the storage payload are intentionally the
- * same contract: `{ type: "data-deleted", at }` on the channel and `{ at }` in
- * `turkify:data-delete:v1`. Listeners must stop writes/playback and reload.
- */
-export function publishDataDeleted(
+function publishNotice(
   at: number,
-  target: DataDeleteBroadcastTarget = {},
+  ok: boolean,
+  target: DataDeleteBroadcastTarget,
 ): DataDeleteNotice {
   const stamp = Number.isFinite(at) ? at : Date.now();
-  const message: DataDeleteNotice = { type: "data-deleted", at: stamp };
-  const payload = JSON.stringify({ at: stamp });
+  const message: DataDeleteNotice = {
+    type: "data-deleted",
+    at: stamp,
+    ...(ok ? {} : { ok: false }),
+    origin: PAGE_ORIGIN,
+  };
+  const payload = JSON.stringify(ok ? { at: stamp } : { at: stamp, ok: false });
 
   if (target.storage) {
     try {
@@ -72,6 +85,107 @@ export function publishDataDeleted(
     }
   }
   return message;
+}
+
+/**
+ * Announces a completed profile deletion to every other tab.
+ *
+ * The BroadcastChannel message and the storage payload are intentionally the
+ * same contract: `{ type: "data-deleted", at }` on the channel and `{ at }` in
+ * `turkify:data-delete:v1`. Listeners must stop writes/playback and reload.
+ */
+export function publishDataDeleted(
+  at: number,
+  target: DataDeleteBroadcastTarget = {},
+): DataDeleteNotice {
+  return publishNotice(at, true, target);
+}
+
+/**
+ * Failure counterpart. It keeps the same channel/type so every listener stops
+ * writing, while `ok:false` records that the server copy may still exist.
+ */
+export function publishDataDeleteFailed(
+  at: number,
+  target: DataDeleteBroadcastTarget = {},
+): DataDeleteNotice {
+  return publishNotice(at, false, target);
+}
+
+export const LOCAL_LIBRARY_STORAGE_KEY = "turkify:library:v1";
+
+/** Keys that must survive a local profile wipe (UI shell and reset signal). */
+export const LOCAL_PROFILE_PRESERVE_KEYS = [
+  "turkify:access:v1",
+  "turkify:ui-unlocked:v1",
+  "turkify:locale:v1",
+  DATA_DELETE_STORAGE_KEY,
+];
+
+export interface LocalProfileStorage {
+  readonly length: number;
+  key(index: number): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export interface LocalProfileClearResult {
+  removed: string[];
+  tombstoned: boolean;
+}
+
+/**
+ * Neutralizes the local profile before the post-delete reload.
+ *
+ * The library is replaced with an explicit `clearedAt` tombstone rather than
+ * simply removed: `use-library` treats a missing server record plus a
+ * tombstoned local record as "already deleted" and never re-uploads it.
+ * Other `turkify:*` user-data keys are removed; access/UI unlock, locale and
+ * the cross-tab reset marker are preserved.
+ */
+export function clearLocalProfileData(
+  storage: LocalProfileStorage,
+  at: number,
+): LocalProfileClearResult {
+  const stamp = Number.isFinite(at) ? at : Date.now();
+  let tombstoned = false;
+  try {
+    storage.setItem(
+      LOCAL_LIBRARY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        likedIds: [],
+        playlists: [],
+        removedTrackIds: [],
+        externalTracks: [],
+        clearedAt: stamp,
+      }),
+    );
+    tombstoned = true;
+  } catch {
+    // Storage may be blocked; the caller still reloads.
+  }
+
+  const remove: string[] = [];
+  try {
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (!key || !key.startsWith("turkify:")) continue;
+      if (key === LOCAL_LIBRARY_STORAGE_KEY) continue;
+      if (LOCAL_PROFILE_PRESERVE_KEYS.includes(key)) continue;
+      remove.push(key);
+    }
+  } catch {
+    return { removed: [], tombstoned };
+  }
+  for (const key of remove) {
+    try {
+      storage.removeItem(key);
+    } catch {
+      // Best effort; the tombstone still blocks library re-upload.
+    }
+  }
+  return { removed: remove, tombstoned };
 }
 
 /** Two explicit confirmations: orange "Devam et" then red "Onayla". */

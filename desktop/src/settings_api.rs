@@ -23,6 +23,7 @@ use crate::media::ResponseBody;
 
 const MAX_HANDOFF_BYTES: usize = 16 * 1024 * 1024;
 const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+use crate::transfer_archive::MAX_HISTORY_ENTRIES;
 
 pub struct SettingsState {
     started_at_ms: u64,
@@ -1268,7 +1269,8 @@ fn clean_bundle(value: &Value) -> Map<String, Value> {
                 .then_with(|| right.2.total_cmp(&left.2))
         });
         let mut history = Map::new();
-        for (id, count, last_played) in entries.into_iter().take(500) {
+        // Same cap as api/device-keys MAX_HISTORY_ENTRIES.
+        for (id, count, last_played) in entries.into_iter().take(MAX_HISTORY_ENTRIES) {
             history.insert(
                 id,
                 json!({"count":js_number(count),"lastPlayed":js_number(last_played)}),

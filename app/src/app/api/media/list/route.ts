@@ -9,7 +9,7 @@ import {
   pruneOrphanedTrackData,
   readTrackMeta,
 } from "../../../../lib/track-meta";
-import { readCodecMigrationLegacyNames } from "../../../../lib/codec-migration";
+import { legacyNamesFor, readCodecMigrationLegacyNames } from "../../../../lib/codec-migration";
 import { inspectAudioFile } from "../../../../lib/external-audio";
 import { VIDEO_EXTENSIONS } from "../../../../lib/podcast";
 import {
@@ -167,7 +167,7 @@ export async function GET() {
               previousFileNames: Array.from(
                 new Set([
                   ...(entryMeta.previousFileNames ?? []),
-                  ...(migrationLegacyNames[entryMeta.libraryId] ?? []),
+                  ...legacyNamesFor(migrationLegacyNames, entryMeta.libraryId),
                 ]),
               ),
             }

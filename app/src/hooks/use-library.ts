@@ -9,7 +9,14 @@ import type {
   PlaylistMutationResult,
 } from "../lib/types";
 import { LIBRARY_STORAGE_KEY, loadLibrary, migrateLocalIdsToDisk, saveLibrary } from "../lib/storage";
-import { DATA_DELETE_CHANNEL, DATA_DELETE_STORAGE_KEY, isDataDeleteNotice } from "../lib/data-delete";
+import {
+  clearLocalProfileData,
+  DATA_DELETE_CHANNEL,
+  DATA_DELETE_STORAGE_KEY,
+  isDataDeleteNotice,
+  isOwnDataDeleteNotice,
+  type DataDeleteNotice,
+} from "../lib/data-delete";
 
 export { DATA_DELETE_CHANNEL, DATA_DELETE_STORAGE_KEY } from "../lib/data-delete";
 import { sanitizePlaylistName } from "../lib/playlist-name";
@@ -45,6 +52,28 @@ const MAX_COVER_DATA_URL_LENGTH = 2 * 1024 * 1024;
  */
 const MAX_LIBRARY_BODY_BYTES = 8 * 1024 * 1024;
 
+/** Bounds a save PUT so a hung server cannot block the save chain forever. */
+export const LIBRARY_SAVE_TIMEOUT_MS = 10_000;
+
+export function librarySaveSignal(
+  source: AbortSignal,
+  timeoutMs: number = LIBRARY_SAVE_TIMEOUT_MS,
+): AbortSignal {
+  if (typeof AbortSignal.any === "function" && typeof AbortSignal.timeout === "function") {
+    return AbortSignal.any([source, AbortSignal.timeout(timeoutMs)]);
+  }
+  // Older WebViews: the same contract by hand.
+  const controller = new AbortController();
+  const abort = () => controller.abort(source.reason);
+  if (source.aborted) abort();
+  else source.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException("Library save timed out", "TimeoutError"));
+  }, timeoutMs);
+  controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  return controller.signal;
+}
+
 function normalizeName(name: string): string {
   return toTurkishLower(name.trim());
 }
@@ -57,6 +86,20 @@ function hasLibraryContent(state: LibraryState): boolean {
     state.removedTrackIds.length > 0 ||
     (state.externalTracks ?? []).length > 0
   );
+}
+
+/**
+ * A missing server record normally means "first launch, upload the local
+ * library". After an intentional delete that would resurrect the data, so a
+ * local `clearedAt` tombstone (or an existing server record) blocks the upload.
+ */
+export function shouldUploadLocalLibrary(
+  stored: LibraryState | null,
+  serverExists: boolean,
+): boolean {
+  if (serverExists || !stored) return false;
+  if (clearTimestamp(stored) > 0) return false;
+  return hasLibraryContent(stored);
 }
 
 /** `{ state, revision }` from a library answer; an older server has no revision. */
@@ -148,7 +191,7 @@ export function isLibraryResetStorageEvent(
   return key === DATA_DELETE_STORAGE_KEY && newValue !== null;
 }
 
-export function isLibraryResetMessage(data: unknown): boolean {
+export function isLibraryResetMessage(data: unknown): data is DataDeleteNotice {
   return isDataDeleteNotice(data);
 }
 
@@ -310,7 +353,7 @@ export function useLibrary() {
         // Missing file: seed the base before migration so every later write
         // carries a revision, even when the migration itself fails.
         serverBaseRef.current = { state: null, revision: serverRevision };
-        if (localHas && stored) {
+        if (shouldUploadLocalLibrary(stored, serverExists)) {
           const migrated = await fetch("/api/library", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
@@ -446,18 +489,25 @@ export function useLibrary() {
    * channel (and a storage key); once it arrives no save may leave this tab.
    */
   useEffect(() => {
-    const reset = () => {
+    // `reload` is false only for this page's own failed delete: the dialog
+    // has to stay up with its error. Writes stop and the tombstone is set
+    // either way, because a 500 may still have removed the server record and
+    // a later reload must not re-upload the library into it. When the record
+    // survived, the next load adopts it and the tombstone is moot.
+    const reset = (reload: boolean) => {
       if (dataDeletedRef.current) return;
       dataDeletedRef.current = true;
       saveAbortRef.current?.abort();
       serverReadyRef.current = false;
       localDirtyRef.current = false;
-      applyState(initialState);
-      saveLibrary(initialState);
+      const at = Date.now();
+      clearLocalProfileData(window.localStorage, at);
+      if (!reload) return;
+      applyState({ ...initialState, clearedAt: at });
       window.location.reload();
     };
     const onStorage = (event: StorageEvent) => {
-      if (isLibraryResetStorageEvent(event.key, event.newValue)) reset();
+      if (isLibraryResetStorageEvent(event.key, event.newValue)) reset(true);
     };
     window.addEventListener("storage", onStorage);
     let channel: BroadcastChannel | null = null;
@@ -465,7 +515,9 @@ export function useLibrary() {
       if (typeof BroadcastChannel !== "undefined") {
         channel = new BroadcastChannel(DATA_DELETE_CHANNEL);
         channel.onmessage = (event) => {
-          if (isLibraryResetMessage(event.data)) reset();
+          if (isLibraryResetMessage(event.data)) {
+            reset(!(isOwnDataDeleteNotice(event.data) && event.data.ok === false));
+          }
         };
       }
     } catch {
@@ -543,7 +595,10 @@ export function useLibrary() {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: encodeBody(payload),
-            signal: controller.signal,
+            // A hung server would otherwise hold the save chain forever; on
+            // timeout the fetch rejects, the catch below reports it and the
+            // next queued save runs.
+            signal: librarySaveSignal(controller.signal),
           });
         } finally {
           if (saveAbortRef.current === controller) saveAbortRef.current = null;

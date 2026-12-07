@@ -18,6 +18,7 @@ const BLOCK: usize = 512;
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const MAX_SETTINGS: usize = 2 * 1024 * 1024;
 const MAX_FIELDS: usize = 8;
+pub(crate) const MAX_HISTORY_ENTRIES: usize = 5_000;
 
 #[derive(Clone)]
 struct ArchiveFile {
@@ -398,7 +399,8 @@ fn clean_settings(input: &Value) -> Value {
                 })
         });
         let mut cleaned = Map::new();
-        for (id, count, last) in entries.into_iter().take(500) {
+        // Same cap as transfer-archive.ts MAX_HISTORY_ENTRIES.
+        for (id, count, last) in entries.into_iter().take(MAX_HISTORY_ENTRIES) {
             cleaned.insert(
                 id.clone(),
                 json!({"count":js_number(count),"lastPlayed":js_number(last)}),
@@ -794,5 +796,22 @@ mod tests {
                 .unwrap(),
             "b"
         );
+    }
+
+    #[test]
+    fn history_cap_matches_the_typescript_archive() {
+        let mut history = Map::new();
+        for index in 0..5_200 {
+            history.insert(
+                format!("track-{index}"),
+                json!({"count": index, "lastPlayed": index}),
+            );
+        }
+        let settings = clean_settings(&json!({ "history": history }));
+        let kept = settings["history"].as_object().unwrap();
+        assert_eq!(kept.len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(MAX_HISTORY_ENTRIES, 5_000);
+        assert!(kept.contains_key("track-5199"));
+        assert!(!kept.contains_key("track-0"));
     }
 }

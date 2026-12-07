@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -332,6 +333,37 @@ async function chooseReplacementName(
   throw new Error("replacement name unavailable");
 }
 
+function errorCode(error: unknown): unknown {
+  return isRecord(error) ? error.code : undefined;
+}
+
+/**
+ * Publishes `source` at `target` only if nothing is there yet. A hard link
+ * claims the name atomically (EEXIST when taken); the exclusive copy is the
+ * fallback for file systems without links. A plain rename would silently
+ * replace a file that appeared after the name was chosen.
+ */
+async function publishNoReplace(source: string, target: string): Promise<void> {
+  try {
+    await fs.link(source, target);
+    return;
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === "EEXIST") throw error;
+    if (code !== "EXDEV" && code !== "EPERM" && code !== "EOPNOTSUPP" && code !== "ENOTSUP") {
+      throw error;
+    }
+  }
+  try {
+    await fs.copyFile(source, target, fsConstants.COPYFILE_EXCL);
+  } catch (error) {
+    // Only a copy this call created may be removed; EEXIST means the file
+    // belongs to someone else.
+    if (errorCode(error) !== "EEXIST") await fs.unlink(target).catch(() => undefined);
+    throw error;
+  }
+}
+
 export function createCodecMigrationService(deps: CodecMigrationDependencies) {
   const now = deps.now ?? Date.now;
   const makeId = deps.makeId ?? randomUUID;
@@ -557,6 +589,19 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
     // re-downloading it. An unreadable info file is not evidence of removal,
     // so the track is left to the normal path.
     const { ok: libraryReadable, record: currentMeta } = await readTrackMetaRaw(deps.musicsDir);
+    if (libraryReadable && track.replacementFileName) {
+      // The metadata already moved to the replacement (its state write was
+      // lost, or a retry reset the track). The replacement is the master copy
+      // now: finish the cleanup instead of skipping or re-downloading.
+      const committedRaw: unknown = Object.hasOwn(currentMeta, track.replacementFileName)
+        ? currentMeta[track.replacementFileName]
+        : undefined;
+      if (isMetaEntry(committedRaw) && committedRaw.libraryId === track.libraryId) {
+        track.state = "metadata_committed";
+        track.error = undefined;
+        return finishMetadataCommitted(job, track);
+      }
+    }
     if (libraryReadable) {
       const currentRaw: unknown = currentMeta[track.oldFileName];
       const currentEntry = isMetaEntry(currentRaw) ? currentRaw : undefined;
@@ -630,7 +675,6 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       return failTrack(job, track, "download_failed");
     }
 
-    let replacementPath: string | undefined;
     let moved = false;
     try {
       if (job.format === "aac" && deps.embedCover) {
@@ -658,27 +702,35 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
       ) {
         throw new Error("invalid replacement");
       }
-      const replacementName = await chooseReplacementName(
-        deps.musicsDir,
-        track.oldFileName,
-        info.ext,
-      );
-      replacementPath = path.join(deps.musicsDir, replacementName);
-      // Intent hits disk first: on a crash between rename and
-      // `replacement_ready`, restart claims the file via this name on the job
-      // (recovery above). State deliberately stays `downloading` for now.
-      track.replacementFileName = replacementName;
-      job = await save(job);
-      await fs.rename(downloadedPath, replacementPath);
-      moved = true;
+      for (let attempt = 0; attempt < 64 && !moved; attempt += 1) {
+        const replacementName = await chooseReplacementName(
+          deps.musicsDir,
+          track.oldFileName,
+          info.ext,
+        );
+        // Intent hits disk first: on a crash between publish and
+        // `replacement_ready`, restart claims the file via this name on the
+        // job (recovery above). State deliberately stays `downloading`.
+        track.replacementFileName = replacementName;
+        job = await save(job);
+        try {
+          await publishNoReplace(downloadedPath, safeMusicsChild(deps.musicsDir, replacementName));
+          moved = true;
+        } catch (error) {
+          // Someone else took the name between the check and the claim:
+          // their file is left alone and the next free name is tried.
+          if (errorCode(error) !== "EEXIST") throw error;
+          track.replacementFileName = undefined;
+        }
+      }
+      if (!moved) throw new Error("replacement name unavailable");
       track.state = "replacement_ready";
       job = await save(job);
     } catch {
-      // When rename never finished, no file leaked into the main folder; when
-      // rename finished but save blew up, the file stays deliberately untouched
+      // Nothing this attempt did not create is ever removed: a failed claim
+      // leaves no file, and a published replacement whose save blew up stays
       // for recovery to find.
       if (!moved) track.replacementFileName = undefined;
-      if (!moved && replacementPath) await fs.unlink(replacementPath).catch(() => undefined);
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
       return failTrack(job, track, "invalid_replacement");
     }
@@ -733,7 +785,14 @@ export function createCodecMigrationService(deps: CodecMigrationDependencies) {
             job = await processTrack(job, track);
           } catch (trackError) {
             console.error("Track migration failed", trackError);
-            job = await failTrack(job, track, "download_failed");
+            // After the metadata commit the replacement is the master copy;
+            // `cleanup_failed` makes a retry resume at that stage instead of
+            // starting over as a fresh download.
+            job = await failTrack(
+              job,
+              track,
+              isMetadataCommitted(track) ? "cleanup_failed" : "download_failed",
+            );
           }
         }
       } finally {
@@ -792,15 +851,27 @@ export async function readCodecMigrationLegacyNames(
     const job = normalizeJob(
       JSON.parse(await fs.readFile(path.join(musicsDir, CODEC_MIGRATION_FILE), "utf8")),
     );
-    const result: Record<string, string[]> = {};
+    // Null prototype: a library id such as `constructor` or `__proto__` must
+    // never resolve to an inherited Object member.
+    const result = Object.create(null) as Record<string, string[]>;
     for (const track of job.tracks) {
       if (track.state !== "completed" && track.state !== "metadata_committed") continue;
       result[track.libraryId] = Array.from(
-        new Set([...(result[track.libraryId] ?? []), track.oldFileName]),
+        new Set([...legacyNamesFor(result, track.libraryId), track.oldFileName]),
       );
     }
     return result;
   } catch {
-    return {};
+    return Object.create(null) as Record<string, string[]>;
   }
+}
+
+/** Own-property lookup into a legacy-name map; inherited keys never match. */
+export function legacyNamesFor(
+  names: Record<string, string[]>,
+  libraryId: string,
+): string[] {
+  if (!Object.hasOwn(names, libraryId)) return [];
+  const value = names[libraryId];
+  return Array.isArray(value) ? value : [];
 }
