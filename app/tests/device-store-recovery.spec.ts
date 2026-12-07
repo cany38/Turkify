@@ -85,8 +85,8 @@ test("a malformed save payload is refused without touching the store", async () 
   expect(await fs.readFile(storeFile(), "utf8")).toBe(before);
 });
 
-test("a failed backup rename leaves no token-bearing temp file", async () => {
-  const { writeDevices } = await import("../src/lib/device-store");
+test("a failed backup rename refuses the save and leaves no token-bearing temp file", async () => {
+  const { DeviceBackupError, writeDevices } = await import("../src/lib/device-store");
   await seedPairedDevices();
   const realRename = fs.rename;
   (fs as { rename: unknown }).rename = async (from: unknown, to: unknown) => {
@@ -97,13 +97,19 @@ test("a failed backup rename leaves no token-bearing temp file", async () => {
     }
     return (realRename as (...inner: unknown[]) => Promise<unknown>)(from, to);
   };
+  let failure: unknown = null;
   try {
     await writeDevices({
       devices: [{ id: "a", name: "PC", url: "http://192.168.1.29:3400", token: "a".repeat(64) }],
     });
+  } catch (error) {
+    failure = error;
   } finally {
     (fs as { rename: unknown }).rename = realRename;
   }
+  // W1-06-A03: committing over a backup that could not be refreshed would
+  // leave a stale, restorable `.bak`; the save is refused instead.
+  expect(failure).toBeInstanceOf(DeviceBackupError);
 
   expect(
     (await fs.readdir(dataDir)).filter((name) => name.includes(".bak.tmp-")),

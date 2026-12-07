@@ -495,6 +495,32 @@ fn choose_replacement_name(musics: &Path, old_name: &str, extension: &str) -> Op
     None
 }
 
+/// Publishes `source` at `target` only when nothing is there yet. A hard link
+/// claims the name atomically (`AlreadyExists` when taken); an exclusive
+/// create + copy covers file systems without links. `fs::rename` would
+/// silently replace a file that appeared after the name was chosen.
+fn publish_no_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+    match fs::hard_link(source, target) {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(error),
+        Err(_) => {}
+    }
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    let copied = fs::File::open(source)
+        .and_then(|mut input| std::io::copy(&mut input, &mut output))
+        .and_then(|_| output.sync_all());
+    if let Err(error) = copied {
+        drop(output);
+        // This call created the file, so only this call may remove it.
+        let _ = fs::remove_file(target);
+        return Err(error);
+    }
+    Ok(())
+}
+
 async fn process_track(
     app: &AppHandle,
     shared: &Arc<DownloadShared>,
@@ -513,6 +539,22 @@ async fn process_track(
         return Ok(());
     }
     if let Some(record) = read_track_meta_raw(musics) {
+        // The metadata already moved to the replacement (its state write was
+        // lost, or a retry reset the track): the replacement is the master
+        // copy, so finish the cleanup instead of skipping or re-downloading.
+        let committed = job.tracks[index]
+            .replacement_file_name
+            .as_ref()
+            .and_then(|replacement| record.get(replacement))
+            .filter(|entry| is_meta_entry(entry))
+            .and_then(|entry| entry.get("libraryId"))
+            .and_then(Value::as_str)
+            == Some(job.tracks[index].library_id.as_str());
+        if committed {
+            job.tracks[index].state = "metadata_committed".into();
+            job.tracks[index].error = None;
+            return finish_metadata_committed(app, shared, musics, job, index).await;
+        }
         let valid = record
             .get(&job.tracks[index].old_file_name)
             .filter(|entry| is_meta_entry(entry))
@@ -610,6 +652,9 @@ async fn process_track(
                 entry
                     .get("coverFile")
                     .and_then(Value::as_str)
+                    .filter(|cover| {
+                        crate::transfer_peer::safe_cover_name(cover).as_deref() == Some(*cover)
+                    })
                     .map(str::to_string)
             })
         {
@@ -645,18 +690,41 @@ async fn process_track(
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or_default();
-    let Some(replacement) = choose_replacement_name(musics, &track.old_file_name, extension) else {
-        return fail_track(musics, job, index, "invalid_replacement");
-    };
-    job.tracks[index].replacement_file_name = Some(replacement.clone());
-    if save(musics, job).is_err() {
-        return fail_track(musics, job, index, "invalid_replacement");
+    let mut published = false;
+    for _ in 0..64 {
+        let Some(replacement) = choose_replacement_name(musics, &track.old_file_name, extension)
+        else {
+            break;
+        };
+        let Some(target) = safe_musics_child(musics, &replacement) else {
+            break;
+        };
+        // Intent hits disk first so a crash after the publish is recoverable.
+        job.tracks[index].replacement_file_name = Some(replacement);
+        if save(musics, job).is_err() {
+            job.tracks[index].replacement_file_name = None;
+            remove_dir_with_retry(&staging);
+            return fail_track(musics, job, index, "invalid_replacement");
+        }
+        match publish_no_replace(&downloaded, &target) {
+            Ok(()) => {
+                published = true;
+                break;
+            }
+            // Someone else took the name after it was chosen: their file is
+            // left alone and the next free name is tried.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                job.tracks[index].replacement_file_name = None;
+            }
+            Err(_) => break,
+        }
     }
-    if fs::rename(&downloaded, musics.join(&replacement)).is_err() {
+    if !published {
         job.tracks[index].replacement_file_name = None;
         remove_dir_with_retry(&staging);
         return fail_track(musics, job, index, "invalid_replacement");
     }
+    remove_dir_with_retry(&staging);
     job.tracks[index].state = "replacement_ready".into();
     save(musics, job)?;
     commit_replacement(app, shared, musics, job, index).await?;
@@ -718,7 +786,14 @@ async fn run_job(app: AppHandle, shared: Arc<DownloadShared>, root: PathBuf, id:
                 // Transient track errors are isolated like the Node runner:
                 // mark the track failed and continue with the rest. The job is
                 // only completed after every track reached a terminal state.
-                if fail_track(&musics, &mut job, index, "download_failed").is_err() {
+                // After the metadata commit the replacement is the master copy;
+                // `cleanup_failed` makes a retry resume at that stage.
+                let code = if job.tracks[index].state == "metadata_committed" {
+                    "cleanup_failed"
+                } else {
+                    "download_failed"
+                };
+                if fail_track(&musics, &mut job, index, code).is_err() {
                     return Err(error);
                 }
             }
@@ -1013,6 +1088,24 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn publish_never_replaces_an_existing_file() {
+        let root = root("publish");
+        let source = root.join("staged.opus");
+        let target = root.join("song.opus");
+        fs::write(&source, "replacement").unwrap();
+        fs::write(&target, "user file").unwrap();
+
+        let error = publish_no_replace(&source, &target).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "user file");
+
+        let free = root.join("song (2).opus");
+        publish_no_replace(&source, &free).unwrap();
+        assert_eq!(fs::read_to_string(&free).unwrap(), "replacement");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

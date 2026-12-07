@@ -6,6 +6,7 @@ import { NextRequest } from "next/server";
 import { POST as deleteDataPost } from "../src/app/api/data/delete/route";
 import {
   childDeletePath,
+  clearLocalProfileData,
   createProfileDeleteMarker,
   createProfileDeleteState,
   DATA_DELETE_CHANNEL,
@@ -13,9 +14,11 @@ import {
   executeDataDeletionPlan,
   executeProfileDeleteAttempt,
   isDataDeleteNotice,
+  isOwnDataDeleteNotice,
   isPathInside,
   isRemixExportFileName,
   isSafeDeleteRoot,
+  LOCAL_LIBRARY_STORAGE_KEY,
   migrationSourceCandidates,
   nextDeleteStage,
   nextProfileDeleteState,
@@ -25,11 +28,13 @@ import {
   profileDeleteBlocksSuccess,
   profileDeleteNotice,
   profileDeleteRetryDue,
+  publishDataDeleteFailed,
   publishDataDeleted,
   type DataDeleteFileSystem,
   type DataDeletePlanInput,
   type ProfileDeleteState,
 } from "../src/lib/data-delete";
+import { librarySaveSignal, shouldUploadLocalLibrary } from "../src/hooks/use-library";
 
 const PLATFORM = process.platform === "win32" ? "windows" : process.platform === "darwin" ? "macos" : "linux";
 
@@ -65,6 +70,27 @@ async function makeTempDir(prefix: string): Promise<string> {
 async function write(target: string, contents = "x"): Promise<void> {
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
   await fs.promises.writeFile(target, contents);
+}
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const map = new Map(Object.entries(initial));
+  return {
+    get length() {
+      return map.size;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+  };
 }
 
 test.afterEach(async () => {
@@ -209,13 +235,114 @@ test("data delete broadcast uses the exact cross-tab contract", () => {
 
   expect(DATA_DELETE_CHANNEL).toBe("turkify-data-delete");
   expect(DATA_DELETE_STORAGE_KEY).toBe("turkify:data-delete:v1");
-  expect(notice).toEqual({ type: "data-deleted", at: 123 });
-  expect(messages).toEqual([{ type: "data-deleted", at: 123 }]);
+  expect(notice).toEqual({ type: "data-deleted", at: 123, origin: expect.any(String) });
+  expect(messages).toEqual([notice]);
   expect(writes).toEqual([["turkify:data-delete:v1", JSON.stringify({ at: 123 })]]);
   expect(isDataDeleteNotice({ type: "data-deleted", at: 123 })).toBe(true);
   expect(isDataDeleteNotice({ type: "data-deleted" })).toBe(false);
   expect(isDataDeleteNotice({ type: "other", at: 123 })).toBe(false);
   expect(isDataDeleteNotice(null)).toBe(false);
+});
+
+test("failed deletion broadcasts a stop/reset semantic other tabs understand", () => {
+  const messages: unknown[] = [];
+  const writes: [string, string][] = [];
+  const notice = publishDataDeleteFailed(321, {
+    broadcast: (message) => messages.push(message),
+    storage: { setItem: (key, value) => writes.push([key, value]) },
+  });
+
+  expect(notice).toEqual({ type: "data-deleted", at: 321, ok: false, origin: expect.any(String) });
+  expect(messages).toEqual([notice]);
+  expect(writes).toEqual([
+    [DATA_DELETE_STORAGE_KEY, JSON.stringify({ at: 321, ok: false })],
+  ]);
+  expect(isDataDeleteNotice(notice)).toBe(true);
+});
+
+test("a page recognises its own delete notice so a failure keeps its error on screen", () => {
+  const own = publishDataDeleteFailed(1, { broadcast: () => undefined, storage: { setItem: () => undefined } });
+  expect(isOwnDataDeleteNotice(own)).toBe(true);
+  expect(isOwnDataDeleteNotice({ type: "data-deleted", at: 1, ok: false, origin: "other-tab" })).toBe(false);
+  expect(isOwnDataDeleteNotice({ type: "data-deleted", at: 1, ok: false })).toBe(false);
+  expect(isDataDeleteNotice({ type: "data-deleted", at: 1, origin: 5 })).toBe(false);
+});
+
+test("a library save PUT is bounded and releases on timeout or abort", async () => {
+  const timed = librarySaveSignal(new AbortController().signal, 20);
+  expect(timed.aborted).toBe(false);
+  await new Promise<void>((resolve) => timed.addEventListener("abort", () => resolve(), { once: true }));
+  expect(timed.aborted).toBe(true);
+  expect((timed.reason as DOMException).name).toBe("TimeoutError");
+
+  const source = new AbortController();
+  const linked = librarySaveSignal(source.signal, 60_000);
+  source.abort();
+  expect(linked.aborted).toBe(true);
+
+  // A hung PUT rejects instead of holding the save chain.
+  const hung = new Promise<never>((_, reject) => {
+    const signal = librarySaveSignal(new AbortController().signal, 20);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  await expect(hung).rejects.toMatchObject({ name: "TimeoutError" });
+});
+
+test("local profile cleanup writes a library tombstone and keeps UI/access keys", () => {
+  const storage = memoryStorage({
+    [LOCAL_LIBRARY_STORAGE_KEY]: JSON.stringify({
+      version: 1,
+      likedIds: ["track-a"],
+      playlists: [],
+      removedTrackIds: [],
+      externalTracks: [],
+    }),
+    "turkify:listening-history:v1": "{}",
+    "turkify:search-history:v1": "[]",
+    "turkify:ui-unlocked:v1": "1",
+    "turkify:access:v1": "fingerprint",
+    "turkify:locale:v1": "tr",
+    [DATA_DELETE_STORAGE_KEY]: JSON.stringify({ at: 1 }),
+  });
+
+  const result = clearLocalProfileData(storage, 123);
+
+  expect(result.tombstoned).toBe(true);
+  expect(result.removed).toContain("turkify:listening-history:v1");
+  expect(result.removed).toContain("turkify:search-history:v1");
+  expect(JSON.parse(storage.getItem(LOCAL_LIBRARY_STORAGE_KEY) ?? "null")).toEqual({
+    version: 1,
+    likedIds: [],
+    playlists: [],
+    removedTrackIds: [],
+    externalTracks: [],
+    clearedAt: 123,
+  });
+  expect(storage.getItem("turkify:listening-history:v1")).toBeNull();
+  expect(storage.getItem("turkify:search-history:v1")).toBeNull();
+  expect(storage.getItem("turkify:ui-unlocked:v1")).toBe("1");
+  expect(storage.getItem("turkify:access:v1")).toBe("fingerprint");
+  expect(storage.getItem("turkify:locale:v1")).toBe("tr");
+  expect(storage.getItem(DATA_DELETE_STORAGE_KEY)).toBe(JSON.stringify({ at: 1 }));
+});
+
+test("a tombstoned local library is never re-uploaded to a missing server record", () => {
+  const content = {
+    likedIds: ["track-a"],
+    playlists: [],
+    removedTrackIds: [],
+    externalTracks: [],
+  };
+  expect(shouldUploadLocalLibrary(null, false)).toBe(false);
+  expect(shouldUploadLocalLibrary(content, false)).toBe(true);
+  expect(shouldUploadLocalLibrary({ ...content, clearedAt: 123 }, false)).toBe(false);
+  expect(shouldUploadLocalLibrary(content, true)).toBe(false);
+  expect(
+    shouldUploadLocalLibrary(
+      { likedIds: [], playlists: [], removedTrackIds: [], externalTracks: [], clearedAt: 123 },
+      false,
+    ),
+  ).toBe(false);
 });
 
 test("deletion plan removes cookies/remix/migration data and preserves user media", async () => {
