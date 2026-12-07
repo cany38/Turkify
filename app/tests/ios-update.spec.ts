@@ -23,6 +23,7 @@ const AVAILABLE = {
   version: "1.5.8",
   versionCode: 159,
   notes: "Daha kararlı indirme.",
+  notesI18n: null,
   date: "2026-12-07T00:00:00Z",
   url: "https://github.com/cany38/Turkify/releases/latest",
   supported: false,
