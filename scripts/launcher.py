@@ -169,7 +169,7 @@ def token_pairs(root):
 
 def api_request(path, lan='', host='', method='GET', data=None):
     """A request that satisfies the proxy's origin and cookie contract."""
-    headers = {}
+    headers = {'X-Turkify-Client': '1'}
     if data is not None:
         headers['Content-Type'] = 'application/json'
     if method not in ('GET', 'HEAD', 'OPTIONS'):

@@ -62,7 +62,7 @@ if not pairs:
     pairs.append(('', ''))
 
 def request(path, lan='', host='', method='GET', data=None):
-    headers = {}
+    headers = {'X-Turkify-Client': '1'}
     if data is not None:
         headers['Content-Type'] = 'application/json'
     if method not in ('GET', 'HEAD', 'OPTIONS'):
