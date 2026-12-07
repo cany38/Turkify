@@ -14,6 +14,8 @@ interface BaseTrack {
    * wear the yellow microphone badge and stay out of the song lists.
    */
   podcast?: boolean;
+  /** The external catalog record that started the download; for local playback mapping. */
+  externalId?: string;
 }
 
 export type TrackSource = "library" | "local" | "spotify" | "youtube" | "podcast";
@@ -99,8 +101,6 @@ export interface LocalTrack extends BaseTrack {
    * user uploaded themselves; the badge only shows when this is set.
    */
   origin?: "spotify" | "youtube";
-  /** The external catalog record that started the download; for local playback mapping. */
-  externalId?: string;
   /** Video height in pixels of a downloaded video podcast; absent for audio-only. */
   videoHeight?: number;
   /** The file itself carries a picture (a video the user added, or a video podcast). */

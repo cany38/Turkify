@@ -191,11 +191,11 @@ test("a streamed smart suggestion retains enough Spotify data to be downloaded",
   });
 });
 
-test("smart shuffle is playlist-only: every other context falls back to plain shuffle", () => {
+test("smart shuffle covers playlists, Liked, All Songs and Search radio", () => {
   expect(isListContextKey("playlist:abc")).toBe(true);
-  expect(isListContextKey("liked")).toBe(false);
-  expect(isListContextKey("all")).toBe(false);
-  expect(isListContextKey("home:liked")).toBe(false);
+  expect(isListContextKey("liked")).toBe(true);
+  expect(isListContextKey("all")).toBe(true);
+  expect(isListContextKey("home:liked")).toBe(true);
   expect(isListContextKey("local")).toBe(false);
   expect(isListContextKey("featured")).toBe(false);
   expect(isListContextKey("search:queen")).toBe(false);
@@ -205,10 +205,10 @@ test("smart shuffle is playlist-only: every other context falls back to plain sh
   expect(isListContextKey("default")).toBe(false);
 
   expect(effectiveShuffleForContext("smart", "playlist:abc", false)).toBe("smart");
-  expect(effectiveShuffleForContext("smart", "liked", false)).toBe("on");
-  expect(effectiveShuffleForContext("smart", "all", false)).toBe("on");
-  expect(effectiveShuffleForContext("smart", "search:queen", true)).toBe("on");
-  expect(effectiveShuffleForContext("smart", "search:queen", false)).toBe("on");
+  expect(effectiveShuffleForContext("smart", "liked", false)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "all", false)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "search:queen", true)).toBe("smart");
+  expect(effectiveShuffleForContext("smart", "search:queen", false)).toBe("smart");
   expect(effectiveShuffleForContext("smart", "fallback", false)).toBe("on");
   expect(effectiveShuffleForContext("on", "search:queen", true)).toBe("on");
   expect(effectiveShuffleForContext("off", "playlist:abc", false)).toBe("off");
@@ -216,10 +216,10 @@ test("smart shuffle is playlist-only: every other context falls back to plain sh
 
 test("purple shuffle explains why no suggestions come", () => {
   expect(smartShuffleNotices("smart", "playlist:abc", false, "off")).toEqual([]);
-  expect(smartShuffleNotices("smart", "search:queen", true, "off")).toEqual(["list-only"]);
-  expect(smartShuffleNotices("smart", "liked", false, "off")).toEqual(["list-only"]);
+  expect(smartShuffleNotices("smart", "search:queen", true, "off")).toEqual([]);
+  expect(smartShuffleNotices("smart", "liked", false, "off")).toEqual([]);
   expect(smartShuffleNotices("smart", "playlist:abc", false, "one")).toEqual(["repeat-one"]);
-  expect(smartShuffleNotices("smart", "all", false, "one")).toEqual(["list-only", "repeat-one"]);
+  expect(smartShuffleNotices("smart", "all", false, "one")).toEqual(["repeat-one"]);
   expect(smartShuffleNotices("on", "search:queen", true, "one")).toEqual([]);
   expect(smartShuffleNotices("off", "playlist:abc", false, "one")).toEqual([]);
 });
@@ -362,6 +362,25 @@ test("a failed similar request reports its reason and is asked again, not cached
     expect(first).toEqual({ tracks: [], error: "Spotify sorguyu reddetti (429)" });
     await fetchSimilarTracks("Hata Testi", "Bir", 30);
     expect(calls).toBe(2);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("similar passes the playing video id and keeps related artists", async () => {
+  const original = globalThis.fetch;
+  let asked = "";
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    asked = String(input);
+    return new Response(
+      JSON.stringify({ results: [makeSpotify("x")], relatedArtists: ["Duman", "Model"] }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  try {
+    const answer = await fetchSimilarTracks("Kanal", "Video", 10, undefined, "dQw4w9WgXcQ");
+    expect(asked).toContain("videoId=dQw4w9WgXcQ");
+    expect(answer.relatedArtists).toEqual(["Duman", "Model"]);
   } finally {
     globalThis.fetch = original;
   }

@@ -9,14 +9,18 @@ const SESSION_TTL_MS = 30 * 60 * 1000;
 /** An empty answer (artist unknown to Spotify) is asked again soon; errors are never kept. */
 const EMPTY_TTL_MS = 2 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 200;
-const sessionCache = new Map<string, { expires: number; tracks: ExternalTrack[] }>();
+const sessionCache = new Map<
+  string,
+  { expires: number; tracks: ExternalTrack[]; relatedArtists: string[] }
+>();
 
-function rememberSimilarSession(cacheKey: string, tracks: ExternalTrack[]): void {
+function rememberSimilarSession(cacheKey: string, tracks: ExternalTrack[], relatedArtists: string[]): void {
   const now = Date.now();
   sessionCache.delete(cacheKey);
   sessionCache.set(cacheKey, {
     expires: now + (tracks.length > 0 ? SESSION_TTL_MS : EMPTY_TTL_MS),
     tracks,
+    relatedArtists,
   });
   for (const [key, entry] of sessionCache) {
     if (entry.expires <= now) sessionCache.delete(key);
@@ -31,6 +35,8 @@ function rememberSimilarSession(cacheKey: string, tracks: ExternalTrack[]): void
 /** Similar tracks, or the real reason none came. Aborted requests carry neither. */
 export interface SimilarResult {
   tracks: ExternalTrack[];
+  /** Spotify's five closest related artists; used to spot the same names in the library. */
+  relatedArtists?: string[];
   error?: string;
 }
 
@@ -60,14 +66,18 @@ export async function fetchSimilarTracks(
   title: string,
   limit: number,
   signal?: AbortSignal,
+  videoId?: string,
 ): Promise<SimilarResult> {
   const seedArtist = ensureWellFormed(artist).trim();
   const seedTitle = ensureWellFormed(title).trim();
+  const seedVideoId = ensureWellFormed(videoId ?? "").trim();
   if (!seedArtist) return { tracks: [] };
-  const cacheKey = `${normalizeSimilarKey(seedArtist)}\n${normalizeSimilarKey(seedTitle)}`;
+  const cacheKey = `${normalizeSimilarKey(seedArtist)}\n${normalizeSimilarKey(seedTitle)}\n${normalizeSimilarKey(seedVideoId)}`;
   const cached = sessionCache.get(cacheKey);
   if (cached) {
-    if (cached.expires > Date.now()) return { tracks: cached.tracks.slice(0, limit) };
+    if (cached.expires > Date.now()) {
+      return { tracks: cached.tracks.slice(0, limit), relatedArtists: cached.relatedArtists };
+    }
     // Expired: drop it on the way past, not only when something new is added.
     sessionCache.delete(cacheKey);
   }
@@ -77,15 +87,23 @@ export async function fetchSimilarTracks(
       title: seedTitle,
       limit: String(limit),
     });
+    if (seedVideoId) params.set("videoId", seedVideoId);
     const res = await fetch(`/api/spotify/similar?${params.toString()}`, { signal });
-    const data = (await res.json().catch(() => ({}))) as { results?: unknown; error?: unknown };
+    const data = (await res.json().catch(() => ({}))) as {
+      results?: unknown;
+      relatedArtists?: unknown;
+      error?: unknown;
+    };
     if (!res.ok) {
       const reason = typeof data.error === "string" && data.error.trim() ? data.error.trim() : `HTTP ${res.status}`;
       return { tracks: [], error: reason };
     }
     const tracks = Array.isArray(data.results) ? data.results.filter(isExternalTrack) : [];
-    rememberSimilarSession(cacheKey, tracks);
-    return { tracks: tracks.slice(0, limit) };
+    const relatedArtists = Array.isArray(data.relatedArtists)
+      ? [...new Set(data.relatedArtists.filter((name): name is string => typeof name === "string" && name.trim().length > 0))]
+      : [];
+    rememberSimilarSession(cacheKey, tracks, relatedArtists);
+    return { tracks: tracks.slice(0, limit), relatedArtists };
   } catch (err) {
     if (signal?.aborted) return { tracks: [] };
     return { tracks: [], error: err instanceof Error && err.message ? err.message : String(err) };

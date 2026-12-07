@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatDuration } from "../data/tracks";
 import { queueRows, upcomingIndex, type QueueState } from "../lib/play-queue";
 import type { Track } from "../lib/types";
@@ -10,10 +10,15 @@ import { useI18n } from "./locale-provider";
 const COLLAPSED_KEY = "turkify:queue-panel-collapsed:v1";
 
 function Cover({ track, className }: { track: Track; className: string }) {
+  if (!track?.cover) {
+    return <span className={`${className} bg-[#282828]`} aria-hidden="true" />;
+  }
+
   return (
     <Image
       src={track.cover}
       alt=""
+      aria-hidden="true"
       width={80}
       height={80}
       unoptimized
@@ -32,23 +37,32 @@ function Cover({ track, className }: { track: Track; className: string }) {
  * queue has songs: played ones dim, the one playing has a purple tint, and
  * the rest wait below it. Collapsing keeps just the header.
  */
-export function QueuePanel({ queue }: { queue: QueueState<Track> }) {
+export function QueuePanel({
+  queue,
+  smartIds = [],
+}: {
+  queue?: QueueState<Track> | null;
+  /** External radio suggestions; they carry a purple radio badge. */
+  smartIds?: string[];
+}) {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const savedScrollTopRef = useRef(0);
-  const entries = queue.entries;
-  const prevEntryCountRef = useRef(entries.length);
+  const savedScrollTopRef = useRef<number>(0);
+  const entries = queue?.entries ?? [];
+  const prevEntryCountRef = useRef<number>(entries.length);
 
-  // The list is long and updates while scrolled. Keep the viewport where the
-  // user left it, including when the panel was collapsed in the meantime.
+  // Preserve scroll position when items are removed, played, or moved in queue
   useLayoutEffect(() => {
     const el = scrollContainerRef.current;
     const previousCount = prevEntryCountRef.current;
     prevEntryCountRef.current = entries.length;
     if (entries.length === 0) savedScrollTopRef.current = 0;
     if (!el) return;
-    if (savedScrollTopRef.current > 0 && (entries.length !== previousCount || !collapsed)) {
+    if (
+      savedScrollTopRef.current > 0 &&
+      (entries.length !== previousCount || !collapsed)
+    ) {
       el.scrollTop = savedScrollTopRef.current;
     }
   }, [entries, collapsed]);
@@ -69,18 +83,27 @@ export function QueuePanel({ queue }: { queue: QueueState<Track> }) {
     };
   }, []);
 
-  if (queue.entries.length === 0) return null;
-
-  const toggle = () => {
+  const toggle = useCallback(() => {
     const next = !collapsed;
-    setCollapsed(next);
     try {
       window.localStorage.setItem(COLLAPSED_KEY, next ? "1" : "0");
     } catch {
       // Not remembered this time; the panel still toggles.
     }
-  };
-  const waiting = queue.entries.length - upcomingIndex(queue);
+    setCollapsed(next);
+  }, [collapsed]);
+
+  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    savedScrollTopRef.current = e.currentTarget.scrollTop;
+  }, []);
+
+  const rows = useMemo(() => (queue ? queueRows(queue) : []), [queue]);
+  const waiting = useMemo(() => {
+    if (!queue || !queue.entries || queue.entries.length === 0) return 0;
+    return Math.max(0, queue.entries.length - upcomingIndex(queue));
+  }, [queue]);
+
+  if (!queue || entries.length === 0) return null;
 
   return (
     <aside
@@ -117,36 +140,44 @@ export function QueuePanel({ queue }: { queue: QueueState<Track> }) {
       {!collapsed && (
         <div
           ref={scrollContainerRef}
-          onScroll={(event) => {
-            savedScrollTopRef.current = event.currentTarget.scrollTop;
-          }}
+          onScroll={handleScroll}
           className="queue-scroll min-h-0 overflow-y-auto pr-1 pb-3 pl-4"
         >
-          <ol className="flex flex-col gap-1">
-            {queueRows(queue).map(({ entry, status }) => (
-              <li
-                key={entry.key}
-                aria-current={status === "playing" ? "true" : undefined}
-                className={`flex items-center gap-3 rounded-md px-2 py-1.5 transition-colors ${
-                  status === "playing"
-                    ? "bg-[#A855F7]/15 ring-2 ring-inset ring-[#A855F7]/55"
-                    : status === "played"
-                      ? "opacity-40"
-                      : ""
-                }`}
-              >
-                <Cover track={entry.track} className="h-10 w-10 shrink-0 rounded object-cover" />
-                <div className="min-w-0 flex-1">
-                  <p className={`truncate text-sm text-white ${status === "playing" ? "font-bold" : ""}`}>
-                    {entry.track.title}
-                  </p>
-                  <p className="truncate text-xs text-[#B3B3B3]">{entry.track.artist}</p>
-                </div>
-                <span className="shrink-0 text-xs text-[#B3B3B3] tabular-nums">
-                  {formatDuration(entry.track.duration)}
-                </span>
-              </li>
-            ))}
+          <ol className="flex flex-col gap-1" aria-label={t.queuePanel.title}>
+            {rows.map(({ entry, status }) => {
+              const radio = smartIds.includes(entry.track.id);
+              return (
+                <li
+                  key={entry.key}
+                  aria-current={status === "playing" ? "true" : undefined}
+                  className={`flex items-center gap-3 rounded-md px-2 py-1.5 transition-colors ${
+                    status === "playing"
+                      ? "bg-[#A855F7]/15 ring-2 ring-inset ring-[#A855F7]/55"
+                      : radio
+                        ? "bg-[#A855F7]/10 ring-1 ring-inset ring-[#A855F7]/40"
+                        : status === "played"
+                          ? "opacity-40"
+                          : ""
+                  }`}
+                >
+                  <Cover track={entry.track} className="h-10 w-10 shrink-0 rounded object-cover" />
+                  <div className="min-w-0 flex-1">
+                    <p className={`truncate text-sm text-white ${status === "playing" ? "font-bold" : ""}`}>
+                      {entry.track?.title ?? "?"}
+                    </p>
+                    <p className="truncate text-xs text-[#B3B3B3]">{entry.track?.artist ?? ""}</p>
+                  </div>
+                  {radio && (
+                    <span className="shrink-0 rounded-full bg-[#A855F7] px-2 py-0.5 text-[10px] font-bold text-white">
+                      {t.queuePanel.radioBadge}
+                    </span>
+                  )}
+                  <span className="shrink-0 text-xs text-[#B3B3B3] tabular-nums">
+                    {formatDuration(entry.track?.duration ?? 0)}
+                  </span>
+                </li>
+              );
+            })}
           </ol>
         </div>
       )}

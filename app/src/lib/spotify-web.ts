@@ -51,8 +51,10 @@ const SEARCH_FLAGS = {
 };
 
 // Related artists whose top tracks follow the seed artist's own.
-const SIMILAR_RELATED_ARTISTS = 3;
+const SIMILAR_RELATED_ARTISTS = 5;
 const SIMILAR_MAX_TRACKS = 30;
+/** Below this many usable Spotify hits the YouTube Mix fallback is asked. */
+export const SIMILAR_MIN_SPOTIFY_RESULTS = 3;
 
 export class SpotifyWebError extends Error {}
 
@@ -324,19 +326,35 @@ function normalizeName(value: unknown): string {
     : "";
 }
 
-async function artistOverview(uri: string): Promise<{ topTracks: SpotifyTrack[]; related: string[] }> {
+interface RelatedArtist {
+  uri: string;
+  name: string;
+}
+
+async function artistOverview(uri: string): Promise<{ topTracks: SpotifyTrack[]; related: RelatedArtist[] }> {
   const data = await pathfinder<{
     artistUnion?: {
       discography?: { topTracks?: { items?: Array<{ track?: PathfinderTrack } | null> } };
-      relatedContent?: { relatedArtists?: { items?: Array<{ uri?: unknown } | null> } };
+      relatedContent?: {
+        relatedArtists?: {
+          items?: Array<{ uri?: unknown; profile?: { name?: unknown } } | null>;
+        };
+      };
     };
   }>("queryArtistOverview", { uri, locale: "", includePrerelease: false });
   const artist = data.artistUnion;
+  const related: RelatedArtist[] = [];
+  for (const entry of artist?.relatedContent?.relatedArtists?.items ?? []) {
+    const relatedUri = entry?.uri;
+    if (typeof relatedUri !== "string" || !relatedUri) continue;
+    related.push({
+      uri: relatedUri,
+      name: typeof entry?.profile?.name === "string" ? entry.profile.name.trim() : "",
+    });
+  }
   return {
     topTracks: compact((artist?.discography?.topTracks?.items ?? []).map((entry) => mapPathfinderTrack(entry?.track))),
-    related: (artist?.relatedContent?.relatedArtists?.items ?? [])
-      .map((entry) => entry?.uri)
-      .filter((value): value is string => typeof value === "string" && value.length > 0),
+    related,
   };
 }
 
@@ -353,39 +371,76 @@ function compactName(value: unknown): string {
   return normalizeName(value).replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
+/** Version words that describe an upload, never the artist before the dash. */
+const VERSION_ARTIST_RE =
+  /^(?:slowed|super\s+slowed|sped\s+up|speed\s*up|reverb|nightcore|phonk|remix|cover|live|official|audio|video|lyrics?|instrumental|acoustic|piano|8d)\b/i;
+
+/**
+ * The artist a YouTube upload names in its title: "playboi carti - cathedral
+ * (prod. yngcloud) (Reversed intro + slowed)" gives "playboi carti". Channels
+ * are often only reuploaders, so the title is the better seed there. Anything
+ * that looks like a song or a version word gives no name.
+ */
+export function cleanTitleArtist(title: string): string {
+  const match = /^(.{1,80}?)\s+[-\u2013\u2014]\s+\S/.exec((title ?? "").trim());
+  if (!match) return "";
+  const candidate = match[1]
+    .replace(/\s*[([].*$/, "")
+    .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.*$/i, "")
+    .trim();
+  if (candidate.length < 2 || candidate.length > 60) return "";
+  if (VERSION_ARTIST_RE.test(candidate)) return "";
+  if (/\b(?:slowed|reverb|sped\s+up|phonk|remix|cover|lyrics?)\b/i.test(candidate)) return "";
+  return isPlaceholderArtist(candidate) ? "" : candidate;
+}
+
 /**
  * Names to look a seed artist up by, most specific first. A YouTube channel
  * loses its " - Topic" / "VEVO" / "Official" dress; a track's "A, B" artist
  * list is tried whole first ("Tyler, The Creator" is one artist), then by its
- * lead artist. Placeholders give no names.
+ * lead artist. A title that names the real artist after a channel upload is
+ * the last candidate. Placeholders give no names.
  */
-export function similarSeedNames(artist: string): string[] {
+export function similarSeedNames(artist: string, title = ""): string[] {
   const cleaned = artist
     .trim()
     .replace(/\s*-\s*topic$/i, "")
     .replace(/\s*vevo$/i, "")
     .replace(/\s+(?:official|resmi)(?:\s+(?:channel|kanal[ıi]?))?$/i, "")
     .trim();
-  if (!cleaned || isPlaceholderArtist(cleaned)) return [];
-  // "Tyler, The Creator, Kali Uchis" holds its lead artist in the first two parts.
-  const parts = cleaned.split(",").map((part) => part.trim());
-  const leadPair = parts.slice(0, 2).join(", ");
-  const lead = parts[0] ?? "";
-  return [...new Set([cleaned, leadPair, lead].filter((name) => name && !isPlaceholderArtist(name)))];
+  const names: string[] = [];
+  if (cleaned && !isPlaceholderArtist(cleaned)) {
+    // "Tyler, The Creator, Kali Uchis" holds its lead artist in the first two parts.
+    const parts = cleaned.split(",").map((part) => part.trim());
+    names.push(cleaned, parts.slice(0, 2).join(", "), parts[0] ?? "");
+  }
+  const fromTitle = cleanTitleArtist(title);
+  if (fromTitle) {
+    // "JohnnysEgo / playboi carti" names both the channel and the artist.
+    for (const name of [fromTitle, ...fromTitle.split(/\s*[/&]\s*/)]) {
+      if (name && !isPlaceholderArtist(name)) names.push(name);
+    }
+  }
+  return [...new Set(names.filter((name) => name && !isPlaceholderArtist(name)))];
 }
 
 /**
  * Candidates for the smart mix: the seed artist's top tracks first, then the
- * top tracks of its closest related artists, taken in turns so no single
- * artist fills the list. At most 30, each song once.
+ * top tracks of its five closest related artists, taken in turns so no single
+ * artist fills the list. At most 30, each song once. The related artist names
+ * travel back with the tracks: the player uses them to recognise the same
+ * artists inside the user's own library.
  *
  * Only an artist whose name matches the seed counts: Spotify's first search
  * hit for a channel name like "Netd Müzik" is somebody else, whose songs
  * would be suggested as if they were related. No match answers no tracks.
  */
-export async function spotifySimilarTracks(artist: string): Promise<SpotifyTrack[]> {
-  const names = similarSeedNames(artist);
-  if (names.length === 0) return [];
+export async function spotifySimilarTracks(
+  artist: string,
+  title = "",
+): Promise<{ tracks: SpotifyTrack[]; relatedArtists: string[] }> {
+  const names = similarSeedNames(artist, title);
+  if (names.length === 0) return { tracks: [], relatedArtists: [] };
   const wanted = new Set(names.map(compactName));
   let uri: string | undefined;
   for (const name of names) {
@@ -399,12 +454,13 @@ export async function spotifySimilarTracks(artist: string): Promise<SpotifyTrack
       break;
     }
   }
-  if (!uri) return [];
+  if (!uri) return { tracks: [], relatedArtists: [] };
 
   const own = await artistOverview(uri);
+  const closest = own.related.slice(0, SIMILAR_RELATED_ARTISTS);
   const relatedPages = await Promise.all(
-    own.related.slice(0, SIMILAR_RELATED_ARTISTS).map((relatedUri) =>
-      artistOverview(relatedUri).then(
+    closest.map((relatedArtist) =>
+      artistOverview(relatedArtist.uri).then(
         (overview) => overview.topTracks,
         // One related artist failing leaves the others.
         () => [] as SpotifyTrack[],
@@ -426,7 +482,10 @@ export async function spotifySimilarTracks(artist: string): Promise<SpotifyTrack
     merged.push(track);
     if (merged.length >= SIMILAR_MAX_TRACKS) break;
   }
-  return merged;
+  const relatedArtists = [
+    ...new Set(closest.map((relatedArtist) => relatedArtist.name).filter(Boolean)),
+  ];
+  return { tracks: merged, relatedArtists };
 }
 
 export interface SpotifyWebPlaylist {

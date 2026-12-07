@@ -159,6 +159,8 @@ interface PlayerProps {
   isSmartSuggestion: boolean;
   /** Why the last suggestion request failed; shown briefly with its real reason. */
   suggestionError?: { id: number; message: string } | null;
+  /** Player-initiated radio notice (general-library fallback, mode changes). */
+  radioNotice?: { id: number; kind: SmartNotice } | null;
   /** Navigation key that closes the open menu on page change. */
   navKey: string;
   isLiked: boolean;
@@ -217,6 +219,7 @@ export function Player({
   shuffleMode,
   isSmartSuggestion,
   suggestionError,
+  radioNotice,
   navKey,
   isLiked,
   onToggleLike,
@@ -248,6 +251,9 @@ export function Player({
 }: PlayerProps) {
   const { locale, t } = useI18n();
   const { notices: smartNotices, push: pushNotices } = useSmartNotices();
+  useEffect(() => {
+    if (radioNotice) pushNotices([radioNotice.kind]);
+  }, [radioNotice, pushNotices]);
   const visibleSuggestionError = useSuggestionError(suggestionError);
   const max =
     duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
@@ -836,7 +842,15 @@ export function Player({
                   role="status"
                   className="max-w-[min(90vw,24rem)] rounded-full bg-[#A855F7] px-3 py-1.5 text-center text-xs font-semibold text-white shadow-lg"
                 >
-                  {notice.kind === "list-only" ? t.player.smartListOnly : t.player.smartRepeatOne}
+                  {notice.kind === "list-only"
+                    ? t.player.smartListOnly
+                    : notice.kind === "repeat-one"
+                      ? t.player.smartRepeatOne
+                      : notice.kind === "radio-general"
+                        ? t.player.radioGeneral
+                        : notice.kind === "smart-on"
+                          ? t.player.smartOn
+                          : t.player.smartOff}
                 </p>
               ))}
               {visibleSuggestionError && (
