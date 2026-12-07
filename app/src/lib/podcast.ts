@@ -1,5 +1,5 @@
 import type { AudioFormat } from "./audio-format";
-import { getMediaExtension, VIDEO_MEDIA_EXTENSIONS } from "./media-formats";
+import { AUDIO_MEDIA_EXTENSIONS, getMediaExtension, VIDEO_MEDIA_EXTENSIONS } from "./media-formats";
 
 /**
  * Podcast download quality.
@@ -131,16 +131,33 @@ export function isVideoFileName(fileName: string): boolean {
  * True when a track carries a picture: a podcast, or a video the user added.
  * The two are told apart from a song by nothing but this flag, so every
  * video-only behaviour asks it rather than guessing from the file name.
+ *
+ * A container extension is only a fallback. Some containers (notably .webm)
+ * hold audio-only downloads too, and an explicit audio-only signal must win
+ * over the name.
  */
 export function isVideoTrack(track: unknown): boolean {
   if (typeof track !== "object" || track === null) return false;
-  const t = track as { podcast?: unknown; hasVideo?: unknown; videoHeight?: unknown; fileName?: unknown };
-  return (
-    t.podcast === true ||
-    t.hasVideo === true ||
-    (typeof t.videoHeight === "number" && t.videoHeight > 0) ||
-    (typeof t.fileName === "string" && VIDEO_MEDIA_EXTENSIONS.has(getMediaExtension(t.fileName)))
-  );
+  const t = track as {
+    podcast?: unknown;
+    hasVideo?: unknown;
+    videoHeight?: unknown;
+    fileName?: unknown;
+    source?: unknown;
+  };
+  if (t.podcast === true || t.hasVideo === true) return true;
+  if (typeof t.videoHeight === "number" && t.videoHeight > 0) return true;
+  // An explicit false is a known audio-only file; the container cannot
+  // override the metadata. Catalog/external rows are audio unless they carry
+  // video metadata above.
+  if (t.hasVideo === false) return false;
+  if (t.source === "library" || t.source === "spotify" || t.source === "youtube") return false;
+  if (typeof t.fileName !== "string") return false;
+  const extension = getMediaExtension(t.fileName);
+  // .webm is both an audio (Opus) and a video container, so the extension
+  // alone says nothing. Only containers that cannot hold the audio-only
+  // downloads count as video on their own.
+  return VIDEO_MEDIA_EXTENSIONS.has(extension) && !AUDIO_MEDIA_EXTENSIONS.has(extension);
 }
 
 /** How fast a song may play; the slider's ceiling, unchanged for music. */
