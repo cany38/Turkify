@@ -4,7 +4,7 @@ import path from "path";
 import { getYtDlpSelector, parseAudioFormat } from "./audio-format";
 import { getYtDlpVideoStreamSelector } from "./podcast";
 import { resolveYoutubeVideoId, runCommand } from "./external-audio";
-import { isSignInRequired, friendlyYoutubeError, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
+import { isCookieError, isSignInRequired, friendlyYoutubeError, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
 import type { AudioFormat } from "./audio-format";
 
 /**
@@ -48,14 +48,20 @@ interface FailureEntry {
 
 type DirectResolveResult = { url: string | null; error: string; aborted: boolean };
 
+interface SharedResolve {
+  promise: Promise<DirectResolveResult>;
+  controller: AbortController;
+  waiters: Map<symbol, { signal: AbortSignal; onAbort: () => void }>;
+}
+
 const cacheGlobal = globalThis as typeof globalThis & {
   __turkifyStreamUrlCache?: Map<string, CacheEntry>;
   __turkifyStreamFailCache?: Map<string, FailureEntry>;
-  __turkifyStreamInFlight?: Map<string, Promise<DirectResolveResult>>;
+  __turkifyStreamInFlight?: Map<string, SharedResolve>;
 };
 const urlCache = (cacheGlobal.__turkifyStreamUrlCache ??= new Map<string, CacheEntry>());
 const failCache = (cacheGlobal.__turkifyStreamFailCache ??= new Map<string, FailureEntry>());
-const inFlight = (cacheGlobal.__turkifyStreamInFlight ??= new Map<string, Promise<DirectResolveResult>>());
+const inFlight = (cacheGlobal.__turkifyStreamInFlight ??= new Map<string, SharedResolve>());
 
 function rememberUrl(key: string, url: string, expiresAt = Date.now() + CACHE_TTL_MS): void {
   const now = Date.now();
@@ -166,7 +172,7 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
       value: {
         // The length is part of the key: it picks the video, so an older
         // match made without it never answers a request that has it.
-        cacheKey: `${prefix}:q:${query.toLowerCase()}${expectedDuration > 0 ? `:${expectedDuration}` : ""}`,
+        cacheKey: `${prefix}:q:${query.toLowerCase()}:${title.toLowerCase()}:${artist.toLowerCase()}${expectedDuration > 0 ? `:${expectedDuration}` : ""}`,
         target: `ytsearch1:${query}`,
         format,
         title,
@@ -181,15 +187,23 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
   return { ok: false, error: "Çalınacak kaynak belirtilmedi.", status: 400 };
 }
 
-/** One yt-dlp run; `fallback` asks through the embedded player instead. */
+/** Whether a failed format selection should retry with generic bestaudio. */
+export function shouldUseBestaudioFallback(output: string, selector: string): boolean {
+  return selector !== "bestaudio" && /requested format is not available/i.test(output);
+}
+
+/** One yt-dlp run; `fallback` asks through the embedded player instead; `skipCookies` enables anonymous fallback. */
 async function runResolve(
   target: string,
   selector: string,
   signal: AbortSignal,
   fallback: boolean,
+  skipCookies = false,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
   const args = ["-m", "yt_dlp", "-g", "-f", selector];
-  pushCookies(args);
+  if (!skipCookies) {
+    pushCookies(args);
+  }
   if (fallback) pushFallbackClients(args);
 
   // Same JS runtime resolution as the download endpoint; some formats drop without it.
@@ -216,6 +230,23 @@ async function runResolve(
   if (result.timedOut) {
     return { url: null, error: "Ses adresi çözülürken zaman aşımı.", aborted: false };
   }
+
+  // A corrupt/unreadable cookies file must not block anonymous playback.
+  if (!skipCookies && result.code !== 0 && isCookieError(`${result.stdout}\n${result.stderr}`)) {
+    console.warn("Cookies unreadable/corrupted in runResolve. Retrying anonymously.");
+    return runResolve(target, selector, signal, fallback, true);
+  }
+
+  // Some videos have no stream in the selected codec. Fall back to the best
+  // audio yt-dlp can actually provide instead of failing playback.
+  if (
+    result.code !== 0 &&
+    shouldUseBestaudioFallback(`${result.stdout}\n${result.stderr}`, selector)
+  ) {
+    console.warn(`Format selector "${selector}" unavailable. Retrying with "bestaudio".`);
+    return runResolve(target, "bestaudio", signal, fallback, skipCookies);
+  }
+
   // -g birden fazla satir dondurebilir; ilk gecerli http adresi bize yeter.
   const line = result.stdout
     .split("\n")
@@ -247,6 +278,7 @@ async function runResolveAlternates(
   query: string,
   selector: string,
   signal: AbortSignal,
+  skipCookies = false,
 ): Promise<{ url: string | null; error: string; aborted: boolean }> {
   const cleaned = query.trim();
   if (cleaned.length < 2) return { url: null, error: "", aborted: false };
@@ -260,7 +292,9 @@ async function runResolveAlternates(
     // One locked upload must not stop the search at the first entry.
     "--ignore-errors",
   ];
-  pushCookies(args);
+  if (!skipCookies) {
+    pushCookies(args);
+  }
   // "--" separator prevents the query from being parsed as CLI options (BUG #102)
   args.push("--", `ytsearch5:${cleaned}`);
 
@@ -274,6 +308,9 @@ async function runResolveAlternates(
   if (result.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
   if (result.timedOut) {
     return { url: null, error: "Ses adresi çözülürken zaman aşımı.", aborted: false };
+  }
+  if (!skipCookies && result.code !== 0 && isCookieError(`${result.stdout}\n${result.stderr}`)) {
+    return runResolveAlternates(query, selector, signal, true);
   }
   const line = result.stdout
     .split("\n")
@@ -327,34 +364,67 @@ async function getDirectUrl(
   if (cached && now < cached.expiresAt) return { url: cached.url, error: "", aborted: false };
   if (signal.aborted) return { url: null, error: "İstek iptal edildi.", aborted: true };
 
-  let shared = inFlight.get(cacheKey);
-  if (!shared) {
+  let entry = inFlight.get(cacheKey);
+  if (!entry) {
     const controller = new AbortController();
-    shared = resolveDirectUrl(target, selector, controller.signal, alternateQuery)
+    const created: SharedResolve = {
+      controller,
+      waiters: new Map(),
+      promise: Promise.resolve({ url: null, error: "", aborted: false }),
+    };
+    created.promise = resolveDirectUrl(target, selector, controller.signal, alternateQuery)
       .then((resolved) => {
         if (resolved.url) rememberUrl(cacheKey, resolved.url);
         return resolved;
       })
       .finally(() => {
-        inFlight.delete(cacheKey);
+        for (const waiter of created.waiters.values()) {
+          waiter.signal.removeEventListener("abort", waiter.onAbort);
+        }
+        created.waiters.clear();
+        if (inFlight.get(cacheKey) === created) inFlight.delete(cacheKey);
       });
-    inFlight.set(cacheKey, shared);
+    inFlight.set(cacheKey, created);
+    entry = created;
   }
 
+  const shared = entry;
   return new Promise((resolve) => {
-    const onAbort = () => resolve({ url: null, error: "İstek iptal edildi.", aborted: true });
+    let settled = false;
+    const token = Symbol(cacheKey);
+    const cleanup = () => {
+      shared.waiters.delete(token);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const finish = (result: DirectResolveResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (shared.waiters.size === 0) {
+        shared.controller.abort();
+        if (inFlight.get(cacheKey) === shared) inFlight.delete(cacheKey);
+      }
+      resolve({ url: null, error: "İstek iptal edildi.", aborted: true });
+    };
+    shared.waiters.set(token, { signal, onAbort });
     signal.addEventListener("abort", onAbort, { once: true });
-    void shared!.then(
-      (res) => {
-        signal.removeEventListener("abort", onAbort);
-        if (!signal.aborted) resolve(res);
-      },
-      (err) => {
-        signal.removeEventListener("abort", onAbort);
-        if (!signal.aborted) {
-          resolve({ url: null, error: err instanceof Error ? err.message : String(err), aborted: false });
-        }
-      },
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    void shared.promise.then(
+      (res) => finish(res),
+      (err) => finish({
+        url: null,
+        error: err instanceof Error ? err.message : String(err),
+        aborted: false,
+      }),
     );
   });
 }
@@ -493,8 +563,9 @@ export async function resolveStream(
   }
 
   // The raw yt-dlp text stays inside the resolve chain (the fallback steps
-  // read it); what leaves the module is the app's own wording.
-  const message = friendlyYoutubeError(error) ?? error;
+  // read it); what leaves the module is the app's own wording. Unknown
+  // extractor errors must not leak local paths or URLs to API clients.
+  const message = friendlyYoutubeError(error) ?? "Ses akışı çözülemedi.";
   if (!url && !signal.aborted) {
     rememberFailure(spec.cacheKey, message || "Ses akışı bulunamadı.");
   }
