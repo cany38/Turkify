@@ -17,6 +17,8 @@ import { isYoutubeEnforcementSignal, YoutubeEnforcementError } from "./server-do
 import { noteYoutubeFailure } from "./youtube-cooldown";
 import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
 
+import { sniffContainerCodec } from "./container-codec";
+
 const AUDIO_EXTENSIONS = [".m4a", ".opus", ".webm", ".ogg", ".oga", ".aac", ".mp3", ".flac"];
 const SPOTIFY_RESOLUTION_TTL_MS = 10 * 60 * 1000;
 
@@ -166,7 +168,9 @@ export async function resolveSpotifyMediaUrl(
     return null;
   }
 
-  const cacheKey = parsed.pathname.toLowerCase();
+  // Spotify track ids are base62 and case-sensitive: lower-casing the cache
+  // key made two different tracks share one resolved media URL.
+  const cacheKey = parsed.pathname;
   const cached = spotifyResolutionCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.url;
 
@@ -361,10 +365,7 @@ const EXTENSION_DEFAULT_CODEC: Record<string, string> = {
   ".mp3": "mp3",
   ".flac": "flac",
   ".wav": "pcm_s16le",
-  ".ogg": "vorbis",
-  ".oga": "vorbis",
   ".opus": "opus",
-  ".webm": "opus",
 };
 
 export async function inspectAudioFile(
@@ -384,11 +385,14 @@ export async function inspectAudioFile(
     // extension's default codec. A file ffmpeg did inspect and reject still
     // throws, so corrupt audio is not waved through.
     const missing = !result.timedOut && /spawn .*ENOENT/.test(result.stderr);
-    const fallbackCodec = missing ? EXTENSION_DEFAULT_CODEC[ext] : undefined;
+    const fallbackCodec = missing
+      ? (await sniffContainerCodec(filePath)) ?? EXTENSION_DEFAULT_CODEC[ext]
+      : undefined;
     if (fallbackCodec) return { codec: fallbackCodec, ext };
     throw new Error("audio validation failed");
   }
-  const codec = /Audio:\s*([^,\s]+)/i.exec(result.stderr)?.[1]?.toLowerCase();
+  const probedCodec = /Audio:\s*([^,\s]+)/i.exec(result.stderr)?.[1]?.toLowerCase();
+  const codec = probedCodec ?? (await sniffContainerCodec(filePath));
   if (!codec) throw new Error("audio codec unavailable");
   const match = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(result.stderr);
   const duration = match ? Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]) : 0;

@@ -185,11 +185,22 @@ export class DownloadQueue {
       }
       entry.onTaskStart?.();
       const result = await entry.run(entry.controller.signal);
-      entry.onTaskSettled?.(result);
+      try {
+        entry.onTaskSettled?.(result);
+      } catch {
+        // A consumer callback must never leave the queue promise pending.
+      }
       entry.resolve(result);
     } catch (error) {
-      entry.onTaskSettled?.(undefined, error);
-      if (entry.cancelled || entry.controller.signal.aborted) entry.resolve(undefined);
+      const cancelled = entry.cancelled || entry.controller.signal.aborted;
+      try {
+        // A cancelled task is not a failure: the bulk summary asks
+        // isCancelled() and must not count the aborted run as failed.
+        entry.onTaskSettled?.(undefined, cancelled ? undefined : error);
+      } catch {
+        // The original failure still settles the caller below.
+      }
+      if (cancelled) entry.resolve(undefined);
       else entry.reject(error);
     } finally {
       this.lastFinishedAt = this.now();
@@ -201,7 +212,11 @@ export class DownloadQueue {
   private finishCancelled(entry: QueueEntry<unknown>): void {
     entry.cancelled = true;
     entry.controller.abort();
-    entry.onTaskSettled?.(undefined, new DOMException("Download cancelled", "AbortError"));
+    try {
+      entry.onTaskSettled?.(undefined);
+    } catch {
+      // Cancelling still resolves the queue entry.
+    }
     entry.resolve(undefined);
   }
 }

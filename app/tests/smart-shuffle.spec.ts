@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { buildShuffledContext, interleaveSuggestions } from "../src/lib/smart-queue";
+import { buildShuffledContext, interleaveSuggestions, refillSuggestion } from "../src/lib/smart-queue";
 import type { LocalTrack } from "../src/lib/types";
 
 function makeTrack(id: string): LocalTrack {
@@ -30,4 +30,27 @@ test("smart shuffle keeps the shuffled playlist moving when no suggestion is ava
   const shuffled = buildShuffledContext(context, "a", {}, 1, () => 0, 0);
   expect(interleaveSuggestions(shuffled, []).queue.map((track) => track.id))
     .toEqual(shuffled.map((track) => track.id));
+});
+
+test("a suggestion already played is not suggested again under another id", () => {
+  // The same song re-uploaded by another channel has a different id; the
+  // refill memory must match the song, not only the id.
+  const queue = ["a", "b", "c"].map(makeTrack);
+  const first = refillSuggestion(
+    queue,
+    new Set<string>(),
+    [{ ...makeTrack("s1"), title: "Ayni Sarki", artist: "Sanatci" }],
+    [],
+    new Set<string>(),
+  );
+  expect(first?.id).toBe("s1");
+
+  const next = refillSuggestion(
+    queue,
+    new Set<string>(),
+    [{ ...makeTrack("s2"), title: "Ayni Sarki (Radio Edit)", artist: "Sanatci" }],
+    [],
+    new Set(["s1"]),
+  );
+  expect(next).toBeUndefined();
 });

@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { resolveDataDir } from "./data-dir";
+import { sanitizeDownloadFileName } from "./download-sanitizer";
 
 /**
  * Single home for every music file: the `Musics` folder at the data root.
@@ -123,22 +124,27 @@ export async function moveClaimingName(source: string, dir: string, desired: str
   for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
     const name = await uniqueTargetName(dir, desired);
     const target = path.join(dir, name);
+    let claimed = false;
     try {
       await fs.promises.link(source, target);
-      await fs.promises.rm(source, { force: true });
-      return name;
+      claimed = true;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "EEXIST") continue;
       if (code !== "EXDEV" && code !== "EPERM" && code !== "EOPNOTSUPP" && code !== "ENOTSUP") throw err;
       try {
         await fs.promises.copyFile(source, target, fs.constants.COPYFILE_EXCL);
-        await fs.promises.rm(source, { force: true });
-        return name;
+        claimed = true;
       } catch (copyErr) {
-        if ((copyErr as NodeJS.ErrnoException).code !== "EEXIST") throw copyErr;
+        if ((copyErr as NodeJS.ErrnoException).code === "EEXIST") continue;
+        throw copyErr;
       }
     }
+    if (!claimed) continue;
+    // The destination is ours now. A failure to remove the source must not
+    // send the loop back to claim a second destination for the same bytes.
+    await fs.promises.rm(source, { force: true }).catch(() => undefined);
+    return name;
   }
   throw new Error(`Dosya adı ayrılamadı: ${desired}`);
 }
@@ -151,11 +157,16 @@ export async function writeFileClaimingName(
 ): Promise<string> {
   for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
     const name = await uniqueTargetName(dir, desired);
+    const target = path.join(dir, name);
     try {
-      await fs.promises.writeFile(path.join(dir, name), data, { flag: "wx" });
+      await fs.promises.writeFile(target, data, { flag: "wx" });
       return name;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+      // "wx" creates the file before writing; a disk-full or I/O failure must
+      // not leave a half-written cover behind for the list to show forever.
+      await fs.promises.unlink(target).catch(() => undefined);
+      throw err;
     }
   }
   throw new Error(`Dosya adı ayrılamadı: ${desired}`);
@@ -164,25 +175,9 @@ export async function writeFileClaimingName(
 /**
  * Strips characters that are invalid on Windows from file names.
  *
- * Long names cut at a word boundary, never mid-word: a hard slice turns
- * "(Sped Up 1.2x)" into "(Sped U", an unbalanced leftover.
+ * The shared sanitizer enforces both the code-point limit and the UTF-8 byte
+ * budget a 255-byte file system needs.
  */
 export function sanitizeMusicFileName(value: string, maxLength = 80): string {
-  const cleaned = stripTrailingDots(
-    value
-      .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "")
-      .replace(/[\u200B-\u200D\uFEFF]/g, "")
-      .replace(/[\x00-\x1F\x7F\\/:*?"<>|]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim(),
-  ).replace(/^[. ]+/, "");
-  if (Array.from(cleaned).length <= maxLength) {
-    if (cleaned.length === 0) return "parca";
-    return escapeReservedStem(cleaned);
-  }
-  const truncated = truncateCodePoints(cleaned, maxLength);
-  const cut = truncated.lastIndexOf(" ");
-  const sliced = stripTrailingDots((cut > 20 ? truncated.slice(0, cut) : truncated).trim());
-  if (sliced.length === 0) return "parca";
-  return escapeReservedStem(sliced);
+  return sanitizeDownloadFileName(value, maxLength);
 }
