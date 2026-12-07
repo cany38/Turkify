@@ -14,6 +14,7 @@ import { formatTotalDuration, textIncludes } from "../data/tracks";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
 import { CheckIcon, PlusIcon, TrashIcon } from "./icons";
 import { useI18n } from "./locale-provider";
+import { useNavLayer } from "../lib/nav-history";
 
 interface PlaylistPanelProps {
   playlists: Playlist[];
@@ -38,6 +39,79 @@ const COVER_JPEG_QUALITY = 0.82;
 
 /** Rows rendered at once in the add-songs picker; the rest load on demand. */
 const ADD_SONGS_PAGE = 50;
+
+export interface PlaylistMembership {
+  contains: boolean;
+  /** The id the existing toggle sends back so the entry is really removed. */
+  toggleId: string;
+}
+
+type PlaylistMembershipSource = Pick<Playlist, "trackIds" | "importedTracks">;
+
+function trackAliasIds(track: { id: string; externalId?: string }): string[] {
+  const ids = [track.id];
+  if (track.externalId && track.externalId !== track.id) ids.push(track.externalId);
+  return ids;
+}
+
+/**
+ * Membership across the two ids a downloaded song has: its local file id and
+ * the catalog id it came from. An imported row can also point at the local
+ * file through `localTrackId`.
+ *
+ * A bare external id in `trackIds` is only a real membership when the caller
+ * can resolve it (the file is on disk). For a streaming track that cannot be
+ * resolved, `rawTrackIdsVisible: false` keeps the picker's tick in step with
+ * the mutation, which would add an imported entry instead of removing nothing.
+ */
+export function resolvePlaylistMembership(
+  playlist: PlaylistMembershipSource,
+  track: { id: string; externalId?: string },
+  options?: { rawTrackIdsVisible?: boolean },
+): PlaylistMembership {
+  const aliases = trackAliasIds(track);
+  for (const item of playlist.importedTracks ?? []) {
+    if (
+      aliases.includes(item.id) ||
+      (item.localTrackId !== undefined && aliases.includes(item.localTrackId))
+    ) {
+      return { contains: true, toggleId: item.id };
+    }
+  }
+  if (options?.rawTrackIdsVisible !== false) {
+    for (const id of playlist.trackIds) {
+      if (aliases.includes(id)) return { contains: true, toggleId: id };
+    }
+  }
+  return { contains: false, toggleId: track.id };
+}
+
+/**
+ * How many rows the playlist view can resolve. `trackIds` may still hold old
+ * external ids that resolve to nothing; counting them makes the card disagree
+ * with the list and its duration.
+ */
+export function visiblePlaylistTrackCount(
+  playlist: PlaylistMembershipSource,
+  tracksById: Map<string, Track>,
+): number {
+  const downloadedExternalIds = new Set<string>();
+  for (const track of tracksById.values()) {
+    if (track.source === "local" && track.externalId) {
+      downloadedExternalIds.add(track.externalId);
+    }
+  }
+  const ids = new Set<string>();
+  for (const id of playlist.trackIds) {
+    if (tracksById.has(id) || downloadedExternalIds.has(id)) ids.add(id);
+  }
+  for (const track of playlist.importedTracks ?? []) {
+    // The resolver drops an imported row whose id is already a local row.
+    if (tracksById.has(track.id)) continue;
+    ids.add(track.id);
+  }
+  return ids.size;
+}
 
 async function readCoverAsDataUrl(file: File): Promise<string | null> {
   const original = await new Promise<string | null>((resolve) => {
@@ -87,9 +161,30 @@ export function PlaylistEditForm({
 }: PlaylistEditFormProps) {
   const { t } = useI18n();
   const [editName, setEditName] = useState(playlist.name);
+  const [nameDirty, setNameDirty] = useState(false);
   const [editCover, setEditCover] = useState<string | null>(null);
   const [editRemoveCover, setEditRemoveCover] = useState(false);
   const [editFeedback, setEditFeedback] = useState<string | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+
+  // Focus enters the inline dialog and returns to the control that opened it.
+  useEffect(() => {
+    const active = document.activeElement;
+    returnFocusRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : null;
+    nameInputRef.current?.focus({ preventScroll: true });
+    return () => {
+      const target = returnFocusRef.current;
+      if (target && document.contains(target)) target.focus({ preventScroll: true });
+    };
+  }, []);
+
+  // A sync can rename the list while the form is open. A pristine form follows
+  // it instead of writing the stale name back on save.
+  useEffect(() => {
+    if (!nameDirty) setEditName(playlist.name);
+  }, [playlist.name, nameDirty]);
 
   const handleEditCoverChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -104,7 +199,7 @@ export function PlaylistEditForm({
   const handleEditSubmit = (e: FormEvent) => {
     e.preventDefault();
     const patch: PlaylistPatch = {};
-    if (editName.trim() !== playlist.name) patch.name = editName;
+    if (nameDirty && editName.trim() !== playlist.name) patch.name = editName;
     if (editRemoveCover) patch.removeCover = true;
     else if (editCover !== null) patch.cover = editCover;
     if (Object.keys(patch).length === 0) {
@@ -128,6 +223,9 @@ export function PlaylistEditForm({
     <div
       role="dialog"
       aria-label={t.playlistPanel.editMenuTitle}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onCancel();
+      }}
       className="mt-3 w-full max-w-md rounded-lg border border-[#282828] bg-[#282828] p-4 shadow-xl"
     >
       <p className="text-sm font-bold text-white">
@@ -176,10 +274,14 @@ export function PlaylistEditForm({
         </label>
         <input
           id={nameInputId}
+          ref={nameInputRef}
           type="text"
           value={editName}
           maxLength={60}
-          onChange={(e) => setEditName(e.target.value)}
+          onChange={(e) => {
+            setNameDirty(true);
+            setEditName(e.target.value);
+          }}
           placeholder={t.playlistPanel.namePlaceholder}
           autoComplete="off"
           className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-[#282828] bg-[#181818] px-3 text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
@@ -225,12 +327,17 @@ export function PlaylistAddSongs({
   onAdded,
   onClose,
 }: PlaylistAddSongsProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   // A big library must not be written to the DOM in one go: the scroll box is
   // only 256px tall, so render the first page and let the rest be opted into.
   const [visibleCount, setVisibleCount] = useState(ADD_SONGS_PAGE);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    searchRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const toggle = (trackId: string) => {
     setSelected((prev) =>
@@ -243,23 +350,37 @@ export function PlaylistAddSongs({
     : allTracks;
   const candidates = matches.slice(0, visibleCount);
   const remaining = matches.length - candidates.length;
-  const knownIds = useMemo(() => new Set(allTracks.map((track) => track.id)), [allTracks]);
+  const tracksById = useMemo(
+    () => new Map(allTracks.map((track) => [track.id, track])),
+    [allTracks],
+  );
+  // Selection is derived against the live playlist: a song added from another
+  // panel must not stay "selected" and produce a "0 songs added" result.
+  const addableSelected = selected.filter((id) => {
+    const track = tracksById.get(id);
+    return track ? !resolvePlaylistMembership(playlist, track).contains : false;
+  });
 
   const commit = () => {
-    const fresh = selected.filter(
-      (id) =>
-        knownIds.has(id) &&
-        !playlist.trackIds.includes(id) &&
-        !(playlist.importedTracks ?? []).some((item) => item.id === id),
-    );
+    const fresh = addableSelected;
     for (const id of fresh) onAddToPlaylist(playlist.id, id);
-    onAdded(t.playlistPanel.addedBulk({ name: playlist.name, count: fresh.length }));
+    const message =
+      locale === "en" && fresh.length === 1
+        ? `1 song added to "${playlist.name}".`
+        : t.playlistPanel.addedBulk({ name: playlist.name, count: fresh.length });
+    onAdded(message);
     onClose();
   };
 
   return (
-    <div className="rounded-lg bg-[#181818] p-3">
+    <div
+      className="rounded-lg bg-[#181818] p-3"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onClose();
+      }}
+    >
       <input
+        ref={searchRef}
         type="search"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -275,9 +396,7 @@ export function PlaylistAddSongs({
       ) : (
         <ul className="plk-scroll mt-2 flex max-h-64 flex-col gap-1 overflow-y-auto">
           {candidates.map((track) => {
-            const contained =
-              playlist.trackIds.includes(track.id) ||
-              (playlist.importedTracks ?? []).some((item) => item.id === track.id);
+            const contained = resolvePlaylistMembership(playlist, track).contains;
             const checked = contained || selected.includes(track.id);
             return (
               <li key={track.id}>
@@ -334,11 +453,11 @@ export function PlaylistAddSongs({
         </button>
         <button
           type="button"
-          disabled={selected.length === 0}
+          disabled={addableSelected.length === 0}
           onClick={commit}
           className="flex min-h-[44px] flex-1 items-center justify-center rounded-full bg-white px-4 text-sm font-bold text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:scale-100"
         >
-          {t.playlistPanel.addSongsAdd({ count: selected.length })}
+          {t.playlistPanel.addSongsAdd({ count: addableSelected.length })}
         </button>
       </div>
     </div>
@@ -357,25 +476,73 @@ export function PlaylistPanel({
 }: PlaylistPanelProps) {
   const [name, setName] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [addFeedback, setAddFeedback] = useState<{
+    playlistId: string;
+    message: string;
+  } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [coverPreview, setCoverPreview] = useState<string | null>(null);
   const [addSongsFor, setAddSongsFor] = useState<string | null>(null);
+
+  // The new-list form, the add-songs panel and the inline delete question are
+  // back levels: back closes the top one exactly like its Cancel button.
+  useNavLayer("playlist-panel-new", menuOpen, () => setMenuOpen(false));
+  useNavLayer("playlist-panel-add", addSongsFor !== null, () => setAddSongsFor(null));
+  useNavLayer("playlist-panel-delete", confirmDeleteId !== null, () => cancelDelete());
   const { locale, t } = useI18n();
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const newListButtonRef = useRef<HTMLButtonElement | null>(null);
+  const listTitleRef = useRef<HTMLHeadingElement | null>(null);
+  const addSongsTriggerRef = useRef<HTMLElement | null>(null);
+  const addSongsReturnRef = useRef<string | null>(null);
+  const deleteButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const deleteFocusReturnIdRef = useRef<string | null>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasMenuOpen = useRef(false);
 
   const allTracks = useMemo(() => [...tracksById.values()], [tracksById]);
 
-  const openAddSongs = (playlistId: string) => {
-    setAddSongsFor((prev) => (prev === playlistId ? null : playlistId));
+  const openAddSongs = (playlistId: string, trigger: HTMLElement | null) => {
+    if (addSongsFor === playlistId) {
+      setAddSongsFor(null);
+      return;
+    }
+    addSongsTriggerRef.current = trigger;
+    addSongsReturnRef.current = playlistId;
+    setAddFeedback(null);
+    setAddSongsFor(playlistId);
   };
 
-  // Opening the menu moves focus to the name input (read the ref, never assign).
+  // Opening the menu moves focus to the name input; closing it returns focus
+  // to the + button instead of dropping it on the body.
   useEffect(() => {
     if (menuOpen) {
       nameInputRef.current?.focus();
+    } else if (wasMenuOpen.current) {
+      newListButtonRef.current?.focus({ preventScroll: true });
     }
+    wasMenuOpen.current = menuOpen;
   }, [menuOpen]);
+
+  // Same focus contract for the add-songs panel.
+  useEffect(() => {
+    if (addSongsFor !== null) return;
+    if (addSongsReturnRef.current === null) return;
+    addSongsReturnRef.current = null;
+    addSongsTriggerRef.current?.focus({ preventScroll: true });
+  }, [addSongsFor]);
+
+  useEffect(() => {
+    if (confirmDeleteId !== null) {
+      confirmButtonRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    const returnId = deleteFocusReturnIdRef.current;
+    if (returnId === null) return;
+    deleteFocusReturnIdRef.current = null;
+    deleteButtonRefs.current.get(returnId)?.focus({ preventScroll: true });
+  }, [confirmDeleteId]);
 
   const closeMenu = () => {
     setMenuOpen(false);
@@ -425,6 +592,10 @@ export function PlaylistPanel({
     setCoverPreview(null);
   };
 
+  function cancelDelete() {
+    setConfirmDeleteId(null);
+  }
+
   return (
     <div className="flex flex-col gap-6">
       <section aria-labelledby="playlist-list-title">
@@ -432,16 +603,19 @@ export function PlaylistPanel({
           <div className="flex items-center gap-2">
             <h2
               id="playlist-list-title"
-              className="text-xl font-bold text-white sm:text-2xl"
+              ref={listTitleRef}
+              tabIndex={-1}
+              className="text-xl font-bold text-white focus-visible:outline-2 focus-visible:outline-[#1DB954] sm:text-2xl"
             >
               {t.playlistPanel.listTitle({ count: playlists.length })}
             </h2>
             <button
               type="button"
+              ref={newListButtonRef}
               onClick={handleToggleMenu}
               aria-label={t.playlistPanel.newPlaylist}
               aria-expanded={menuOpen}
-              className="flex h-9 w-9 min-h-[36px] min-w-[36px] items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+              className="flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
             >
               <PlusIcon className="h-5 w-5" />
             </button>
@@ -542,6 +716,7 @@ export function PlaylistPanel({
               const confirming = confirmDeleteId === p.id;
               const adding = addSongsFor === p.id;
               const totalDuration = formatTotalDuration(playlistTotalSeconds.get(p.id) ?? 0, locale);
+              const visibleCount = visiblePlaylistTrackCount(p, tracksById);
               return (
                 <li
                   key={p.id}
@@ -567,7 +742,7 @@ export function PlaylistPanel({
                           {p.name}
                         </span>
                         <span className="truncate text-sm text-[#B3B3B3]">
-                          {t.playlistPanel.trackCount({ count: playlistTrackCount(p) })}
+                          {t.playlistPanel.trackCount({ count: visibleCount })}
                           {totalDuration && (
                             <>
                               {" "}
@@ -579,7 +754,7 @@ export function PlaylistPanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => openAddSongs(p.id)}
+                      onClick={(event) => openAddSongs(p.id, event.currentTarget)}
                       aria-expanded={adding}
                       aria-label={`${t.playlistPanel.addSongs}: ${p.name}`}
                       title={t.playlistPanel.addSongs}
@@ -588,13 +763,20 @@ export function PlaylistPanel({
                       <PlusIcon className="h-5 w-5" />
                     </button>
                     {confirming ? (
-                      <span className="flex shrink-0 items-center gap-2">
+                      <span
+                        role="alertdialog"
+                        aria-label={t.playlistPanel.confirmDelete}
+                        className="flex shrink-0 items-center gap-2"
+                      >
                         <span className="text-xs text-[#B3B3B3]">{t.playlistPanel.confirmDelete}</span>
                         <button
                           type="button"
+                          ref={confirmButtonRef}
                           onClick={() => {
                             onDelete(p.id);
+                            deleteFocusReturnIdRef.current = null;
                             setConfirmDeleteId(null);
+                            listTitleRef.current?.focus({ preventScroll: true });
                           }}
                           className="min-h-[44px] rounded-full bg-[#E22134] px-4 text-xs font-bold text-white transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#E22134]"
                         >
@@ -602,7 +784,7 @@ export function PlaylistPanel({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteId(null)}
+                          onClick={cancelDelete}
                           className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-sm text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                         >
                           {t.playlistPanel.confirmCancel}
@@ -611,7 +793,14 @@ export function PlaylistPanel({
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteId(p.id)}
+                        ref={(node) => {
+                          if (node) deleteButtonRefs.current.set(p.id, node);
+                          else deleteButtonRefs.current.delete(p.id);
+                        }}
+                        onClick={() => {
+                          deleteFocusReturnIdRef.current = p.id;
+                          setConfirmDeleteId(p.id);
+                        }}
                         aria-label={t.playlistPanel.deleteList({ name: p.name })}
                         title={t.playlistPanel.deleteListTitle}
                         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
@@ -627,10 +816,17 @@ export function PlaylistPanel({
                         playlist={p}
                         allTracks={allTracks}
                         onAddToPlaylist={onAddToPlaylist}
-                        onAdded={(message) => setFeedback(message)}
+                        onAdded={(message) =>
+                          setAddFeedback({ playlistId: p.id, message })
+                        }
                         onClose={() => setAddSongsFor(null)}
                       />
                     </div>
+                  )}
+                  {addFeedback?.playlistId === p.id && (
+                    <p role="status" className="mt-2 text-sm text-[#B3B3B3]">
+                      {addFeedback.message}
+                    </p>
                   )}
                 </li>
               );

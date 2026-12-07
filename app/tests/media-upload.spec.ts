@@ -155,22 +155,24 @@ test("media save route persists wide uploads, chunked videos, and lists them fro
 
     // Deleting wide audio and video formats (.mp4 / .mkv / .wav / .webm) from Musics succeeds.
     const { POST: DEL } = req("./src/app/api/media/delete/route") as typeof import("../src/app/api/media/delete/route");
-    const mp4Upload = await POST(
-      new NextRequest("http://localhost/api/media/save?name=clip.mp4&video=1", {
-        method: "POST",
-        body: new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]),
-      }),
-    );
-    expect(mp4Upload.status).toBe(200);
-    const delMp4 = await DEL(
-      new NextRequest("http://localhost/api/media/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fileName: "clip.mp4" }),
-      }),
-    );
-    expect(delMp4.status).toBe(200);
-    expect(await delMp4.json()).toMatchObject({ deleted: true });
+    for (const ext of ["mp4", "mkv", "mov"]) {
+      const upload = await POST(
+        new NextRequest(`http://localhost/api/media/save?name=clip.${ext}&video=1`, {
+          method: "POST",
+          body: new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]),
+        }),
+      );
+      expect(upload.status).toBe(200);
+      const deleted = await DEL(
+        new NextRequest("http://localhost/api/media/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fileName: `clip.${ext}` }),
+        }),
+      );
+      expect(deleted.status).toBe(200);
+      expect(await deleted.json()).toMatchObject({ deleted: true });
+    }
 
     const delWebm = await DEL(
       new NextRequest("http://localhost/api/media/delete", {
@@ -180,6 +182,27 @@ test("media save route persists wide uploads, chunked videos, and lists them fro
       }),
     );
     expect(delWebm.status).toBe(200);
+
+    // Two writers of the same name race: one wins, the other sees the same
+    // bytes and skips. The losing writer must not leave a second copy behind.
+    const raceBody = () => new Uint8Array([9, 8, 7, 6]);
+    const [raceA, raceB] = await Promise.all([
+      POST(new NextRequest("http://localhost/api/media/save?name=race.mp4&video=1", {
+        method: "POST",
+        body: raceBody(),
+      })),
+      POST(new NextRequest("http://localhost/api/media/save?name=race.mp4&video=1", {
+        method: "POST",
+        body: raceBody(),
+      })),
+    ]);
+    expect(raceA.status).toBe(200);
+    expect(raceB.status).toBe(200);
+    const raceResults = [await raceA.json(), await raceB.json()];
+    expect(raceResults.filter((item) => item.saved === true)).toHaveLength(1);
+    expect(raceResults.filter((item) => item.skipped === true)).toHaveLength(1);
+    const afterRace = (await (await GET()).json()) as Array<{ fileName: string }>;
+    expect(afterRace.filter((item) => item.fileName.startsWith("race"))).toHaveLength(1);
   } finally {
     clearModules();
     if (prevDataDir === undefined) delete process.env.TURKIFY_DATA_DIR;

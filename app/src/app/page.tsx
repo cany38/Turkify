@@ -1,5 +1,6 @@
 import { TurkifyApp } from "../components/turkify-app";
+import { AccessGate } from "../components/access-gate";
 
 export default function Home() {
-  return <TurkifyApp />;
+  return <AccessGate><TurkifyApp /></AccessGate>;
 }

@@ -37,6 +37,7 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: "#121212",
+  viewportFit: "cover",
 };
 
 // Some browser extensions stamp bis_skin_checked / bis_register on every div

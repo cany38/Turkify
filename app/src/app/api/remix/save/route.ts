@@ -4,6 +4,7 @@ import path from "path";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { checkDownloadDir, readDownloadDir } from "../../../../lib/download-dir";
+import { hostOnlyRejection } from "../../../../lib/lan-guard";
 import { sanitizeMusicFileName, uniqueTargetName } from "../../../../lib/musics-dir";
 
 export const dynamic = "force-dynamic";
@@ -81,6 +82,11 @@ function describeWriteError(err: unknown, target: string): string {
  * never sits in memory.
  */
 export async function POST(request: NextRequest) {
+  // Writes into this computer's download folder: host-only, like the other
+  // writers. A paired phone may not call it.
+  const rejected = hostOnlyRejection(request);
+  if (rejected) return rejected;
+
   const rawName = request.nextUrl.searchParams.get("name")?.trim() ?? "";
   if (!rawName) {
     return NextResponse.json({ error: "Dosya adı gerekli." }, { status: 400 });
@@ -107,6 +113,7 @@ export async function POST(request: NextRequest) {
   let target = path.join(dir, name);
   let written = 0;
   let tooLarge = false;
+  let created = false;
 
   try {
     // The file handle opens before the body streams: a transient OS lock
@@ -116,6 +123,7 @@ export async function POST(request: NextRequest) {
     const opened = await openExclusiveWithRetry(dir, desired);
     name = opened.name;
     target = path.join(dir, name);
+    created = true;
     const source = Readable.fromWeb(body as Parameters<typeof Readable.fromWeb>[0]);
     source.on("data", (chunk: Buffer) => {
       written += chunk.byteLength;
@@ -126,8 +134,11 @@ export async function POST(request: NextRequest) {
     });
     await pipeline(source, opened.stream);
   } catch (err) {
-    // No half file may linger on disk; the user must not find a broken WAV.
-    await fs.promises.rm(target, { force: true }).catch(() => undefined);
+    // Only remove a file this request actually created; the pre-existing
+    // desired path may belong to the user.
+    if (created) {
+      await fs.promises.rm(target, { force: true }).catch(() => undefined);
+    }
     if (tooLarge) {
       return NextResponse.json({ error: "Dosya çok büyük." }, { status: 413 });
     }

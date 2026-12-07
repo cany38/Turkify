@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AudioFormat } from "../lib/audio-format";
 import type { PodcastQuality } from "../lib/podcast";
 import type { ExternalTrack, LocalTrack, Playlist, YoutubeKey } from "../lib/types";
@@ -35,40 +35,58 @@ export function YoutubeLinkSearch(p: Props) {
   const [searched, setSearched] = useState(false);
   // Concurrent submits (Enter while loading) race; only the latest may paint.
   const requestIdRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const valueRef = useRef("");
+  const podcastRef = useRef(Boolean(p.podcast));
+
+  useEffect(() => {
+    podcastRef.current = Boolean(p.podcast);
+    setTrack((current) => (current ? { ...current, podcast: podcastRef.current } : current));
+  }, [p.podcast]);
+
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const raw = value.trim();
+    const raw = valueRef.current.trim();
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setSearched(true); setTrack(null); setError(null);
     if (!parseYoutubeVideoId(raw)) { setLoading(false); setError(t.youtubeLink.invalidLink); return; }
     setLoading(true);
     try {
       const headers: Record<string, string> = {};
       if (p.youtubeKey?.apiKey) headers["x-youtube-api-key"] = p.youtubeKey.apiKey;
-      const res = await fetch(`/api/youtube/link?url=${encodeURIComponent(raw)}`, { headers });
+      const res = await fetch(`/api/youtube/link?url=${encodeURIComponent(raw)}`, { headers, signal: controller.signal });
       const data = await res.json().catch(() => ({})) as { track?: ExternalTrack; code?: string; usedBackupKey?: boolean };
-      if (requestIdRef.current !== requestId) return;
+      if (requestIdRef.current !== requestId || valueRef.current.trim() !== raw) return;
       reportBackupKey(data.usedBackupKey === true);
       if (!res.ok || !data.track || data.track.source !== "youtube") {
         setError(youtubeLinkErrorMessage(data.code, t));
         return;
       }
-      setTrack(p.podcast ? { ...data.track, podcast: true } : data.track);
+      setTrack({ ...data.track, podcast: podcastRef.current });
     } catch {
-      if (requestIdRef.current !== requestId) return;
+      if (controller.signal.aborted || requestIdRef.current !== requestId) return;
       setError(t.youtubeLink.fetchError);
-    } finally { if (requestIdRef.current === requestId) setLoading(false); }
+    } finally {
+      if (requestIdRef.current === requestId) setLoading(false);
+      if (abortRef.current === controller) abortRef.current = null;
+    }
   };
 
   if (!p.enabled) return null;
   return (
     <div className="mt-4 max-w-3xl rounded-2xl border-2 border-[#932FB1] bg-[#121212] p-3.5">
-      <form onSubmit={submit} className="flex min-h-[50px] items-center gap-2 rounded-xl border-2 border-[#932FB1] bg-[#121212] px-3 transition-colors focus-within:border-[#932FB1]">
+      <form onSubmit={submit} noValidate className="flex min-h-[50px] items-center gap-2 rounded-xl border-2 border-[#932FB1] bg-[#121212] px-3 transition-colors focus-within:border-[#932FB1]">
         <SearchIcon className="h-5 w-5 shrink-0 text-[#C981E3]" />
         <label htmlFor="youtube-link-input" className="sr-only">{t.youtubeLink.inputLabel}</label>
-        <input id="youtube-link-input" type="url" value={value} onChange={(e) => { setValue(e.target.value); setError(null); setTrack(null); }} placeholder={t.youtubeLink.placeholder} autoComplete="off" className="min-h-[44px] min-w-0 flex-1 appearance-none border-0 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus:!border-0 focus:!outline-none focus:!ring-0" />
+        <input id="youtube-link-input" type="text" inputMode="url" value={value} onChange={(e) => { const next = e.target.value; valueRef.current = next; requestIdRef.current += 1; abortRef.current?.abort(); abortRef.current = null; setValue(next); setError(null); setTrack(null); setLoading(false); setSearched(false); }} placeholder={t.youtubeLink.placeholder} autoComplete="off" className="min-h-[44px] min-w-0 flex-1 appearance-none border-0 bg-transparent text-[15px] text-white placeholder:text-[#B3B3B3]/70 focus:!border-0 focus:!outline-none focus:!ring-0" />
         {value.trim().length > 0 && <button type="submit" disabled={loading} className="min-h-[38px] shrink-0 rounded-full bg-[#932FB1] px-4 text-xs font-bold text-white transition-transform hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50">{loading ? t.youtubeLink.searching : t.youtubeLink.search}</button>}
       </form>
       <p className="mt-2 px-1 text-xs text-white">{t.youtubeLink.hint}</p>

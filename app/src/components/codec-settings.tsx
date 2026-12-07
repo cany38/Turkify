@@ -1,11 +1,38 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import type { AudioFormat } from "../lib/audio-format";
 import { PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
 import { useCodecMigration } from "../hooks/use-codec-migration";
 import { useI18n } from "./locale-provider";
+import { useNavLayer } from "../lib/nav-history";
+
+function handleRadioKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+  const { key } = event;
+  const isNext = key === "ArrowRight" || key === "ArrowDown";
+  const isPrevious = key === "ArrowLeft" || key === "ArrowUp";
+  if (!isNext && !isPrevious && key !== "Home" && key !== "End") return;
+
+  const group = event.currentTarget.closest('[role="radiogroup"]');
+  if (!group) return;
+  const radios = Array.from(
+    group.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+  ).filter((radio) => !radio.disabled);
+  const current = radios.indexOf(event.currentTarget);
+  if (current < 0 || radios.length === 0) return;
+
+  event.preventDefault();
+  const next =
+    key === "Home"
+      ? 0
+      : key === "End"
+        ? radios.length - 1
+        : (current + (isNext ? 1 : -1) + radios.length) % radios.length;
+  const target = radios[next];
+  target.focus({ preventScroll: true });
+  target.click();
+}
 
 interface CodecSettingsProps {
   audioFormat: AudioFormat;
@@ -27,6 +54,13 @@ export function CodecSettings({
   const { t } = useI18n();
   const migration = useCodecMigration();
   const [pendingFormat, setPendingFormat] = useState<AudioFormat | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
+
+  // The codec change question is a back level: back only cancels it.
+  useNavLayer("codec-confirm", pendingFormat !== null, () => {
+    setPendingFormat(null);
+    setStorageError(null);
+  });
   const safeChoiceRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
@@ -39,6 +73,7 @@ export function CodecSettings({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setPendingFormat(null);
+        setStorageError(null);
         return;
       }
       if (event.key !== "Tab") return;
@@ -87,19 +122,28 @@ export function CodecSettings({
 
   const chooseFormat = (format: AudioFormat) => {
     if (!hydrated || format === audioFormat || migration.status?.state === "running") return;
+    setStorageError(null);
     setPendingFormat(format);
   };
 
   const keepExisting = () => {
     if (!pendingFormat) return;
-    setAudioFormat(pendingFormat);
+    if (!setAudioFormat(pendingFormat)) {
+      setStorageError(t.settings.codecStorageError);
+      return;
+    }
+    setStorageError(null);
     setPendingFormat(null);
   };
 
   const migrateExisting = async () => {
     if (!pendingFormat) return;
     const format = pendingFormat;
-    if (!setAudioFormat(format)) return;
+    if (!setAudioFormat(format)) {
+      setStorageError(t.settings.codecStorageError);
+      return;
+    }
+    setStorageError(null);
     setPendingFormat(null);
     await migration.start(format);
   };
@@ -139,7 +183,9 @@ export function CodecSettings({
               type="button"
               role="radio"
               aria-checked={selected}
+              tabIndex={selected ? 0 : -1}
               disabled={!hydrated || migration.status?.state === "running"}
+              onKeyDown={handleRadioKeyDown}
               onClick={() => chooseFormat(option.format)}
               className={`min-h-[132px] rounded-xl p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-60 ${
                 selected
@@ -181,7 +227,9 @@ export function CodecSettings({
                   type="button"
                   role="radio"
                   aria-checked={selected}
+                  tabIndex={selected ? 0 : -1}
                   disabled={!hydrated}
+                  onKeyDown={handleRadioKeyDown}
                   onClick={() => onPodcastQualityChange(q)}
                   className={`min-h-[38px] rounded-full px-3.5 text-sm font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#F5C518] disabled:cursor-not-allowed disabled:opacity-60 ${
                     selected
@@ -302,7 +350,10 @@ export function CodecSettings({
           <button
             type="button"
             aria-label={t.settings.codecCancel}
-            onClick={() => setPendingFormat(null)}
+            onClick={() => {
+              setPendingFormat(null);
+              setStorageError(null);
+            }}
             className="absolute inset-0 cursor-default bg-black/75"
           />
           <div
@@ -322,10 +373,18 @@ export function CodecSettings({
             <p className="mt-3 text-sm leading-5 text-[#B3B3B3]">
               {t.settings.manualUploadDialogNote}
             </p>
+            {storageError ? (
+              <p role="alert" className="mt-3 rounded-lg bg-[#3A171B] px-4 py-3 text-sm text-[#FFB4BC]">
+                {storageError}
+              </p>
+            ) : null}
             <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:justify-end">
               <button
                 type="button"
-                onClick={() => setPendingFormat(null)}
+                onClick={() => {
+                  setPendingFormat(null);
+                  setStorageError(null);
+                }}
                 className="min-h-[44px] rounded-full px-5 text-sm font-bold text-[#D8D8D8] hover:bg-[#282828] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954]"
               >
                 {t.settings.codecCancel}

@@ -10,6 +10,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { formatDuration } from "../data/tracks";
 import { heardSeconds } from "../lib/audio-effects";
 import { playlistArtwork } from "../lib/playlist-art";
+import { resolvePlaylistMembership } from "./playlist-panel";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -30,6 +31,7 @@ import {
   VideoIcon,
 } from "./icons";
 import { useI18n } from "./locale-provider";
+import { useNavLayer } from "../lib/nav-history";
 
 interface NowPlayingSheetProps {
   open: boolean;
@@ -62,6 +64,8 @@ interface NowPlayingSheetProps {
   downloading: boolean;
   menuPlaylists: Playlist[];
   playlistDurations: Map<string, number>;
+  /** Resolved playlist sizes from the library; raw ids can include stale aliases. */
+  playlistTrackCounts?: Map<string, number>;
   onSeek: (seconds: number) => void;
   onToggle: () => void;
   onNext: () => void;
@@ -157,6 +161,7 @@ export function NowPlayingSheet({
   downloading,
   menuPlaylists,
   playlistDurations,
+  playlistTrackCounts,
   onSeek,
   onToggle,
   onNext,
@@ -170,6 +175,11 @@ export function NowPlayingSheet({
   queuePanel,
 }: NowPlayingSheetProps) {
   const { t } = useI18n();
+  const currentTrackOnDisk =
+    currentTrack?.source === "library" ||
+    (currentTrack?.source === "local" &&
+      (currentTrack.fileName !== undefined || currentTrack.objectUrl === undefined));
+  const rawPlaylistTrackIdsVisible = Boolean(currentTrackOnDisk) || downloaded;
   const { notices: smartNotices, push: pushNotices } = useSmartNotices();
   const visibleSuggestionError = useSuggestionError(suggestionError);
   const [mounted, setMounted] = useState(open);
@@ -182,6 +192,14 @@ export function NowPlayingSheet({
   const [menuOpen, setMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerMessage, setPickerMessage] = useState<string | null>(null);
+
+  // The sheet's own menu and its add-to-list picker sit above the sheet in the
+  // back stack; the chevron/tap-away close releases them again.
+  useNavLayer("now-playing-menu", open && menuOpen, () => {
+    setMenuOpen(false);
+    setPickerOpen(false);
+  });
+  useNavLayer("now-playing-picker", open && menuOpen && pickerOpen, () => setPickerOpen(false));
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuPanelRef = useRef<HTMLDivElement | null>(null);
   const raf2Ref = useRef<number | null>(null);
@@ -491,14 +509,25 @@ export function NowPlayingSheet({
               <div className="rounded-md bg-[#181818] p-1">
                 <ul className="plk-scroll max-h-44 overflow-y-auto">
                   {menuPlaylists.map((p) => {
-                    const contains =
-                      p.trackIds.includes(currentTrack.id) ||
-                      (p.importedTracks ?? []).some((imp) => imp.id === currentTrack.id);
+                    const membership = resolvePlaylistMembership(p, currentTrack, {
+                      rawTrackIdsVisible: rawPlaylistTrackIdsVisible,
+                    });
+                    const contains = membership.contains;
+                    const visibleCount =
+                      playlistTrackCounts?.get(p.id) ??
+                      new Set([
+                        ...p.trackIds,
+                        ...(p.importedTracks ?? []).map((item) => item.id),
+                      ]).size;
                     return (
                       <li key={p.id}>
                         <button
                           type="button"
-                          onClick={() => setPickerMessage(onAddToPlaylist(p.id, currentTrack.id))}
+                          onClick={() =>
+                            setPickerMessage(onAddToPlaylist(p.id, membership.toggleId))
+                          }
+                          aria-pressed={contains}
+                          aria-label={`${p.name} (${t.playlistPanel.trackCount({ count: visibleCount })})`}
                           className="flex min-h-[44px] w-full items-center gap-3 rounded-md px-2 py-1 text-left transition-colors hover:bg-[#282828]"
                         >
                           <img
@@ -558,8 +587,8 @@ export function NowPlayingSheet({
 
       <div className="shrink-0">
         <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="flex min-w-0 items-center gap-2 text-xl font-bold text-white">
+          <div className="min-w-0 flex-1">
+            <p className="flex min-w-0 flex-1 items-center gap-2 text-xl font-bold text-white">
               <MarqueeText text={currentTrack?.title ?? ""} />
               {isSmartSuggestion && (
                 <span className="shrink-0 rounded-full bg-[#A855F7]/20 px-2 py-0.5 text-[11px] font-bold text-[#A855F7]">
@@ -615,7 +644,7 @@ export function NowPlayingSheet({
             max={Math.max(1, Math.floor(max))}
             step={1}
             value={Math.floor(Math.min(currentTime, Math.max(1, Math.floor(max))))}
-            disabled={!currentTrack || max <= 0}
+            disabled={!currentTrack || max <= 0 || isResolving}
             onChange={(e) => onSeek(Number(e.target.value))}
             className="h-6 min-w-0 flex-1 accent-[#1DB954] focus-visible:outline-2 focus-visible:outline-[#1DB954]"
           />

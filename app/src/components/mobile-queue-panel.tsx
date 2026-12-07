@@ -1,5 +1,7 @@
 "use client";
 
+import { useLayoutEffect, useRef } from "react";
+
 import { queueRows, upcomingIndex, type QueueState } from "../lib/play-queue";
 import type { Track } from "../lib/types";
 import { useI18n } from "./locale-provider";
@@ -31,7 +33,25 @@ export function MobileQueuePanel({
   onToggle: () => void;
 }) {
   const { t } = useI18n();
-  if (queue.entries.length === 0) return null;
+  const entries = queue.entries;
+  const scrollRef = useRef<HTMLOListElement | null>(null);
+  const savedScrollTopRef = useRef(0);
+  const prevEntryCountRef = useRef(entries.length);
+
+  // The card unmounts its list when closed. Keep the scroll offset so opening
+  // it again (or a queue update while closed) does not jump back to the top.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const previousCount = prevEntryCountRef.current;
+    prevEntryCountRef.current = entries.length;
+    if (entries.length === 0) savedScrollTopRef.current = 0;
+    if (!el) return;
+    if (savedScrollTopRef.current > 0 && (entries.length !== previousCount || open)) {
+      el.scrollTop = savedScrollTopRef.current;
+    }
+  }, [entries, open]);
+
+  if (entries.length === 0) return null;
   const waiting = queue.entries.length - upcomingIndex(queue);
   const toggleLabel = open ? t.queuePanel.collapse : t.queuePanel.expand;
 
@@ -73,7 +93,13 @@ export function MobileQueuePanel({
         </button>
       </div>
       {/* overscroll-contain: reaching the end does not drag the page along. */}
-      <ol className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 [touch-action:pan-y]">
+      <ol
+        ref={scrollRef}
+        onScroll={(event) => {
+          savedScrollTopRef.current = event.currentTarget.scrollTop;
+        }}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 [touch-action:pan-y]"
+      >
         {queueRows(queue).map(({ entry, status }) => (
           <li
             key={entry.key}

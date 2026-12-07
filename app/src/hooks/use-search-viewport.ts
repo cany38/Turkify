@@ -57,7 +57,7 @@ function detectVirtualKeyboardOpen(baselines: Record<"portrait" | "landscape", n
   // that is not a keyboard, so the shrink test only counts at scale 1.
   const zoomed = Boolean(vv && vv.scale > 1.01);
   const visualShrink = Boolean(vv && !zoomed && vv.height < window.innerHeight * 0.85);
-  const baselineShrink = (isEditableElement(active) || searchPanelActive) && baselines[key] - currentHeight > 120;
+  const baselineShrink = !zoomed && (isEditableElement(active) || searchPanelActive) && baselines[key] - currentHeight > 120;
   return visualShrink || baselineShrink;
 }
 

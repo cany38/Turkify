@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { YoutubeKey } from "../lib/types";
 import { isValidYoutubeApiKey } from "../lib/youtube-key";
+import type { Locale } from "../lib/i18n";
 import {
   YT_VERIFY_STEP_ORDER,
   isYtVerifyEvent,
@@ -10,19 +11,33 @@ import {
   type YtVerifyStepId,
 } from "../lib/youtube-verify";
 import { useI18n } from "./locale-provider";
+import { useNavLayer } from "../lib/nav-history";
 
 interface YoutubeKeyPanelProps {
   /** The stored key's value, or "" when none is saved. */
   initialKey: string;
   /** True while a key is stored, which is what shows the remove button. */
   hasKey: boolean;
-  onSave: (key: YoutubeKey) => void;
-  /** Clears the stored key; the section falls back to the empty form. */
-  onRemove: () => void;
+  /** Persists the key; false means the browser refused the write. */
+  onSave: (key: YoutubeKey) => boolean;
+  /** Clears the stored key; false means the browser refused the removal. */
+  onRemove: () => boolean | Promise<boolean>;
 }
 
 /** The green tick lingers for a moment after the save. */
 const SAVE_DELAY_MS = 1200;
+
+const SAVE_FAILED: Record<Locale, string> = {
+  tr: "Anahtar bu tarayıcıya kaydedilemedi. Depolama dolu veya engelli olabilir.",
+  en: "The key could not be saved in this browser. Storage may be full or blocked.",
+  az: "Açar bu brauzerdə saxlanmadı. Yaddaş dolu və ya bloklanmış ola bilər.",
+};
+
+const REMOVE_FAILED: Record<Locale, string> = {
+  tr: "Anahtar bu tarayıcıdan kaldırılamadı. Depolama erişimi engelli olabilir.",
+  en: "The key could not be removed from this browser. Storage access may be blocked.",
+  az: "Açar bu brauzerdən silinmədi. Yaddaşa giriş bloklanmış ola bilər.",
+};
 
 type StatusMap = Record<YtVerifyStepId, YtVerifyStatus>;
 
@@ -82,25 +97,44 @@ function StatusMark({ status, label }: { status: YtVerifyStatus; label: string }
  * verify button all give way to a single card showing which key is saved.
  */
 export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: YoutubeKeyPanelProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [apiKey, setApiKey] = useState(initialKey);
   const [error, setError] = useState<string | null>(null);
   const [statuses, setStatuses] = useState<StatusMap>(IDLE_STATUSES);
   const [isVerifying, setIsVerifying] = useState(false);
   const [saved, setSaved] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(false);
+  useNavLayer("settings-youtube-steps", stepsOpen, () => setStepsOpen(false));
   const saveTimerRef = useRef<number | undefined>(undefined);
   const verifyAbortRef = useRef<AbortController | null>(null);
+  const verifyRunRef = useRef(0);
+  const apiKeyRef = useRef(apiKey);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      verifyRunRef.current += 1;
       window.clearTimeout(saveTimerRef.current);
       verifyAbortRef.current?.abort();
     };
   }, []);
+
+  const serverFailure = (message: string | undefined) =>
+    locale === "tr" && message ? message : t.youtubeKey.keyFailed;
+
+  const handleApiKeyChange = (next: string) => {
+    apiKeyRef.current = next;
+    setApiKey(next);
+    verifyRunRef.current += 1;
+    verifyAbortRef.current?.abort();
+    verifyAbortRef.current = null;
+    setIsVerifying(false);
+    setSaved(false);
+    setError(null);
+    setStatuses(IDLE_STATUSES);
+  };
 
   const stepLabels: Record<YtVerifyStepId, string> = {
     format: t.youtubeKey.stepFormat,
@@ -115,7 +149,8 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
   };
 
   async function handleVerifyAndSave() {
-    const key: YoutubeKey = { apiKey: apiKey.trim() };
+    const key: YoutubeKey = { apiKey: apiKeyRef.current.trim() };
+    const runId = ++verifyRunRef.current;
     setError(null);
     setSaved(false);
     setIsVerifying(true);
@@ -170,7 +205,7 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
             seen[parsed.step] = parsed.status;
             if (mountedRef.current) setStatuses({ ...seen });
             if (parsed.status === "fail") {
-              failure = parsed.message ?? t.youtubeKey.keyFailed;
+              failure = serverFailure(parsed.message);
             }
           }
         }
@@ -178,27 +213,38 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
         void reader.cancel().catch(() => undefined);
       }
 
-      if (!mountedRef.current || controller.signal.aborted) return;
+      if (!mountedRef.current || controller.signal.aborted || verifyRunRef.current !== runId) return;
 
       if (failure || seen.key !== "ok") {
+        setStatuses({ format: "ok", key: "fail" });
         setError(failure ?? t.youtubeKey.keyFailed);
         setIsVerifying(false);
         return;
       }
 
-      setSaved(true);
+      // The input is editable while the stream runs; never save the key that
+      // was verified if the user has since replaced it.
+      if (apiKeyRef.current.trim() !== key.apiKey) {
+        setIsVerifying(false);
+        return;
+      }
       setIsVerifying(false);
-      // Save at once: a delayed write is lost if the panel unmounts first.
-      onSave(key);
+      const stored = onSave({ apiKey: key.apiKey });
+      if (!stored) {
+        setSaved(false);
+        setError(SAVE_FAILED[locale]);
+        return;
+      }
+      setSaved(true);
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         if (mountedRef.current) setSaved(false);
       }, SAVE_DELAY_MS);
     } catch (err) {
-      if (!mountedRef.current || controller.signal.aborted) return;
+      if (!mountedRef.current || controller.signal.aborted || verifyRunRef.current !== runId) return;
       setStatuses((current) => ({
         format: current.format,
-        key: current.key === "running" ? "fail" : current.key,
+        key: current.key === "ok" ? "ok" : "fail",
       }));
       setError(err instanceof Error ? err.message : t.youtubeKey.keyFailed);
       setIsVerifying(false);
@@ -207,12 +253,26 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
     }
   }
 
-  function handleRemove() {
-    onRemove();
+  async function handleRemove() {
+    verifyRunRef.current += 1;
+    verifyAbortRef.current?.abort();
+    verifyAbortRef.current = null;
+    let removed = false;
+    try {
+      removed = await onRemove();
+    } catch {
+      removed = false;
+    }
+    if (!removed) {
+      setError(REMOVE_FAILED[locale]);
+      return;
+    }
+    apiKeyRef.current = "";
     setApiKey("");
     setStatuses(IDLE_STATUSES);
     setError(null);
     setSaved(false);
+    setIsVerifying(false);
   }
 
   if (hasKey) {
@@ -249,6 +309,12 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
             </button>
           </div>
         </div>
+
+        {error && (
+          <p role="alert" className="mt-3 text-sm text-white">
+            {error}
+          </p>
+        )}
       </section>
     );
   }
@@ -288,7 +354,7 @@ export function YoutubeKeyPanel({ initialKey, hasKey, onSave, onRemove }: Youtub
             id="youtube-api-key"
             type="password"
             value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
+            onChange={(e) => handleApiKeyChange(e.target.value)}
             placeholder={t.youtubeKey.apiKeyPlaceholder}
             autoComplete="off"
             spellCheck={false}

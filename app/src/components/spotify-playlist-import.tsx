@@ -45,8 +45,12 @@ export function SpotifyPlaylistImport({ onImport }: Props) {
         signal: controller.signal,
       });
       const data = await response.json();
-      // The phone has no fallback source: the real reason is shown as is.
-      if (!response.ok) throw new Error(typeof data?.error === "string" && data.error ? data.error : strings.importError);
+      // The phone has no fallback source: show a localized message, never raw
+      // server text from the desktop route.
+      if (!response.ok) {
+        if (response.status === 404) throw new Error(strings.privateHint);
+        throw new Error(strings.importError);
+      }
       onImport(data.name, data.cover, data.tracks, data.id);
       setIsError(false);
       setMessage(strings.imported({ count: data.tracks.length, skipped: data.skipped ?? 0 }));

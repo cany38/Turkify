@@ -133,6 +133,11 @@ export interface LibraryState {
    * Liked/list views (matched by id).
    */
   externalTracks: ExternalTrack[];
+  /**
+   * Set when the user intentionally emptied the library. It lets another tab
+   * tell a real clear from a fresh tab's empty write.
+   */
+  clearedAt?: number;
 }
 
 export type RepeatMode = "off" | "context" | "one";

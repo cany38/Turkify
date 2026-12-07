@@ -7,7 +7,7 @@ import { useFormatInfo } from "../hooks/use-format-info";
 import type { DownloadState } from "../hooks/use-download";
 import type { DiscoverSide, DiscoverState } from "../hooks/use-discover";
 import type { AudioFormat } from "../lib/audio-format";
-import { buildDiscoverBlocks, type DiscoverBlock } from "../lib/discover";
+import { buildDiscoverBlocks, selectDiscoverShortSide, type DiscoverBlock } from "../lib/discover";
 import { decodeHtmlEntities } from "../lib/html-entities";
 import { sanitizeDownloadStem } from "../lib/media-formats";
 import { DEFAULT_PODCAST_QUALITY, PODCAST_QUALITIES, type PodcastQuality } from "../lib/podcast";
@@ -17,6 +17,7 @@ import { CheckIcon, DownloadIcon, HeartIcon, PauseIcon, PlayIcon, SpotifyLogo, Y
 import { useI18n } from "./locale-provider";
 import { TrackCover } from "./track-cover";
 import { YoutubeBlockHint } from "./youtube-block-hint";
+import { useNavLayer } from "../lib/nav-history";
 
 /** The row sizes the layout is defined at: phones are half as wide. */
 const WIDE_QUERY = "(min-width: 768px)";
@@ -338,7 +339,7 @@ const DiscoverCard = memo(function DiscoverCard({
         {canLike && (
           <button
             type="button"
-            onClick={() => onToggleLike(track)}
+            onClick={() => onToggleLike(video ? { ...track, podcast: true } : track)}
             aria-pressed={liked}
             aria-label={liked ? t.trackList.unlikeTrack({ title }) : t.trackList.likeTrack({ title })}
             title={liked ? t.trackList.unlikeTrack({ title }) : t.trackList.likeTrack({ title })}
@@ -434,14 +435,9 @@ function Feed({
   const videosPerRow = wide ? 4 : 2;
   const songsPerRow = wide ? 6 : 3;
   // The side that runs out of whole rounds first is the one asked for more.
-  const short: DiscoverSide =
-    videos.length === 0
-      ? "songs"
-      : songs.length === 0
-        ? "videos"
-        : videos.length / (videosPerRow * 2) <= songs.length / (songsPerRow * 2)
-          ? "videos"
-          : "songs";
+  // An enabled but empty side still has paging rights; otherwise its first
+  // failed request would stay invisible until the other side ran dry.
+  const short: DiscoverSide = selectDiscoverShortSide(videos, songs, more);
   const finished = !more[short] || !onLoadMore;
   const blocks = useMemo(
     () => buildDiscoverBlocks(videos, songs, videosPerRow, songsPerRow, finished),
@@ -464,6 +460,7 @@ function Feed({
   const downloadedStemSet = useMemo(() => new Set(downloadedStems), [downloadedStems]);
   // One quality menu is open at a time, so a single id answers for the whole feed.
   const [qualityMenuFor, setQualityMenuFor] = useState<string | null>(null);
+  useNavLayer("discover-quality", qualityMenuFor !== null, () => setQualityMenuFor(null));
   const toggleQualityMenu = useCallback((trackId: string) => {
     setQualityMenuFor((curr) => (curr === trackId ? null : trackId));
   }, []);

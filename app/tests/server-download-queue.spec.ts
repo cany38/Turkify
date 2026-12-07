@@ -37,3 +37,10 @@ test("recognizes provider enforcement without triggering a fallback search", asy
   expect(isYoutubeEnforcementSignal("ERROR: Sign in to confirm you're not a bot (HTTP 403)")).toBe(true);
   expect(isYoutubeEnforcementSignal("video unavailable for this region")).toBe(false);
 });
+
+test("progress and destination lines are not enforcement signals", () => {
+  expect(isYoutubeEnforcementSignal("[download] Destination: Rate Limit.m4a")).toBe(false);
+  expect(isYoutubeEnforcementSignal("[download] 429.0KiB/s")).toBe(false);
+  expect(isYoutubeEnforcementSignal("[download] 429 bytes")).toBe(false);
+  expect(isYoutubeEnforcementSignal("ERROR: HTTP Error 429: Too Many Requests")).toBe(true);
+});

@@ -23,15 +23,20 @@ const DOWNLOADED_CODEC_BY_EXTENSION: Record<string, string> = {
   mp2: "mp2",
   mp3: "mp3",
   mpc: "mpc",
-  oga: "opus",
-  ogg: "opus",
   opus: "opus",
   spx: "speex",
   wav: "wav",
-  webm: "opus",
   wma: "wma",
   wv: "wavpack",
 };
+
+/**
+ * Ogg and WebM are containers, not codecs: the same extension can hold Opus
+ * or Vorbis. Do not guess from the name; the server probe (ffmpeg or the
+ * container sniffer) supplies the real codec, and the UI keeps its probe
+ * result instead of an extension-derived fallback.
+ */
+const AMBIGUOUS_CONTAINER_EXTENSIONS = new Set(["oga", "ogg", "ogv", "webm"]);
 
 /** Containers that only ever hold video; their size never estimates audio. */
 const VIDEO_ONLY_EXTS = new Set([
@@ -72,6 +77,8 @@ export function inferDownloadedFormatInfo(
 ): FormatInfo | null {
   const match = /\.([A-Za-z0-9]+)$/.exec(fileName.trim());
   const ext = match?.[1]?.toLowerCase() ?? "";
+  // Ogg/WebM do not identify their audio codec; let the probe answer.
+  if (AMBIGUOUS_CONTAINER_EXTENSIONS.has(ext)) return null;
   const codec = DOWNLOADED_CODEC_BY_EXTENSION[ext] ?? VIDEO_CONTAINER_AUDIO_CODEC[ext];
   if (!codec) return null;
   const bitrate =
@@ -92,11 +99,9 @@ const VIDEO_CONTAINER_AUDIO_CODEC: Record<string, string> = {
   mp4: "aac",
   m4v: "aac",
   mov: "aac",
-  webm: "opus",
   mkv: "aac",
   "3gp": "aac",
   "3g2": "aac",
-  ogv: "vorbis",
   avi: "mp3",
   wmv: "wma",
   flv: "aac",
@@ -232,7 +237,7 @@ export function readStoredFormatInfo(now = Date.now()): Record<string, FormatInf
 
 export function storeFormatInfo(key: string, info: FormatInfo, now = Date.now()): boolean {
   try {
-    if (typeof window === "undefined" || !("localStorage" in window) || !isFormatInfo(info)) return false;
+    if (typeof window === "undefined" || !("localStorage" in window) || info.bitrate === null || !isFormatInfo(info)) return false;
     const entries = readEntries(now);
     entries[key] = { info, savedAt: now };
     // Batched: one write per burst instead of a full parse/sort/stringify per
@@ -243,4 +248,27 @@ export function storeFormatInfo(key: string, info: FormatInfo, now = Date.now())
   } catch {
     return false;
   }
+}
+
+export function knownFormatKeys(infoByKey: Record<string, FormatInfo | null>): string[] {
+  return Object.entries(infoByKey)
+    .filter(([, info]) => info !== null && info.bitrate !== null)
+    .map(([key]) => key);
+}
+
+export function shouldProbeFormatKey(
+  key: string,
+  knownKeys: ReadonlySet<string>,
+  remembered: FormatInfo | null | undefined,
+): boolean {
+  return !knownKeys.has(key) && (remembered === undefined || remembered === null || remembered.bitrate === null);
+}
+
+export function mergeFormatInfo(
+  previous: Record<string, FormatInfo | null>,
+  key: string,
+  info: FormatInfo | null,
+): Record<string, FormatInfo | null> {
+  if ((info === null || info.bitrate === null) && key in previous) return previous;
+  return { ...previous, [key]: info };
 }
