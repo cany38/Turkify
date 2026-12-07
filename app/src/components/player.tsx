@@ -111,6 +111,8 @@ interface PlayerProps {
   isSmartSuggestion: boolean;
   /** Why the last suggestion request failed; shown briefly with its real reason. */
   suggestionError?: SuggestionError | null;
+  /** Player-initiated radio notice (general-library fallback, mode changes). */
+  radioNotice?: { id: number; kind: SmartNotice } | null;
   /** Navigation key that closes the open menu on page change. */
   navKey: string;
   /** Context line for the full-screen now-playing header. */
@@ -144,6 +146,8 @@ interface PlayerProps {
   onLeveler: (on: boolean) => void;
   levelerFailed: boolean;
   playQueue: QueueState<Track>;
+  /** External radio suggestions, highlighted in the queue. */
+  smartIds?: string[];
   keyboardOpen?: boolean;
 }
 
@@ -170,6 +174,7 @@ export function Player({
   shuffleMode,
   isSmartSuggestion,
   suggestionError,
+  radioNotice,
   navKey,
   nowPlayingContext,
   isLiked,
@@ -198,10 +203,14 @@ export function Player({
   onLeveler,
   levelerFailed,
   playQueue,
+  smartIds = [],
   keyboardOpen = false,
 }: PlayerProps) {
   const { locale, t } = useI18n();
   const { notices: smartNotices, push: pushNotices } = useSmartNotices();
+  useEffect(() => {
+    if (radioNotice) pushNotices([radioNotice.kind]);
+  }, [radioNotice, pushNotices]);
   const visibleSuggestionError = useSuggestionError(suggestionError);
   const max =
     duration > 0 ? duration : Math.max(0, currentTrack?.duration ?? 0);
@@ -1127,12 +1136,12 @@ export function Player({
           player shows the same one under its menu instead. */}
       {!sheetOpen && (
         <div className="fixed top-[calc(env(safe-area-inset-top)+0.5rem)] right-3 z-[35]">
-          <MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} />
+          <MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} smartIds={smartIds} />
         </div>
       )}
       <NowPlayingSheet
         open={sheetOpen}
-        queuePanel={<MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} />}
+        queuePanel={<MobileQueuePanel queue={playQueue} open={queueOpen} onToggle={() => setQueueOpen((open) => !open)} smartIds={smartIds} />}
         onClose={() => setSheetOpen(false)}
         onOpenRemix={() => setRemixOpen(true)}
         contextKicker={nowPlayingContext?.kicker ?? ""}

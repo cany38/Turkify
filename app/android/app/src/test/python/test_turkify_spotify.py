@@ -84,7 +84,10 @@ class FakeWeb:
             return {
                 "artistUnion": {
                     "discography": {"topTracks": {"items": [{"track": entry} for entry in top]}},
-                    "relatedContent": {"relatedArtists": {"items": [{"uri": uri} for uri in related]}},
+                    "relatedContent": {"relatedArtists": {"items": [
+                        {"uri": uri, "profile": {"name": "Related " + uri.rsplit(":", 1)[-1]}}
+                        for uri in related
+                    ]}},
                 }
             }
         raise AssertionError(operation)
@@ -206,6 +209,48 @@ class SpotifyWebTest(unittest.TestCase):
         self.assertEqual([], turkify_spotify.similar_seed_names("Bilinmeyen sanatçı"))
         self.assertEqual([], turkify_spotify.similar_seed_names("YouTube"))
         self.assertEqual([], turkify_spotify.similar_seed_names("UNKNOWN ARTIST"))
+
+    def test_similar_seeds_take_the_artist_named_by_a_channel_upload(self):
+        self.assertEqual(
+            ["playboi carti"],
+            turkify_spotify.similar_seed_names(
+                "YouTube", "playboi carti - cathedral (prod. yngcloud) (Reversed intro + slowed)"
+            ),
+        )
+        self.assertEqual(
+            ["JohnnysEgo", "playboi carti"],
+            turkify_spotify.similar_seed_names(
+                "JohnnysEgo", "playboi carti - cathedral (prod. yngcloud) (Reversed intro + slowed)"
+            ),
+        )
+        self.assertEqual(
+            ["JohnnysEgo / playboi carti", "JohnnysEgo", "playboi carti"],
+            turkify_spotify.similar_seed_names("YouTube", "JohnnysEgo / playboi carti - cathedral"),
+        )
+        self.assertEqual("", turkify_spotify.clean_title_artist("Cathedral"))
+        self.assertEqual("", turkify_spotify.clean_title_artist("Slowed - Reverb"))
+
+    def test_similar_takes_five_related_artists_and_names_them(self):
+        web = FakeWeb()
+        web.artists = [{"uri": "spotify:artist:duman", "profile": {"name": "Duman"}}]
+        related = [f"spotify:artist:r{index}" for index in range(1, 7)]
+        web.overviews = {"spotify:artist:duman": ([track("d1")], related)}
+        for index in range(1, 7):
+            web.overviews[f"spotify:artist:r{index}"] = ([track(f"r{index}a")], [])
+        original = turkify_spotify._http
+        try:
+            turkify_spotify._http = web
+            payload = turkify_spotify.similar_json("Duman", "", 20)
+        finally:
+            turkify_spotify._http = original
+        answer = json.loads(payload)
+        self.assertEqual(
+            ["Related r1", "Related r2", "Related r3", "Related r4", "Related r5"],
+            answer["relatedArtists"],
+        )
+        ids = [track["id"] for track in answer["results"]]
+        self.assertIn("spotify-r5a", ids)
+        self.assertNotIn("spotify-r6a", ids)
 
     def test_similar_never_takes_somebody_else_for_an_unmatched_artist(self):
         web = FakeWeb()

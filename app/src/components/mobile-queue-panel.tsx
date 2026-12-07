@@ -27,10 +27,13 @@ export function MobileQueuePanel({
   queue,
   open,
   onToggle,
+  smartIds = [],
 }: {
   queue: QueueState<Track>;
   open: boolean;
   onToggle: () => void;
+  /** External radio suggestions; they wear the purple radio badge. */
+  smartIds?: string[];
 }) {
   const { t } = useI18n();
   const entries = queue.entries;
@@ -100,31 +103,41 @@ export function MobileQueuePanel({
         }}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 [touch-action:pan-y]"
       >
-        {queueRows(queue).map(({ entry, status }) => (
-          <li
-            key={entry.key}
-            aria-current={status === "playing" ? "true" : undefined}
-            className={`flex items-center gap-2.5 rounded-md px-1.5 py-1.5 ${
-              status === "playing"
-                ? "bg-[#A855F7]/15 ring-2 ring-inset ring-[#A855F7]/55"
-                : status === "played"
-                  ? "opacity-40"
-                  : ""
-            }`}
-          >
-            <TrackCover
-              src={entry.track.cover}
-              fallbackSrc={entry.track.fallbackCover}
-              className="h-9 w-9 shrink-0 rounded"
-            />
-            <div className="min-w-0 flex-1">
-              <p className={`truncate text-[13px] text-white ${status === "playing" ? "font-bold" : ""}`}>
-                {entry.track.title}
-              </p>
-              <p className="truncate text-[11px] text-[#B3B3B3]">{entry.track.artist}</p>
-            </div>
-          </li>
-        ))}
+        {queueRows(queue).map(({ entry, status }) => {
+          const radio = smartIds.includes(entry.track.id);
+          return (
+            <li
+              key={entry.key}
+              aria-current={status === "playing" ? "true" : undefined}
+              className={`flex items-center gap-2.5 rounded-md px-1.5 py-1.5 ${
+                status === "playing"
+                  ? "bg-[#A855F7]/15 ring-2 ring-inset ring-[#A855F7]/55"
+                  : radio
+                    ? "bg-[#A855F7]/10 ring-1 ring-inset ring-[#A855F7]/40"
+                    : status === "played"
+                      ? "opacity-40"
+                      : ""
+              }`}
+            >
+              <TrackCover
+                src={entry.track.cover}
+                fallbackSrc={entry.track.fallbackCover}
+                className="h-9 w-9 shrink-0 rounded"
+              />
+              <div className="min-w-0 flex-1">
+                <p className={`truncate text-[13px] text-white ${status === "playing" ? "font-bold" : ""}`}>
+                  {entry.track.title}
+                </p>
+                <p className="truncate text-[11px] text-[#B3B3B3]">{entry.track.artist}</p>
+              </div>
+              {radio && (
+                <span className="shrink-0 rounded-full bg-[#A855F7] px-2 py-0.5 text-[10px] font-bold text-white">
+                  {t.queuePanel.radioBadge}
+                </span>
+              )}
+            </li>
+          );
+        })}
       </ol>
     </section>
   );

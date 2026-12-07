@@ -1,6 +1,13 @@
 import { expect, test } from "@playwright/test";
 
-import { findChunkUrl, mapPathfinderTrack, parseEmbedSession, similarSeedNames } from "../src/lib/spotify-web";
+import {
+  cleanTitleArtist,
+  findChunkUrl,
+  mapPathfinderTrack,
+  parseEmbedSession,
+  SIMILAR_MIN_SPOTIFY_RESULTS,
+  similarSeedNames,
+} from "../src/lib/spotify-web";
 
 function embedPage(session: unknown): string {
   const data = { props: { pageProps: { state: { settings: { session } } } } };
@@ -94,4 +101,18 @@ test("similar seeds drop channel dress and placeholders, trying a comma name who
   expect(similarSeedNames("YouTube")).toEqual([]);
   expect(similarSeedNames("UNKNOWN ARTIST")).toEqual([]);
   expect(similarSeedNames("  ")).toEqual([]);
+});
+
+test("a channel upload's title names the real artist seed", () => {
+  expect(cleanTitleArtist("playboi carti - cathedral (prod. yngcloud) (Reversed intro + slowed)"))
+    .toBe("playboi carti");
+  expect(cleanTitleArtist("Cathedral")).toBe("");
+  expect(cleanTitleArtist("Slowed - Reverb")).toBe("");
+  expect(similarSeedNames("YouTube", "playboi carti - cathedral (prod. yngcloud)"))
+    .toEqual(["playboi carti"]);
+  expect(similarSeedNames("JohnnysEgo", "playboi carti - cathedral (prod. yngcloud)"))
+    .toEqual(["JohnnysEgo", "playboi carti"]);
+  expect(similarSeedNames("YouTube", "JohnnysEgo / playboi carti - cathedral"))
+    .toEqual(["JohnnysEgo / playboi carti", "JohnnysEgo", "playboi carti"]);
+  expect(SIMILAR_MIN_SPOTIFY_RESULTS).toBe(3);
 });

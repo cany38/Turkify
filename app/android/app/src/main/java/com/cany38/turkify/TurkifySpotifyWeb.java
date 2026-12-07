@@ -59,8 +59,9 @@ final class TurkifySpotifyWeb {
     }
 
     /**
-     * Smart mix candidates for a playing song: {"results"}, or on failure
-     * {"results": [], "error"} with the real reason, which the player shows.
+     * Smart mix candidates for a playing song: {"results", "relatedArtists"},
+     * or on failure {"results": [], "relatedArtists": [], "error"} with the
+     * real reason, which the player shows.
      */
     static JSONObject similar(String artist, String title, int limit) {
         try {
@@ -70,14 +71,35 @@ final class TurkifySpotifyWeb {
                     .toString();
             JSONObject answer = new JSONObject(json);
             if (answer.optJSONArray("results") == null) answer.put("results", new JSONArray());
+            if (answer.optJSONArray("relatedArtists") == null) answer.put("relatedArtists", new JSONArray());
             return answer;
         } catch (Exception error) {
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
             try {
-                return new JSONObject().put("results", new JSONArray()).put("error", message);
+                return new JSONObject()
+                        .put("results", new JSONArray())
+                        .put("relatedArtists", new JSONArray())
+                        .put("error", message);
             } catch (Exception ignored) {
                 return new JSONObject();
             }
         }
+    }
+
+    /** The result rows of a similar answer; never null. */
+    static List<JSONObject> tracks(JSONObject answer) {
+        List<JSONObject> tracks = new ArrayList<>();
+        JSONArray items = answer == null ? null : answer.optJSONArray("results");
+        for (int index = 0; items != null && index < items.length(); index++) {
+            JSONObject item = items.optJSONObject(index);
+            if (item != null) tracks.add(item);
+        }
+        return tracks;
+    }
+
+    /** The related artist names of a similar answer; never null. */
+    static JSONArray relatedArtists(JSONObject answer) {
+        JSONArray names = answer == null ? null : answer.optJSONArray("relatedArtists");
+        return names == null ? new JSONArray() : names;
     }
 }

@@ -60,6 +60,7 @@ import { UpdateNotice } from "./update-notice";
 import { UpdateSettings } from "./update-settings";
 import { DataDeleteSettings } from "./data-delete-settings";
 import { WrappedMetaSettings } from "./wrapped-meta-settings";
+import { loadMetaCache, type WrappedMetaCache } from "../lib/wrapped-meta";
 import { useDownload } from "../hooks/use-download";
 import { useWeeklyPicks } from "../hooks/use-weekly-picks";
 import { WeeklyPicks } from "./weekly-picks";
@@ -807,6 +808,18 @@ export function TurkifyApp() {
     [],
   );
 
+  const [wrappedMetaCache, setWrappedMetaCache] = useState<WrappedMetaCache>(() => loadMetaCache());
+  useEffect(() => {
+    const refresh = () => setWrappedMetaCache(loadMetaCache());
+    refresh();
+    window.addEventListener("storage", refresh);
+    window.addEventListener("turkify-wrapped-meta-changed", refresh);
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("turkify-wrapped-meta-changed", refresh);
+    };
+  }, []);
+
   const player = useAudioPlayer({
     onLocalDuration: handleLocalDuration,
     likedIds: library.likedIds,
@@ -816,6 +829,7 @@ export function TurkifyApp() {
     restoreReady: libraryHydrated && !diskLibrary.isLoading,
     idMapping: diskLibrary.legacyIdMapping,
     resolveContextTracks,
+    wrappedMetaCache,
   });
 
   /**
@@ -2128,6 +2142,12 @@ export function TurkifyApp() {
     if (contextKey === "podcasts:liked") return likedPodcastTracks;
     if (contextKey === "podcasts:all") return podcastTracks;
     if (contextKey === "featured") return featuredTracks;
+    if (contextKey.startsWith("featured:track:")) {
+      const id = contextKey.slice("featured:track:".length);
+      const hit = allTracks.find((track) => track.id === id)
+        ?? featuredTracks.find((track) => track.id === id);
+      return hit ? [hit] : [];
+    }
     if (contextKey === "weekly-picks") return weeklyPlayable;
     if (contextKey === "local") return localTracks;
     return [];
@@ -2430,7 +2450,7 @@ export function TurkifyApp() {
                           <button
                             type="button"
                             onClick={() =>
-                              playInContext(featuredTracks, item.track, "featured")
+                              playInContext([item.track], item.track, `featured:track:${item.track.id}`, true)
                             }
                             aria-label={t.home.playTrack({ title: item.track.title })}
                             title={t.home.playTrack({ title: item.track.title })}
@@ -2452,7 +2472,7 @@ export function TurkifyApp() {
                               type="button"
                               onClick={() => {
                                 if (player.currentTrackId === item.track.id) player.toggle();
-                                else playInContext(featuredTracks, item.track, "featured");
+                                else playInContext([item.track], item.track, `featured:track:${item.track.id}`, true);
                               }}
                               aria-label={player.currentTrackId === item.track.id && player.isPlaying ? t.player.pause : t.home.playTrack({ title: item.track.title })}
                               title={player.currentTrackId === item.track.id && player.isPlaying ? t.player.pause : t.home.playTrack({ title: item.track.title })}
@@ -3943,6 +3963,7 @@ export function TurkifyApp() {
           player.currentTrack !== null && player.smartIds.includes(player.currentTrack.id)
         }
         suggestionError={player.similarError}
+        radioNotice={player.radioNotice}
         navKey={view}
         isLiked={player.currentTrackId !== null && likedIdsWithAliases.includes(player.currentTrackId)}
         onToggleLike={() => {
@@ -3982,6 +4003,7 @@ export function TurkifyApp() {
         levelerFailed={player.levelerFailed}
         keyboardOpen={virtualKeyboardOpen}
         playQueue={player.playQueue}
+        smartIds={player.smartIds}
         playlistTrackCounts={playlistTrackCounts}
       />
       <BackupKeyNotice />

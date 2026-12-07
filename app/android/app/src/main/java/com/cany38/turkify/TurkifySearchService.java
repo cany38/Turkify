@@ -3,6 +3,7 @@ package com.cany38.turkify;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
@@ -442,11 +443,32 @@ final class TurkifySearchService {
         Map<String, String> params = queryParameters(requestUrl);
         String artist = params.getOrDefault("artist", "").trim();
         String title = params.getOrDefault("title", "").trim();
+        String rawVideoId = params.getOrDefault("videoId", "").trim();
+        String videoId = YOUTUBE_VIDEO_ID.matcher(rawVideoId).matches() ? rawVideoId : "";
         int requested = parsePositiveInt(params.get("limit"));
         int limit = requested <= 0 ? 12 : Math.min(requested, 30);
-        if (artist.isEmpty()) return new Result(200, new JSONObject().put("results", new JSONArray()));
+        if (artist.isEmpty()) {
+            return new Result(200, new JSONObject()
+                    .put("results", new JSONArray())
+                    .put("relatedArtists", new JSONArray()));
+        }
         JSONObject answer = TurkifySpotifyWeb.similar(artist, title, limit);
-        return new Result(answer.has("error") ? 502 : 200, answer);
+        boolean failed = answer.has("error");
+        List<JSONObject> spotifyTracks = TurkifySpotifyWeb.tracks(answer);
+        // Spotify knows little about a YouTube phonk/slowed/cover upload whose
+        // channel is not an artist: its own Mix fills the rest. A failure keeps
+        // its 502 and its reason instead of hiding behind the fallback.
+        List<JSONObject> merged = spotifyTracks;
+        if (!failed && spotifyTracks.size() < SIMILAR_MIN_SPOTIFY_RESULTS && !videoId.isEmpty()) {
+            merged = mergeSimilarResults(spotifyTracks, youtubeMix(videoId, limit), videoId, limit);
+        }
+        JSONArray results = new JSONArray();
+        for (JSONObject track : merged) results.put(track);
+        JSONObject body = new JSONObject()
+                .put("results", results)
+                .put("relatedArtists", TurkifySpotifyWeb.relatedArtists(answer));
+        if (failed) body.put("error", answer.optString("error"));
+        return new Result(failed ? 502 : 200, body);
     }
 
     private YoutubePage youtube(String query, String apiKey, String pageToken, int limit, boolean podcast) throws Exception {
@@ -506,6 +528,14 @@ final class TurkifySearchService {
     private static final int MAX_TRACK_SECONDS = 1800;
     /** Podcast episodes run long; the podcast road accepts up to six hours. */
     private static final int MAX_PODCAST_SECONDS = 6 * 3600;
+    /** Below this many Spotify hits the playing video's own YouTube Mix is asked. */
+    static final int SIMILAR_MIN_SPOTIFY_RESULTS = 3;
+    private static final int MIX_TRACK_LIMIT = 25;
+    private static final long MIX_TTL_MS = 60 * 60 * 1000L;
+    private static final long MIX_EMPTY_TTL_MS = 5 * 60 * 1000L;
+    private static final int MIX_CACHE_MAX_ENTRIES = 100;
+    private static final String MIX_INITIAL_DATA = "var ytInitialData = ";
+    private static final Map<String, MixEntry> MIX_CACHE = new LinkedHashMap<>();
 
     private static JSONObject innerTubeContext() throws JSONException {
         return new JSONObject().put("client", new JSONObject()
@@ -751,6 +781,131 @@ final class TurkifySearchService {
                 .put("externalUrl", "https://www.youtube.com/watch?v=" + videoId);
     }
 
+    /** YouTube's radio list id for one upload: RD<videoId>. */
+    static String youtubeMixListId(String videoId) {
+        String id = videoId == null ? "" : videoId.trim();
+        return YOUTUBE_VIDEO_ID.matcher(id).matches() ? "RD" + id : null;
+    }
+
+    /** The watch page whose playlist panel holds the Mix for this video. */
+    static String youtubeMixUrl(String videoId) {
+        String listId = youtubeMixListId(videoId);
+        if (listId == null) return null;
+        return "https://www.youtube.com/watch?v=" + encode(videoId.trim()) + "&list=" + encode(listId);
+    }
+
+    /** Every `playlistPanelVideoRenderer` in the tree, in document order. */
+    static void collectMixVideos(Object node, List<JSONObject> out) {
+        if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            for (int index = 0; index < array.length(); index++) collectMixVideos(array.opt(index), out);
+            return;
+        }
+        if (!(node instanceof JSONObject)) return;
+        JSONObject object = (JSONObject) node;
+        JSONObject video = object.optJSONObject("playlistPanelVideoRenderer");
+        if (video != null) out.add(video);
+        for (Iterator<String> keys = object.keys(); keys.hasNext(); ) {
+            collectMixVideos(object.opt(keys.next()), out);
+        }
+    }
+
+    /**
+     * The Mix rows from a watch page's embedded `ytInitialData`. The seed
+     * video, repeats, live rows and full-length mixes are dropped, exactly as
+     * the InnerTube search road drops them.
+     */
+    static List<JSONObject> parseYoutubeMixPage(String html, String seedVideoId, int limit) {
+        List<JSONObject> tracks = new ArrayList<>();
+        if (html == null) return tracks;
+        int marker = html.indexOf(MIX_INITIAL_DATA);
+        if (marker < 0) return tracks;
+        JSONObject root;
+        try {
+            root = new JSONObject(new JSONTokener(html.substring(marker + MIX_INITIAL_DATA.length())));
+        } catch (JSONException error) {
+            return tracks;
+        }
+        List<JSONObject> videos = new ArrayList<>();
+        collectMixVideos(root, videos);
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        int max = Math.max(1, Math.min(limit, MIX_TRACK_LIMIT));
+        for (JSONObject video : videos) {
+            JSONObject track;
+            try {
+                track = mapInnerTubeVideo(video, false);
+            } catch (JSONException error) {
+                continue;
+            }
+            if (track == null) continue;
+            String videoId = track.optString("videoId", "");
+            if (videoId.isEmpty() || videoId.equals(seedVideoId)) continue;
+            if (!seen.add(track.optString("id", ""))) continue;
+            tracks.add(track);
+            if (tracks.size() >= max) break;
+        }
+        return tracks;
+    }
+
+    /** Spotify's rows first, then fresh Mix rows, each song once. */
+    static List<JSONObject> mergeSimilarResults(
+            List<JSONObject> spotify, List<JSONObject> mix, String seedVideoId, int limit) {
+        List<JSONObject> merged = new ArrayList<>();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (JSONObject track : spotify) {
+            if (seen.add(track.optString("id", ""))) merged.add(track);
+        }
+        for (JSONObject track : mix) {
+            String videoId = track.optString("videoId", "");
+            if (!seedVideoId.isEmpty() && seedVideoId.equals(videoId)) continue;
+            if (seen.add(track.optString("id", ""))) merged.add(track);
+        }
+        return merged.size() > limit ? new ArrayList<>(merged.subList(0, limit)) : merged;
+    }
+
+    /** The cached Mix for a video, or an empty list when the page cannot be read. */
+    private static List<JSONObject> youtubeMix(String videoId, int limit) {
+        long now = System.currentTimeMillis();
+        synchronized (MIX_CACHE) {
+            MixEntry cached = MIX_CACHE.get(videoId);
+            if (cached != null) {
+                if (cached.expires > now) return cached.tracks;
+                MIX_CACHE.remove(videoId);
+            }
+        }
+        List<JSONObject> tracks = new ArrayList<>();
+        String url = youtubeMixUrl(videoId);
+        if (url != null) {
+            try {
+                Map<String, String> headers = new HashMap<>();
+                headers.put("User-Agent", DESKTOP_USER_AGENT);
+                headers.put("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.6");
+                headers.put("Accept", "text/html,application/xhtml+xml");
+                HttpResult response = request("GET", url, headers, null);
+                if (response.status >= 200 && response.status < 300) {
+                    tracks = parseYoutubeMixPage(response.body, videoId, limit);
+                }
+            } catch (Exception ignored) {
+                // A Mix that cannot be read leaves the Spotify rows in place.
+            }
+        }
+        synchronized (MIX_CACHE) {
+            MIX_CACHE.remove(videoId);
+            MIX_CACHE.put(videoId, new MixEntry(
+                    now + (tracks.isEmpty() ? MIX_EMPTY_TTL_MS : MIX_TTL_MS), tracks));
+            for (Iterator<Map.Entry<String, MixEntry>> entries = MIX_CACHE.entrySet().iterator(); entries.hasNext(); ) {
+                if (entries.next().getValue().expires <= now) entries.remove();
+            }
+            while (MIX_CACHE.size() > MIX_CACHE_MAX_ENTRIES) {
+                Iterator<String> oldest = MIX_CACHE.keySet().iterator();
+                if (!oldest.hasNext()) break;
+                oldest.next();
+                oldest.remove();
+            }
+        }
+        return tracks;
+    }
+
     private static String thumbnail(JSONObject thumbnails, String key, String fallback) {
         if (thumbnails == null) return fallback;
         JSONObject value = thumbnails.optJSONObject(key);
@@ -884,6 +1039,16 @@ final class TurkifySearchService {
         SuggestEntry(List<String> values, long expires) {
             this.values = values;
             this.expires = expires;
+        }
+    }
+
+    private static final class MixEntry {
+        final long expires;
+        final List<JSONObject> tracks;
+
+        MixEntry(long expires, List<JSONObject> tracks) {
+            this.expires = expires;
+            this.tracks = tracks;
         }
     }
 

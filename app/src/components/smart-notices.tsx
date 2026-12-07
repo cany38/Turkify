@@ -77,7 +77,15 @@ export function SmartNoticeStack({ notices, error }: { notices: SmartNoticeItem[
           role="status"
           className="rounded-full bg-[#A855F7] px-3 py-1.5 text-center text-xs font-semibold text-white shadow-lg"
         >
-          {notice.kind === "list-only" ? t.player.smartListOnly : t.player.smartRepeatOne}
+          {notice.kind === "list-only"
+            ? t.player.smartListOnly
+            : notice.kind === "repeat-one"
+              ? t.player.smartRepeatOne
+              : notice.kind === "radio-general"
+                ? t.player.radioGeneral
+                : notice.kind === "smart-on"
+                  ? t.player.smartOn
+                  : t.player.smartOff}
         </p>
       ))}
       {error && (
