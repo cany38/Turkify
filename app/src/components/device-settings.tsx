@@ -39,6 +39,11 @@ export function DeviceSettings() {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // A write that failed. Kept apart from `error` because the add form is only
+  // on screen while it is open, and a failed remove has no form to sit in.
+  const [saveError, setSaveError] = useState<string | null>(null);
+  // The list never arrived: the section cannot be edited until it does.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<TransferJob | null>(null);
   // A transfer that could not start. It used to land in the add-device form's
@@ -46,6 +51,9 @@ export function DeviceSettings() {
   // Transfer looked like it did nothing at all.
   const [transferError, setTransferError] = useState<string | null>(null);
   const liveRef = useRef(true);
+  // True once a list has reached the screen; a later dropped poll must not
+  // raise a load error over a working section.
+  const loadedRef = useRef(false);
   // Bumped whenever a transfer we started lands, so a poll that was already in
   // flight cannot put the previous job back on screen.
   const jobEpochRef = useRef(0);
@@ -63,10 +71,21 @@ export function DeviceSettings() {
     if (devicesResult.status === "fulfilled" && devicesResult.value.ok) {
       try {
         const data = (await devicesResult.value.json()) as { devices?: DeviceStatus[] };
-        if (liveRef.current) setDevices(data.devices ?? []);
+        if (liveRef.current) {
+          setDevices(data.devices ?? []);
+          loadedRef.current = true;
+          // A successful read proves the list reached the screen, so a stale
+          // read error no longer describes anything.
+          setLoadError(null);
+        }
       } catch {
         // A failed poll leaves the last known list on screen rather than blanking it.
+        if (liveRef.current && !loadedRef.current) setLoadError(t.settings.devicesLoadFailed);
       }
+    } else if (liveRef.current && !loadedRef.current) {
+      // Only a cold start with nothing on screen needs to explain itself; an
+      // established list keeps working through a dropped poll.
+      setLoadError(t.settings.devicesLoadFailed);
     }
     if (transferResult.status === "fulfilled" && transferResult.value.ok) {
       try {
@@ -77,7 +96,7 @@ export function DeviceSettings() {
         // Progress is a nicety; losing a poll must not disturb the list.
       }
     }
-  }, []);
+  }, [t]);
 
   const startTransfer = useCallback(async (deviceUrl: string) => {
     setBusy(true);
@@ -134,36 +153,55 @@ export function DeviceSettings() {
   const save = useCallback(
     async (next: { devices: { id: string; name: string; url: string; token?: string }[]; mainUrl: string }) => {
       setBusy(true);
+      setSaveError(null);
       try {
         const response = await fetch("/api/devices", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(next),
         });
-        if (!response.ok) return;
+        if (!response.ok) {
+          // The server kept the old list; say so instead of reporting success.
+          if (liveRef.current) setSaveError(t.settings.devicesSaveFailed);
+          return false;
+        }
         const data = (await response.json()) as { devices?: DeviceStatus[] };
         if (liveRef.current) setDevices(data.devices ?? []);
-      } catch {
+        return true;
+      } catch (err) {
         // Leave the list as it was; the next poll will correct it.
+        if (liveRef.current) {
+          setSaveError(
+            t.settings.devicesSaveFailedWithReason({
+              reason: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        }
+        return false;
       } finally {
         if (liveRef.current) setBusy(false);
       }
     },
-    [],
+    [t],
   );
 
   const currentList = devices ?? [];
   const mainUrl = currentList.find((d) => d.main)?.url ?? "";
+  // The list is the whole PUT body, so a null/empty read would delete every
+  // stored device and its pairing token. Edits wait for a real list.
+  const devicesReady = devices !== null;
 
   const handleAdd = useCallback(async () => {
+    if (!devicesReady) return;
     const parsed = parsePairingUrl(url);
     if (!parsed) {
       setError(t.settings.devicesInvalidUrl);
       return;
     }
     setError(null);
+    setSaveError(null);
     const trimmed = name.trim();
-    await save({
+    const saved = await save({
       devices: [
         // Adding an address that is already listed replaces that entry, so a
         // pasted pairing URL renews its token instead of being dropped as a
@@ -180,13 +218,16 @@ export function DeviceSettings() {
       ],
       mainUrl,
     });
+    // A failed write keeps the typed address on screen so it can be retried.
+    if (!saved) return;
     setName("");
     setUrl("");
     setAdding(false);
-  }, [url, name, currentList, mainUrl, save, t]);
+  }, [devicesReady, url, name, currentList, mainUrl, save, t]);
 
   const handleRemove = useCallback(
     async (url: string) => {
+      if (!devicesReady) return;
       // Remove one device by its unique origin. Ids are derived from the
       // URL and can collide, which used to delete two devices at once.
       const kept = currentList.filter((d) => d.url !== url);
@@ -195,7 +236,7 @@ export function DeviceSettings() {
         mainUrl: kept.some((d) => d.url === mainUrl) ? mainUrl : "",
       });
     },
-    [currentList, mainUrl, save],
+    [devicesReady, currentList, mainUrl, save],
   );
 
   return (
@@ -204,6 +245,12 @@ export function DeviceSettings() {
         {t.settings.devicesTitle}
       </h2>
       <p className="mt-1 text-sm text-[#B3B3B3]">{t.settings.devicesDescription}</p>
+
+      {loadError && (
+        <p role="alert" className="mt-3 rounded-lg bg-[#181818] px-4 py-3 text-sm text-[#FFB4BC]">
+          {loadError}
+        </p>
+      )}
 
       <ul className="mt-4 flex flex-col gap-2">
         {currentList.map((device) => {
@@ -256,10 +303,10 @@ export function DeviceSettings() {
               )}
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || !devicesReady}
                 onClick={() => void handleRemove(device.url)}
                 aria-label={`${t.settings.devicesRemove}: ${device.name}`}
-                className="min-h-[36px] rounded-full px-3 py-2 text-xs font-medium text-[#B3B3B3] hover:bg-[#282828] hover:text-[#E22134] focus-visible:outline-2 focus-visible:outline-[#E22134]"
+                className="min-h-[36px] rounded-full px-3 py-2 text-xs font-medium text-[#B3B3B3] hover:bg-[#282828] hover:text-[#E22134] focus-visible:outline-2 focus-visible:outline-[#E22134] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {t.settings.devicesRemove}
               </button>
@@ -272,6 +319,12 @@ export function DeviceSettings() {
           </li>
         )}
       </ul>
+
+      {saveError && (
+        <p role="alert" className="mt-3 rounded-lg bg-[#181818] px-4 py-3 text-sm text-[#FFB4BC]">
+          {saveError}
+        </p>
+      )}
 
       {transferError && (
         <p role="alert" className="mt-3 rounded-lg bg-[#181818] px-4 py-3 text-sm text-[#FFB4BC]">
@@ -362,6 +415,7 @@ export function DeviceSettings() {
               onChange={(event) => {
                 setUrl(event.target.value);
                 if (error) setError(null);
+                if (saveError) setSaveError(null);
               }}
               placeholder={t.settings.devicesUrlPlaceholder}
               inputMode="url"
@@ -373,9 +427,9 @@ export function DeviceSettings() {
           </label>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || !devicesReady}
             onClick={() => void handleAdd()}
-            className="min-h-[40px] rounded-full bg-[#1DB954] px-4 text-sm font-bold text-black hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+            className="min-h-[40px] rounded-full bg-[#1DB954] px-4 text-sm font-bold text-black hover:scale-105 focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:scale-100"
           >
             {t.settings.devicesAdd}
           </button>
