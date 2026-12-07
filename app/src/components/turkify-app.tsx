@@ -72,7 +72,6 @@ import { YoutubePlaylistImport } from "./youtube-playlist-import";
 import { DeviceSettings } from "./device-settings";
 import { ShareServerSettings } from "./share-server-settings";
 import { DataDeleteSettings } from "./data-delete-settings";
-import { WrappedMetaSettings } from "./wrapped-meta-settings";
 import { loadMetaCache, type WrappedMetaCache } from "../lib/wrapped-meta";
 import { useDownload } from "../hooks/use-download";
 import { useAccessMode } from "../hooks/use-access-mode";
@@ -3734,8 +3733,6 @@ export function TurkifyApp() {
                   <LocaleSwitcher />
                 </div>
               </section>
-
-              <WrappedMetaSettings />
 
               <UpdateSettings focusToken={updateFocusToken} />
 
