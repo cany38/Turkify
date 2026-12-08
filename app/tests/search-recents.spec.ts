@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
 
 import {
-  clearSearchRecents,
-  pushSearchRecent,
   readSearchRecents,
   removeSearchRecent,
 } from "../src/lib/search-recents";
@@ -34,7 +32,7 @@ const mockTrack2: ExternalTrack = {
 
 test.beforeEach(() => {
   if (typeof window !== "undefined" && window.localStorage) {
-    window.localStorage.clear();
+    window.localStorage.clear?.();
   }
 });
 
@@ -70,4 +68,59 @@ test("removeSearchRecent only affects search recents and leaves other storage in
   expect(JSON.parse(window.localStorage.getItem("turkify:liked-songs:v1")!)).toEqual([mockTrack1.id]);
   expect(JSON.parse(window.localStorage.getItem("turkify:playlists:v1")!)).toEqual([{ id: "pl-1", trackIds: [mockTrack1.id] }]);
   expect(JSON.parse(window.localStorage.getItem("turkify:listening-history:v1")!)).toEqual([{ id: mockTrack1.id, playCount: 5 }]);
+});
+
+function installRecentStorage(entry: Record<string, unknown>): void {
+  const store: Record<string, string> = {
+    "turkify:search-recents:v1": JSON.stringify([entry]),
+  };
+  (globalThis as unknown as { window: unknown }).window = {
+    localStorage: {
+      getItem: (key: string) => store[key] ?? null,
+      setItem: (key: string, value: string) => {
+        store[key] = value;
+      },
+      removeItem: (key: string) => {
+        delete store[key];
+      },
+      clear: () => {
+        for (const key of Object.keys(store)) delete store[key];
+      },
+    },
+  };
+}
+
+test("an old youtube id record repairs its videoId and external URL", () => {
+  installRecentStorage({
+    id: "youtube-dQw4w9WgXcQ",
+    title: "Old YouTube",
+    artist: "Channel",
+    album: "YouTube",
+    duration: 200,
+    cover: "",
+    source: "youtube",
+  });
+
+  expect(readSearchRecents()[0]).toMatchObject({
+    videoId: "dQw4w9WgXcQ",
+    externalUrl: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  });
+});
+
+test("an Instagram recent without a stored URL gets its canonical external URL", () => {
+  installRecentStorage({
+    id: "instagram-abcde",
+    title: "Reel",
+    artist: "Creator",
+    album: "Instagram",
+    duration: 30,
+    cover: "",
+    source: "instagram",
+    shortcode: "abcde",
+  });
+
+  expect(readSearchRecents()[0]).toMatchObject({
+    shortcode: "abcde",
+    externalUrl: "https://www.instagram.com/p/abcde/",
+  });
 });

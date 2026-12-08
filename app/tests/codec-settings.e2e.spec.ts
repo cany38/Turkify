@@ -233,7 +233,7 @@ test("migration progress, manual upload note and failures remain visible", async
   await page.getByRole("button", { name: "Mevcut şarkıları da dönüştür" }).click();
 
   await expect(page.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
-  await expect(page.getByText("2 elle yüklenen şarkıya dokunulmayacak.")).toBeVisible();
+  await expect(page.getByText("2 elle yüklenen şarkı değişmeden kalacak.")).toBeVisible();
   // Polling aralığı boş durumda 4sn'ye kadar çıkar; POST sonrası ilk yenileme
   // bu pencereye takılabileceği için marj geniş tutulur.
   await expect(page.getByText("İndirilemeyen Şarkı")).toBeVisible({ timeout: 12_000 });

@@ -21,6 +21,32 @@ export function isUiUnlocked(storage: AccessStorage): boolean {
   return storage.getItem(UI_UNLOCK_STORAGE_KEY) === "1";
 }
 
+/**
+ * The Android shell opens the encrypted UI with its Keystore-backed vault
+ * before React starts, so the web access gate must not ask for the password a
+ * second time. Only the explicit `locked: false` answer counts: a missing,
+ * broken or web-only bridge keeps the normal gate.
+ */
+export function isNativeUiUnlocked(nativeUi: unknown): boolean {
+  try {
+    if (
+      !nativeUi ||
+      typeof (nativeUi as { status?: unknown }).status !== "function"
+    ) {
+      return false;
+    }
+    const raw = (nativeUi as { status: () => unknown }).status();
+    const body = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      (body as { locked?: unknown }).locked === false
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const ACCESS_GATE: AccessGateParams = {
   algorithm: "PBKDF2",
   hash: "SHA-256",

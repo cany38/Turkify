@@ -18,6 +18,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -60,6 +61,8 @@ import java.util.regex.Pattern;
  */
 final class TurkifyTransfer {
     static final long MAX_FILE_BYTES = 200L * 1024 * 1024;
+    /** Videos run far larger than songs; the desktop puller allows the same. */
+    static final long MAX_VIDEO_FILE_BYTES = 4096L * 1024 * 1024;
     private static final long MAX_COVER_BYTES = 5L * 1024 * 1024;
     private static final int MAX_LIKED_IDS = 5_000;
     private static final int MAX_REMOVED_IDS = 5_000;
@@ -436,9 +439,10 @@ final class TurkifyTransfer {
                 token);
         try {
             int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) throw new IOException("HTTP " + status);
+            if (status < 200 || status >= 300) throw httpError(connection, status);
+            long limit = maxBytesFor(fileName);
             long declared = connection.getContentLengthLong();
-            if (declared > MAX_FILE_BYTES) throw new IOException("Dosya cok buyuk.");
+            if (declared > limit) throw new IOException("Dosya cok buyuk.");
 
             File target = storage.safeChild(fileName);
             if (target == null) throw new IOException("Gecersiz dosya adi.");
@@ -455,7 +459,7 @@ final class TurkifyTransfer {
                     while ((count = input.read(buffer)) != -1) {
                         if (cancelRequested) throw new IOException("Iptal edildi.");
                         written += count;
-                        if (written > MAX_FILE_BYTES) throw new IOException("Dosya cok buyuk.");
+                        if (written > limit) throw new IOException("Dosya cok buyuk.");
                         output.write(buffer, 0, count);
                     }
                     output.flush();
@@ -768,7 +772,163 @@ final class TurkifyTransfer {
             JSONObject clean = cleanTrackRemix(trackRemix);
             if (clean.length() > 0) out.put("trackRemix", clean);
         }
+        JSONObject yearly = cleanWrappedYearly(bundle.optJSONObject("wrappedYearly"));
+        if (yearly != null) out.put("wrappedYearly", yearly);
+        JSONObject ages = cleanWrappedAges(bundle.optJSONObject("wrappedAge"));
+        if (ages != null) out.put("wrappedAge", ages);
+        JSONObject meta = cleanWrappedMetaCache(bundle.optJSONObject("wrappedMetaCache"));
+        if (meta != null) out.put("wrappedMetaCache", meta);
         return out;
+    }
+
+    private static boolean wrappedYear(String year) {
+        if (year == null || year.length() != 4) return false;
+        for (int index = 0; index < year.length(); index++) {
+            if (!Character.isDigit(year.charAt(index))) return false;
+        }
+        return true;
+    }
+
+    private static double wrappedNumber(JSONObject record, String key) {
+        double value = record.optDouble(key, Double.NaN);
+        return Double.isNaN(value) || Double.isInfinite(value) || value < 0 ? 0 : value;
+    }
+
+    private static void putWrappedText(JSONObject source, JSONObject target, String key,
+            int maxLength, boolean truncate) throws JSONException {
+        String value = source.optString(key, "");
+        if (truncate) value = value.trim();
+        if (value.isEmpty() || (!truncate && value.length() > maxLength)) return;
+        target.put(key, value.substring(0, Math.min(maxLength, value.length())));
+    }
+
+    private static JSONArray cleanWrappedBuckets(JSONArray source, int length) throws JSONException {
+        JSONArray out = new JSONArray();
+        for (int index = 0; index < length; index++) {
+            double value = source == null ? 0 : source.optDouble(index, 0);
+            if (Double.isNaN(value) || Double.isInfinite(value) || value < 0) value = 0;
+            out.put(Math.round(value));
+        }
+        return out;
+    }
+
+    private static JSONObject cleanWrappedYearly(JSONObject yearly) throws JSONException {
+        if (yearly == null) return null;
+        List<String> years = new ArrayList<>();
+        for (Iterator<String> keys = yearly.keys(); keys.hasNext(); ) {
+            String year = keys.next();
+            if (wrappedYear(year) && yearly.optJSONObject(year) != null) years.add(year);
+        }
+        years.sort(Collections.reverseOrder());
+        JSONObject out = new JSONObject();
+        for (String year : years.subList(0, Math.min(10, years.size()))) {
+            JSONObject record = yearly.optJSONObject(year);
+            List<JSONObject> tracks = new ArrayList<>();
+            JSONObject sourceTracks = record.optJSONObject("tracks");
+            if (sourceTracks != null) {
+                for (Iterator<String> keys = sourceTracks.keys(); keys.hasNext(); ) {
+                    String id = keys.next();
+                    if (id == null || id.isEmpty() || id.length() > MAX_ID_LENGTH || id.startsWith("blob:")) continue;
+                    JSONObject track = sourceTracks.optJSONObject(id);
+                    if (track == null) continue;
+                    double plays = wrappedNumber(track, "plays");
+                    double seconds = wrappedNumber(track, "seconds");
+                    double lastPlayed = wrappedNumber(track, "lastPlayed");
+                    if (plays <= 0 && seconds <= 0) continue;
+                    JSONObject clean = new JSONObject();
+                    putWrappedText(track, clean, "title", 500, false);
+                    putWrappedText(track, clean, "artist", 500, false);
+                    putWrappedText(track, clean, "album", 500, false);
+                    putWrappedText(track, clean, "cover", 2048, false);
+                    double duration = wrappedNumber(track, "duration");
+                    if (duration > 0) clean.put("duration", duration);
+                    clean.put("plays", plays).put("seconds", seconds).put("lastPlayed", lastPlayed);
+                    clean.put("_transferId", id);
+                    tracks.add(clean);
+                }
+            }
+            tracks.sort((a, b) -> {
+                int byLast = Double.compare(b.optDouble("lastPlayed"), a.optDouble("lastPlayed"));
+                if (byLast != 0) return byLast;
+                int byPlays = Double.compare(b.optDouble("plays"), a.optDouble("plays"));
+                return byPlays != 0 ? byPlays : Double.compare(b.optDouble("seconds"), a.optDouble("seconds"));
+            });
+            JSONObject cleanedTracks = new JSONObject();
+            for (JSONObject track : tracks.subList(0, Math.min(5000, tracks.size()))) {
+                String id = track.getString("_transferId");
+                track.remove("_transferId");
+                cleanedTracks.put(id, track);
+            }
+            out.put(year, new JSONObject()
+                    .put("tracks", cleanedTracks)
+                    .put("nonMusicSeconds", wrappedNumber(record, "nonMusicSeconds"))
+                    .put("hours", cleanWrappedBuckets(record.optJSONArray("hours"), 24))
+                    .put("months", cleanWrappedBuckets(record.optJSONArray("months"), 12)));
+        }
+        return out.length() > 0 ? out : null;
+    }
+
+    private static JSONObject cleanWrappedAges(JSONObject ages) throws JSONException {
+        if (ages == null) return null;
+        List<String> years = new ArrayList<>();
+        for (Iterator<String> keys = ages.keys(); keys.hasNext(); ) {
+            String year = keys.next();
+            double age = ages.optDouble(year, Double.NaN);
+            if (wrappedYear(year) && !Double.isNaN(age) && !Double.isInfinite(age)
+                    && age >= 0 && age <= 150) years.add(year);
+        }
+        years.sort(Collections.reverseOrder());
+        JSONObject out = new JSONObject();
+        for (String year : years.subList(0, Math.min(100, years.size()))) {
+            out.put(year, Math.round(ages.getDouble(year)));
+        }
+        return out.length() > 0 ? out : null;
+    }
+
+    private static JSONObject cleanWrappedMetaCache(JSONObject cache) throws JSONException {
+        if (cache == null) return null;
+        JSONObject entries = cache.optJSONObject("entries");
+        if (entries == null) return null;
+        final long ttl = 90L * 24L * 60L * 60L * 1000L;
+        final long now = System.currentTimeMillis();
+        List<JSONObject> cleaned = new ArrayList<>();
+        for (Iterator<String> keys = entries.keys(); keys.hasNext(); ) {
+            String key = keys.next();
+            if (key == null || key.isEmpty() || key.length() > MAX_ID_LENGTH) continue;
+            JSONObject entry = entries.optJSONObject(key);
+            if (entry == null || !entry.has("meta")) continue;
+            double fetchedAt = entry.optDouble("fetchedAt", Double.NaN);
+            if (Double.isNaN(fetchedAt) || Double.isInfinite(fetchedAt) || fetchedAt < 0
+                    || fetchedAt > now + 5 * 60 * 1000 || now - fetchedAt >= ttl) continue;
+            Object rawMeta = entry.opt("meta");
+            Object meta;
+            if (rawMeta == JSONObject.NULL) {
+                meta = JSONObject.NULL;
+            } else if (rawMeta instanceof JSONObject) {
+                JSONObject source = (JSONObject) rawMeta;
+                JSONObject clean = new JSONObject();
+                putWrappedText(source, clean, "genre", 80, true);
+                putWrappedText(source, clean, "album", 240, true);
+                putWrappedText(source, clean, "cover", 2048, true);
+                double year = source.optDouble("releaseYear", Double.NaN);
+                if (!Double.isNaN(year) && !Double.isInfinite(year) && year == Math.rint(year)
+                        && year >= 1900 && year <= 2100) clean.put("releaseYear", (int) year);
+                if (clean.length() == 0) continue;
+                meta = clean;
+            } else {
+                continue;
+            }
+            cleaned.add(new JSONObject().put("_transferKey", key)
+                    .put("fetchedAt", fetchedAt).put("meta", meta));
+        }
+        cleaned.sort((a, b) -> Double.compare(b.optDouble("fetchedAt"), a.optDouble("fetchedAt")));
+        JSONObject out = new JSONObject();
+        for (JSONObject entry : cleaned.subList(0, Math.min(500, cleaned.size()))) {
+            String key = entry.getString("_transferKey");
+            entry.remove("_transferKey");
+            out.put(key, entry);
+        }
+        return out.length() > 0 ? new JSONObject().put("version", 1).put("entries", out) : null;
     }
 
     /**
@@ -868,6 +1028,7 @@ final class TurkifyTransfer {
         // as the desktop's withLibraryLock wraps its merge.
         synchronized (storage) {
             JSONObject local = storage.libraryStateOrNull();
+            int baseRevision = storage.readLibraryResponse().body.optInt("revision", 0);
             JSONArray localLiked = local == null ? null : local.optJSONArray("likedIds");
             JSONArray remoteLiked = remoteState.optJSONArray("likedIds");
 
@@ -887,7 +1048,10 @@ final class TurkifyTransfer {
                     mapping);
             state.put("playlists", merged);
 
-            storage.writeLibrary(new JSONObject().put("state", state).toString());
+            storage.writeLibrary(new JSONObject()
+                    .put("state", state)
+                    .put("baseRevision", baseRevision)
+                    .toString());
         }
         job.libraryMerged = true;
     }
@@ -1280,6 +1444,27 @@ final class TurkifyTransfer {
         // Tailscale: 100.64.0.0 - 100.127.255.255.
         if (octets[0] == 100 && octets[1] >= 64 && octets[1] <= 127) return true;
         return false;
+    }
+
+    /** The per-file cap for this name, matching the desktop: .webm counts as video too. */
+    static long maxBytesFor(String fileName) {
+        String lowered = fileName == null ? "" : fileName.toLowerCase(Locale.ROOT);
+        boolean video = BridgeRequestValidator.isVideoByExtension(lowered) || lowered.endsWith(".webm");
+        return video ? MAX_VIDEO_FILE_BYTES : MAX_FILE_BYTES;
+    }
+
+    /**
+     * "HTTP 413: Dosya cok buyuk." rather than a bare status: the source says
+     * why it refused, and "HTTP 404" alone sent the user guessing.
+     */
+    static IOException httpError(HttpURLConnection connection, int status) {
+        String reason = "";
+        try {
+            reason = new JSONObject(readBody(connection)).optString("error", "").trim();
+        } catch (Exception ignored) {
+            // No JSON body; the status is all there is.
+        }
+        return new IOException(reason.isEmpty() ? "HTTP " + status : "HTTP " + status + ": " + reason);
     }
 
     private static final int MAX_BODY_BYTES = 10 * 1024 * 1024; // 10MB limit

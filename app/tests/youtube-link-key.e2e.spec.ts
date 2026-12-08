@@ -109,8 +109,15 @@ test("bare video ids are accepted and a changed input never paints the old link 
 
   const row = page.locator('li[data-format-track-id="youtube-aaaaaaaaaaa"]');
   await expect(row.getByRole("img", { name: "YouTube", exact: true })).toBeVisible();
+
+  // Music and Videos keep separate source selections; pick the link source
+  // again in Videos mode and confirm the row wears the Video badge.
   await page.getByRole("button", { name: "Search type" }).click();
   await page.getByRole("option", { name: "Videos", exact: true }).click();
+  await page.getByRole("checkbox", { name: "YouTube Link" }).check({ force: true });
+  await page.locator("#youtube-link-input").fill("aaaaaaaaaaa");
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await expect(page.getByText("Current result", { exact: true })).toBeVisible();
   await expect(row.getByRole("img", { name: "Video", exact: true })).toBeVisible();
 });
 

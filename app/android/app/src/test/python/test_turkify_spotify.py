@@ -229,6 +229,9 @@ class SpotifyWebTest(unittest.TestCase):
         )
         self.assertEqual("", turkify_spotify.clean_title_artist("Cathedral"))
         self.assertEqual("", turkify_spotify.clean_title_artist("Slowed - Reverb"))
+        self.assertEqual("", turkify_spotify.clean_title_artist("Yesterday - Remastered 2009"))
+        self.assertEqual("", turkify_spotify.clean_title_artist("Song - Live"))
+        self.assertEqual([], turkify_spotify.similar_seed_names("YouTube", "Yesterday - Remastered 2009"))
 
     def test_similar_takes_five_related_artists_and_names_them(self):
         web = FakeWeb()

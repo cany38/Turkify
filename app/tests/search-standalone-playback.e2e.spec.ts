@@ -135,7 +135,7 @@ test("Search with green shuffle continues from the library in shuffled order", a
   await expect(title).not.toHaveText("Search Seed");
 });
 
-test("Search plays stored Smart Shuffle as plain shuffle and never suggests", async ({ page }) => {
+test("Search plays stored Smart Shuffle as a radio and includes external suggestions", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("turkify:shuffle-mode:v1", "smart");
   });
@@ -147,8 +147,7 @@ test("Search plays stored Smart Shuffle as plain shuffle and never suggests", as
   await page.getByRole("button", { name: "Play Search Seed", exact: true }).click();
 
   const player = page.getByRole("region", { name: "Player" });
-  // Smart is list-only: the purple selection is kept (so a later playlist turns
-  // suggestions back on), but Search plays it as plain green shuffle.
+  // Smart stays selected and Search starts the external/owned radio.
   await expect(
     player.getByRole("button", { name: "Smart Shuffle is on; turn it off", exact: true }),
   ).toBeVisible();
@@ -175,7 +174,9 @@ test("Search plays stored Smart Shuffle as plain shuffle and never suggests", as
   ).toBeVisible();
   await expect(next).toBeEnabled();
 
-  // No suggestions in Search: Next walks the library, never the mock suggestion.
+  // The radio starts 1:1 with the external suggestion. Only that external
+  // track may wear the purple suggestion badge.
   await next.click();
-  await expect(player.getByText("Suggested Download", { exact: true })).toHaveCount(0);
+  await expect(player.getByText("Suggested Download", { exact: true })).toBeVisible();
+  await expect(player.getByText("Suggested", { exact: true })).toBeVisible();
 });

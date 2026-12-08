@@ -8,6 +8,7 @@ import {
   grantAccess,
   isAccessGateE2EMode,
   isAccessGranted,
+  isNativeUiUnlocked,
   revokeAccess,
   shouldBypassAccessGate,
   verifyAccessPassword,
@@ -99,6 +100,17 @@ test("production mode never enables the Playwright bypass or test params", () =>
   expect(isAccessGateE2EMode("?access-gate-e2e=1", false)).toBe(false);
   expect(shouldBypassAccessGate("", true)).toBe(true);
   expect(isAccessGateE2EMode("?access-gate-e2e=1", true)).toBe(true);
+});
+
+test("the Android vault bridge bypasses only after the native vault is open", () => {
+  expect(isNativeUiUnlocked({ status: () => JSON.stringify({ locked: false, version: "1.6.1" }) })).toBe(true);
+  expect(isNativeUiUnlocked({ status: () => ({ locked: false }) })).toBe(true);
+  expect(isNativeUiUnlocked({ status: () => JSON.stringify({ locked: true }) })).toBe(false);
+  expect(isNativeUiUnlocked({ status: () => JSON.stringify({ locked: false, error: "stale" }) })).toBe(true);
+  expect(isNativeUiUnlocked({ status: () => "{not json" })).toBe(false);
+  expect(isNativeUiUnlocked({ status: () => { throw new Error("bridge gone"); } })).toBe(false);
+  expect(isNativeUiUnlocked({})).toBe(false);
+  expect(isNativeUiUnlocked(undefined)).toBe(false);
 });
 
 test("PBKDF2 fallback matches WebCrypto when subtle is unavailable", async () => {

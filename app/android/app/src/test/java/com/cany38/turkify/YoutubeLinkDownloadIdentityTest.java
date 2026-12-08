@@ -67,6 +67,10 @@ public class YoutubeLinkDownloadIdentityTest {
                 new JSONObject().put("videoId", "dQw4w9WgXcQ"), "youtube"));
         assertEquals("spotify-6oQfI53GimM1PtejkdwcyK", identity.invoke(null,
                 new JSONObject().put("spotifyId", "spotify-6oQfI53GimM1PtejkdwcyK"), "spotify"));
+        assertEquals("instagram-ABCDE12345", identity.invoke(null,
+                new JSONObject().put("instagramUrl", "https://www.instagram.com/reel/ABCDE12345/"), "instagram"));
+        assertNull(identity.invoke(null,
+                new JSONObject().put("instagramUrl", "https://evil.example/reel/ABCDE12345/"), "instagram"));
     }
 
     @Test
@@ -102,6 +106,17 @@ public class YoutubeLinkDownloadIdentityTest {
 
         assertEquals(400, invalid.status);
         assertEquals("YOUTUBE_LINK_INVALID", new JSONObject(invalid.body).getString("code"));
+    }
+
+    @Test
+    public void rejectsAnInvalidInstagramLinkBeforeStartingPython() throws Exception {
+        TurkifySearchService service = new TurkifySearchService();
+
+        TurkifySearchService.Result invalid = service.instagramLink(
+                "/api/instagram/link?url=https%3A%2F%2Fevil.example%2Freel%2FABCDE12345%2F");
+
+        assertEquals(400, invalid.status);
+        assertEquals("INVALID_URL", new JSONObject(invalid.body).getString("code"));
     }
 
     private static Method requiredMethod(String name, Class<?>... parameterTypes) {

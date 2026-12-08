@@ -54,6 +54,21 @@ public class TurkifyLanServerTest {
     }
 
     @Test
+    public void letsVideosPastTheAudioCap() {
+        long audioCap = 200L * 1024 * 1024;
+        long videoCap = 4096L * 1024 * 1024;
+        // A 671 MB downloaded video came back 404 under the old single cap.
+        assertEquals(videoCap, TurkifyLanServer.maxServedBytes("533985bede154834b2facf99ac029922.mp4"));
+        assertEquals(videoCap, TurkifyLanServer.maxServedBytes("clip.MKV"));
+        assertEquals(videoCap, TurkifyLanServer.maxServedBytes("podcast.webm"));
+        assertEquals(audioCap, TurkifyLanServer.maxServedBytes("Sezen Aksu - Firuze.mp3"));
+        assertEquals(audioCap, TurkifyLanServer.maxServedBytes("cover-1.jpg"));
+        // The puller on the other end has to accept what this side serves.
+        assertEquals(videoCap, TurkifyTransfer.maxBytesFor("533985bede154834b2facf99ac029922.mp4"));
+        assertEquals(audioCap, TurkifyTransfer.maxBytesFor("Sezen Aksu - Firuze.mp3"));
+    }
+
+    @Test
     public void picksTheNamedCookieOutOfTheHeader() {
         assertEquals("abc", TurkifyLanServer.cookieValue("turkify_lan=abc", "turkify_lan"));
         assertEquals("abc",

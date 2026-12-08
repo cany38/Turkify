@@ -313,7 +313,7 @@ def _compact(value: Any) -> str:
 
 
 VERSION_ARTIST_RE = re.compile(
-    r"^(?:slowed|super\s+slowed|sped\s+up|speed\s*up|reverb|nightcore|phonk|remix|cover|live|official|audio|video|lyrics?|instrumental|acoustic|piano|8d)\b",
+    r"^(?:slowed|super\s+slowed|sped\s+up|speed\s*up|reverb|nightcore|phonk|remix|remaster(?:ed)?|cover|live|official|audio|video|lyrics?|instrumental|acoustic|piano|8d)\b",
     re.I,
 )
 
@@ -323,8 +323,11 @@ def clean_title_artist(title: str) -> str:
     "playboi carti - cathedral (prod. yngcloud) (Reversed intro + slowed)"
     gives "playboi carti". Channels are often only reuploaders, so the title
     is the better seed. Version words or a placeholder give no name."""
-    match = re.match(r"^(.{1,80}?)\s+[-\u2013\u2014]\s+\S", (title or "").strip(), re.S)
+    match = re.match(r"^(.{1,80}?)\s+[-\u2013\u2014]\s+(\S.*)$", (title or "").strip(), re.S)
     if not match:
+        return ""
+    # "Yesterday - Remastered 2009" is one song, not artist "Yesterday".
+    if VERSION_ARTIST_RE.match(match.group(2).strip()):
         return ""
     candidate = re.sub(r"\s*[\(\[] .*$", "", match.group(1), flags=re.S).strip()
     candidate = re.sub(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", "", candidate, flags=re.I).strip()
@@ -332,7 +335,7 @@ def clean_title_artist(title: str) -> str:
         return ""
     if VERSION_ARTIST_RE.match(candidate):
         return ""
-    if re.search(r"\b(?:slowed|reverb|sped\s+up|phonk|remix|cover|lyrics?)\b", candidate, re.I):
+    if re.search(r"\b(?:slowed|reverb|sped\s+up|phonk|remix|remaster(?:ed)?|cover|lyrics?)\b", candidate, re.I):
         return ""
     return "" if _fold(candidate) in PLACEHOLDER_ARTISTS else candidate
 

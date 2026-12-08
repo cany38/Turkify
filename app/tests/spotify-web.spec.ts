@@ -108,6 +108,9 @@ test("a channel upload's title names the real artist seed", () => {
     .toBe("playboi carti");
   expect(cleanTitleArtist("Cathedral")).toBe("");
   expect(cleanTitleArtist("Slowed - Reverb")).toBe("");
+  expect(cleanTitleArtist("Yesterday - Remastered 2009")).toBe("");
+  expect(cleanTitleArtist("Song - Live")).toBe("");
+  expect(similarSeedNames("YouTube", "Yesterday - Remastered 2009")).toEqual([]);
   expect(similarSeedNames("YouTube", "playboi carti - cathedral (prod. yngcloud)"))
     .toEqual(["playboi carti"]);
   expect(similarSeedNames("JohnnysEgo", "playboi carti - cathedral (prod. yngcloud)"))

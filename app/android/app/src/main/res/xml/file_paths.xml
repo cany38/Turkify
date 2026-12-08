@@ -3,6 +3,7 @@
     <!-- Only the folders the app actually hands out: the notification art in
          the cache and the music folder. A root-wide path="." would expose
          every file under external storage or the cache to any receiver. -->
+    <cache-path name="updates" path="updates/" />
     <cache-path name="notification_art" path="notification-art/" />
     <files-path name="musics" path="Musics" />
 </paths>

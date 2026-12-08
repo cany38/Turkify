@@ -9,6 +9,7 @@ import {
   grantAccess,
   isAccessGateE2EMode,
   isAccessGranted,
+  isNativeUiUnlocked,
   isUiUnlocked,
   shouldBypassAccessGate,
   verifyAccessPassword,
@@ -52,6 +53,13 @@ export function AccessGate({ children }: { children: ReactNode }) {
       if (cancelled) return;
       try {
         if (shouldBypassAccessGate(window.location.search, TEST_BUILD)) {
+          setGranted(true);
+          return;
+        }
+        const nativeUi = (
+          window as Window & { __turkifyUiNative?: { status?: () => unknown } }
+        ).__turkifyUiNative;
+        if (isNativeUiUnlocked(nativeUi)) {
           setGranted(true);
           return;
         }

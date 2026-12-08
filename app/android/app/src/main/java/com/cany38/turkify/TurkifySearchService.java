@@ -35,6 +35,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -271,6 +272,85 @@ final class TurkifySearchService {
             return youtubeLinkError(404, "YOUTUBE_LINK_NOT_FOUND", true);
         }
         return new Result(200, new JSONObject().put("track", mapYoutubeVideo(item, videoId)).put("usedBackupKey", true));
+    }
+
+    Result instagramLink(String requestUrl) throws Exception {
+        String raw = queryParameters(requestUrl).getOrDefault("url", "");
+        TurkifyInstagram.Link link = TurkifyInstagram.parse(raw);
+        if (link == null) {
+            return instagramError(400, "INVALID_URL", "Geçerli bir Instagram bağlantısı yapıştır.");
+        }
+        Future<JSONObject> future = PYTHON_SEARCH_EXECUTOR.submit(() -> {
+            synchronized (PYTHON_MUTEX) {
+                PyObject module = Python.getInstance().getModule("turkify_downloader");
+                // yt-dlp --dump-single-json --no-playlist --no-warnings -- <canonical>
+                PyObject result = module.callAttr("instagram_link_json", link.canonicalUrl);
+                return new JSONObject(result == null ? "{}" : result.toString());
+            }
+        });
+        JSONObject answer;
+        try {
+            answer = future.get(30, TimeUnit.SECONDS);
+        } catch (TimeoutException timeout) {
+            future.cancel(true);
+            return instagramError(504, "TIMEOUT", "Instagram bağlantısı zaman aşımına uğradı.");
+        } catch (Exception error) {
+            return instagramFailure(error.getMessage());
+        }
+        if (answer.has("error")) return instagramFailure(answer.optString("error"));
+        JSONObject info = answer.optJSONObject("info");
+        if (info == null) {
+            return instagramError(502, "BAD_RESPONSE", "Instagram yanıtı okunamadı.");
+        }
+
+        String title = instagramText(info.optString("track"), "");
+        if (title.isEmpty()) title = instagramText(info.optString("title"), "Instagram " + link.shortcode);
+        String artist = instagramText(info.optString("artist"), "");
+        if (artist.isEmpty()) artist = instagramText(info.optString("creator"), "");
+        if (artist.isEmpty()) artist = instagramText(info.optString("uploader"), "");
+        if (artist.isEmpty()) artist = instagramText(info.optString("channel"), "Instagram");
+        double rawDuration = info.optDouble("duration", 0);
+        int duration = Double.isFinite(rawDuration) && rawDuration > 0
+                ? (int) Math.round(rawDuration)
+                : 0;
+        String thumbnail = instagramText(info.optString("thumbnail"), "");
+        String cover = TurkifyInstagram.coverDataUrl(thumbnail);
+        if (cover == null) {
+            cover = TurkifyInstagram.isAllowedMediaUrl(thumbnail) ? thumbnail : "/covers/demo-01.svg";
+        }
+        JSONObject track = new JSONObject()
+                .put("id", "instagram-" + link.shortcode)
+                .put("title", title)
+                .put("artist", artist)
+                .put("album", "Instagram")
+                .put("duration", duration)
+                .put("cover", cover)
+                .put("source", "instagram")
+                .put("shortcode", link.shortcode)
+                .put("externalUrl", link.canonicalUrl);
+        return new Result(200, new JSONObject().put("track", track));
+    }
+
+    private static String instagramText(String value, String fallback) {
+        String text = value == null ? "" : value.trim();
+        if (text.isEmpty()) return fallback;
+        return text.length() > 300 ? text.substring(0, 300) : text;
+    }
+
+    private static Result instagramFailure(String detail) throws JSONException {
+        boolean missing = detail != null && Pattern.compile(
+                "private|login|sign in|not available|unavailable|404|forbidden",
+                Pattern.CASE_INSENSITIVE).matcher(detail).find();
+        return instagramError(
+                missing ? 404 : 502,
+                missing ? "UNAVAILABLE" : "FETCH_FAILED",
+                missing
+                        ? "Bu Instagram içeriği gizli, silinmiş veya giriş istiyor."
+                        : "Instagram içeriği okunamadı.");
+    }
+
+    private static Result instagramError(int status, String code, String message) throws JSONException {
+        return new Result(status, new JSONObject().put("code", code).put("error", message));
     }
 
     // Same service, parameters and cache rules as the desktop /api/suggest route.

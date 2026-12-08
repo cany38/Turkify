@@ -373,7 +373,7 @@ function compactName(value: unknown): string {
 
 /** Version words that describe an upload, never the artist before the dash. */
 const VERSION_ARTIST_RE =
-  /^(?:slowed|super\s+slowed|sped\s+up|speed\s*up|reverb|nightcore|phonk|remix|cover|live|official|audio|video|lyrics?|instrumental|acoustic|piano|8d)\b/i;
+  /^(?:slowed|super\s+slowed|sped\s+up|speed\s*up|reverb|nightcore|phonk|remix|remaster(?:ed)?|cover|live|official|audio|video|lyrics?|instrumental|acoustic|piano|8d)\b/i;
 
 /**
  * The artist a YouTube upload names in its title: "playboi carti - cathedral
@@ -382,15 +382,17 @@ const VERSION_ARTIST_RE =
  * that looks like a song or a version word gives no name.
  */
 export function cleanTitleArtist(title: string): string {
-  const match = /^(.{1,80}?)\s+[-\u2013\u2014]\s+\S/.exec((title ?? "").trim());
+  const match = /^(.{1,80}?)\s+[-\u2013\u2014]\s+(\S.*)$/.exec((title ?? "").trim());
   if (!match) return "";
+  // "Yesterday - Remastered 2009" is one song, not artist "Yesterday".
+  if (VERSION_ARTIST_RE.test(match[2].trim())) return "";
   const candidate = match[1]
     .replace(/\s*[([].*$/, "")
     .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.*$/i, "")
     .trim();
   if (candidate.length < 2 || candidate.length > 60) return "";
   if (VERSION_ARTIST_RE.test(candidate)) return "";
-  if (/\b(?:slowed|reverb|sped\s+up|phonk|remix|cover|lyrics?)\b/i.test(candidate)) return "";
+  if (/\b(?:slowed|reverb|sped\s+up|phonk|remix|remaster(?:ed)?|cover|lyrics?)\b/i.test(candidate)) return "";
   return isPlaceholderArtist(candidate) ? "" : candidate;
 }
 

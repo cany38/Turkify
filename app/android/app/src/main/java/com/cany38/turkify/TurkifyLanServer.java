@@ -32,7 +32,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -82,9 +81,17 @@ final class TurkifyLanServer {
      * ever free the worker. The socket is closed under it once this elapses.
      */
     private static final long REQUEST_BUDGET_MS = 10L * 60L * 1000L;
+    /**
+     * How long a file copy may sit without moving a byte once it is past the
+     * request budget. A video at Wi-Fi speed outlasts ten minutes (671 MB at
+     * ~1 MB/s), so a copy that keeps moving keeps its worker.
+     */
+    private static final long STALL_BUDGET_MS = 2L * 60L * 1000L;
     private static final int MAX_REQUEST_LINE = 8 * 1024;
     private static final int MAX_HEADERS = 48;
+    /** Audio cap; a video gets the size its download got, as on the desktop gateway. */
     private static final long MAX_SERVED_BYTES = 200L * 1024 * 1024;
+    private static final long MAX_SERVED_VIDEO_BYTES = 4096L * 1024 * 1024;
 
     private static final String PREFS = "turkify-lan-server";
     private static final String KEY_TOKEN = "token";
@@ -297,12 +304,57 @@ final class TurkifyLanServer {
         }
     }
 
+    /**
+     * Closes the socket under a worker whose peer stopped reading. Every
+     * request gets REQUEST_BUDGET_MS; a file copy that is still moving
+     * pushes the end out by STALL_BUDGET_MS with each chunk, so only a
+     * stalled one is cut.
+     */
+    private static final class Deadline implements Runnable {
+        private final ScheduledExecutorService timer;
+        private final Socket client;
+        private volatile long expiresAt;
+        private volatile boolean finished;
+
+        Deadline(ScheduledExecutorService timer, Socket client) {
+            this.timer = timer;
+            this.client = client;
+            this.expiresAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(REQUEST_BUDGET_MS);
+        }
+
+        void progressed() {
+            long next = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(STALL_BUDGET_MS);
+            if (next - expiresAt > 0) expiresAt = next;
+        }
+
+        void finish() {
+            finished = true;
+        }
+
+        @Override
+        public void run() {
+            if (finished) return;
+            long left = expiresAt - System.nanoTime();
+            if (left <= 0) {
+                closeQuietly(client);
+                return;
+            }
+            try {
+                timer.schedule(this, left, TimeUnit.NANOSECONDS);
+            } catch (RejectedExecutionException ignored) {
+                // The server is stopping; stop() closes the socket anyway.
+            }
+        }
+    }
+
     private static void handle(Socket client) {
         ScheduledExecutorService timer = watchdog;
-        ScheduledFuture<?> deadline = null;
+        Deadline deadline = null;
         if (timer != null) {
             try {
-                deadline = timer.schedule(() -> closeQuietly(client), REQUEST_BUDGET_MS, TimeUnit.MILLISECONDS);
+                Deadline armed = new Deadline(timer, client);
+                timer.schedule(armed, REQUEST_BUDGET_MS, TimeUnit.MILLISECONDS);
+                deadline = armed;
             } catch (RejectedExecutionException ignored) {
                 // The server is stopping; stop() closes the socket anyway.
             }
@@ -345,20 +397,20 @@ final class TurkifyLanServer {
                 return;
             }
 
-            route(output, method, target, headers);
+            route(output, method, target, headers, deadline);
         } catch (IOException ignored) {
             // A phone that walked out of Wi-Fi mid-copy is ordinary.
         } catch (Throwable error) {
             // One bad request must never take the worker thread with it.
             android.util.Log.w("TurkifyLanServer", "Error in lan client handler: " + error.getMessage());
         } finally {
-            if (deadline != null) deadline.cancel(false);
+            if (deadline != null) deadline.finish();
             closeQuietly(client);
         }
     }
 
-    private static void route(OutputStream output, String method, String target, Map<String, String> headers)
-            throws IOException, JSONException {
+    private static void route(OutputStream output, String method, String target, Map<String, String> headers,
+            Deadline deadline) throws IOException, JSONException {
         int mark = target.indexOf('?');
         String path = mark < 0 ? target : target.substring(0, mark);
         String query = mark < 0 ? "" : target.substring(mark + 1);
@@ -390,9 +442,11 @@ final class TurkifyLanServer {
             case "/api/media/list":
                 writeJson(output, 200, listedTracks(storage).toString(), bodyWanted);
                 return;
-            case "/api/library":
-                writeJson(output, 200, storage.readLibraryResponse().toString(), bodyWanted);
+            case "/api/library": {
+                TurkifyStorage.LibraryAnswer answer = storage.readLibraryResponse();
+                writeJson(output, answer.status, answer.body.toString(), bodyWanted);
                 return;
+            }
             case "/api/device-keys": {
                 // What this phone offers, falling back to what it received
                 // so a bundle can be passed along a chain of devices.
@@ -404,7 +458,7 @@ final class TurkifyLanServer {
                 return;
             }
             case "/api/media":
-                serveFile(output, storage, queryValue(query, "f"), headers.get("range"), bodyWanted);
+                serveFile(output, storage, queryValue(query, "f"), headers.get("range"), bodyWanted, deadline);
                 return;
             default:
                 writeError(output, 404, "Bu adres yok.");
@@ -432,7 +486,7 @@ final class TurkifyLanServer {
 
     /** Audio and cover bytes, with Range so the endpoint behaves like the desktop's. */
     private static void serveFile(OutputStream output, TurkifyStorage storage, String requested,
-            String range, boolean bodyWanted) throws IOException {
+            String range, boolean bodyWanted, Deadline deadline) throws IOException {
         if (requested == null || requested.trim().isEmpty()) {
             writeError(output, 400, "Dosya adi gerekli.");
             return;
@@ -448,8 +502,12 @@ final class TurkifyLanServer {
             return;
         }
         long size = file.length();
-        if (size <= 0 || size > MAX_SERVED_BYTES) {
+        if (size <= 0) {
             writeError(output, 404, "Dosya okunamadi.");
+            return;
+        }
+        if (size > maxServedBytes(requested)) {
+            writeError(output, 413, "Dosya cok buyuk.");
             return;
         }
 
@@ -497,6 +555,7 @@ final class TurkifyLanServer {
                 if (count < 0) break;
                 output.write(buffer, 0, count);
                 remaining -= count;
+                if (deadline != null) deadline.progressed();
             }
         }
         output.flush();
@@ -529,6 +588,13 @@ final class TurkifyLanServer {
         } catch (NumberFormatException error) {
             return null;
         }
+    }
+
+    /** Video extensions the desktop gateway lets past the audio cap, plus .webm as it does. */
+    static long maxServedBytes(String fileName) {
+        String lowered = fileName.toLowerCase(Locale.ROOT);
+        boolean video = BridgeRequestValidator.isVideoByExtension(lowered) || lowered.endsWith(".webm");
+        return video ? MAX_SERVED_VIDEO_BYTES : MAX_SERVED_BYTES;
     }
 
     /** The same set the desktop's {@code /api/media} serves: tracks plus their covers. */
@@ -730,6 +796,7 @@ final class TurkifyLanServer {
             case 403: return "Forbidden";
             case 404: return "Not Found";
             case 405: return "Method Not Allowed";
+            case 413: return "Payload Too Large";
             case 416: return "Range Not Satisfiable";
             case 431: return "Request Header Fields Too Large";
             case 503: return "Service Unavailable";

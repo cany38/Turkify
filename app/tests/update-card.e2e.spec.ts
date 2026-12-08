@@ -36,10 +36,10 @@ test("the Android update card installs after the permission hand-off", async ({ 
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        current: "1.1.103",
+        current: "1.6.1",
         available: true,
         supported: true,
-        version: "1.1.104",
+        version: "1.6.2",
         notes: "Back navigation",
         date: null,
       }),
@@ -64,11 +64,11 @@ test("the Android update card installs after the permission hand-off", async ({ 
     .getByRole("button", { name: "Settings", exact: true }).click();
 
   await expect(page.getByRole("heading", { name: "Updates" })).toBeVisible();
-  await expect(page.getByText("1.1.103")).toBeVisible();
-  await expect(page.getByText("New version ready: 1.1.104")).toBeVisible();
+  await expect(page.getByText("1.6.1")).toBeVisible();
+  await expect(page.getByText("Turkify 1.6.2 is ready")).toBeVisible();
 
-  const install = page.getByRole("button", { name: "Update", exact: true });
-  await page.getByRole("button", { name: "Dismiss notification" }).click();
+  const install = page.getByRole("button", { name: "Download and install", exact: true });
+  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
   await install.scrollIntoViewIfNeeded();
   await install.click();
   await expect(page.getByRole("alert").filter({ hasText: "Install permission is required" })).toBeVisible();
@@ -77,7 +77,7 @@ test("the Android update card installs after the permission hand-off", async ({ 
   await install.scrollIntoViewIfNeeded();
   await install.click();
   await expect(page.getByText("The download page opened in your browser. Download and install the APK to update.")).toBeVisible();
-  await expect(page.getByText("Installation started. The app will reopen in a moment.")).toHaveCount(0);
+  await expect(page.getByText("Update installed")).toHaveCount(0);
   await expect(install).toBeVisible();
   await expect(page.getByRole("button", { name: "Check for updates" })).toBeEnabled();
   expect(installs).toBe(2);

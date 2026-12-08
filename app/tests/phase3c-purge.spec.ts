@@ -41,13 +41,18 @@ test("phase 3C handlers collect aliases and purge every queue/recent surface", (
   expect(local).toContain('fetch("/api/media/delete"');
   expect(local).toContain("await reloadDisk();");
 
-  for (const name of ["handleRemoveTrack", "handleRemoveLiked"]) {
-    const block = handlerBlock(name);
-    expect(block, `${name} handles videos`).toContain("isVideoTrack(track)");
-    expect(block, `${name} delegates a downloaded video to the file delete`).toContain(
-      "void handleRemoveLocal(local?.id ?? track.id, fileName);",
-    );
-  }
+  const trackRemoval = handlerBlock("handleRemoveTrack");
+  expect(trackRemoval, "handleRemoveTrack handles videos").toContain("isVideoTrack(track)");
+  expect(trackRemoval, "handleRemoveTrack delegates a downloaded video to the file delete").toContain(
+    "void handleRemoveLocal(local?.id ?? track.id, fileName);",
+  );
+
+  const likedRemoval = handlerBlock("handleRemoveLiked");
+  expect(likedRemoval, "handleRemoveLiked handles videos").toContain("isVideoTrack(track)");
+  expect(likedRemoval, "a failed file delete keeps the like").toContain(
+    "void handleRemoveLocal(local?.id ?? track.id, fileName).then((removed) => {",
+  );
+  expect(likedRemoval).toContain("if (removed) unlikeWithAliases(track.id);");
 
   const current = handlerBlock("handleRemoveCurrent");
   expect(current).toContain("isVideoTrack(track)");

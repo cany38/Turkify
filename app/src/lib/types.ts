@@ -18,7 +18,7 @@ interface BaseTrack {
   externalId?: string;
 }
 
-export type TrackSource = "library" | "local" | "spotify" | "youtube" | "podcast";
+export type TrackSource = "library" | "local" | "spotify" | "youtube" | "instagram" | "podcast";
 
 /** Spotify search hit: external catalog record, not directly playable. */
 export interface SpotifyTrack extends BaseTrack {
@@ -38,7 +38,16 @@ export interface YoutubeTrack extends BaseTrack {
   externalUrl: string;
 }
 
-export type ExternalTrack = SpotifyTrack | YoutubeTrack;
+export type ExternalTrack = SpotifyTrack | YoutubeTrack | InstagramTrack;
+
+/** Instagram reel/post resolved through the local yt-dlp route. */
+export interface InstagramTrack extends BaseTrack {
+  source: "instagram";
+  /** Canonical public Instagram shortcode. */
+  shortcode: string;
+  /** Canonical public Instagram page URL. */
+  externalUrl: string;
+}
 
 export type SearchSource = "local" | "spotify" | "youtube" | "podcast" | "mixed";
 
@@ -61,7 +70,7 @@ export interface SearchApiResponse {
 
 export interface ImportedPlaylistTrack extends BaseTrack {
   /** Source service; missing on old records, read as spotify. */
-  source: "spotify" | "youtube";
+  source: "spotify" | "youtube" | "instagram";
   spotifyId?: string;
   spotifyUrl?: string;
   youtubeId?: string;
@@ -102,7 +111,7 @@ export interface LocalTrack extends BaseTrack {
    * Which service the track was downloaded from. Undefined on files the
    * user uploaded themselves; the badge only shows when this is set.
    */
-  origin?: "spotify" | "youtube";
+  origin?: "spotify" | "youtube" | "instagram";
   /** Video height in pixels of a downloaded video podcast; absent for audio-only. */
   videoHeight?: number;
   /** The file itself carries a picture (a video the user added, or a video podcast). */

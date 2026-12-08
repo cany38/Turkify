@@ -61,17 +61,24 @@ final class TurkifyStreamProxy {
         final int expectedDuration;
         /** Height the picture is capped at; 0 asks for the sound. */
         final int videoHeight;
+        /** Row metadata for the desktop-style title-only fallback. */
+        final String title;
+        final String artist;
 
-        Target(String source, String value, String format, int expectedDuration, int videoHeight) {
+        Target(String source, String value, String format, int expectedDuration, int videoHeight,
+                String title, String artist) {
             this.source = source;
             this.value = value;
             this.format = format;
             this.expectedDuration = expectedDuration;
             this.videoHeight = videoHeight;
+            this.title = title;
+            this.artist = artist;
         }
 
         String key() {
-            return format + "|" + videoHeight + "|" + source + "|" + value + "|" + expectedDuration;
+            return format + "|" + videoHeight + "|" + source + "|" + value + "|" + expectedDuration
+                    + "|" + title + "|" + artist;
         }
     }
 
@@ -91,16 +98,48 @@ final class TurkifyStreamProxy {
 
     /** Parameters shared by `/api/stream?...` and `/api/stream/resolve?...`; null when invalid. */
     static Target targetFor(Uri uri) {
-        String format = "opus".equals(uri.getQueryParameter("format")) ? "opus" : "aac";
-        int videoHeight = videoHeight(uri.getQueryParameter("video"));
-        String videoId = trim(uri.getQueryParameter("v"));
-        if (!videoId.isEmpty()) {
-            return videoId.matches("[A-Za-z0-9_-]{6,20}") ? new Target("youtube", videoId, format, 0, videoHeight) : null;
+        return targetForParams(
+                uri.getQueryParameter("format"),
+                uri.getQueryParameter("video"),
+                uri.getQueryParameter("title"),
+                uri.getQueryParameter("artist"),
+                uri.getQueryParameter("v"),
+                uri.getQueryParameter("q"),
+                uri.getQueryParameter("duration"),
+                uri.getQueryParameter("instagramUrl"));
+    }
+
+    /** Same parse without Android's Uri, so the native endpoint contract is unit-testable. */
+    static Target targetForParams(String formatValue, String videoValue, String titleValue,
+            String artistValue, String videoIdValue, String queryValue, String durationValue) {
+        return targetForParams(formatValue, videoValue, titleValue, artistValue,
+                videoIdValue, queryValue, durationValue, "");
+    }
+
+    static Target targetForParams(String formatValue, String videoValue, String titleValue,
+            String artistValue, String videoIdValue, String queryValue, String durationValue,
+            String instagramUrlValue) {
+        String format = "opus".equals(formatValue) ? "opus" : "aac";
+        int videoHeight = videoHeight(videoValue);
+        String title = trim(titleValue);
+        String artist = trim(artistValue);
+        String instagramUrl = trim(instagramUrlValue);
+        if (!instagramUrl.isEmpty()) {
+            TurkifyInstagram.Link link = TurkifyInstagram.parse(instagramUrl);
+            return link == null ? null : new Target(
+                    "instagram", link.canonicalUrl, format,
+                    durationSeconds(durationValue), videoHeight, title, artist);
         }
-        String query = trim(uri.getQueryParameter("q"));
+        String videoId = trim(videoIdValue);
+        if (!videoId.isEmpty()) {
+            return videoId.matches("[A-Za-z0-9_-]{6,20}")
+                    ? new Target("youtube", videoId, format, 0, videoHeight, title, artist)
+                    : null;
+        }
+        String query = trim(queryValue);
         if (query.length() < 2) return null;
         return new Target("search", query.length() > 200 ? query.substring(0, 200) : query, format,
-                durationSeconds(uri.getQueryParameter("duration")), videoHeight);
+                durationSeconds(durationValue), videoHeight, title, artist);
     }
 
     /** Picture height from the `video` parameter; 0 when absent or absurd. */
@@ -177,9 +216,14 @@ final class TurkifyStreamProxy {
         try {
             PyObject result = Python.getInstance()
                     .getModule("turkify_downloader")
-                    .callAttr("resolve_stream_json", target.source, target.value, target.format, target.expectedDuration, musicDirectory, target.videoHeight);
+                    .callAttr("resolve_stream_json", target.source, target.value, target.format,
+                            target.expectedDuration, musicDirectory, target.videoHeight,
+                            target.title, target.artist);
             JSONObject json = new JSONObject(result == null ? "{}" : result.toString());
             String url = json.optString("url", "");
+            if ("instagram".equals(target.source) && !TurkifyInstagram.isAllowedMediaUrl(url)) {
+                throw new IOException("Güvenli olmayan medya adresi.");
+            }
             if (!url.startsWith("https://")) throw new IOException("Çalınabilir ses bulunamadı.");
             Map<String, String> headers = new HashMap<>();
             JSONObject rawHeaders = json.optJSONObject("headers");
@@ -204,7 +248,7 @@ final class TurkifyStreamProxy {
         try {
             for (int attempt = 0; attempt < 2; attempt++) {
                 Resolved resolved = resolve(target);
-                HttpURLConnection connection = open(resolved, range);
+                HttpURLConnection connection = open(resolved, range, "instagram".equals(target.source));
                 int status = connection.getResponseCode();
                 if ((status == 403 || status == 410) && attempt == 0) {
                     // The signed address expired early; resolve once more.
@@ -246,15 +290,19 @@ final class TurkifyStreamProxy {
         return text == null || text.isBlank() ? error.getClass().getSimpleName() : text;
     }
 
-    private static HttpURLConnection open(Resolved resolved, String range) throws IOException {
+    private static HttpURLConnection open(Resolved resolved, String range, boolean instagram) throws IOException {
         URL address = new URL(resolved.url);
-        // Redirects are followed by hand: the cleartext rule has to be checked
-        // on every hop, and an automatic follow would only ever see the first.
+        // Redirects are followed by hand: the cleartext/Instagram allowlist
+        // rule has to be checked on every hop, which an automatic follow skips.
         for (int hop = 0; hop <= 4; hop++) {
-            // Same cleartext rule as the transfer: plain http only inside the
-            // home network or Tailscale, never to a public address.
-            if (!"https".equals(address.getProtocol())
+            if (instagram) {
+                if (!TurkifyInstagram.isAllowedMediaUrl(address.toString())) {
+                    throw new IOException("Güvenli olmayan medya adresi.");
+                }
+            } else if (!"https".equals(address.getProtocol())
                     && !TurkifyTransfer.isTrustworthyCleartextHost(address.getHost())) {
+                // Same cleartext rule as the transfer: plain http only inside
+                // the home network or Tailscale, never to a public address.
                 throw new IOException("Ses adresi şifreli değil.");
             }
             HttpURLConnection connection = (HttpURLConnection) address.openConnection();

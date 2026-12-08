@@ -75,7 +75,7 @@ interface ExternalResultsProps {
     podcastQuality?: PodcastQuality,
   ) => Promise<boolean>;
   onClearDownloadTrackError: (trackId: string) => void;
-  accent?: "default" | "purple";
+  accent?: "default" | "purple" | "pink";
   notice?: string;
 }
 
@@ -303,7 +303,7 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
         </p>
       )}
       {warnings.length > 0 && (
-        <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{t.externalSearch.errorPrefix} {t.search.failed}</p>
+        <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{warnings.join(" • ")}</p>
       )}
       {notice && (
         <p className="rounded-lg bg-[#282828] px-4 py-2 text-xs text-[#B3B3B3]">{notice}</p>
@@ -311,19 +311,25 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
       <ul ref={listRef} className="flex flex-col" aria-label={t.trackList.listLabel}>
         {visibleTracks.map((track, index) => {
           const isSpotify = track.source === "spotify";
-          const isPodcast = track.source === "youtube" && track.podcast === true;
-          const isLinkYoutube = accentMode === "purple" && !isSpotify && !isPodcast;
-          const badgeLabel = isPodcast
-            ? t.externalSearch.badgePodcast
-            : isSpotify
-              ? t.externalSearch.badgeSpotify
-              : t.externalSearch.badgeYoutube;
-          // The Download button wears the badge color: green Spotify, red YouTube.
+          const isInstagram = track.source === "instagram";
+          const isPodcast = track.podcast === true;
+          const isLinkYoutube = accentMode === "purple" && !isSpotify && !isInstagram && !isPodcast;
+          const badgeLabel = isInstagram
+            ? t.externalSearch.instagramLink
+            : isPodcast
+              ? t.externalSearch.badgePodcast
+              : isSpotify
+                ? t.externalSearch.badgeSpotify
+                : t.externalSearch.badgeYoutube;
+          // The Download button wears the badge color: green Spotify, red
+          // YouTube, purple YouTube Link, pink Instagram Link.
           const accent = isSpotify
             ? { fill: "bg-[#1DB954] text-black", ring: "focus-visible:outline-[#1DB954]" }
-            : isLinkYoutube
-              ? { fill: "bg-[#932FB1] text-white", ring: "focus-visible:outline-[#932FB1]" }
-              : { fill: "bg-[#FF0000] text-white", ring: "focus-visible:outline-[#FF0000]" };
+            : isInstagram || accentMode === "pink"
+              ? { fill: "bg-[#E1306C] text-white", ring: "focus-visible:outline-[#E1306C]" }
+              : isLinkYoutube
+                ? { fill: "bg-[#932FB1] text-white", ring: "focus-visible:outline-[#932FB1]" }
+                : { fill: "bg-[#FF0000] text-white", ring: "focus-visible:outline-[#FF0000]" };
           const st = states[track.id];
           const isDownloading = st?.stage === "downloading" || st?.stage === "queued";
           const queued = st?.stage === "queued";
@@ -461,12 +467,16 @@ export function ExternalResults({ tracks, isLoading, error, warnings, query, has
                 </div>
               </div>
               <span className={`relative flex shrink-0 flex-col items-end gap-2 ${qualityMenuOpen ? "z-40" : "z-10"}`} data-quality-menu>
-                {isPodcast ? (
+                {isSpotify ? (
+                  <SpotifyBadge label={badgeLabel} />
+                ) : isInstagram ? (
+                  <span className="inline-flex items-center rounded-full bg-[#E1306C] px-1.5 py-0.5 text-[9px] font-bold text-white" role="img" aria-label={badgeLabel}>
+                    IG
+                  </span>
+                ) : isPodcast ? (
                   <span className="inline-flex items-center" role="img" aria-label={badgeLabel}>
                     <PodcastBadge className="h-4 w-4" />
                   </span>
-                ) : isSpotify ? (
-                  <SpotifyBadge label={badgeLabel} />
                 ) : (
                   <YoutubeBadge label={badgeLabel} purple={isLinkYoutube} />
                 )}

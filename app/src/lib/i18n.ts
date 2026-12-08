@@ -497,6 +497,8 @@ export interface Messages {
   };
   externalSearch: {
     loading: string;
+    youtubeLink: string;
+    instagramLink: string;
     loadingMore: string;
     noMoreResults: string;
     youtubeQuota: (p: { hours: number }) => string;
@@ -1174,6 +1176,8 @@ const TR: Messages = {
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
     badgePodcast: "Video",
+    youtubeLink: "YouTube Link",
+    instagramLink: "Instagram Link",
     dismissError: "Kapat",
     downloadQuality: "Kalite seç",
     audioOnly: "Sadece ses",
@@ -1256,14 +1260,14 @@ const TR: Messages = {
     keyFailed: "Bu anahtar YouTube tarafından kabul edilmedi. Kopyalarken boşluk kalmadığını kontrol edip yeniden dene.",
   },
   youtubeLink: {
-    sourceLabel: "YouTube bağlantısı",
+    sourceLabel: "YouTube Link",
     invalidLink: "Geçerli bir YouTube bağlantısı yapıştır.",
     apiKeyMissing: "YouTube API anahtarı yapılandırılmadı.",
     unavailable: "YouTube'a ulaşılamadı. İnternet bağlantını kontrol edip tekrar dene.",
     quotaExceeded: "YouTube arama kotası doldu. Biraz sonra tekrar dene.",
     notFound: "Bu YouTube videosu bulunamadı veya erişilemiyor.",
     fetchError: "YouTube bağlantısı okunamadı.",
-    inputLabel: "YouTube bağlantısı",
+    inputLabel: "YouTube Link",
     placeholder: "YouTube bağlantısını yapıştır",
     search: "Bul",
     searching: "Bulunuyor…",
@@ -1400,6 +1404,11 @@ const TR: Messages = {
     noticeOpen: "Güncellemeye git",
     noticeDismiss: "Bildirimi kapat",
     close: "Kapat",
+    manual: "APK veya IPA dosyasını resmî Releases sayfasından indirip kurabilirsin.",
+    opening: "Açılıyor…",
+    manualInstall: "APK’yı tarayıcıdan indirip kurarak güncelleyebilirsin.",
+    browserOpened: "İndirme sayfası tarayıcında açıldı. APK’yı indirip kurarak güncelle.",
+    permissionRequired: "Güncellemeyi kurmak için uygulama yükleme izni gerekiyor.",
   },
   track: {
     unknownTitle: "Bilinmeyen Şarkı",
@@ -1852,6 +1861,8 @@ const EN: Messages = {
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
     badgePodcast: "Video",
+    youtubeLink: "YouTube Link",
+    instagramLink: "Instagram Link",
     dismissError: "Dismiss",
     downloadQuality: "Choose quality",
     audioOnly: "Audio only",
@@ -1934,14 +1945,14 @@ const EN: Messages = {
     keyFailed: "YouTube rejected this key. Check for extra spaces and try again.",
   },
   youtubeLink: {
-    sourceLabel: "YouTube link",
+    sourceLabel: "YouTube Link",
     invalidLink: "Paste a valid YouTube link.",
     apiKeyMissing: "A YouTube API key is not configured.",
     unavailable: "YouTube could not be reached. Check your internet connection and try again.",
     quotaExceeded: "The YouTube search quota is exhausted. Try again later.",
     notFound: "This YouTube video could not be found or is unavailable.",
     fetchError: "The YouTube link could not be read.",
-    inputLabel: "YouTube link",
+    inputLabel: "YouTube Link",
     placeholder: "Paste a YouTube link",
     search: "Find",
     searching: "Finding…",
@@ -2078,6 +2089,11 @@ const EN: Messages = {
     noticeOpen: "Go to update",
     noticeDismiss: "Dismiss notification",
     close: "Close",
+    manual: "Open the official Releases page and install the APK or IPA.",
+    opening: "Opening…",
+    manualInstall: "Download and install the APK from your browser to update.",
+    browserOpened: "The download page opened in your browser. Download and install the APK to update.",
+    permissionRequired: "Install permission is required to update Turkify.",
   },
   track: {
     unknownTitle: "Unknown song",
@@ -2515,6 +2531,8 @@ const AZ: Messages = {
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
     badgePodcast: "Video",
+    youtubeLink: "YouTube Link",
+    instagramLink: "Instagram Link",
     dismissError: "Bağla",
     downloadQuality: "Keyfiyyət seç",
     audioOnly: "Yalnız səs",
@@ -2597,14 +2615,14 @@ const AZ: Messages = {
     keyFailed: "YouTube bu açarı qəbul etmədi. Artıq boşluqları yoxlayıb yenidən sınayın.",
   },
   youtubeLink: {
-    sourceLabel: "YouTube keçidi",
+    sourceLabel: "YouTube Link",
     invalidLink: "Etibarlı YouTube keçidi yapışdırın.",
     apiKeyMissing: "YouTube API açarı konfiqurasiya edilməyib.",
     unavailable: "YouTube-a qoşulmaq mümkün olmadı. İnternet bağlantınızı yoxlayıb yenidən sınayın.",
     quotaExceeded: "YouTube axtarış limiti bitib. Bir az sonra yenidən sınayın.",
     notFound: "Bu YouTube videosu tapılmadı və ya əlçatan deyil.",
     fetchError: "YouTube keçidini oxumaq mümkün olmadı.",
-    inputLabel: "YouTube keçidi",
+    inputLabel: "YouTube Link",
     placeholder: "YouTube keçidini yapışdırın",
     search: "Tap",
     searching: "Axtarılır…",
@@ -2741,6 +2759,11 @@ const AZ: Messages = {
     noticeOpen: "Yeniləməyə get",
     noticeDismiss: "Bildirişi bağla",
     close: "Bağla",
+    manual: "Rəsmi Releases səhifəsini açıb APK və ya IPA faylını quraşdır.",
+    opening: "Açılır…",
+    manualInstall: "APK-nı brauzerdən endirib quraşdıraraq yenilə.",
+    browserOpened: "Yükləmə səhifəsi brauzerdə açıldı. APK-nı endirib quraşdıraraq yenilə.",
+    permissionRequired: "Yeniləməni quraşdırmaq üçün tətbiq yükləmə icazəsi lazımdır.",
   },
   track: {
     unknownTitle: "Naməlum mahnı",

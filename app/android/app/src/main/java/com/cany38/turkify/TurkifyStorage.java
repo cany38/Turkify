@@ -10,6 +10,7 @@ import android.provider.MediaStore;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.File;
 import java.io.IOException;
@@ -31,7 +32,8 @@ final class TurkifyStorage {
     private static final String DURATION_FILE = ".turkify-durations.json";
     private static final String SHARED_SETTINGS_FILE = ".turkify-shared-settings.json";
     private static final String STAGED_SETTINGS_FILE = ".turkify-staged-settings.json";
-    private static final int MAX_LIBRARY_BYTES = 60 * 1024 * 1024;
+    private static final int STORE_VERSION = 1;
+    static final int MAX_LIBRARY_BYTES = 8 * 1024 * 1024;
 
     private final Context context;
     private final File musicDirectory;
@@ -159,29 +161,178 @@ final class TurkifyStorage {
         return deleted[0];
     }
 
-    synchronized JSONObject readLibraryResponse() throws JSONException {
-        JSONObject response = new JSONObject();
-        File file = new File(musicDirectory, LIBRARY_FILE);
-        if (!file.isFile()) {
-            response.put("state", JSONObject.NULL);
-            return response;
-        }
-        try {
-            response.put("state", new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)));
-        } catch (IOException | JSONException error) {
-            response.put("state", JSONObject.NULL);
-        }
-        return response;
+    synchronized LibraryAnswer readLibraryResponse() throws JSONException {
+        return readLibraryResponse(musicDirectory);
     }
 
-    synchronized JSONObject writeLibrary(String requestBody) throws IOException, JSONException {
-        if (requestBody == null || requestBody.getBytes(StandardCharsets.UTF_8).length > MAX_LIBRARY_BYTES) {
-            throw new JSONException("Invalid library body");
+    /** The HTTP-shaped answer to GET /api/library, also usable from tests. */
+    static LibraryAnswer readLibraryResponse(File directory) throws JSONException {
+        LibraryRecord record = readLibraryRecord(directory);
+        if ("unreadable".equals(record.status)) {
+            return libraryError(503, "LIBRARY_UNREADABLE", "Kutuphane dosyasi okunamadi.");
         }
-        JSONObject state = new JSONObject(requestBody).optJSONObject("state");
-        if (state == null) throw new JSONException("Library state is required");
-        writeAtomically(new File(musicDirectory, LIBRARY_FILE), state.toString());
-        return new JSONObject().put("state", state);
+        if ("invalid".equals(record.status)) {
+            return libraryError(503, "LIBRARY_INVALID", "Kutuphane dosyasi gecersiz; kurtarma gerekiyor.");
+        }
+        if ("ok".equals(record.status)) {
+            return libraryAnswer(200, record.state, record.revision, true);
+        }
+        // A missing file and a syntactically broken legacy file both read as
+        // an empty first record, exactly like the server's self-healing read.
+        return libraryAnswer(200, null, 0, false);
+    }
+
+    synchronized LibraryAnswer writeLibrary(String requestBody) throws IOException, JSONException {
+        return writeLibrary(musicDirectory, requestBody);
+    }
+
+    /** The HTTP-shaped answer to PUT /api/library, including revision conflicts. */
+    static LibraryAnswer writeLibrary(File directory, String requestBody) throws IOException, JSONException {
+        if (requestBody == null) {
+            return libraryError(400, "LIBRARY_INVALID", "Gecersiz istek govdesi.");
+        }
+        if (requestBody.getBytes(StandardCharsets.UTF_8).length > MAX_LIBRARY_BYTES) {
+            return libraryError(413, "LIBRARY_TOO_LARGE", "Istek govdesi cok buyuk.");
+        }
+        JSONObject request;
+        try {
+            request = new JSONObject(requestBody);
+        } catch (JSONException error) {
+            return libraryError(400, "LIBRARY_INVALID", "Gecersiz istek govdesi.");
+        }
+        Integer baseRevision = null;
+        if (request.has("baseRevision") && !request.isNull("baseRevision")) {
+            Object raw = request.opt("baseRevision");
+            if (!(raw instanceof Number) || !validRevision((Number) raw)) {
+                return libraryError(400, "LIBRARY_INVALID", "Gecersiz taban revizyonu.");
+            }
+            baseRevision = ((Number) raw).intValue();
+        }
+        JSONObject state = request.optJSONObject("state");
+        if (state == null || !isValidLibraryState(state)) {
+            return libraryError(400, "LIBRARY_INVALID", "Gecersiz kutuphane kaydi.");
+        }
+
+        LibraryRecord current = readLibraryRecord(directory);
+        if ("unreadable".equals(current.status)) {
+            return libraryError(503, "LIBRARY_UNREADABLE", "Kutuphane dosyasi okunamadi.");
+        }
+        if ("invalid".equals(current.status)) {
+            return libraryError(503, "LIBRARY_INVALID", "Kutuphane dosyasi gecersiz; uzerine yazilmadi.");
+        }
+        boolean currentExists = "ok".equals(current.status);
+        if (currentExists && current.revision > 0 && baseRevision == null) {
+            return conflict(409, "LIBRARY_BASE_REQUIRED", current, true);
+        }
+        if (baseRevision != null && baseRevision != current.revision) {
+            return conflict(409, "LIBRARY_CONFLICT", current, currentExists);
+        }
+
+        int revision = current.revision + 1;
+        JSONObject responseState = publicLibraryState(state);
+        JSONObject stored = new JSONObject(responseState.toString());
+        stored.put("version", STORE_VERSION);
+        stored.put("revision", revision);
+        writeAtomically(new File(directory, LIBRARY_FILE), stored.toString());
+        return libraryAnswer(200, responseState, revision, true);
+    }
+
+    private static final class LibraryRecord {
+        final String status;
+        final JSONObject state;
+        final int revision;
+
+        LibraryRecord(String status, JSONObject state, int revision) {
+            this.status = status;
+            this.state = state;
+            this.revision = revision;
+        }
+    }
+
+    /** `{ status, body }` so the bridge can answer 409/413/503 like the server. */
+    static final class LibraryAnswer {
+        final int status;
+        final JSONObject body;
+
+        LibraryAnswer(int status, JSONObject body) {
+            this.status = status;
+            this.body = body;
+        }
+    }
+
+    private static LibraryRecord readLibraryRecord(File directory) throws JSONException {
+        File file = new File(directory, LIBRARY_FILE);
+        if (!file.isFile()) return new LibraryRecord("missing", null, 0);
+        String text;
+        try {
+            text = withoutBom(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+        } catch (IOException error) {
+            return new LibraryRecord("unreadable", null, 0);
+        }
+        if (text.trim().isEmpty()) return new LibraryRecord("syntax", null, 0);
+        Object parsed;
+        try {
+            parsed = new JSONTokener(text).nextValue();
+        } catch (JSONException error) {
+            return new LibraryRecord("syntax", null, 0);
+        }
+        if (!(parsed instanceof JSONObject)) return new LibraryRecord("invalid", null, 0);
+        JSONObject object = (JSONObject) parsed;
+        JSONObject wrapped = object.optJSONObject("state");
+        JSONObject stored = wrapped != null ? wrapped : object;
+        if (!isValidLibraryState(stored)) return new LibraryRecord("invalid", null, 0);
+        return new LibraryRecord("ok", publicLibraryState(stored), parsedRevision(object));
+    }
+
+    private static boolean isValidLibraryState(JSONObject state) {
+        if (state.has("version")) {
+            Object version = state.opt("version");
+            if (!(version instanceof Number) || ((Number) version).doubleValue() != 1d) return false;
+        }
+        return state.optJSONArray("likedIds") != null
+                && state.optJSONArray("playlists") != null
+                && state.optJSONArray("removedTrackIds") != null;
+    }
+
+    private static boolean validRevision(Number value) {
+        double revision = value.doubleValue();
+        return revision >= 0 && revision <= Integer.MAX_VALUE && revision == Math.rint(revision);
+    }
+
+    private static int parsedRevision(JSONObject parsed) {
+        Object raw = parsed.opt("revision");
+        return raw instanceof Number && validRevision((Number) raw) ? ((Number) raw).intValue() : 0;
+    }
+
+    /** Metadata belongs to the file envelope, not to the state the page edits. */
+    private static JSONObject publicLibraryState(JSONObject state) throws JSONException {
+        JSONObject copy = new JSONObject(state.toString());
+        copy.remove("version");
+        copy.remove("revision");
+        return copy;
+    }
+
+    private static LibraryAnswer conflict(int status, String code, LibraryRecord current, boolean exists)
+            throws JSONException {
+        JSONObject body = new JSONObject()
+                .put("code", code)
+                .put("state", current.state == null ? JSONObject.NULL : current.state)
+                .put("revision", current.revision)
+                .put("exists", exists);
+        return new LibraryAnswer(status, body);
+    }
+
+    private static LibraryAnswer libraryAnswer(int status, JSONObject state, int revision, boolean exists)
+            throws JSONException {
+        return new LibraryAnswer(status, new JSONObject()
+                .put("state", state == null ? JSONObject.NULL : state)
+                .put("revision", revision)
+                .put("exists", exists));
+    }
+
+    private static LibraryAnswer libraryError(int status, String code, String message)
+            throws JSONException {
+        return new LibraryAnswer(status, new JSONObject().put("code", code).put("error", message));
     }
 
     private static boolean isAudioFile(String lowerName) {
@@ -418,11 +569,11 @@ final class TurkifyStorage {
         entry.put("album", payload.optString("album", "Downloads"));
         entry.put("duration", payload.optDouble("duration", 0));
         String source = payload.optString("source", "");
-        if (source.equals("spotify") || source.equals("youtube")) entry.put("origin", source);
-        String externalId = source.equals("youtube")
-                ? "youtube-" + payload.optString("videoId", "")
-                : normalizeExternalId("spotify-" + payload.optString("spotifyId", ""));
-        if (!externalId.endsWith("-")) entry.put("externalId", externalId);
+        if (source.equals("spotify") || source.equals("youtube") || source.equals("instagram")) {
+            entry.put("origin", source);
+        }
+        String externalId = externalIdFor(payload, source);
+        if (externalId != null) entry.put("externalId", externalId);
         if (coverFile != null) entry.put("coverFile", coverFile);
         if (payload.optBoolean("podcast", false)) entry.put("podcast", true);
         if ("video".equals(payload.optString("mode", ""))) {
@@ -496,15 +647,15 @@ final class TurkifyStorage {
         if (!file.isFile()) return null;
         try {
             JSONObject parsed = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
-            // writeLibrary() stores the bare state object, while callers send
-            // it wrapped as {"state": ...}. Accept both shapes: a bare state
-            // carries the id lists at the top level.
+            // writeLibrary() stores the state at the top level with its
+            // revision envelope, while callers send it wrapped as
+            // {"state": ...}. Accept both shapes and never leak the envelope.
             JSONObject nested = parsed.optJSONObject("state");
-            if (nested != null) return nested;
-            if (parsed.has("likedIds") || parsed.has("playlists") || parsed.has("removedTrackIds")) {
-                return parsed;
+            JSONObject state = nested != null ? nested : parsed;
+            if (!state.has("likedIds") && !state.has("playlists") && !state.has("removedTrackIds")) {
+                return null;
             }
-            return null;
+            return publicLibraryState(state);
         } catch (IOException | JSONException error) {
             return null;
         }
@@ -656,6 +807,23 @@ final class TurkifyStorage {
         } catch (IOException | JSONException error) {
             return null;
         }
+    }
+
+    /** The permanent provider id stored for a download, or null when invalid. */
+    static String externalIdFor(JSONObject payload, String source) {
+        if ("youtube".equals(source)) {
+            String videoId = payload.optString("videoId", "");
+            return videoId.matches("[A-Za-z0-9_-]{6,20}") ? "youtube-" + videoId : null;
+        }
+        if ("spotify".equals(source)) {
+            String spotifyId = normalizeExternalId("spotify-" + payload.optString("spotifyId", ""));
+            return spotifyId.endsWith("-") ? null : spotifyId;
+        }
+        if ("instagram".equals(source)) {
+            TurkifyInstagram.Link link = TurkifyInstagram.parse(payload.optString("instagramUrl", ""));
+            return link == null ? null : "instagram-" + link.shortcode;
+        }
+        return null;
     }
 
     /**

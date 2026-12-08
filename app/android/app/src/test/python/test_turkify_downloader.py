@@ -114,6 +114,55 @@ class FakeRecordingYoutubeDL(FakeYoutubeDL):
         return super().extract_info(url, download)
 
 
+class FakeQueryFallbackYoutubeDL(FakeYoutubeDL):
+    """The full row query misses; only `success_query` finds the upload."""
+
+    calls = []
+    success_query = ""
+    candidate_id = "fallback001"
+    duration = 200
+
+    def extract_info(self, url, download):
+        type(self).calls.append(url)
+        if url.startswith("ytsearch5:") or url.startswith("ytsearch1:"):
+            query = url.split(":", 1)[1]
+            if query == self.success_query:
+                return {"_type": "playlist", "entries": [
+                    {"id": self.candidate_id, "duration": self.duration},
+                ]}
+            return {"_type": "playlist", "entries": []}
+        if url.startswith("https://www.youtube.com/watch?v="):
+            return {"id": url[-11:], "duration": self.duration, "requested_formats": [
+                {"url": "https://media.example/a", "ext": "m4a", "acodec": "mp4a.40.2", "abr": 129, "asr": 44100},
+            ]}
+        return super().extract_info(url, download)
+
+
+class FakeInstagramInfoYoutubeDL(FakeYoutubeDL):
+    def extract_info(self, url, download):
+        return {
+            "id": "ig-meta",
+            "track": "Reel title",
+            "title": "Fallback title",
+            "uploader": "Creator",
+            "duration": 12.4,
+            "thumbnail": "https://scontent.cdninstagram.com/cover.jpg",
+        }
+
+
+class FakeInstagramStreamYoutubeDL(FakeYoutubeDL):
+    media_url = "https://scontent.cdninstagram.com/video.mp4"
+
+    def extract_info(self, url, download):
+        return {
+            "id": "ig-stream",
+            "url": self.media_url,
+            "ext": "mp4",
+            "duration": 12,
+            "http_headers": {"User-Agent": "test"},
+        }
+
+
 class FakeTwoStreamYoutubeDL(FakeYoutubeDL):
     """A DASH video: the first call is the picture, the second the sound."""
 
@@ -272,6 +321,186 @@ class DownloaderTest(unittest.TestCase):
         selector = turkify_downloader.video_stream_selector(480)
         self.assertTrue(selector.startswith("bv*[height<=480][vcodec^=avc1][protocol=https]/"))
         self.assertEqual(144, int(turkify_downloader.video_stream_selector(10).split("height<=")[1].split("]")[0]))
+
+    def resolve_with_title_fallback(self, title, artist):
+        full = " ".join(f"{title} {artist}".split())[:200]
+        title_query = " ".join(title.split())[:200]
+        FakeQueryFallbackYoutubeDL.calls = []
+        FakeQueryFallbackYoutubeDL.success_query = title_query
+        stream = turkify_downloader.resolve_stream(
+            "spotify",
+            full,
+            "aac",
+            ydl_factory=FakeQueryFallbackYoutubeDL,
+            expected_duration=200,
+            title=title,
+            artist=artist,
+        )
+        return full, title_query, stream, list(FakeQueryFallbackYoutubeDL.calls)
+
+    def test_full_query_stays_first_so_the_old_match_is_not_lost(self):
+        title = "Bu Partide Yalnızsın"
+        artist = "Lin Pesto"
+        full = f"{title} {artist}"
+        FakeQueryFallbackYoutubeDL.calls = []
+        FakeQueryFallbackYoutubeDL.success_query = full
+        stream = turkify_downloader.resolve_stream(
+            "spotify",
+            full,
+            "aac",
+            ydl_factory=FakeQueryFallbackYoutubeDL,
+            expected_duration=200,
+            title=title,
+            artist=artist,
+        )
+        self.assertEqual("fallback001", stream["videoId"])
+        self.assertEqual(f"ytsearch5:{full}", FakeQueryFallbackYoutubeDL.calls[0])
+        self.assertNotIn(f"ytsearch5:{title}", FakeQueryFallbackYoutubeDL.calls)
+
+    def test_feat_remaster_turkish_and_multi_artist_titles_fall_back_to_title(self):
+        cases = [
+            ("Şarkı (feat. Konuk)", "Ana Sanatçı"),
+            ("Yesterday - Remastered 2009", "The Beatles"),
+            ("Bu Partide Yalnızsın", "Lin Pesto"),
+            ("Duet", "Tarkan, Sezen Aksu"),
+        ]
+        for title, artist in cases:
+            with self.subTest(title=title, artist=artist):
+                full, title_query, stream, calls = self.resolve_with_title_fallback(title, artist)
+                self.assertEqual("fallback001", stream["videoId"])
+                self.assertEqual(f"ytsearch5:{full}", calls[0])
+                self.assertIn(f"ytsearch5:{title_query}", calls)
+                self.assertEqual(
+                    "https://www.youtube.com/watch?v=fallback001",
+                    calls[-1],
+                )
+
+    def test_long_titles_fall_back_to_the_bare_title(self):
+        title = "Animenz Piano Sheets - KICK BACK - Chainsaw Man OP [Piano] " + "Çok Uzun " * 30
+        title = title.strip()
+        artist = "Kenshi Yonezu"
+        full, title_query, stream, calls = self.resolve_with_title_fallback(title, artist)
+        self.assertEqual("fallback001", stream["videoId"])
+        self.assertLessEqual(len(full), 200)
+        self.assertLessEqual(len(title_query), 200)
+        self.assertIn(f"ytsearch5:{title_query}", calls)
+        self.assertEqual("https://www.youtube.com/watch?v=fallback001", calls[-1])
+
+    def test_two_character_queries_still_resolve(self):
+        FakeQueryFallbackYoutubeDL.calls = []
+        FakeQueryFallbackYoutubeDL.success_query = "Al"
+        stream = turkify_downloader.resolve_stream(
+            "spotify",
+            "Al",
+            "aac",
+            ydl_factory=FakeQueryFallbackYoutubeDL,
+            expected_duration=200,
+            title="Al",
+            artist="",
+        )
+        self.assertEqual("fallback001", stream["videoId"])
+        self.assertEqual("ytsearch5:Al", FakeQueryFallbackYoutubeDL.calls[0])
+
+        with self.assertRaises(ValueError):
+            turkify_downloader.resolve_stream(
+                "spotify",
+                "A",
+                "aac",
+                ydl_factory=FakeQueryFallbackYoutubeDL,
+                title="A",
+                artist="",
+            )
+
+    def test_instagram_url_and_media_allowlists(self):
+        self.assertTrue(turkify_downloader.is_instagram_url(
+            "https://www.instagram.com/reel/ABCDE12345/"
+        ))
+        self.assertTrue(turkify_downloader.is_instagram_url(
+            "https://www.instagram.com/p/ABCDE12345/"
+        ))
+        self.assertFalse(turkify_downloader.is_instagram_url(
+            "http://www.instagram.com/reel/ABCDE12345/"
+        ))
+        self.assertFalse(turkify_downloader.is_instagram_url(
+            "https://evil.example/reel/ABCDE12345/"
+        ))
+        self.assertFalse(turkify_downloader.is_instagram_url(
+            "https://www.instagram.com/p/shor/"
+        ))
+        self.assertTrue(turkify_downloader.is_allowed_instagram_media_url(
+            "https://scontent.cdninstagram.com/v/video.mp4"
+        ))
+        self.assertTrue(turkify_downloader.is_allowed_instagram_media_url(
+            "https://scontent.xx.fbcdn.net/video.mp4"
+        ))
+        self.assertFalse(turkify_downloader.is_allowed_instagram_media_url(
+            "http://scontent.cdninstagram.com/v/video.mp4"
+        ))
+        self.assertFalse(turkify_downloader.is_allowed_instagram_media_url(
+            "https://fbcdn.net.evil.example/video.mp4"
+        ))
+        self.assertFalse(turkify_downloader.is_allowed_instagram_media_url(
+            "https://127.0.0.1/video.mp4"
+        ))
+        self.assertTrue(turkify_downloader.is_private_or_local_host("192.168.1.1"))
+        self.assertTrue(turkify_downloader.is_private_or_local_host("::1"))
+        self.assertFalse(turkify_downloader.is_private_or_local_host("8.8.8.8"))
+
+    def test_instagram_link_metadata_uses_the_web_contract(self):
+        payload = json.loads(turkify_downloader.instagram_link_json(
+            "https://www.instagram.com/reel/ABCDE12345/",
+            ydl_factory=FakeInstagramInfoYoutubeDL,
+        ))
+        self.assertEqual("Reel title", payload["info"]["track"])
+        self.assertEqual("Creator", payload["info"]["uploader"])
+        self.assertEqual(12.4, payload["info"]["duration"])
+        self.assertIn("error", json.loads(turkify_downloader.instagram_link_json(
+            "https://evil.example/reel/ABCDE12345/"
+        )))
+
+    def test_instagram_stream_resolves_and_validates_media_host(self):
+        stream = turkify_downloader.resolve_stream(
+            "instagram",
+            "https://www.instagram.com/reel/ABCDE12345/",
+            "aac",
+            ydl_factory=FakeInstagramStreamYoutubeDL,
+        )
+        self.assertEqual("https://scontent.cdninstagram.com/video.mp4", stream["url"])
+
+        original = FakeInstagramStreamYoutubeDL.media_url
+        try:
+            FakeInstagramStreamYoutubeDL.media_url = "https://evil.example/video.mp4"
+            with self.assertRaises(ValueError):
+                turkify_downloader.resolve_stream(
+                    "instagram",
+                    "https://www.instagram.com/reel/ABCDE12345/",
+                    "aac",
+                    ydl_factory=FakeInstagramStreamYoutubeDL,
+                )
+        finally:
+            FakeInstagramStreamYoutubeDL.media_url = original
+
+    def test_instagram_download_uses_the_native_download_manager(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = turkify_downloader.download_instagram(
+                "https://www.instagram.com/reel/ABCDE12345/",
+                "Reel title",
+                directory,
+                ydl_factory=FakeSearchYoutubeDL,
+            )
+            self.assertTrue(Path(result["path"]).is_file())
+            self.assertEqual("m4a", result["extension"])
+
+        with mock.patch.object(turkify_downloader, "_download", return_value={"fileName": "x.mp4"}) as download:
+            turkify_downloader.download_instagram(
+                "https://www.instagram.com/reel/ABCDE12345/",
+                "Reel title",
+                "unused",
+                audio_format="aac",
+                video_height=480,
+            )
+            self.assertEqual(480, download.call_args.kwargs["video_height"])
+            self.assertFalse(download.call_args.kwargs["allow_alternate"])
 
     def test_titles_with_a_colon_are_searched_not_opened_as_urls(self):
         query = "Mozart: Requiem - Lacrimosa Wolfgang Amadeus Mozart"

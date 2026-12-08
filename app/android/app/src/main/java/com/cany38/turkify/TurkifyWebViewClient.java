@@ -67,13 +67,23 @@ public class TurkifyWebViewClient extends BridgeWebViewClient {
 
             stream = context.getContentResolver().openInputStream(contentUri);
             if (stream == null) return null;
-            if (totalLength <= 0) totalLength = stream.available();
 
             Map<String, String> requestHeaders = request.getRequestHeaders();
             String rangeHeader = requestHeaders != null ? (requestHeaders.get("Range") != null ? requestHeaders.get("Range") : requestHeaders.get("range")) : null;
 
             Map<String, String> headers = new HashMap<>();
-            headers.put("Accept-Ranges", "bytes");
+            if (totalLength > 0) {
+                headers.put("Accept-Ranges", "bytes");
+            } else {
+                // InputStream.available() is only a non-blocking read hint,
+                // never the total length. An unknown-length content stream
+                // must not advertise Content-Length or a byte range.
+                headers.put("Accept-Ranges", "none");
+            }
+
+            if (totalLength <= 0) {
+                return new WebResourceResponse(mimeType, null, 200, "OK", headers, stream);
+            }
 
             if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
                 String spec = rangeHeader.substring(6).trim();

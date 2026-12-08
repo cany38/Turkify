@@ -15,7 +15,8 @@ export type AudioFormatTarget =
       title: string;
       artist: string;
       externalUrl?: string;
-    };
+    }
+  | { id: string; source: "instagram"; externalUrl: string };
 
 /** Missing legacy requests stay AAC; unknown values are never accepted silently. */
 export function parseAudioFormat(value: unknown): ParsedAudioFormat {
@@ -55,6 +56,8 @@ export function buildFormatSearchParams(
   const params = new URLSearchParams();
   if (target.source === "youtube") {
     params.set("v", target.videoId);
+  } else if (target.source === "instagram") {
+    params.set("instagramUrl", target.externalUrl);
   } else {
     params.set("q", `${target.title} ${target.artist}`.trim());
     // If the full query returns nothing, the server falls back to the title.

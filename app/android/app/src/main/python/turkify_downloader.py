@@ -3,6 +3,7 @@ import os
 import re
 import struct
 import time
+import ipaddress
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -21,6 +22,19 @@ OPUS_SELECTOR = "bestaudio[ext=webm]/bestaudio[acodec^=opus]"
 
 FORMAT_SELECTORS = {"aac": M4A_SELECTOR, "opus": OPUS_SELECTOR}
 FORMAT_SUFFIXES = {"aac": (".m4a",), "opus": (".webm", ".opus")}
+
+INSTAGRAM_PAGE_HOSTS = frozenset(
+    {"instagram.com", "www.instagram.com", "m.instagram.com", "instagr.am", "www.instagr.am"}
+)
+INSTAGRAM_MEDIA_HOST_SUFFIXES = (
+    "cdninstagram.com",
+    "fbcdn.net",
+    "instagram.com",
+    "facebook.com",
+    "fb.com",
+)
+INSTAGRAM_SHORTCODE_RE = re.compile(r"[A-Za-z0-9_-]{5,64}")
+INSTAGRAM_CANONICAL_PATH_RE = re.compile(r"^/(?:reel|p|tv)/([A-Za-z0-9_-]{5,64})/?$")
 
 
 DURATION_TOLERANCE_SECONDS = 3
@@ -243,6 +257,22 @@ def _search_target(count: int, query: str) -> str:
     return f"ytsearch{count}:{query}"
 
 
+def _search_queries(value: str, title: str, artist: str) -> list[str]:
+    """The full row query first, then the title-only fallback.
+
+    The desktop resolver tries "title artist" and then the bare title. Android
+    receives that same full query as `value`; keeping it first preserves the
+    v1.5.6 match, while the extra variants rescue long/feat./remaster titles
+    whose full search returns nothing.
+    """
+    queries: list[str] = []
+    for candidate in (value, f"{title} {artist}".strip(), title):
+        cleaned = " ".join((candidate or "").split())[:200]
+        if len(cleaned) >= 2 and cleaned not in queries:
+            queries.append(cleaned)
+    return queries
+
+
 def _is_youtube_url(value: str) -> bool:
     try:
         parsed = urlparse(value)
@@ -250,6 +280,50 @@ def _is_youtube_url(value: str) -> bool:
         return False
     host = (parsed.hostname or "").lower()
     return parsed.scheme == "https" and (host == "youtu.be" or host.endswith(".youtube.com") or host == "youtube.com")
+
+
+def is_private_or_local_host(hostname: str) -> bool:
+    """Literal loopback/private/link-local/reserved addresses; hostnames are not resolved."""
+    host = (hostname or "").strip().strip("[]").lower()
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return not address.is_global
+
+
+def is_allowed_instagram_media_url(value: str) -> bool:
+    """HTTPS Instagram/Facebook CDN media only; redirects must re-pass this."""
+    try:
+        parsed = urlparse(value or "")
+        if parsed.scheme.lower() != "https" or parsed.username or parsed.password:
+            return False
+        if parsed.port not in (None, 443):
+            return False
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    if not host or is_private_or_local_host(host):
+        return False
+    return any(host == suffix or host.endswith("." + suffix) for suffix in INSTAGRAM_MEDIA_HOST_SUFFIXES)
+
+
+def is_instagram_url(value: str) -> bool:
+    """The canonical public page URL the Java parser hands to yt-dlp."""
+    if not value or len(value) > 2048:
+        return False
+    try:
+        parsed = urlparse(value)
+        if parsed.scheme.lower() != "https" or parsed.username or parsed.password:
+            return False
+        if parsed.port not in (None, 443):
+            return False
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    return host in INSTAGRAM_PAGE_HOSTS and INSTAGRAM_CANONICAL_PATH_RE.fullmatch(parsed.path) is not None
 
 
 def _cancel_requested(progress: Any) -> bool:
@@ -411,6 +485,7 @@ def _download_video(
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
     default_search: str | None = None,
     search_query: str | None = None,
+    allow_alternate: bool = True,
 ) -> dict[str, Any]:
     if ydl_factory is None:
         from yt_dlp import YoutubeDL
@@ -506,7 +581,7 @@ def _download_video(
                     for leftover in root.glob(f"{file_id}_v*"):
                         leftover.unlink(missing_ok=True)
                     continue
-                if not used_alternate and _is_age_gated(error):
+                if not used_alternate and allow_alternate and _is_age_gated(error):
                     used_alternate = True
                     entry = _alternate_entry(
                         alternate_query, v_selector, music_directory, ydl_factory
@@ -653,6 +728,7 @@ def _download(
     audio_format: str = "aac",
     video_height: int = 0,
     search_query: str | None = None,
+    allow_alternate: bool = True,
 ) -> dict[str, Any]:
     root = Path(music_directory).resolve()
     root.mkdir(parents=True, exist_ok=True)
@@ -676,6 +752,7 @@ def _download(
             ydl_factory=ydl_factory,
             default_search=default_search,
             search_query=search_query,
+            allow_alternate=allow_alternate,
         )
 
     output_template = str(root / f"{file_id}.%(ext)s")
@@ -737,7 +814,7 @@ def _download(
                     continue
                 # The age gate is answered by nothing but a session, so the
                 # next road is the next upload of the same song.
-                if not used_alternate and _is_age_gated(error):
+                if not used_alternate and allow_alternate and _is_age_gated(error):
                     used_alternate = True
                     entry = _alternate_entry(
                         alternate_query, selector, music_directory, ydl_factory
@@ -814,6 +891,45 @@ def download_audio_json(
 ) -> str:
     return json.dumps(
         download_audio(url, title, music_directory, progress, ydl_factory, audio_format, video_height),
+        ensure_ascii=False,
+    )
+
+
+def download_instagram(
+    url: str,
+    title: str,
+    music_directory: str,
+    progress: Any = None,
+    ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+    audio_format: str = "aac",
+    video_height: int = 0,
+) -> dict[str, Any]:
+    """Downloads a public Instagram post/reel. No YouTube-search fallback."""
+    if not is_instagram_url(url):
+        raise ValueError("Geçersiz Instagram bağlantısı.")
+    return _download(
+        url,
+        title,
+        music_directory,
+        progress,
+        ydl_factory,
+        audio_format=audio_format,
+        video_height=video_height,
+        allow_alternate=False,
+    )
+
+
+def download_instagram_json(
+    url: str,
+    title: str,
+    music_directory: str,
+    progress: Any = None,
+    ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+    audio_format: str = "aac",
+    video_height: int = 0,
+) -> str:
+    return json.dumps(
+        download_instagram(url, title, music_directory, progress, ydl_factory, audio_format, video_height),
         ensure_ascii=False,
     )
 
@@ -923,6 +1039,52 @@ def search_youtube_json(query: str, limit: int = 10, podcast: bool = False) -> s
     return json.dumps(search_youtube(query, limit, podcast), ensure_ascii=False)
 
 
+def instagram_link_json(
+    url: str,
+    ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+) -> str:
+    """Metadata for one public Instagram post/reel, in the web route's shape."""
+    if not is_instagram_url(url):
+        return json.dumps({"error": "Geçersiz Instagram bağlantısı."}, ensure_ascii=False)
+    if ydl_factory is None:
+        from yt_dlp import YoutubeDL
+
+        ydl_factory = YoutubeDL
+    options = {
+        **_yt_base_options(),
+        "noplaylist": True,
+        "skip_download": True,
+        "quiet": True,
+        "no_warnings": True,
+        "socket_timeout": 15,
+    }
+    try:
+        with ydl_factory(options) as downloader:
+            raw = downloader.extract_info(url, download=False)
+        info = _first_entry(raw)
+        if not info:
+            return json.dumps({"error": "Instagram içeriği okunamadı."}, ensure_ascii=False)
+        fields = {
+            key: info.get(key)
+            for key in (
+                "id",
+                "title",
+                "track",
+                "artist",
+                "creator",
+                "uploader",
+                "channel",
+                "duration",
+                "thumbnail",
+                "ext",
+                "webpage_url",
+            )
+        }
+        return json.dumps({"info": fields}, ensure_ascii=False)
+    except Exception as error:
+        return json.dumps({"error": str(error)[:500]}, ensure_ascii=False)
+
+
 STREAM_MIME_TYPES = {"m4a": "audio/mp4", "mp4": "audio/mp4", "webm": "audio/webm", "opus": "audio/ogg"}
 VIDEO_MIME_TYPES = {"mp4": "video/mp4", "webm": "video/webm"}
 
@@ -954,25 +1116,35 @@ def resolve_stream(
     expected_duration: int = 0,
     music_directory: str = "",
     video_height: int = 0,
+    title: str = "",
+    artist: str = "",
 ) -> dict[str, Any]:
     """Direct address for playing a hit without writing anything to Musics.
 
     A `video_height` above zero asks for the picture instead of the sound.
+    `title`/`artist` are the row's own metadata: when the full query misses,
+    the same title-only fallback the desktop resolver uses gets a turn.
     """
     selector = video_stream_selector(video_height) if video_height > 0 else FORMAT_SELECTORS.get(audio_format)
     if selector is None:
         raise ValueError("Unsupported stream format")
     default_search = None
     query = ""
+    queries: list[str] = []
     if source == "youtube":
         target = f"https://www.youtube.com/watch?v={value}"
         if not _is_youtube_url(target):
             raise ValueError("Only HTTPS YouTube URLs are supported")
+    elif source == "instagram":
+        if not is_instagram_url(value):
+            raise ValueError("Geçersiz Instagram bağlantısı.")
+        target = value
     else:
         # Same matching as download_search, so a later download picks the same record.
-        query = " ".join((value or "").split())[:200]
-        if len(query) < 2:
+        queries = _search_queries(value, title, artist)
+        if not queries:
             raise ValueError("Search query is too short")
+        query = queries[0]
         target = _search_target(1, query)
         default_search = "ytsearch1"
 
@@ -981,11 +1153,29 @@ def resolve_stream(
 
         ydl_factory = YoutubeDL
 
-    if source != "youtube" and expected_duration > 0:
-        # Same pick as download_search, so a later download gets this video.
-        matched = match_by_duration(query, expected_duration, ydl_factory, music_directory)
-        if matched:
-            target = f"https://www.youtube.com/watch?v={matched}"
+    def open_info(target_value: str, query_value: str) -> Any:
+        try:
+            with ydl_factory(options) as downloader:
+                return downloader.extract_info(target_value, download=False)
+        except Exception as error:
+            # The sign-in wall: the very same video plays through the embedded
+            # player, and the user is waiting for sound, not for an error.
+            if not _is_sign_in_required(error):
+                raise _friendly_yt_error(error) from error
+            fallback_options = {**options, **_yt_base_options(music_directory, True)}
+            try:
+                with ydl_factory(fallback_options) as downloader:
+                    return downloader.extract_info(target_value, download=False)
+            except Exception as retry_error:
+                # The age gate is answered by nothing but a session, so the next
+                # road is the next upload of the same song. Instagram has no
+                # such search road: private/deleted content stays an error.
+                if source == "instagram":
+                    raise _friendly_yt_error(retry_error) from retry_error
+                alternate = _alternate_entry(query_value, selector, music_directory, ydl_factory)
+                if alternate is None:
+                    raise _friendly_yt_error(retry_error) from retry_error
+                return alternate
 
     options = {
         **_yt_base_options(music_directory),
@@ -997,25 +1187,31 @@ def resolve_stream(
     if default_search is not None:
         options["default_search"] = default_search
 
-    try:
-        with ydl_factory(options) as downloader:
-            info = downloader.extract_info(target, download=False)
-    except Exception as error:
-        # The sign-in wall: the very same video plays through the embedded
-        # player, and the user is waiting for sound, not for an error.
-        if not _is_sign_in_required(error):
-            raise _friendly_yt_error(error) from error
-        fallback_options = {**options, **_yt_base_options(music_directory, True)}
-        try:
-            with ydl_factory(fallback_options) as downloader:
-                info = downloader.extract_info(target, download=False)
-        except Exception as retry_error:
-            # The age gate is answered by nothing but a session, so the next
-            # road is the next upload of the same song.
-            alternate = _alternate_entry(query, selector, music_directory, ydl_factory)
-            if alternate is None:
-                raise _friendly_yt_error(retry_error) from retry_error
-            info = alternate
+    info = None
+    last_error: Exception | None = None
+    if source in ("youtube", "instagram"):
+        info = open_info(target, query)
+    else:
+        for candidate in queries:
+            query = candidate
+            target = _search_target(1, candidate)
+            if expected_duration > 0:
+                # Same pick as download_search, so a later download gets this video.
+                matched = match_by_duration(candidate, expected_duration, ydl_factory, music_directory)
+                if matched:
+                    target = f"https://www.youtube.com/watch?v={matched}"
+            try:
+                candidate_info = open_info(target, candidate)
+            except Exception as error:
+                last_error = error
+                continue
+            if _first_entry(candidate_info):
+                info = candidate_info
+                break
+        if info is None:
+            if last_error is not None:
+                raise last_error
+            raise ValueError("No matching audio was found")
 
     info = _first_entry(info)
     if not info:
@@ -1026,6 +1222,8 @@ def resolve_stream(
     url = chosen.get("url") or info.get("url")
     if not isinstance(url, str) or not url.startswith("https://"):
         raise ValueError("A compatible audio stream was not available")
+    if source == "instagram" and not is_allowed_instagram_media_url(url):
+        raise ValueError("Güvenli olmayan medya adresi.")
     ext = str(chosen.get("ext") or info.get("ext") or "").lower()
     headers = chosen.get("http_headers") or info.get("http_headers") or {}
     return {
@@ -1048,9 +1246,21 @@ def resolve_stream_json(
     expected_duration: int = 0,
     music_directory: str = "",
     video_height: int = 0,
+    title: str = "",
+    artist: str = "",
 ) -> str:
     return json.dumps(
-        resolve_stream(source, value, audio_format, None, expected_duration, music_directory, video_height),
+        resolve_stream(
+            source,
+            value,
+            audio_format,
+            None,
+            expected_duration,
+            music_directory,
+            video_height,
+            title,
+            artist,
+        ),
         ensure_ascii=False,
     )
 

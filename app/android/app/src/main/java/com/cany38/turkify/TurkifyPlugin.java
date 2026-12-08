@@ -362,6 +362,9 @@ public class TurkifyPlugin extends Plugin {
             } else if (route.equals("/api/youtube/link") && method.equals("GET")) {
                 TurkifySearchService.Result result = searchService.youtubeLink(requestUrl, headers);
                 resolve(call, result.status, result.body, null);
+            } else if (route.equals("/api/instagram/link") && method.equals("GET")) {
+                TurkifySearchService.Result result = searchService.instagramLink(requestUrl);
+                resolve(call, result.status, result.body, null);
             } else if (route.equals("/api/search") && method.equals("GET")) {
                 TurkifySearchService.Result result = searchService.search(requestUrl, headers);
                 String sources = queryValue(requestUrl, "sources");
@@ -394,9 +397,11 @@ public class TurkifyPlugin extends Plugin {
             } else if (route.equals("/api/format") && method.equals("GET")) {
                 formatProbe(call, requestUrl, probeGeneration);
             } else if (route.equals("/api/library") && method.equals("GET")) {
-                resolveJson(call, 200, storage.readLibraryResponse());
+                TurkifyStorage.LibraryAnswer answer = storage.readLibraryResponse();
+                resolveJson(call, answer.status, answer.body);
             } else if (route.equals("/api/library") && method.equals("PUT")) {
-                resolveJson(call, 200, storage.writeLibrary(body));
+                TurkifyStorage.LibraryAnswer answer = storage.writeLibrary(body);
+                resolveJson(call, answer.status, answer.body);
             } else if (route.equals("/api/media/list") && method.equals("GET")) {
                 resolve(call, 200, storage.listTracks().toString(), null);
             } else if (route.equals("/api/media/save") && method.equals("POST")) {
@@ -1359,7 +1364,8 @@ public class TurkifyPlugin extends Plugin {
                 return;
             }
             String externalId = downloadExternalId(payload, source);
-            if ((source.equals("youtube") || source.equals("spotify")) && externalId == null) {
+            if ((source.equals("youtube") || source.equals("spotify") || source.equals("instagram"))
+                    && externalId == null) {
                 resolveJson(call, 400, jsonError("Geçersiz müzik kimliği."));
                 return;
             }
@@ -1401,6 +1407,19 @@ public class TurkifyPlugin extends Plugin {
                     // Spotify's length picks the right-length YouTube upload, same as playback.
                     int expectedDuration = TurkifyStreamProxy.durationSeconds(payload.optString("duration", ""));
                     result = module.callAttr("download_search_json", query, title, storage.musicDirectory().getAbsolutePath(), reporter, null, format, expectedDuration, videoHeight);
+                } else if (source.equals("instagram")) {
+                    TurkifyInstagram.Link link = TurkifyInstagram.parse(payload.optString("instagramUrl", ""));
+                    if (link == null) throw new IllegalArgumentException("Geçersiz Instagram bağlantısı.");
+                    result = module.callAttr(
+                            "download_instagram_json",
+                            link.canonicalUrl,
+                            title,
+                            storage.musicDirectory().getAbsolutePath(),
+                            reporter,
+                            null,
+                            format,
+                            videoHeight
+                    );
                 } else {
                     throw new IllegalArgumentException("Desteklenmeyen müzik kaynağı.");
                 }
@@ -1427,7 +1446,13 @@ public class TurkifyPlugin extends Plugin {
         String coverFile = null;
         String libraryId = UUID.randomUUID().toString();
         try {
-            coverFile = saveCover(payload.optString("cover", ""), safeName.substring(0, safeName.lastIndexOf('.')));
+            String coverUrl = payload.optString("cover", "");
+            if (source.equals("instagram") && !coverUrl.isEmpty()
+                    && !coverUrl.startsWith("data:image/")
+                    && !TurkifyInstagram.isAllowedMediaUrl(coverUrl)) {
+                coverUrl = "";
+            }
+            coverFile = saveCover(coverUrl, safeName.substring(0, safeName.lastIndexOf('.')), source.equals("instagram"));
             storage.saveTrackMetadata(safeName, payload, coverFile, libraryId);
         } catch (Exception error) {
             // Audio without its record would list as a nameless track; drop
@@ -1525,28 +1550,28 @@ public class TurkifyPlugin extends Plugin {
     }
 
     private static String downloadExternalId(JSONObject payload, String source) {
-        if ("youtube".equals(source)) {
-            String videoId = payload.optString("videoId", "");
-            return videoId.matches("[A-Za-z0-9_-]{6,20}") ? "youtube-" + videoId : null;
-        }
-        if ("spotify".equals(source)) {
-            String spotifyId = TurkifyStorage.normalizeExternalId("spotify-" + payload.optString("spotifyId", ""));
-            return spotifyId.endsWith("-") ? null : spotifyId;
-        }
-        return null;
+        return TurkifyStorage.externalIdFor(payload, source);
     }
 
     private String saveCover(String coverUrl, String stem) {
+        return saveCover(coverUrl, stem, false);
+    }
+
+    private String saveCover(String coverUrl, String stem, boolean instagram) {
+        if (coverUrl.startsWith("data:image/")) return saveDataCover(coverUrl, stem);
         if (!coverUrl.startsWith("https://")) return null;
         File target = storage.safeChild(stem + ".jpg");
         if (target == null) return null;
         HttpURLConnection connection = null;
         try {
             // Redirects are followed by hand: every hop is re-checked against
-            // the cleartext rule, which an automatic follow would skip.
+            // the cleartext rule or the Instagram media allowlist, which an
+            // automatic follow would skip.
             URL address = new URL(coverUrl);
             for (int hop = 0; hop <= 4; hop++) {
-                if (!"https".equals(address.getProtocol())
+                if (instagram) {
+                    if (!TurkifyInstagram.isAllowedMediaUrl(address.toString())) return null;
+                } else if (!"https".equals(address.getProtocol())
                         && !TurkifyTransfer.isTrustworthyCleartextHost(address.getHost())) {
                     return null;
                 }
@@ -1582,6 +1607,25 @@ public class TurkifyPlugin extends Plugin {
             return null;
         } finally {
             if (connection != null) connection.disconnect();
+        }
+    }
+
+    private String saveDataCover(String dataUri, String stem) {
+        int comma = dataUri.indexOf(',');
+        if (comma < 0 || !dataUri.substring(0, comma).toLowerCase(Locale.ROOT).contains(";base64")) {
+            return null;
+        }
+        try {
+            byte[] bytes = java.util.Base64.getDecoder().decode(dataUri.substring(comma + 1));
+            if (bytes.length == 0 || bytes.length > 5 * 1024 * 1024) return null;
+            File target = storage.safeChild(stem + ".jpg");
+            if (target == null) return null;
+            try (FileOutputStream output = new FileOutputStream(target)) {
+                output.write(bytes);
+            }
+            return target.getName();
+        } catch (Exception error) {
+            return null;
         }
     }
 

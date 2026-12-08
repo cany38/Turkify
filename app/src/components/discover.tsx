@@ -99,12 +99,12 @@ function SourceBadge({
   source,
   children,
 }: {
-  source: "youtube" | "spotify";
+  source: "youtube" | "spotify" | "instagram";
   children?: ReactNode;
 }) {
   return (
     <span aria-hidden="true" className="pointer-events-none absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-black/80 px-1.5 py-0.5 text-[10px] font-bold text-white">
-      {source === "youtube" ? <YoutubeLogo className="h-3 w-3" /> : <SpotifyLogo className="h-3 w-3" />}
+      {source === "youtube" ? <YoutubeLogo className="h-3 w-3" /> : source === "instagram" ? <span className="text-[#E1306C]">IG</span> : <SpotifyLogo className="h-3 w-3" />}
       {children}
     </span>
   );
