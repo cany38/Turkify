@@ -1431,7 +1431,7 @@ fn parse_youtube_playlist_output(stdout: &str) -> RemoteResult<Value> {
 ///
 /// `TURKIFY_PYTHON` overrides the search; the packaged wrapper and `python`
 /// come next, and `python3` covers the interpreter the installer documents.
-fn python_candidates() -> Vec<String> {
+pub(crate) fn python_candidates() -> Vec<String> {
     if let Ok(command) = env::var("TURKIFY_PYTHON") {
         let command = command.trim().to_string();
         if !command.is_empty() {

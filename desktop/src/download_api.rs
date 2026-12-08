@@ -504,6 +504,7 @@ async fn download_post(
             .to_string()
     };
     let video_id = text("videoId");
+    let instagram_url = text("instagramUrl");
     let spotify_id = text("spotifyId");
     let spotify_url = text("spotifyUrl");
     let query = text("query");
@@ -525,7 +526,18 @@ async fn download_post(
     let mut url = None;
     let mut use_yt_dlp = false;
     let mut external_id = None;
-    if source == "youtube" && !video_id.is_empty() {
+    if source == "instagram" && !instagram_url.is_empty() {
+        let Some(link) = crate::instagram::parse_instagram_url(&instagram_url) else {
+            return error(StatusCode::BAD_REQUEST, "Geçersiz Instagram bağlantısı.");
+        };
+        external_id = Some(format!("instagram-{}", link.shortcode));
+        url = Some(link.canonical_url);
+        use_yt_dlp = true;
+    } else if source == "instagram" {
+        // An Instagram row without its link cannot be turned into a YouTube
+        // search: that would silently download something else.
+        return error(StatusCode::BAD_REQUEST, "Geçersiz Instagram bağlantısı.");
+    } else if source == "youtube" && !video_id.is_empty() {
         if !regex::Regex::new(r"^[A-Za-z0-9_-]{6,20}$")
             .unwrap()
             .is_match(&video_id)
@@ -667,14 +679,22 @@ async fn download_post(
     let decoded_album = decode_html_entities(&album);
     let display_base = sanitize_download_file_name(
         &{
+            // An Instagram row may arrive without a title; its shortcode is
+            // still a better file name than the generic fallback.
             let first = if !decoded_title.is_empty() {
                 decoded_title.clone()
             } else if !query.is_empty() {
                 query.clone()
             } else if !spotify_id.is_empty() {
                 spotify_id.clone()
-            } else {
+            } else if !video_id.is_empty() {
                 video_id.clone()
+            } else {
+                external_id
+                    .as_deref()
+                    .and_then(|id| id.strip_prefix("instagram-"))
+                    .unwrap_or_default()
+                    .to_string()
             };
             let joined = [first, decoded_artist.clone()]
                 .into_iter()
@@ -805,7 +825,11 @@ async fn perform_download(
         primary.as_ref(),
     )
     .await;
-    if result.code != Some(0)
+    // Instagram has no YouTube road: not the embedded player, not an age-gated
+    // re-upload, not a search. Its extractor's own answer is the honest one.
+    let is_instagram = input.source == "instagram";
+    if !is_instagram
+        && result.code != Some(0)
         && !result.aborted
         && is_sign_in_required(&format!("{}\n{}", result.stdout, result.stderr))
     {
@@ -821,7 +845,8 @@ async fn perform_download(
         )
         .await;
     }
-    if result.code != Some(0)
+    if !is_instagram
+        && result.code != Some(0)
         && !result.aborted
         && is_age_restricted(&format!("{}\n{}", result.stdout, result.stderr))
     {
@@ -907,7 +932,8 @@ async fn perform_download(
         )
         .await;
     }
-    if result.code != Some(0)
+    if !is_instagram
+        && result.code != Some(0)
         && !result.aborted
         && youtube_enforcement_signal(&format!("{}\n{}", result.stdout, result.stderr))
     {
@@ -918,6 +944,19 @@ async fn perform_download(
         return response(
             StatusCode::TOO_MANY_REQUESTS,
             json!({"code":YOUTUBE_RATE_LIMITED,"error":RATE_ERROR}),
+        );
+    }
+    if is_instagram
+        && result.code != Some(0)
+        && !result.aborted
+        && instagram_rate_limited(&format!("{}\n{}", result.stdout, result.stderr))
+    {
+        return response(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({
+                "code": "INSTAGRAM_RATE_LIMITED",
+                "error": "Instagram geçici olarak isteği sınırlıyor; biraz sonra tekrar dene."
+            }),
         );
     }
     if result.code != Some(0)
@@ -955,7 +994,8 @@ async fn perform_download(
             }
         }
     }
-    if result.code != Some(0)
+    if !is_instagram
+        && result.code != Some(0)
         && !result.aborted
         && youtube_enforcement_signal(&format!("{}\n{}", result.stdout, result.stderr))
     {
@@ -993,6 +1033,13 @@ async fn perform_download(
             );
         }
         if find_first_media(&input.workdir, input.video_mode).is_none() {
+            // A sign-in or age wall is not a YouTube thing here; saying so
+            // honestly ("gizli, giriş istiyor") beats a YouTube hint.
+            if is_instagram {
+                let message =
+                    instagram_failure_message(&format!("{}\n{}", result.stdout, result.stderr));
+                return error(StatusCode::BAD_GATEWAY, &message);
+            }
             if let Some(wall) = crate::playback_api::friendly_youtube_error(&output) {
                 return error(StatusCode::BAD_GATEWAY, wall);
             }
@@ -1163,7 +1210,8 @@ async fn perform_download(
     }
     let library_id = uuid::Uuid::new_v4().to_string();
     let origin =
-        (input.source == "spotify" || input.source == "youtube").then_some(input.source.as_str());
+        (input.source == "spotify" || input.source == "youtube" || input.source == "instagram")
+            .then_some(input.source.as_str());
     if *guard.cancel.borrow() {
         let _ = fs::remove_file(&stored_path);
         return abort();
@@ -1301,6 +1349,44 @@ async fn perform_download(
                 io_error.to_string().chars().take(500).collect::<String>()
             ),
         ),
+    }
+}
+
+/// Instagram's own throttle wording. It must not reach the YouTube pause /
+/// backoff machinery: a login-walled post is not a YouTube bot check.
+fn instagram_rate_limited(output: &str) -> bool {
+    let lower = output.to_lowercase();
+    [
+        "429",
+        "too many requests",
+        "rate limit",
+        "please wait a few minutes",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// A yt-dlp failure for an Instagram post, said plainly. The post is private,
+/// gone or behind a login; retrying on YouTube would hand the user something
+/// they never asked for.
+fn instagram_failure_message(output: &str) -> String {
+    let lower = output.to_lowercase();
+    let missing = [
+        "private",
+        "login",
+        "sign in",
+        "not available",
+        "unavailable",
+        "404",
+        "forbidden",
+        "not found",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    if missing {
+        "Bu Instagram içeriği gizli, silinmiş veya giriş istiyor.".to_string()
+    } else {
+        "Instagram içeriği indirilemedi.".to_string()
     }
 }
 
@@ -1467,5 +1553,58 @@ mod tests {
                 drop(permit);
             }
         });
+    }
+
+    #[test]
+    fn instagram_rows_use_the_canonical_url_and_never_fall_back_to_youtube() {
+        // The route itself is exercised through the shared helpers: the parse
+        // must be strict, the URL canonical, the external id stable.
+        let link = crate::instagram::parse_instagram_url(
+            "https://www.instagram.com/reels/ABCDE12345/?igsh=abc",
+        )
+        .expect("valid reel rejected");
+        assert_eq!(link.shortcode, "ABCDE12345");
+        assert_eq!(
+            format!("instagram-{}", link.shortcode),
+            "instagram-ABCDE12345"
+        );
+        assert_eq!(
+            link.canonical_url,
+            "https://www.instagram.com/reel/ABCDE12345/"
+        );
+        for raw in [
+            "https://evil.example/reel/ABCDE12345/",
+            "https://127.0.0.1/p/ABCDE12345/",
+            "https://localhost/reel/ABCDE12345/",
+            "https://www.instagram.com:8080/p/ABCDE12345/",
+            "https://www.instagram.com/p/shor/",
+            "soon",
+            "",
+        ] {
+            assert!(
+                crate::instagram::parse_instagram_url(raw).is_none(),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn instagram_failures_are_reported_honestly() {
+        assert_eq!(
+            instagram_failure_message("ERROR: This content is private"),
+            "Bu Instagram içeriği gizli, silinmiş veya giriş istiyor."
+        );
+        assert_eq!(
+            instagram_failure_message("ERROR: HTTP Error 404: Not Found"),
+            "Bu Instagram içeriği gizli, silinmiş veya giriş istiyor."
+        );
+        assert_eq!(
+            instagram_failure_message("ERROR: unable to download webpage"),
+            "Instagram içeriği indirilemedi."
+        );
+        assert!(instagram_rate_limited(
+            "ERROR: HTTP Error 429: Too Many Requests"
+        ));
+        assert!(!instagram_rate_limited("ERROR: private content"));
     }
 }

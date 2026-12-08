@@ -6,11 +6,11 @@ Turkify is a personal music app for searching songs, managing likes and playlist
 
 Keep the application folder somewhere permanent where your account can write files.
 
-Quick setup: double-click `install_requirements.bat`. It checks Node.js 22+, Python 3.12+, the Python tools (yt-dlp, spotdl, spotapi), FFmpeg, Deno and the WebView2 Runtime, installs whatever is missing and offers to open Turkify when it finishes. The Node.js installer asks for administrator approval; everything else installs for your account only. FFmpeg and Deno go to `%USERPROFILE%\.spotdl`, where Turkify looks for them first. Every download is a pinned version checked against its SHA-256 hash. It is safe to run again: tools that are already present are left alone and only yt-dlp is updated.
+Quick setup: double-click `install_requirements.bat`. It checks Node.js 20.9+ (22+ recommended), Python 3.12+, the Python tools (yt-dlp, spotdl, spotapi), FFmpeg, Deno and the WebView2 Runtime, and installs whatever is missing except WebView2: the browser version does not need it, and the native shell reports it if absent. The Node.js installer asks for administrator approval; everything else installs for your account only. FFmpeg and Deno go to `%USERPROFILE%\.spotdl`, where Turkify looks for them first. Every download is a pinned version checked against its SHA-256 hash. It is safe to run again: tools that are already present are left alone and only yt-dlp is updated.
 
 To set it up by hand instead:
 
-1. Install [Node.js](https://nodejs.org) 22 or newer.
+1. Install [Node.js](https://nodejs.org) 20.9 or newer (22+ recommended).
 2. Install [Python](https://www.python.org/downloads/windows/) 3.12 or newer and select `Add python.exe to PATH` during installation.
 3. Install the Python tools:
 

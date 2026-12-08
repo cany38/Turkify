@@ -146,11 +146,11 @@ test("only the desktop shell is an update host", () => {
   expect(readDesktopMarker(null)).toBeNull();
 });
 
-test("the Windows package ships version 1.6.0", () => {
+test("the Windows package ships version 1.6.1", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, DESKTOP_APPS[0], "package.json"), "utf8")) as {
     version?: string;
   };
-  expect(pkg.version).toBe("1.6.0");
+  expect(pkg.version).toBe("1.6.1");
 });
 
 test("every desktop package ships the updater", () => {

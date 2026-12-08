@@ -43,9 +43,10 @@ export interface SearchSources {
   youtube: boolean;
   spotify: boolean;
   youtubeLink: boolean;
+  instagramLink: boolean;
 }
 
-export const DEFAULT_SEARCH_SOURCES: SearchSources = { local: true, youtube: true, spotify: true, youtubeLink: false };
+export const DEFAULT_SEARCH_SOURCES: SearchSources = { local: true, youtube: true, spotify: true, youtubeLink: false, instagramLink: false };
 
 /** A stored source set: one per search mode, plus Discover's own. */
 export type SearchSourceScope = SearchMode | "discover";
@@ -58,7 +59,7 @@ export function readStoredSearchSources(scope: SearchSourceScope): SearchSources
     const stored = JSON.parse(window.localStorage.getItem(searchSourcesKey(scope)) ?? "null") as Partial<SearchSources> | null;
     const pick = (key: keyof SearchSources) =>
       typeof stored?.[key] === "boolean" ? (stored[key] as boolean) : DEFAULT_SEARCH_SOURCES[key];
-    return { local: pick("local"), youtube: pick("youtube"), spotify: pick("spotify"), youtubeLink: pick("youtubeLink") };
+    return { local: pick("local"), youtube: pick("youtube"), spotify: pick("spotify"), youtubeLink: pick("youtubeLink"), instagramLink: pick("instagramLink") };
   } catch {
     return DEFAULT_SEARCH_SOURCES;
   }

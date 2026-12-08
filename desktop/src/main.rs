@@ -9,6 +9,8 @@ mod download_coordinator;
 mod download_support;
 mod file_lock;
 #[cfg(windows)]
+mod instagram;
+mod instagram_api;
 mod job;
 mod library;
 mod library_write;

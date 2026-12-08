@@ -29,8 +29,12 @@ test("a page opened from a scrolled one starts at the top", async ({ page }) => 
   // The wheel needs a position over the content; at the default corner it
   // lands on chrome that does not scroll.
   await page.mouse.move(200, 400);
-  await page.mouse.wheel(0, 2500);
-  await expect.poll(() => offset(page), { timeout: 10_000 }).toBeGreaterThan(100);
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, 2500);
+      return offset(page);
+    }, { timeout: 10_000 })
+    .toBeGreaterThan(100);
 
   // Every other tab in the bottom bar must open at its own top.
   const count = await tabs.count();

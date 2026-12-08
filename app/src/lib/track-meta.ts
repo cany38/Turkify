@@ -21,7 +21,7 @@ export interface TrackMetaEntry {
   title: string;
   artist: string;
   album: string;
-  origin?: "spotify" | "youtube";
+  origin?: "spotify" | "youtube" | "instagram";
   coverFile?: string;
   /**
    * Id of the search record it was downloaded from (`youtube-<videoId>`,
@@ -84,7 +84,7 @@ export function isMetaEntry(value: unknown): value is TrackMetaEntry {
   if (typeof value.title !== "string") return false;
   if (typeof value.artist !== "string") return false;
   if (typeof value.album !== "string") return false;
-  if (value.origin !== undefined && value.origin !== "spotify" && value.origin !== "youtube") {
+  if (value.origin !== undefined && value.origin !== "spotify" && value.origin !== "youtube" && value.origin !== "instagram") {
     return false;
   }
   if (value.coverFile !== undefined && !isSafeCoverFileName(value.coverFile)) return false;

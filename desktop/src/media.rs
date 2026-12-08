@@ -206,7 +206,7 @@ pub fn is_meta_entry(value: &Value) -> bool {
     if record.get("origin").is_some_and(|value| {
         value
             .as_str()
-            .map(|origin| !matches!(origin, "spotify" | "youtube"))
+            .map(|origin| !matches!(origin, "spotify" | "youtube" | "instagram"))
             .unwrap_or(true)
     }) {
         return false;

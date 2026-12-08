@@ -624,6 +624,7 @@ export interface Messages {
     badgeYoutube: string;
     badgePodcast: string;
     youtubeLink: string;
+    instagramLink: string;
     dismissError: string;
     downloadQuality: string;
     audioOnly: string;
@@ -1256,7 +1257,8 @@ const TR: Messages = {
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
     badgePodcast: "Video",
-    youtubeLink: "YouTube bağlantısı",
+    youtubeLink: "YouTube Link",
+    instagramLink: "Instagram Link",
     dismissError: "Kapat",
     downloadQuality: "Kalite seç",
     audioOnly: "Sadece ses",
@@ -1898,7 +1900,8 @@ const EN: Messages = {
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
     badgePodcast: "Video",
-    youtubeLink: "YouTube link",
+    youtubeLink: "YouTube Link",
+    instagramLink: "Instagram Link",
     dismissError: "Dismiss",
     downloadQuality: "Choose quality",
     audioOnly: "Audio only",
@@ -2525,7 +2528,8 @@ const AZ: Messages = {
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
     badgePodcast: "Video",
-    youtubeLink: "YouTube keçidi",
+    youtubeLink: "YouTube Link",
+    instagramLink: "Instagram Link",
     dismissError: "Bağla",
     downloadQuality: "Keyfiyyət seç",
     audioOnly: "Yalnız səs",
@@ -2640,7 +2644,9 @@ for (const locale of ["tr", "en", "az"]) {
   Object.assign(MESSAGES[locale].settings, extra.settings);
   Object.assign(MESSAGES[locale].wrapped, extra.wrapped);
   Object.assign(MESSAGES[locale].remixExport, extra.remixExport);
-  Object.assign(MESSAGES[locale].updates, extra.updates);
+  // The desktop updater has its own Windows contract. The extra bundle also
+  // carries mobile/manual-install update copy; applying it here replaced the
+  // desktop strings and broke the updater UI, so keep the base updates copy.
   if (extra.externalSearch) Object.assign(MESSAGES[locale].externalSearch, extra.externalSearch);
   if (extra.playlistPanel) Object.assign(MESSAGES[locale].playlistPanel, extra.playlistPanel);
   if (extra.download) Object.assign(MESSAGES[locale].download, extra.download);

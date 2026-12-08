@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { killByPurpose } from "../../../lib/child-processes";
 import { isStreamUrlExpired } from "../../../lib/external-audio";
+import { isAllowedInstagramMediaUrl, isPrivateOrLocalHost } from "../../../lib/instagram-link";
 import {
   forgetStreamUrl,
   readStreamTarget,
@@ -57,13 +58,44 @@ export async function GET(request: NextRequest) {
 
   // Pass Range upward verbatim; seeking works because of it.
   const range = request.headers.get("range");
+  const fetchUpstream = (url: string) => fetch(url, {
+    headers: range ? { Range: range } : {},
+    cache: "no-store",
+    signal: request.signal,
+    redirect: spec.value.source === "instagram" ? "manual" : "follow",
+  });
   let upstream: Response;
   try {
-    upstream = await fetch(outcome.url, {
-      headers: range ? { Range: range } : {},
-      cache: "no-store",
-      signal: request.signal,
-    });
+    if (spec.value.source !== "instagram") {
+      upstream = await fetchUpstream(outcome.url);
+    } else {
+      let mediaUrl = outcome.url;
+      let resolved: Response | null = null;
+      for (let hop = 0; hop <= 3; hop += 1) {
+        if (!isAllowedInstagramMediaUrl(mediaUrl)) {
+          return NextResponse.json({ error: "Güvenli olmayan medya adresi." }, { status: 502 });
+        }
+        const host = new URL(mediaUrl).hostname;
+        if (isPrivateOrLocalHost(host)) {
+          return NextResponse.json({ error: "Güvenli olmayan medya adresi." }, { status: 502 });
+        }
+        const response = await fetchUpstream(mediaUrl);
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get("location");
+          if (!location) {
+            return NextResponse.json({ error: "Ses kaynağı yanıt vermedi." }, { status: 502 });
+          }
+          mediaUrl = new URL(location, mediaUrl).toString();
+          continue;
+        }
+        resolved = response;
+        break;
+      }
+      if (!resolved) {
+        return NextResponse.json({ error: "Ses kaynağı yanıt vermedi." }, { status: 502 });
+      }
+      upstream = resolved;
+    }
   } catch (err) {
     // The address may be stale; drop the cache so the next attempt re-resolves.
     forgetStreamUrl(spec.value.cacheKey);

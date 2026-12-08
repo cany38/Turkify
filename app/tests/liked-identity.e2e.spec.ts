@@ -40,11 +40,15 @@ test("home and local search share the complete external like state", async ({
 
   await page.route("**/api/library", async (route) => {
     if (route.request().method() === "PUT") {
-      savedStates.push(route.request().postDataJSON().state as LibraryState);
-      await route.fulfill({ status: 200, json: { ok: true } });
+      const body = route.request().postDataJSON() as { state?: LibraryState };
+      savedStates.push(body.state as LibraryState);
+      await route.fulfill({
+        status: 200,
+        json: { state: body.state, revision: 2, exists: true },
+      });
       return;
     }
-    await route.fulfill({ status: 200, json: { state } });
+    await route.fulfill({ status: 200, json: { state, revision: 1, exists: true } });
   });
   await page.route("**/api/media/list", (route) =>
     route.fulfill({

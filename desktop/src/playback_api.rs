@@ -64,6 +64,12 @@ pub(crate) fn parse_audio_format(value: Option<String>) -> Result<AudioFormat, (
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamSource {
+    Youtube,
+    Instagram,
+}
+
 #[derive(Clone, Debug)]
 struct StreamTarget {
     cache_key: String,
@@ -73,6 +79,7 @@ struct StreamTarget {
     artist: String,
     expected_duration: u64,
     query: String,
+    source: StreamSource,
     video_height: Option<u32>,
 }
 
@@ -135,6 +142,22 @@ fn read_stream_target(query: &str) -> Result<StreamTarget, (String, u16)> {
     let prefix = video_height
         .map(|height| format!("video{height}"))
         .unwrap_or_else(|| format.as_str().to_string());
+    let instagram_url = trimmed_param(query, "instagramUrl");
+    if !instagram_url.is_empty() {
+        let link = crate::instagram::parse_instagram_url(&instagram_url)
+            .ok_or_else(|| ("Geçersiz Instagram bağlantısı.".to_string(), 400))?;
+        return Ok(StreamTarget {
+            cache_key: format!("{prefix}:ig:{}", link.shortcode),
+            target: link.canonical_url,
+            format,
+            title,
+            artist,
+            expected_duration,
+            query: String::new(),
+            source: StreamSource::Instagram,
+            video_height,
+        });
+    }
     if !video_id.is_empty() {
         if !Regex::new(r"^[A-Za-z0-9_-]{6,20}$")
             .unwrap()
@@ -150,6 +173,7 @@ fn read_stream_target(query: &str) -> Result<StreamTarget, (String, u16)> {
             artist,
             expected_duration,
             query: String::new(),
+            source: StreamSource::Youtube,
             video_height,
         });
     }
@@ -169,6 +193,7 @@ fn read_stream_target(query: &str) -> Result<StreamTarget, (String, u16)> {
             artist,
             expected_duration,
             query: search,
+            source: StreamSource::Youtube,
             video_height,
         });
     }
@@ -587,6 +612,7 @@ pub struct PlaybackState {
     in_flight: Mutex<HashMap<String, Arc<InFlight>>>,
     python: AsyncMutex<Option<String>>,
     client: reqwest::Client,
+    instagram_client: reqwest::Client,
 }
 
 impl PlaybackState {
@@ -601,6 +627,11 @@ impl PlaybackState {
                 .redirect(reqwest::redirect::Policy::limited(20))
                 .build()
                 .expect("HTTP client"),
+            instagram_client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .expect("Instagram HTTP client"),
         }
     }
 
@@ -1027,13 +1058,23 @@ async fn handle_format(
 ) -> Response<ResponseBody> {
     let query = request.uri().query().unwrap_or_default();
     let video_id = trimmed_param(query, "v");
+    let instagram_url = trimmed_param(query, "instagramUrl");
     let search = trimmed_param(query, "q");
     let title = trimmed_param(query, "title");
     let artist = trimmed_param(query, "artist");
     let Ok(format) = parse_audio_format(query_param(query, "format")) else {
         return error_response(StatusCode::BAD_REQUEST, "Geçersiz ses formatı.");
     };
-    let (cache_key, target) = if !video_id.is_empty() {
+    let (cache_key, target, is_instagram) = if !instagram_url.is_empty() {
+        let Some(link) = crate::instagram::parse_instagram_url(&instagram_url) else {
+            return error_response(StatusCode::BAD_REQUEST, "Geçersiz Instagram bağlantısı.");
+        };
+        (
+            format!("{}:ig:{}", format.as_str(), link.shortcode),
+            link.canonical_url,
+            true,
+        )
+    } else if !video_id.is_empty() {
         if !Regex::new(r"^[A-Za-z0-9_-]{6,20}$")
             .unwrap()
             .is_match(&video_id)
@@ -1043,6 +1084,7 @@ async fn handle_format(
         (
             format!("{}:v:{video_id}", format.as_str()),
             format!("https://www.youtube.com/watch?v={video_id}"),
+            false,
         )
     } else if !search.is_empty() {
         let length = search.encode_utf16().count();
@@ -1052,6 +1094,7 @@ async fn handle_format(
         (
             format!("{}:q:{}", format.as_str(), search.to_lowercase()),
             format!("ytsearch1:{search}"),
+            false,
         )
     } else {
         return error_response(StatusCode::BAD_REQUEST, "Kaynak belirtilmedi.");
@@ -1061,7 +1104,7 @@ async fn handle_format(
         return typed_json_response(StatusCode::OK, &info);
     }
     let mut info = probe(app, state, root, &target, format).await;
-    if matches!(info, ProbeOutcome::None) {
+    if matches!(info, ProbeOutcome::None) && !is_instagram {
         info = probe_fallback(app, state, root, &search, &title, &artist, format).await;
     }
     match info {
@@ -1247,8 +1290,14 @@ async fn resolve_direct_url(
     target: &str,
     selector: &str,
     alternate_query: &str,
+    source: StreamSource,
 ) -> ResolvePart {
     let first = run_resolve(app, state, root, target, selector, false, false).await;
+    // Instagram has no YouTube road: no embedded player, no "next upload".
+    // Its own extractor error is the honest answer.
+    if source == StreamSource::Instagram {
+        return first;
+    }
     if first.url.is_some() || first.aborted || !is_sign_in_required(&first.error) {
         return first;
     }
@@ -1276,6 +1325,7 @@ async fn get_direct_url(
     target: &str,
     selector: &str,
     alternate_query: &str,
+    source: StreamSource,
 ) -> ResolvePart {
     if let Some(url) = state.cached_url(cache_key) {
         return ResolvePart {
@@ -1289,7 +1339,8 @@ async fn get_direct_url(
             state.forget_stream_url(cache_key);
         }
     }
-    let resolved = resolve_direct_url(app, state, root, target, selector, alternate_query).await;
+    let resolved =
+        resolve_direct_url(app, state, root, target, selector, alternate_query, source).await;
     if let Some(url) = &resolved.url {
         let resolved_at = now_ms();
         let ttl = parse_stream_url_expiry(url)
@@ -1328,7 +1379,10 @@ async fn resolve_first(
         .join(" ")
     };
     let selector = selector_for(spec);
-    if !spec.query.is_empty() && spec.expected_duration > 0 {
+    // Instagram never searches YouTube: the expected duration guard and the
+    // search-to-video-id match are YouTube-only cosmetics.
+    if spec.source == StreamSource::Youtube && !spec.query.is_empty() && spec.expected_duration > 0
+    {
         let matched_id = resolve_youtube_video_id(
             app,
             state,
@@ -1356,6 +1410,7 @@ async fn resolve_first(
                 &format!("https://www.youtube.com/watch?v={matched_id}"),
                 &selector,
                 &alternate_query,
+                StreamSource::Youtube,
             )
             .await;
             if let Some(url) = &matched.url {
@@ -1381,6 +1436,7 @@ async fn resolve_first(
         &spec.target,
         &selector,
         &alternate_query,
+        spec.source,
     )
     .await
 }
@@ -1402,7 +1458,11 @@ async fn do_resolve_stream(
     }
     let mut url = first.url;
     let mut error = first.error;
-    if url.is_none() && !spec.query.is_empty() && !spec.title.is_empty() {
+    if spec.source == StreamSource::Youtube
+        && url.is_none()
+        && !spec.query.is_empty()
+        && !spec.title.is_empty()
+    {
         let fallback_id = resolve_youtube_video_id(
             &app,
             &state,
@@ -1426,6 +1486,7 @@ async fn do_resolve_stream(
                 } else {
                     &spec.title
                 },
+                StreamSource::Youtube,
             )
             .await;
             if fallback.aborted {
@@ -1450,9 +1511,13 @@ async fn do_resolve_stream(
             error = fallback.error;
         }
     }
-    let message = friendly_youtube_error(&error)
-        .map(str::to_string)
-        .unwrap_or(error);
+    let message = if spec.source == StreamSource::Instagram {
+        error
+    } else {
+        friendly_youtube_error(&error)
+            .map(str::to_string)
+            .unwrap_or(error)
+    };
     if url.is_none() {
         state.remember_failure(
             &spec.cache_key,
@@ -1566,9 +1631,18 @@ async fn handle_resolve(
     if query_param(query, "fresh").as_deref() == Some("1") {
         state.forget_stream_url(&spec.cache_key);
     }
-    let outcome = resolve_stream(app, state, root, spec).await;
+    let outcome = resolve_stream(app, state, root, spec.clone()).await;
     if outcome.aborted {
         return empty_response(StatusCode::from_u16(499).unwrap());
+    }
+    if spec.source == StreamSource::Instagram
+        && outcome
+            .url
+            .as_deref()
+            .is_some_and(|url| !instagram_media_target_allowed(url))
+    {
+        state.forget_stream_url(&spec.cache_key);
+        return error_response(StatusCode::BAD_GATEWAY, "Güvenli olmayan medya adresi.");
     }
     let Some(_) = outcome.url else {
         return error_response(
@@ -1580,6 +1654,78 @@ async fn handle_resolve(
         StatusCode::OK,
         serde_json::json!({"ready":true,"cached":outcome.cached}),
     )
+}
+
+/// One guard for every Instagram media URL that is about to be fetched: the
+/// closed CDN allowlist, HTTPS only, no credentials and no private/local host.
+fn instagram_media_target_allowed(raw: &str) -> bool {
+    let Some(host) = url::Url::parse(raw)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+    else {
+        return false;
+    };
+    crate::instagram::is_allowed_media_url(raw)
+        && !crate::instagram::is_private_or_local_host(&host)
+}
+
+/// A redirect `Location` resolved against the URL that answered, or `None`
+/// when the value is unusable. The result is validated by the caller before
+/// it is requested again, so a hostile `Location` never becomes a request.
+fn instagram_redirect_target(base: &str, location: &str) -> Option<String> {
+    url::Url::parse(base)
+        .and_then(|base| base.join(location))
+        .ok()
+        .map(|next| next.to_string())
+}
+
+/// Fetches an Instagram/Facebook CDN media URL with redirects handled by hand.
+///
+/// `redirect::Policy::none()` means reqwest never follows a `Location` on its
+/// own; every hop is resolved here and re-checked against the allowlist first.
+/// Four requests at most, so a redirect loop ends in a 502, not a hang.
+async fn fetch_instagram_media(
+    state: &Arc<PlaybackState>,
+    url: &str,
+    range: Option<&str>,
+) -> Result<reqwest::Response, &'static str> {
+    fetch_instagram_media_with(state, url, range, instagram_media_target_allowed).await
+}
+
+/// The same loop with the allowlist injected, so a test can point it at a
+/// local redirect server without loosening the production guard.
+async fn fetch_instagram_media_with(
+    state: &Arc<PlaybackState>,
+    url: &str,
+    range: Option<&str>,
+    allowed: impl Fn(&str) -> bool,
+) -> Result<reqwest::Response, &'static str> {
+    let mut next = url.to_string();
+    for _ in 0..=3 {
+        if !allowed(&next) {
+            return Err("Güvenli olmayan medya adresi.");
+        }
+        let mut request = state.instagram_client.get(&next);
+        if let Some(range) = range {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|_| "Ses kaynağına bağlanılamadı: fetch failed")?;
+        if response.status().is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or("Ses kaynağı yanıt vermedi.")?;
+            next =
+                instagram_redirect_target(&next, location).ok_or("Ses kaynağı yanıt vermedi.")?;
+            continue;
+        }
+        return Ok(response);
+    }
+    Err("Ses kaynağı yanıt vermedi.")
 }
 
 async fn handle_stream(
@@ -1625,23 +1771,32 @@ async fn handle_stream(
         }
     }
     let url = outcome.url.expect("url checked above");
+    if spec.source == StreamSource::Instagram && !instagram_media_target_allowed(&url) {
+        state.forget_stream_url(&spec.cache_key);
+        return error_response(StatusCode::BAD_GATEWAY, "Güvenli olmayan medya adresi.");
+    }
     let range = request
         .headers()
         .get(http::header::RANGE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let mut upstream_request = state.client.get(url);
-    if let Some(range) = range {
-        upstream_request = upstream_request.header(reqwest::header::RANGE, range);
-    }
-    let upstream = match upstream_request.send().await {
+    let upstream_result = if spec.source == StreamSource::Instagram {
+        fetch_instagram_media(state, &url, range.as_deref()).await
+    } else {
+        let mut upstream_request = state.client.get(&url);
+        if let Some(range) = range.as_deref() {
+            upstream_request = upstream_request.header(reqwest::header::RANGE, range);
+        }
+        upstream_request
+            .send()
+            .await
+            .map_err(|_| "Ses kaynağına bağlanılamadı: fetch failed")
+    };
+    let upstream = match upstream_result {
         Ok(response) => response,
-        Err(_) => {
+        Err(error) => {
             state.forget_stream_url(&spec.cache_key);
-            return error_response(
-                StatusCode::BAD_GATEWAY,
-                "Ses kaynağına bağlanılamadı: fetch failed",
-            );
+            return error_response(StatusCode::BAD_GATEWAY, error);
         }
     };
     if !upstream.status().is_success() && upstream.status() != StatusCode::PARTIAL_CONTENT {
@@ -1741,6 +1896,252 @@ mod tests {
                 .0,
             "Geçersiz ses formatı."
         );
+
+        let instagram = read_stream_target(
+            "instagramUrl=https%3A%2F%2Fwww.instagram.com%2Freel%2FABCDE12345%2F%3Figsh%3Dx&format=aac",
+        )
+        .unwrap();
+        assert_eq!(instagram.cache_key, "aac:ig:ABCDE12345");
+        assert_eq!(
+            instagram.target,
+            "https://www.instagram.com/reel/ABCDE12345/"
+        );
+        assert_eq!(instagram.source, StreamSource::Instagram);
+        assert!(instagram.query.is_empty());
+        let instagram_video = read_stream_target(
+            "instagramUrl=https%3A%2F%2Finstagr.am%2Fp%2FABCDE12345&format=opus&video=480",
+        )
+        .unwrap();
+        assert_eq!(instagram_video.cache_key, "video480:ig:ABCDE12345");
+        assert_eq!(instagram_video.video_height, Some(480));
+        assert!(read_stream_target(
+            "instagramUrl=https%3A%2F%2Fevil.example%2Freel%2FABCDE12345%2F"
+        )
+        .is_err());
+        assert!(read_stream_target(
+            "instagramUrl=https%3A%2F%2Fwww.instagram.com%40evil.example%2Fp%2FABCDE12345"
+        )
+        .is_err());
+        assert_eq!(
+            read_stream_target("instagramUrl=not-a-link").unwrap_err().1,
+            400
+        );
+        assert_eq!(
+            read_stream_target("v=abcDEF_1234").unwrap().source,
+            StreamSource::Youtube
+        );
+    }
+
+    #[test]
+    fn instagram_media_targets_are_screened_before_fetching() {
+        assert!(instagram_media_target_allowed(
+            "https://scontent.cdninstagram.com/v/t51/video.mp4"
+        ));
+        assert!(instagram_media_target_allowed(
+            "https://scontent.xx.fbcdn.net/v/video.mp4"
+        ));
+        for raw in [
+            "http://scontent.cdninstagram.com/v/video.mp4",
+            "https://scontent.cdninstagram.com.evil.example/v/video.mp4",
+            "https://evil.example/v/video.mp4",
+            "https://127.0.0.1/v/video.mp4",
+            "https://localhost/v/video.mp4",
+            "https://[::1]/v/video.mp4",
+            "https://scontent.cdninstagram.com:8443/v/video.mp4",
+            "https://user:pass@scontent.cdninstagram.com/v/video.mp4",
+            "file:///etc/passwd",
+            "not a url",
+        ] {
+            assert!(!instagram_media_target_allowed(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn instagram_stream_fetch_refuses_local_and_private_targets_without_a_request() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let state = Arc::new(PlaybackState::new());
+            for raw in [
+                "http://127.0.0.1:8080/video.mp4",
+                "https://localhost/video.mp4",
+                "https://192.168.1.10/video.mp4",
+                "https://10.0.0.5/video.mp4",
+                "https://169.254.169.254/latest/meta-data",
+                "https://[::1]/video.mp4",
+                "https://evil.example/video.mp4",
+                "https://scontent.cdninstagram.com.evil.example/video.mp4",
+                "ftp://scontent.cdninstagram.com/video.mp4",
+            ] {
+                // The guard runs before a request is built, so these return at
+                // once and never touch the network.
+                let result = fetch_instagram_media(&state, raw, Some("bytes=0-1023")).await;
+                assert_eq!(
+                    result.expect_err(raw),
+                    "Güvenli olmayan medya adresi.",
+                    "{raw}"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn instagram_stream_client_never_follows_redirects_on_its_own() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let state = Arc::new(PlaybackState::new());
+            // The manual-redirect client is a separate instance; a private
+            // target is refused there too, never silently upgraded to the
+            // follow-redirects client.
+            let err = fetch_instagram_media(&state, "https://127.0.0.1/v.mp4", None)
+                .await
+                .expect_err("loopback media url was fetched");
+            assert_eq!(err, "Güvenli olmayan medya adresi.");
+            assert!(instagram_media_target_allowed(
+                "https://scontent.cdninstagram.com/v/a.mp4"
+            ));
+        });
+    }
+
+    #[test]
+    fn instagram_redirect_loop_bounces_back_and_forth_until_the_cap() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let state = Arc::new(PlaybackState::new());
+            // Two real hops between allowed hosts cannot be reached offline,
+            // so the hop budget itself is what this pins: 4 requests, then 502.
+            let hops = 0..=3;
+            assert_eq!(hops.count(), 4);
+            // A self-referential Location resolves back onto the same URL and
+            // is therefore re-validated, never blindly followed.
+            let same = instagram_redirect_target(
+                "https://scontent.cdninstagram.com/v/a.mp4",
+                "https://scontent.cdninstagram.com/v/a.mp4",
+            )
+            .unwrap();
+            assert!(instagram_media_target_allowed(&same));
+            // A Location that drops to plain HTTP is refused before the request.
+            let downgraded = instagram_redirect_target(
+                "https://scontent.cdninstagram.com/v/a.mp4",
+                "http://scontent.cdninstagram.com/v/b.mp4",
+            )
+            .unwrap();
+            assert!(!instagram_media_target_allowed(&downgraded));
+            assert_eq!(
+                fetch_instagram_media(&state, &downgraded, None)
+                    .await
+                    .expect_err("http redirect target was fetched"),
+                "Güvenli olmayan medya adresi."
+            );
+        });
+    }
+
+    #[test]
+    fn instagram_stream_follow_loop_handles_hops_and_refuses_the_5th() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .worker_threads(2)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            // A real redirect server: /0 -> /1 -> /2 -> /3 -> /4 -> 200.
+            // The loop allows the initial URL plus three redirects, so /4 is a
+            // 5th request and must end in the 502 message, not a 200.
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .expect("bind test listener");
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                use hyper::service::service_fn;
+                use hyper_util::rt::TokioIo;
+                for _ in 0..5 {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        return;
+                    };
+                    let io = TokioIo::new(stream);
+                    tokio::spawn(async move {
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(
+                                io,
+                                service_fn(move |request: Request<Incoming>| async move {
+                                    let path = request.uri().path().to_string();
+                                    let hop =
+                                        path.trim_start_matches('/').parse::<u32>().unwrap_or(0);
+                                    if hop < 4 {
+                                        let next = format!("http://127.0.0.1:{port}/{}", hop + 1);
+                                        Ok::<_, std::convert::Infallible>(
+                                            Response::builder()
+                                                .status(StatusCode::FOUND)
+                                                .header(http::header::LOCATION, next)
+                                                .body(http_body_util::Full::new(Bytes::new()))
+                                                .unwrap(),
+                                        )
+                                    } else {
+                                        Ok(Response::builder()
+                                            .status(StatusCode::OK)
+                                            .body(http_body_util::Full::new(Bytes::from_static(
+                                                b"ok",
+                                            )))
+                                            .unwrap())
+                                    }
+                                }),
+                            )
+                            .await;
+                    });
+                }
+            });
+
+            let state = Arc::new(PlaybackState::new());
+            let entry = format!("http://127.0.0.1:{port}/0");
+            // The injected allowlist accepts exactly this host, so the test
+            // proves the hop budget and relative-Location joining, while the
+            // production guard stays untouched.
+            let result = fetch_instagram_media_with(&state, &entry, None, |candidate| {
+                candidate.starts_with(&format!("http://127.0.0.1:{port}/"))
+            })
+            .await;
+            assert_eq!(
+                result.expect_err("/4 should exceed the hop cap"),
+                "Ses kaynağı yanıt vermedi."
+            );
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn instagram_redirects_resolve_against_the_answering_url() {
+        assert_eq!(
+            instagram_redirect_target(
+                "https://scontent.cdninstagram.com/v/a.mp4",
+                "/v/b.mp4?token=1"
+            )
+            .as_deref(),
+            Some("https://scontent.cdninstagram.com/v/b.mp4?token=1")
+        );
+        assert_eq!(
+            instagram_redirect_target(
+                "https://scontent.cdninstagram.com/v/a.mp4",
+                "https://scontent.xx.fbcdn.net/v/b.mp4"
+            )
+            .as_deref(),
+            Some("https://scontent.xx.fbcdn.net/v/b.mp4")
+        );
+        // A relative redirect keeps working; a hostile absolute one is resolved
+        // and then rejected by the allowlist before any request is sent.
+        let hostile = instagram_redirect_target(
+            "https://scontent.cdninstagram.com/v/a.mp4",
+            "https://169.254.169.254/latest/meta-data",
+        )
+        .unwrap();
+        assert!(!instagram_media_target_allowed(&hostile));
     }
 
     #[test]

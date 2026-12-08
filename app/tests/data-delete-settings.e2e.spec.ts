@@ -1,13 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const COPY = {
+  // Accessible names mirror the localized settings.dataDelete* copy in i18n.ts.
   tr: {
     locale: "tr",
     nav: "Ayarlar",
     settingsHeading: "Ses formatı",
     dangerTitle: "Tehlikeli bölge",
     open: "Verileri sil",
-    cancel: "İptal",
+    dialogTitle: "Veriler silinsin mi?",
+    cancel: "Vazgeç",
     continue: "Devam et",
     confirm: "Onayla",
     deleting: "Siliniyor…",
@@ -18,6 +20,7 @@ const COPY = {
     settingsHeading: "Audio format",
     dangerTitle: "Danger zone",
     open: "Delete data",
+    dialogTitle: "Delete your data?",
     cancel: "Cancel",
     continue: "Continue",
     confirm: "Confirm",
@@ -29,7 +32,8 @@ const COPY = {
     settingsHeading: "Səs formatı",
     dangerTitle: "Təhlükəli zona",
     open: "Məlumatları sil",
-    cancel: "Ləğv et",
+    dialogTitle: "Məlumatlar silinsin?",
+    cancel: "İmtina",
     continue: "Davam et",
     confirm: "Təsdiqlə",
     deleting: "Silinir…",
@@ -78,6 +82,7 @@ test("destructive dialog traps focus, closes on Escape and restores its opener",
 
   const dialog = page.getByRole("dialog");
   const cancel = dialog.getByRole("button", { name: copy.cancel, exact: true });
+  await expect(dialog.getByRole("heading", { name: copy.dialogTitle, exact: true })).toBeVisible();
   await expect(cancel).toBeFocused();
   // The backdrop must not add a second, screen-reader-visible Cancel button.
   await expect(page.getByRole("button", { name: copy.cancel, exact: true })).toHaveCount(1);
@@ -141,7 +146,7 @@ for (const locale of ["en", "az"] as const) {
     await openDeleteDialog(page, copy);
 
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("heading", { name: copy.open, exact: true })).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: copy.dialogTitle, exact: true })).toBeVisible();
     await expect(dialog.getByRole("button", { name: copy.cancel, exact: true })).toBeVisible();
     await dialog.getByRole("button", { name: copy.continue, exact: true }).click();
     await expect(dialog.getByRole("button", { name: copy.confirm, exact: true })).toBeVisible();

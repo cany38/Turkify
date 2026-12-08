@@ -31,6 +31,19 @@ test("queue panel and player expose radio badges and notices", () => {
   }
 });
 
+test("YouTube Link and Search History seeds start a standalone radio context", () => {
+  const source = read("src/components/turkify-app.tsx").replace(/\r\n/g, "\n");
+  expect(source).toContain("onPlay={(track) => handlePlayExternal(track, true, `search:link:${track.id}`)}");
+  expect(source).toContain("onClick={() => handlePlayExternal(track, true, `search:recent:${track.id}`)}");
+
+  const start = source.indexOf("const handlePlayExternal = useCallback(");
+  const end = source.indexOf("const currentCatalogId", start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const handler = source.slice(start, end);
+  expect(handler).toContain("contextKey ?? `search:external:${track.id}`,\n        true,\n      );");
+});
+
 test("radio strings exist in every locale", () => {
   for (const locale of ["tr", "en", "az"] as const) {
     expect(MESSAGES[locale].player.smartOn).toBeTruthy();

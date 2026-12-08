@@ -80,7 +80,7 @@ export interface TransferManifestTrack {
   artist: string;
   album: string;
   duration: number;
-  origin?: "spotify" | "youtube";
+  origin?: "spotify" | "youtube" | "instagram";
   externalId?: string;
   libraryId?: string;
   previousFileNames?: string[];

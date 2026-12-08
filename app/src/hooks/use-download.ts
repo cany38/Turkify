@@ -151,6 +151,7 @@ export function useDownload(audioFormat: AudioFormat) {
       };
       if (track.duration > 0) payload.duration = String(Math.round(track.duration));
       if (track.source === "youtube") payload.videoId = track.videoId;
+      if (track.source === "instagram") payload.instagramUrl = track.externalUrl;
       if (isSpotify) {
         const rawId = (track as { id: string }).id;
         payload.spotifyId = rawId;

@@ -15,6 +15,7 @@ use tokio::sync::watch;
 
 use crate::codec_migration::handle_codec_migration_request;
 use crate::download_api::{handle_download_request, DownloadShared};
+use crate::instagram_api::handle_instagram_request;
 use crate::library::handle_library_request;
 use crate::library_write::handle_library_put;
 use crate::media::{handle_media_request, ResponseBody};
@@ -83,7 +84,7 @@ fn host_is_local(host: &str) -> bool {
             .unwrap_or(false)
 }
 
-fn needs_same_origin_gate(path: &str) -> bool {
+pub(crate) fn needs_same_origin_gate(path: &str) -> bool {
     const PATHS: &[&str] = &[
         "/api/stream",
         "/api/media",
@@ -96,6 +97,7 @@ fn needs_same_origin_gate(path: &str) -> bool {
         "/api/search",
         "/api/suggest",
         "/api/youtube",
+        "/api/instagram",
         "/api/spotify",
         "/api/device-keys",
         "/api/download-dir",
@@ -425,6 +427,17 @@ async fn handle_request(
         log_startup_response(&state, &method, &path, request_started, &response);
         return Ok(response);
     }
+    let instagram_route = matches!(
+        (request.method(), request.uri().path()),
+        (&Method::GET, "/api/instagram/link") | (&Method::GET, "/api/instagram/cover")
+    );
+    if instagram_route && rust_routes_enabled(&state.runtime) {
+        let response = handle_instagram_request(request, &state.app, &state.download.coordinator)
+            .await
+            .expect("Instagram route was matched before dispatch");
+        log_startup_response(&state, &method, &path, request_started, &response);
+        return Ok(response);
+    }
     let spotify_route = matches!(
         (request.method(), request.uri().path()),
         (&Method::GET, "/api/spotify/similar") | (&Method::POST, "/api/spotify/playlist")
@@ -666,6 +679,7 @@ const KNOWN_API_PATHS: &[&str] = &[
     "/api/search",
     "/api/suggest",
     "/api/youtube",
+    "/api/instagram",
     "/api/spotify",
     "/api/download",
     "/api/codec-migration",
@@ -682,7 +696,7 @@ const KNOWN_API_PATHS: &[&str] = &[
     "/api/app-handoff",
 ];
 
-fn known_api_path(path: &str) -> bool {
+pub(crate) fn known_api_path(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     KNOWN_API_PATHS
         .iter()
