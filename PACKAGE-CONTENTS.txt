@@ -1,8 +1,8 @@
-﻿Turkify Linux 1.5.7 — package contents
+﻿Turkify Linux 1.6.1 — package contents
 
 Runnable artifacts:
-  Turkify_1.5.7_amd64.AppImage
-  Turkify_1.5.7_amd64.deb
+  Turkify_1.6.1_amd64.AppImage
+  Turkify_1.6.1_amd64.deb
   app/turkify-desktop
   app/app/dist-desktop/                 static UI entry and assets
   app/app/public/                       public runtime assets
@@ -27,7 +27,7 @@ Runtime prerequisites:
   Wayland or X11 desktop (WSLg supported)
 
 AppImage on a system without FUSE:
-  ./Turkify_1.5.7_amd64.AppImage --appimage-extract-and-run
+  ./Turkify_1.6.1_amd64.AppImage --appimage-extract-and-run
   or install the FUSE 2 runtime (sudo apt install libfuse2t64).
 
 The portable desktop entry uses Icon=turkify. Setup.sh installs

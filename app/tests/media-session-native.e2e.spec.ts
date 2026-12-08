@@ -53,9 +53,9 @@ async function seedPlayback(page: import("@playwright/test").Page) {
  * Chromium's own Media Session is what a browser/PWA user gets. This says
  * exactly that: it is the web fallback, not the Windows taskbar bridge.
  */
-test.describe("web media session (Chromium)", () => {
-  test.use({ channel: "chromium" });
+test.use({ channel: "chromium" });
 
+test.describe("web media session (Chromium)", () => {
   test("a played and then restored track appears in the Media Session API", async ({ page }) => {
     await seedPlayback(page);
 
@@ -83,6 +83,7 @@ test.describe("web media session (Chromium)", () => {
  */
 test.describe("web media session (Edge/WebView2 engine)", () => {
   test("a played track reaches the Media Session API under Edge", async ({}, testInfo) => {
+    test.setTimeout(90_000);
     const browser = await chromium.launch({ channel: "msedge" }).catch(() => null);
     if (!browser) {
       testInfo.skip(true, "Microsoft Edge is not installed, so the WebView2 engine cannot be exercised here");

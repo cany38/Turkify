@@ -37,6 +37,7 @@ const SAME_ORIGIN_GET_PATHS = [
   "/api/search",
   "/api/suggest",
   "/api/youtube",
+  "/api/instagram",
   "/api/spotify",
   "/api/device-keys",
   "/api/download-dir",

@@ -76,7 +76,7 @@ export interface CodecMigrationFailure {
 export interface CodecMigrationTrack {
   libraryId: string;
   title: string;
-  origin: "spotify" | "youtube";
+  origin: "spotify" | "youtube" | "instagram";
   externalId: string;
   oldFileName: string;
   replacementFileName?: string;
@@ -106,7 +106,7 @@ export interface CodecMigrationJob {
 interface CodecMigrationDependencies {
   musicsDir: string;
   download(input: {
-    origin: "spotify" | "youtube";
+    origin: "spotify" | "youtube" | "instagram";
     externalId: string;
     title: string;
     format: AudioFormat;
@@ -192,7 +192,7 @@ function normalizeJob(value: unknown): CodecMigrationJob {
     if (
       !isSafeId(item.libraryId) ||
       typeof item.title !== "string" ||
-      (item.origin !== "spotify" && item.origin !== "youtube") ||
+      (item.origin !== "spotify" && item.origin !== "youtube" && item.origin !== "instagram") ||
       typeof item.externalId !== "string" ||
       !isSafeFileName(item.oldFileName) ||
       !validState

@@ -26,7 +26,7 @@ const STRINGS: Record<Locale, YoutubeLinkStrings> = {
   tr: {
     invalidLink: "Geçerli bir YouTube bağlantısı yapıştır.",
     fetchError: "YouTube bağlantısı okunamadı.",
-    inputLabel: "YouTube bağlantısı",
+    inputLabel: "YouTube Link",
     placeholder: "YouTube bağlantısını yapıştır",
     search: "Bul",
     searching: "Bulunuyor…",
@@ -35,7 +35,7 @@ const STRINGS: Record<Locale, YoutubeLinkStrings> = {
   en: {
     invalidLink: "Paste a valid YouTube link.",
     fetchError: "The YouTube link could not be read.",
-    inputLabel: "YouTube link",
+    inputLabel: "YouTube Link",
     placeholder: "Paste a YouTube link",
     search: "Find",
     searching: "Finding…",
@@ -44,7 +44,7 @@ const STRINGS: Record<Locale, YoutubeLinkStrings> = {
   az: {
     invalidLink: "Geçərli YouTube keçidi yapışdırın.",
     fetchError: "YouTube keçidi oxunmadı.",
-    inputLabel: "YouTube keçidi",
+    inputLabel: "YouTube Link",
     placeholder: "YouTube keçidini yapışdırın",
     search: "Tap",
     searching: "Axtarılır…",

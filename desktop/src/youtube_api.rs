@@ -1431,7 +1431,7 @@ fn parse_youtube_playlist_output(stdout: &str) -> RemoteResult<Value> {
 ///
 /// The documented prerequisite is `python3`; packaged tools ship a `python`
 /// wrapper; `TURKIFY_PYTHON` overrides both. The first one that spawns wins.
-fn python_candidates() -> Vec<String> {
+pub(crate) fn python_candidates() -> Vec<String> {
     if let Ok(command) = env::var("TURKIFY_PYTHON") {
         let command = command.trim().to_string();
         if !command.is_empty() {
@@ -1939,7 +1939,10 @@ mod tests {
         env::remove_var("TURKIFY_SCRIPTS_DIR");
         assert_eq!(
             script_path(&install, "youtube-playlist.py"),
-            install.join("app").join("scripts").join("youtube-playlist.py")
+            install
+                .join("app")
+                .join("scripts")
+                .join("youtube-playlist.py")
         );
         match previous {
             Some(value) => env::set_var("TURKIFY_SCRIPTS_DIR", value),

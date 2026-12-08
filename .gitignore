@@ -15,3 +15,8 @@ app/test-results/
 app/playwright-report/
 app/.pw-out/
 vendor/
+desktop/target/
+desktop/node_modules/
+desktop/payload/
+app/dist-desktop/
+.release-test/

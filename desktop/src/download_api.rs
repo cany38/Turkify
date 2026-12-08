@@ -507,6 +507,7 @@ async fn download_post(
             .to_string()
     };
     let video_id = text("videoId");
+    let instagram_url = text("instagramUrl");
     let spotify_id = text("spotifyId");
     let spotify_url = text("spotifyUrl");
     let query = text("query");
@@ -528,7 +529,17 @@ async fn download_post(
     let mut url = None;
     let mut use_yt_dlp = false;
     let mut external_id = None;
-    if source == "youtube" && !video_id.is_empty() {
+    if source == "instagram" {
+        if instagram_url.is_empty() {
+            return error(StatusCode::BAD_REQUEST, "Geçersiz Instagram bağlantısı.");
+        }
+        let Some(link) = crate::instagram::parse_instagram_url(&instagram_url) else {
+            return error(StatusCode::BAD_REQUEST, "Geçersiz Instagram bağlantısı.");
+        };
+        external_id = Some(format!("instagram-{}", link.shortcode));
+        url = Some(link.canonical_url);
+        use_yt_dlp = true;
+    } else if source == "youtube" && !video_id.is_empty() {
         if !regex::Regex::new(r"^[A-Za-z0-9_-]{6,20}$")
             .unwrap()
             .is_match(&video_id)
@@ -810,6 +821,7 @@ async fn perform_download(
     .await;
     if result.code != Some(0)
         && !result.aborted
+        && input.source != "instagram"
         && is_sign_in_required(&format!("{}\n{}", result.stdout, result.stderr))
     {
         result = run_yt_dlp(
@@ -826,6 +838,7 @@ async fn perform_download(
     }
     if result.code != Some(0)
         && !result.aborted
+        && input.source != "instagram"
         && is_age_restricted(&format!("{}\n{}", result.stdout, result.stderr))
     {
         let search = [input.title.as_str(), input.artist.as_str()]
@@ -915,6 +928,7 @@ async fn perform_download(
     }
     if result.code != Some(0)
         && !result.aborted
+        && input.source != "instagram"
         && youtube_enforcement_signal(&format!("{}\n{}", result.stdout, result.stderr))
     {
         shared.queue.pause_for(60_000);
@@ -963,6 +977,7 @@ async fn perform_download(
     }
     if result.code != Some(0)
         && !result.aborted
+        && input.source != "instagram"
         && youtube_enforcement_signal(&format!("{}\n{}", result.stdout, result.stderr))
     {
         shared.queue.pause_for(60_000);
@@ -999,8 +1014,10 @@ async fn perform_download(
             );
         }
         if find_first_media(&input.workdir, input.video_mode).is_none() {
-            if let Some(wall) = crate::playback_api::friendly_youtube_error(&output) {
-                return error(StatusCode::BAD_GATEWAY, wall);
+            if input.source != "instagram" {
+                if let Some(wall) = crate::playback_api::friendly_youtube_error(&output) {
+                    return error(StatusCode::BAD_GATEWAY, wall);
+                }
             }
             let combined = output
                 .chars()
@@ -1169,7 +1186,8 @@ async fn perform_download(
     }
     let library_id = uuid::Uuid::new_v4().to_string();
     let origin =
-        (input.source == "spotify" || input.source == "youtube").then_some(input.source.as_str());
+        (input.source == "spotify" || input.source == "youtube" || input.source == "instagram")
+            .then_some(input.source.as_str());
     if *guard.cancel.borrow() {
         let _ = fs::remove_file(&stored_path);
         return abort();
@@ -1443,9 +1461,8 @@ mod tests {
                 let first = queue.acquire(false, first_rx).await.unwrap();
                 let waiting_queue = queue.clone();
                 let (_second_tx, second_rx) = watch::channel(false);
-                let waiting = tokio::spawn(async move {
-                    waiting_queue.acquire(false, second_rx).await
-                });
+                let waiting =
+                    tokio::spawn(async move { waiting_queue.acquire(false, second_rx).await });
                 tokio::task::yield_now().await;
                 drop(first);
                 queue.state.lock().unwrap().last_finished = None;
@@ -1468,15 +1485,20 @@ mod tests {
         runtime.block_on(async {
             let payload = vec![b'a'; MAX_JSON_BODY_BYTES + 1];
             let body = http_body_util::Full::new(Bytes::from(payload));
-            let rejection = read_json_body(body).await.expect_err("oversized body accepted");
+            let rejection = read_json_body(body)
+                .await
+                .expect_err("oversized body accepted");
             assert_eq!(rejection.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
-            let ok_body = http_body_util::Full::new(Bytes::from_static(b"{\"progressId\":\"abc\"}"));
+            let ok_body =
+                http_body_util::Full::new(Bytes::from_static(b"{\"progressId\":\"abc\"}"));
             let parsed = read_json_body(ok_body).await.expect("small body rejected");
             assert_eq!(parsed["progressId"], json!("abc"));
 
             let broken = http_body_util::Full::new(Bytes::from_static(b"{not json"));
-            let rejection = read_json_body(broken).await.expect_err("broken json accepted");
+            let rejection = read_json_body(broken)
+                .await
+                .expect_err("broken json accepted");
             assert_eq!(rejection.status(), StatusCode::BAD_REQUEST);
         });
     }
