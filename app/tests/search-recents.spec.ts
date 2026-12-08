@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
 
 import {
-  clearSearchRecents,
-  pushSearchRecent,
   readSearchRecents,
   removeSearchRecent,
 } from "../src/lib/search-recents";

@@ -13,7 +13,7 @@ import {
 test.use({ channel: "chromium" });
 test.skip(!UPDATER_ENABLED, "this build ships without the updater");
 
-const NOTICE = { hasText: "Yeni sürüm hazır" } as const;
+const NOTICE = { hasText: "Güncelleme var" } as const;
 
 // The startup check and the notice must not reach past this machine.
 const externalByPage = new WeakMap<object, string[]>();
@@ -33,7 +33,7 @@ test("the startup check waits, announces once and the notice can be dismissed", 
   await page.goto(`${APP_URL}?update-check-now=1`);
   const notice = page.getByRole("status").filter(NOTICE);
   await expect(notice).toBeVisible({ timeout: 15_000 });
-  await expect(notice).toContainText("Turkify 1.1.0 yayınlandı.");
+  await expect(notice).toContainText("Turkify 1.1.0 çıktı.");
   expect(statusCalls()).toBe(1);
 
   // One check, not a poll.
@@ -51,7 +51,7 @@ test("the notice opens Settings and leaves the card on the same answer", async (
 
   const notice = page.getByRole("status").filter(NOTICE);
   await expect(notice).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: "Ayarlar'da gör" }).click();
+  await page.getByRole("button", { name: "Güncellemeye git" }).click();
 
   await expect(page.getByRole("heading", { name: "Güncellemeler", exact: true })).toBeVisible();
   await expect(notice).toHaveCount(0);

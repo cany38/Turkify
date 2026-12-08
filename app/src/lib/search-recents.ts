@@ -27,7 +27,7 @@ function cleanRecentString(value: unknown, max: number): string | undefined {
 function sanitizeSearchRecent(value: unknown): ExternalTrack | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const record = value as Record<string, unknown>;
-  if (record.source !== "spotify" && record.source !== "youtube") return undefined;
+  if (record.source !== "spotify" && record.source !== "youtube" && record.source !== "instagram") return undefined;
   const id = cleanRecentString(record.id, MAX_RECENT_ID_LENGTH);
   const title = cleanRecentString(record.title, MAX_RECENT_TEXT_LENGTH);
   const artist = cleanRecentString(record.artist, MAX_RECENT_TEXT_LENGTH);
@@ -49,6 +49,16 @@ function sanitizeSearchRecent(value: unknown): ExternalTrack | undefined {
     ...(record.podcast === true ? { podcast: true as const } : {}),
   };
   const externalUrl = cleanRecentString(record.externalUrl, MAX_RECENT_URL_LENGTH) ?? "";
+  if (record.source === "instagram") {
+    const shortcode = cleanRecentString(record.shortcode, MAX_RECENT_ID_LENGTH) ?? "";
+    if (!/^[A-Za-z0-9_-]{5,64}$/.test(shortcode)) return undefined;
+    return {
+      ...base,
+      source: "instagram",
+      shortcode,
+      externalUrl: externalUrl || `https://www.instagram.com/p/${shortcode}/`,
+    };
+  }
   if (record.source === "spotify") {
     const previewUrl =
       typeof record.previewUrl === "string"
@@ -56,8 +66,17 @@ function sanitizeSearchRecent(value: unknown): ExternalTrack | undefined {
         : null;
     return { ...base, source: "spotify", externalUrl, previewUrl };
   }
-  const videoId = cleanRecentString(record.videoId, MAX_RECENT_ID_LENGTH) ?? "";
-  return { ...base, source: "youtube", videoId, externalUrl };
+  const storedVideoId = cleanRecentString(record.videoId, MAX_RECENT_ID_LENGTH) ?? "";
+  // Older recents stored only the `youtube-<id>` record id. Repair those
+  // entries on read so playback and Search Radio both keep the exact video.
+  const idVideoId = /^youtube-([A-Za-z0-9_-]{6,20})$/.exec(id)?.[1] ?? "";
+  const videoId = storedVideoId || idVideoId;
+  return {
+    ...base,
+    source: "youtube",
+    videoId,
+    externalUrl: externalUrl || (videoId ? `https://www.youtube.com/watch?v=${videoId}` : ""),
+  };
 }
 
 export function readSearchRecents(): ExternalTrack[] {
@@ -119,4 +138,3 @@ export function clearSearchRecents(): void {
     // Quota full / access blocked: silently skip.
   }
 }
-

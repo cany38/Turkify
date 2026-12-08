@@ -36,6 +36,10 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(config['EnvironmentVariables']['TURKIFY_INSTANCE'], 'test-instance')
         self.assertEqual(config['EnvironmentVariables']['TURKIFY_PYTHON'], str(root / '.venv/bin/python3'))
 
+    def test_lan_readiness_probe_carries_pairing_cookie(self):
+        request = launcher.api_request('/api/server', 'lan-secret')
+        self.assertEqual(request.get_header('Cookie'), 'turkify_lan=lan-secret')
+
 
 if __name__ == '__main__':
     unittest.main()

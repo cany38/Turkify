@@ -16,6 +16,7 @@ use tokio::sync::watch;
 
 use crate::codec_migration::handle_codec_migration_request;
 use crate::download_api::{handle_download_request, DownloadShared};
+use crate::instagram_api::handle_instagram_request;
 use crate::library::handle_library_request;
 use crate::library_write::handle_library_put;
 use crate::media::{handle_media_request, ResponseBody};
@@ -27,10 +28,10 @@ use crate::remix_save::{handle_remix_save_request, RemixState};
 use crate::settings_api::{handle_settings_request, server_stop, SettingsState};
 use crate::share_gateway::{handle_lan_server, ShareGateway};
 use crate::spotify_api::{handle_spotify_request, SpotifyState};
-use crate::ui_vault::UiVault;
 use crate::transfer_api::handle_transfer_request;
 use crate::transfer_archive::handle_transfer_export_request;
 use crate::transfer_state::TransferState;
+use crate::ui_vault::UiVault;
 use crate::youtube_api::{handle_youtube_request, YoutubeState};
 
 const DEFAULT_RUST_ROUTES_ENABLED: bool = true;
@@ -84,7 +85,7 @@ fn host_is_local(host: &str) -> bool {
             .unwrap_or(false)
 }
 
-fn needs_same_origin_gate(path: &str) -> bool {
+pub(crate) fn needs_same_origin_gate(path: &str) -> bool {
     const PATHS: &[&str] = &[
         "/api/stream",
         "/api/media",
@@ -97,6 +98,7 @@ fn needs_same_origin_gate(path: &str) -> bool {
         "/api/search",
         "/api/suggest",
         "/api/youtube",
+        "/api/instagram",
         "/api/spotify",
         "/api/device-keys",
         "/api/download-dir",
@@ -115,7 +117,8 @@ fn needs_same_origin_gate(path: &str) -> bool {
         .any(|base| path == *base || path.starts_with(&format!("{base}/")))
 }
 
-fn text_rejection(text: &'static str) -> Response<ResponseBody> {    let mut response = Response::new(
+fn text_rejection(text: &'static str) -> Response<ResponseBody> {
+    let mut response = Response::new(
         Full::new(Bytes::from_static(text.as_bytes()))
             .map_err(|never| match never {})
             .boxed_unsync(),
@@ -380,10 +383,20 @@ async fn handle_request(
         return Ok(response);
     }
     if request.method() == Method::POST && request.uri().path() == "/api/ui/unlock" {
-        let body = request.into_body().collect().await.map(|body| body.to_bytes()).unwrap_or_default();
+        let body = request
+            .into_body()
+            .collect()
+            .await
+            .map(|body| body.to_bytes())
+            .unwrap_or_default();
         let key = serde_json::from_slice::<serde_json::Value>(&body)
             .ok()
-            .and_then(|value| value.get("keyBase64").and_then(|item| item.as_str()).map(str::to_string));
+            .and_then(|value| {
+                value
+                    .get("keyBase64")
+                    .and_then(|item| item.as_str())
+                    .map(str::to_string)
+            });
         let response = match key {
             Some(key) => match state.ui.unlock(&key) {
                 Ok(()) => ui_json_response(StatusCode::OK, serde_json::json!({ "ok": true })),
@@ -392,7 +405,10 @@ async fn handle_request(
                     serde_json::json!({ "error": message }),
                 ),
             },
-            None => ui_json_response(StatusCode::BAD_REQUEST, serde_json::json!({ "error": "Anahtar gerekli." })),
+            None => ui_json_response(
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "error": "Anahtar gerekli." }),
+            ),
         };
         log_startup_response(&state, &method, &path, request_started, &response);
         return Ok(response);
@@ -400,10 +416,10 @@ async fn handle_request(
     if matches!(request.method(), &Method::GET | &Method::HEAD)
         && !request.uri().path().starts_with("/api/")
     {
-        if let Some(response) = state.ui.serve(
-            request.uri().path(),
-            request.method() == Method::HEAD,
-        ) {
+        if let Some(response) = state
+            .ui
+            .serve(request.uri().path(), request.method() == Method::HEAD)
+        {
             log_startup_response(&state, &method, &path, request_started, &response);
             return Ok(response);
         }
@@ -425,6 +441,17 @@ async fn handle_request(
             handle_youtube_request(request, &state.youtube, &state.spotify, &state.install_root)
                 .await
                 .expect("YouTube route was matched before dispatch");
+        log_startup_response(&state, &method, &path, request_started, &response);
+        return Ok(response);
+    }
+    let instagram_route = matches!(
+        (request.method(), request.uri().path()),
+        (&Method::GET, "/api/instagram/link") | (&Method::GET, "/api/instagram/cover")
+    );
+    if instagram_route && rust_routes_enabled(&state.runtime) {
+        let response = handle_instagram_request(request, &state.app, &state.download.coordinator)
+            .await
+            .expect("Instagram route was matched before dispatch");
         log_startup_response(&state, &method, &path, request_started, &response);
         return Ok(response);
     }
@@ -564,8 +591,7 @@ async fn handle_request(
         && request.uri().path().starts_with("/api/update/")
         && rust_routes_enabled(&state.runtime)
     {
-        let response =
-            crate::update_api::handle_update_request(request, &state.app).await;
+        let response = crate::update_api::handle_update_request(request, &state.app).await;
         log_startup_response(&state, &method, &path, request_started, &response);
         return Ok(response);
     }
@@ -669,6 +695,7 @@ const KNOWN_API_PATHS: &[&str] = &[
     "/api/search",
     "/api/suggest",
     "/api/youtube",
+    "/api/instagram",
     "/api/spotify",
     "/api/download",
     "/api/codec-migration",
@@ -685,7 +712,7 @@ const KNOWN_API_PATHS: &[&str] = &[
     "/api/app-handoff",
 ];
 
-fn known_api_path(path: &str) -> bool {
+pub(crate) fn known_api_path(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     KNOWN_API_PATHS
         .iter()

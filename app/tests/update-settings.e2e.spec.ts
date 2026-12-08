@@ -55,7 +55,7 @@ test("an available release shows its notes, current version and install progress
   expect(statusCalls()).toBe(1);
 
   // The manual button works after the automatic first read.
-  await page.getByRole("button", { name: "Güncellemeleri denetle" }).click();
+  await page.getByRole("button", { name: "Güncellemeyi kontrol et" }).click();
   await expect.poll(statusCalls).toBe(2);
 
   await page.getByRole("button", { name: "Güncelle", exact: true }).click();
@@ -83,7 +83,7 @@ test("the latest version says so and offers no install button", async ({ page })
   await openSettings(page);
 
   await expect(page.getByRole("heading", CARD)).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText("En son sürümdesin.")).toBeVisible();
+  await expect(page.getByText("Sürümün güncel. Keyfine bak.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Güncelle", exact: true })).toHaveCount(0);
 });
 
@@ -118,7 +118,7 @@ test("a failed check shows the server's real error text", async ({ page }) => {
   await expect(
     page.getByRole("alert").filter({ hasText: "feed unavailable" }),
   ).toBeVisible();
-  await expect(page.getByText("En son sürümdesin.")).toHaveCount(0);
+  await expect(page.getByText("Sürümün güncel. Keyfine bak.")).toHaveCount(0);
 });
 
 test("a failed install keeps the exact reason on screen and drops the progress bar", async ({ page }) => {

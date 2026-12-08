@@ -9,7 +9,7 @@ source = Path(sys.argv[1])
 destination = Path(sys.argv[2])
 targets = sys.argv[3:]
 vendor = destination / 'vendor'
-vendor.mkdir(exist_ok=True)
+vendor.mkdir(parents=True, exist_ok=True)
 for target in [*targets, 'npm']:
     shutil.copytree(source / 'vendor' / target, vendor / target, dirs_exist_ok=True)
 shutil.copytree(source / 'app/src/fonts', destination / 'app/src/fonts', dirs_exist_ok=True)

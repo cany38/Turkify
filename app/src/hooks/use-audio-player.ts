@@ -42,7 +42,7 @@ import {
 } from "../lib/play-queue";
 import { cancelAllFormatWork } from "../lib/format-queue";
 import { HISTORY_KEY, PLAYLIST_HISTORY_PREFIX, loadListeningHistory, remapListeningHistoryKeys, type ListeningEntry, type ListeningHistory } from "../lib/listening-history";
-import { DATA_DELETE_CHANNEL, DATA_DELETE_STORAGE_KEY, isDataDeleteNotice } from "../lib/data-delete";
+import { DATA_DELETE_CHANNEL, DATA_DELETE_STORAGE_KEY, isDataDeleteNotice, isOwnDataDeleteNotice } from "../lib/data-delete";
 import { addYearlyListen, addYearlyNonMusicSeconds, addYearlySeconds, loadWrappedYearly, remapWrappedYearlyKeys, saveWrappedYearly } from "../lib/wrapped";
 import {
   clearPlaybackSession,
@@ -331,6 +331,18 @@ export function nextPlayableFallback(
 ): Track | undefined {
   const candidates = fallbackIndex >= 0 ? fallback.slice(fallbackIndex + 1) : fallback;
   return candidates.find((track) => track.id !== currentId && canPlayTrack(track));
+}
+
+/** A streamed YouTube upload keeps its exact id for the keyless Mix fallback. */
+function youtubeVideoIdForRadio(
+  track: { id: string; externalId?: string },
+  contextKey = "",
+): string | undefined {
+  for (const value of [track.id, track.externalId ?? "", contextKey]) {
+    const match = /(?:^|:)youtube-([A-Za-z0-9_-]{6,20})(?:$|:)/.exec(value);
+    if (match?.[1]) return match[1];
+  }
+  return undefined;
 }
 
 /** Tracks played through `/api/stream` (suggestions, catalog rows): no file of ours. */
@@ -856,7 +868,7 @@ export function useAudioPlayer(options: Options = {}) {
    * reload so this tab cannot resurrect the removed server state.
    */
   useEffect(() => {
-    const stop = () => {
+    const stop = (options: { reload?: boolean } = {}) => {
       if (dataDeletedRef.current) return;
       dataDeletedRef.current = true;
       if (listeningTimerRef.current !== null) {
@@ -909,7 +921,7 @@ export function useAudioPlayer(options: Options = {}) {
       setCurrentTime(0);
       setDuration(0);
       setPlayerError(null);
-      window.location.reload();
+      if (options.reload !== false) window.location.reload();
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key !== DATA_DELETE_STORAGE_KEY || event.newValue === null) return;
@@ -927,7 +939,9 @@ export function useAudioPlayer(options: Options = {}) {
       if (typeof BroadcastChannel !== "undefined") {
         channel = new BroadcastChannel(DATA_DELETE_CHANNEL);
         channel.onmessage = (event) => {
-          if (isDataDeleteNotice(event.data)) stop();
+          if (!isDataDeleteNotice(event.data)) return;
+          const ownFailure = isOwnDataDeleteNotice(event.data) && event.data.ok === false;
+          stop({ reload: !ownFailure });
         };
       }
     } catch {
@@ -968,7 +982,7 @@ export function useAudioPlayer(options: Options = {}) {
     const seed = currentTrack;
     // A streamed YouTube upload keeps its exact id: the server uses it for the
     // keyless YouTube Mix fallback when Spotify knows too little about it.
-    const seedVideoId = seed.id.startsWith("youtube-") ? seed.id.slice("youtube-".length) : undefined;
+    const seedVideoId = youtubeVideoIdForRadio(seed, contextKey);
     const format = options.similarFormat ?? "aac";
     const requestId = ++similarRequestRef.current;
     const controller = new AbortController();
@@ -1039,9 +1053,7 @@ export function useAudioPlayer(options: Options = {}) {
     radioExternalPoolRef.current = [];
     radioRelatedArtistsRef.current = [];
     const cleaned = cleanSeedArtistAndTitle(seed);
-    const seedVideoId = seed.id.startsWith("youtube-")
-      ? seed.id.slice("youtube-".length)
-      : undefined;
+    const seedVideoId = youtubeVideoIdForRadio(seed, contextKey);
     const format = options.similarFormat ?? "aac";
     const requestId = ++radioRequestRef.current;
     const controller = new AbortController();
@@ -1256,6 +1268,7 @@ export function useAudioPlayer(options: Options = {}) {
       listeningHistory: listeningHistoryRef.current,
       wrappedMetaCache: sim.wrappedMetaCache,
       relatedArtists: radioRelatedArtistsRef.current,
+      externalArtists: radioExternalPoolRef.current.map((track) => track.artist),
       skippedArtists: [...radioSkippedArtistsRef.current],
       now: Date.now(),
       driftAnchor: radioAnchorRef.current ?? undefined,
@@ -1296,6 +1309,7 @@ export function useAudioPlayer(options: Options = {}) {
         recentIds: new Set([...baseIds, ...suggestedMemoryRef.current.ids]),
         driftAnchor: radioAnchorRef.current ?? undefined,
         relatedArtists: radioRelatedArtistsRef.current,
+        externalArtists: radioExternalPoolRef.current.map((track) => track.artist),
         skippedArtists: [...radioSkippedArtistsRef.current],
       },
     );
@@ -2263,6 +2277,7 @@ export function useAudioPlayer(options: Options = {}) {
             limit: 31,
             driftAnchor: radioAnchorRef.current ?? undefined,
             relatedArtists: radioRelatedArtistsRef.current,
+            externalArtists: radioExternalPoolRef.current.map((track) => track.artist),
             skippedArtists: [...radioSkippedArtistsRef.current],
           },
         );
@@ -3508,6 +3523,19 @@ export function useAudioPlayer(options: Options = {}) {
     });
   }, []);
 
+  const isSmartSuggestion = useMemo(() => {
+    if (!currentTrack || !smartIds.includes(currentTrack.id)) return false;
+    const aliases = new Set(
+      [currentTrack.id, currentTrack.externalId].filter(
+        (value): value is string => typeof value === "string" && value.length > 0,
+      ),
+    );
+    const owned = (options.pool ?? []).some(
+      (track) => aliases.has(track.id) || (track.externalId !== undefined && aliases.has(track.externalId)),
+    );
+    return !owned;
+  }, [currentTrack, smartIds, options.pool]);
+
   return {
     listeningHistory,
     flushListeningMetrics,
@@ -3525,6 +3553,7 @@ export function useAudioPlayer(options: Options = {}) {
     repeatMode,
     shuffleMode,
     smartIds,
+    isSmartSuggestion,
     similarError,
     radioNotice,
     contextKey,

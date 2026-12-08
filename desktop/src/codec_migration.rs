@@ -947,7 +947,14 @@ pub async fn handle_codec_migration_request(
                                 .get("libraryId")
                                 .and_then(Value::as_str)
                                 .is_some_and(safe_component)
-                            && entry.get("origin").is_some()
+                            // `download_tracked_audio` knows the YouTube and
+                            // Spotify roads only. An Instagram track would fail
+                            // the job, so it is left alone and counted manual
+                            // until that road exists.
+                            && entry
+                                .get("origin")
+                                .and_then(Value::as_str)
+                                .is_some_and(|origin| matches!(origin, "spotify" | "youtube"))
                             && entry.get("externalId").is_some()
                     })
                     .map(|(name, entry)| Track {

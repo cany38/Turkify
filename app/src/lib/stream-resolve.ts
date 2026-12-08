@@ -5,6 +5,7 @@ import { getYtDlpSelector, parseAudioFormat } from "./audio-format";
 import { getYtDlpVideoStreamSelector } from "./podcast";
 import { resolveYoutubeVideoId, runCommand } from "./external-audio";
 import { isSignInRequired, friendlyYoutubeError, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
+import { parseInstagramUrl } from "./instagram-link";
 import type { AudioFormat } from "./audio-format";
 
 /**
@@ -101,6 +102,8 @@ export interface StreamTarget {
   expectedDuration: number;
   /** Fallback matching only makes sense for query-based (Spotify) requests. */
   query: string;
+  /** Instagram target: media URL must stay on the Instagram/Facebook CDN allowlist. */
+  source?: "instagram";
   /**
    * Set for a video stream (an undownloaded podcast's picture): the height in
    * pixels the video-only flavour is capped at. Absent for audio.
@@ -142,6 +145,28 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
       ? Math.round(parsedVideo)
       : 0;
   const prefix = videoHeight > 0 ? `video${videoHeight}` : format;
+
+  const instagramUrl = params.get("instagramUrl")?.trim() ?? "";
+  if (instagramUrl) {
+    const parsed = parseInstagramUrl(instagramUrl);
+    if (!parsed) {
+      return { ok: false, error: "Geçersiz Instagram bağlantısı.", status: 400 };
+    }
+    return {
+      ok: true,
+      value: {
+        cacheKey: `${prefix}:ig:${parsed.shortcode}`,
+        target: parsed.canonicalUrl,
+        format,
+        title,
+        artist,
+        expectedDuration,
+        query: "",
+        source: "instagram",
+        ...(videoHeight > 0 ? { videoHeight } : {}),
+      },
+    };
+  }
 
   if (videoId) {
     if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {

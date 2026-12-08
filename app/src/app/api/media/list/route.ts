@@ -105,7 +105,7 @@ export async function GET() {
     title: string;
     artist: string;
     album: string;
-    origin?: "spotify" | "youtube";
+    origin?: "spotify" | "youtube" | "instagram";
     coverFile?: string;
     externalId?: string;
     libraryId?: string;
