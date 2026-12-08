@@ -47,3 +47,32 @@ test("sorgu onbellegi baslik ve sanatciyi da ayirt eder", () => {
   expect(otherArtist.value.cacheKey).toContain("ikinci sanatci");
   expect(first.value.cacheKey).not.toBe(otherArtist.value.cacheKey);
 });
+
+test("Instagram hedefi kanonik adrese cozulur, arama yolu kapanir", () => {
+  const target = readStreamTarget(
+    new URLSearchParams("instagramUrl=https%3A%2F%2Fwww.instagram.com%2Freel%2FABCDE12345%2F%3Figsh%3Dtrack&format=aac"),
+  );
+  expect(target.ok).toBe(true);
+  if (!target.ok) return;
+  expect(target.value.target).toBe("https://www.instagram.com/reel/ABCDE12345/");
+  expect(target.value.cacheKey).toBe("aac:ig:ABCDE12345");
+  // No search/alternate upload road: Instagram has no query form.
+  expect(target.value.query).toBe("");
+  expect(target.value.direct).toBe(true);
+});
+
+test("gecersiz Instagram baglantisi reddedilir", () => {
+  for (const raw of [
+    "https://evil.example/reel/ABCDE12345/",
+    "https://www.instagram.com@evil.example/p/ABCDE12345/",
+    "https://www.instagram.com:8443/p/ABCDE12345/",
+    "https://www.instagram.com/p/shor/",
+    "https://www.instagram.com/",
+  ]) {
+    const target = readStreamTarget(
+      new URLSearchParams(`instagramUrl=${encodeURIComponent(raw)}&format=aac`),
+    );
+    expect(target.ok, raw).toBe(false);
+    if (!target.ok) expect(target.status).toBe(400);
+  }
+});

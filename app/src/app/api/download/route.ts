@@ -25,6 +25,7 @@ import { downloadKills } from "../../../lib/download-jobs";
 import { killChildTree, registerChild } from "../../../lib/child-processes";
 import { pushJsRuntimeArgs } from "../../../lib/js-runtime";
 import { noteYoutubeFailure } from "../../../lib/youtube-cooldown";
+import { parseInstagramUrl } from "../../../lib/instagram-link";
 import { isSignInRequired, isAgeRestricted, alternateSearchArgs, firstVideoId, friendlyYoutubeError, pushCookies, pushFallbackClients } from "../../../lib/yt-dlp-auth";
 import { hostOnlyRejection } from "../../../lib/lan-guard";
 import { acquireServerDownloadSlot, isYoutubeEnforcementSignal, serverDownloadQueue } from "../../../lib/server-download-queue";
@@ -386,6 +387,7 @@ export async function POST(request: NextRequest) {
   const videoId = typeof record.videoId === "string" ? record.videoId.trim() : "";
   const spotifyId = typeof record.spotifyId === "string" ? record.spotifyId.trim() : "";
   const spotifyUrl = typeof record.spotifyUrl === "string" ? record.spotifyUrl.trim() : "";
+  const instagramUrl = typeof record.instagramUrl === "string" ? record.instagramUrl.trim() : "";
   const query = typeof record.query === "string" ? record.query.trim() : "";
   const title = typeof record.title === "string" ? record.title.trim() : "";
   const artist = typeof record.artist === "string" ? record.artist.trim() : "";
@@ -405,7 +407,16 @@ export async function POST(request: NextRequest) {
   // button greys out from here. Query downloads carry no id, stays empty.
   let externalId: string | undefined;
 
-  if (source === "youtube" && videoId) {
+  if (source === "instagram" && instagramUrl) {
+    // Only the canonical address the closed parser rebuilt is downloaded.
+    const parsed = parseInstagramUrl(instagramUrl);
+    if (!parsed) {
+      return NextResponse.json({ error: "Gecersiz Instagram baglantisi." }, { status: 400 });
+    }
+    url = parsed.canonicalUrl;
+    useYtDlp = true;
+    externalId = `instagram-${parsed.shortcode}`;
+  } else if (source === "youtube" && videoId) {
     if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {
       return NextResponse.json({ error: "Gecersiz YouTube video kimligi." }, { status: 400 });
     }
@@ -881,7 +892,10 @@ export async function POST(request: NextRequest) {
     // fails (temp file), no record is kept, nothing dangles.
     const libraryId = savedToMusics ? randomUUID() : undefined;
     if (savedToMusics) {
-      const origin = source === "spotify" || source === "youtube" ? source : undefined;
+      const origin =
+        source === "spotify" || source === "youtube" || source === "instagram"
+          ? source
+          : undefined;
       let coverFile: string | undefined;
       if (coverAsset) {
         try {

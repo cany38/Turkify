@@ -87,11 +87,23 @@ final class TurkifyStreamHandler: NSObject, WKURLSchemeHandler {
         }
 
         let videoId = TurkifyStreamHandler.queryValue(query, "v")
+        let instagramUrl = TurkifyStreamHandler.queryValue(query, "instagramUrl")
         let search = TurkifyStreamHandler.queryValue(query, "q")
         let format = TurkifyStreamHandler.queryValue(query, "format")
         let duration = TurkifyStreamHandler.queryValue(query, "duration")
-        let source = videoId.isEmpty ? "spotify" : "youtube"
-        let value = videoId.isEmpty ? search : videoId
+        let instagram = instagramUrl.isEmpty ? nil : TurkifySearchService.parseInstagramUrl(instagramUrl)
+        let source: String
+        let value: String
+        if let instagram = instagram {
+            source = "instagram"
+            value = instagram.canonicalUrl
+        } else if videoId.isEmpty {
+            source = "spotify"
+            value = search
+        } else {
+            source = "youtube"
+            value = videoId
+        }
         guard !value.isEmpty else {
             state.fail(with: URLError(.cannotFindHost))
             return

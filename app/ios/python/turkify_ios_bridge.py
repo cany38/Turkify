@@ -103,6 +103,11 @@ def search_youtube(query: str, limit: int = 10, podcast: bool = False) -> str:
 
 
 @_reporting_failures
+def instagram_info(url: str, music_directory: str = "") -> str:
+    return turkify_downloader.instagram_info_json(url, music_directory)
+
+
+@_reporting_failures
 def probe_format(source: str, value: str, audio_format: str = "aac",
                  music_directory: str = "", expected_duration: int = 0) -> str:
     return turkify_downloader.probe_format_json(

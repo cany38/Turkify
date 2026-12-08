@@ -1,6 +1,10 @@
+import path from "node:path";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  ...(process.env.TURKIFY_PWA_STANDALONE === "1"
+    ? { output: "standalone", outputFileTracingRoot: path.join(__dirname) }
+    : {}),
   devIndicators: false,
   turbopack: { root: process.cwd() },
   images: {
@@ -20,6 +24,14 @@ const nextConfig: NextConfig = {
       { protocol: "https", hostname: "**.ytimg.com" },
       { protocol: "https", hostname: "**.googleusercontent.com" },
     ],
+  },
+  async headers() {
+    return [
+      {
+        source: "/sw.js",
+        headers: [{ key: "Cache-Control", value: "no-cache" }],
+      },
+    ];
   },
 };
 

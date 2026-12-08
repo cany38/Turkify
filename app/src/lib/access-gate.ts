@@ -21,6 +21,50 @@ export function isUiUnlocked(storage: AccessStorage): boolean {
   return storage.getItem(UI_UNLOCK_STORAGE_KEY) === "1";
 }
 
+/**
+ * The iOS shell opens the encrypted UI with its Keychain-backed vault before
+ * React starts, so the web access gate must not ask for the password a second
+ * time. Only an explicit `locked: false` answer counts: a missing, broken or
+ * web-only bridge keeps the normal gate.
+ *
+ * Unlike Android's synchronous JavascriptInterface, the iOS bridge
+ * (`WKScriptMessageHandlerWithReply`) answers with a promise, so this has to
+ * be awaited. The timeout keeps a wedged bridge from holding the app on the
+ * splash screen; it is generous because a false negative would show the
+ * password screen the fix exists to remove.
+ */
+export async function isNativeUiUnlocked(
+  nativeUi: unknown,
+  timeoutMs = 5000,
+): Promise<boolean> {
+  try {
+    const status = (nativeUi as { status?: unknown } | null)?.status;
+    if (typeof status !== "function") return false;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), Math.max(0, timeoutMs));
+    });
+    let raw: unknown;
+    try {
+      raw = await Promise.race([
+        Promise.resolve((status as () => unknown).call(nativeUi)),
+        timeout,
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    const body = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      (body as { locked?: unknown }).locked === false
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const ACCESS_GATE: AccessGateParams = {
   algorithm: "PBKDF2",
   hash: "SHA-256",

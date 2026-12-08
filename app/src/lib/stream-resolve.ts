@@ -2,6 +2,7 @@ import { getYtDlpSelector, parseAudioFormat } from "./audio-format";
 import { getYtDlpVideoStreamSelector } from "./podcast";
 import { resolveYoutubeVideoId, runCommand } from "./external-audio";
 import { isSignInRequired, friendlyYoutubeError, pushCookies, pushFallbackClients } from "./yt-dlp-auth";
+import { parseInstagramUrl } from "./instagram-link";
 import type { AudioFormat } from "./audio-format";
 import { pushJsRuntimeArgs } from "./js-runtime";
 
@@ -104,6 +105,8 @@ export interface StreamTarget {
    * pixels the video-only flavour is capped at. Absent for audio.
    */
   videoHeight?: number;
+  /** True for an Instagram row: no search fallback, no alternate upload. */
+  direct?: boolean;
 }
 
 export type StreamTargetResult =
@@ -118,6 +121,7 @@ export type StreamTargetResult =
  */
 export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
   const videoId = params.get("v")?.trim() ?? "";
+  const instagramRaw = params.get("instagramUrl")?.trim() ?? "";
   const query = params.get("q")?.trim() ?? "";
   const title = params.get("title")?.trim() ?? "";
   const artist = params.get("artist")?.trim() ?? "";
@@ -140,6 +144,29 @@ export function readStreamTarget(params: URLSearchParams): StreamTargetResult {
       ? Math.round(parsedVideo)
       : 0;
   const prefix = videoHeight > 0 ? `video${videoHeight}` : format;
+
+  if (instagramRaw) {
+    const parsed = parseInstagramUrl(instagramRaw);
+    if (!parsed) {
+      return { ok: false, error: "Geçersiz Instagram bağlantısı.", status: 400 };
+    }
+    // The shortcode is the identity: the canonical URL is rebuilt from it, so
+    // no host, port or credential from the request can reach yt-dlp.
+    return {
+      ok: true,
+      value: {
+        cacheKey: `${prefix}:ig:${parsed.shortcode}`,
+        target: parsed.canonicalUrl,
+        format,
+        title,
+        artist,
+        expectedDuration,
+        query: "",
+        direct: true,
+        ...(videoHeight > 0 ? { videoHeight } : {}),
+      },
+    };
+  }
 
   if (videoId) {
     if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {
@@ -432,7 +459,7 @@ async function resolveFirst(
   const alternateQuery =
     spec.query || [spec.title, spec.artist].filter(Boolean).join(" ");
   const selector = selectorFor(spec);
-  if (spec.query && spec.expectedDuration > 0) {
+  if (!spec.direct && spec.query && spec.expectedDuration > 0) {
     const matchedId = await resolveYoutubeVideoId(
       spec.title || spec.query,
       spec.title ? spec.artist : "",

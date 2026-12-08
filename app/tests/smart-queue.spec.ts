@@ -8,6 +8,8 @@ import {
   effectiveShuffleForContext,
   interleaveSuggestions,
   isListContextKey,
+  libraryIdAliases,
+  onlyExternalSmartIds,
 } from "../src/lib/smart-queue";
 import type { LocalTrack } from "../src/lib/types";
 
@@ -100,4 +102,25 @@ test("smart refill waits for two consecutive normal songs", () => {
     [makeTrack("a"), makeTrack("b"), suggestion, makeTrack("c")],
     new Set([suggestion.id]),
   )).toBe(false);
+});
+
+test("libraryIdAliases covers a track's id and its external id", () => {
+  const owned = { ...makeTrack("disk-song.m4a"), externalId: "youtube-owned123" };
+  const plain = makeTrack("disk-plain.m4a");
+  const ids = libraryIdAliases([owned, plain]);
+  expect(ids.has("disk-song.m4a")).toBe(true);
+  expect(ids.has("youtube-owned123")).toBe(true);
+  expect(ids.has("disk-plain.m4a")).toBe(true);
+  expect(ids.has("youtube-missing")).toBe(false);
+});
+
+test("onlyExternalSmartIds keeps suggestions that are outside the library", () => {
+  const owned = { ...makeTrack("disk-owned.m4a"), externalId: "spotify-owned" };
+  const filtered = onlyExternalSmartIds(
+    ["youtube-ext1", "disk-owned.m4a", "spotify-owned", "spotify-ext2"],
+    [owned],
+  );
+  expect(filtered).toEqual(["youtube-ext1", "spotify-ext2"]);
+  // An empty library filters nothing: every id is "external" by definition.
+  expect(onlyExternalSmartIds(["a", "b"], [])).toEqual(["a", "b"]);
 });

@@ -9,6 +9,7 @@ import { takeBadgeSlot, youtubeCooldownRemaining } from "../../../lib/youtube-co
 import { pushCookies } from "../../../lib/yt-dlp-auth";
 import { pythonBin } from "../../../lib/python-bin";
 import { parseProbeFormatLine } from "../../../lib/format-probe";
+import { parseInstagramUrl } from "../../../lib/instagram-link";
 import type { AudioFormat } from "../../../lib/audio-format";
 import { pushJsRuntimeArgs } from "../../../lib/js-runtime";
 
@@ -106,6 +107,7 @@ async function probeFallback(
 
 export async function GET(request: NextRequest) {
   const videoId = request.nextUrl.searchParams.get("v")?.trim() ?? "";
+  const instagramUrl = request.nextUrl.searchParams.get("instagramUrl")?.trim() ?? "";
   const query = request.nextUrl.searchParams.get("q")?.trim() ?? "";
   const title = request.nextUrl.searchParams.get("title")?.trim() ?? "";
   const artist = request.nextUrl.searchParams.get("artist")?.trim() ?? "";
@@ -117,7 +119,14 @@ export async function GET(request: NextRequest) {
 
   let cacheKey = "";
   let target = "";
-  if (videoId) {
+  if (instagramUrl) {
+    const parsed = parseInstagramUrl(instagramUrl);
+    if (!parsed) {
+      return NextResponse.json({ error: "Geçersiz Instagram bağlantısı." }, { status: 400 });
+    }
+    cacheKey = `${format}:ig:${parsed.shortcode}`;
+    target = parsed.canonicalUrl;
+  } else if (videoId) {
     if (!/^[A-Za-z0-9_-]{6,20}$/.test(videoId)) {
       return NextResponse.json({ error: "Geçersiz video kimliği." }, { status: 400 });
     }

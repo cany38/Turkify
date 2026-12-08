@@ -454,7 +454,7 @@ export function Player({
             type="button"
             onClick={onDismissError}
             aria-label={t.player.dismissError}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full min-[360px]:h-11 min-[360px]:w-11 text-[#B3B3B3] hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954]"
           >
             <CloseIcon className="h-4 w-4" />
           </button>
@@ -709,7 +709,7 @@ export function Player({
         </div>
 
         <div className="flex min-w-0 flex-col md:flex-1">
-          <div className="relative flex flex-wrap items-center justify-center gap-1 px-3 sm:gap-1 sm:px-0">
+          <div data-player-controls="" className="relative flex flex-nowrap items-center justify-between gap-0 px-1 sm:justify-center sm:gap-1 sm:px-0">
             <SmartNoticeStack notices={smartNotices} error={visibleSuggestionError} />
             <button
               ref={remixButtonRef}
@@ -719,7 +719,7 @@ export function Player({
               aria-expanded={remixOpen}
               aria-label={t.remix.buttonLabel}
               title={t.remix.buttonLabel}
-              className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full min-[360px]:h-11 min-[360px]:w-11 transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] ${
                 remixActive
                   ? "text-[#1DB954]"
                   : "text-[#B3B3B3] hover:text-white"
@@ -744,7 +744,7 @@ export function Player({
                     ? t.player.shuffleOn
                     : t.player.smartShuffle
               }
-              className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full min-[360px]:h-11 min-[360px]:w-11 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
                 shuffleMode === "off"
                   ? "text-[#B3B3B3] hover:text-white"
                   : shuffleMode === "on"
@@ -760,7 +760,7 @@ export function Player({
               disabled={!currentTrack || !canGoPrev}
               aria-label={t.player.prevTrack}
               title={canGoPrev ? t.player.prevTrack : t.player.noPrevTrack}
-              className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full min-[360px]:h-11 min-[360px]:w-11 text-[#B3B3B3] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <PrevIcon className="h-6 w-6 sm:h-5 sm:w-5" />
             </button>
@@ -776,7 +776,7 @@ export function Player({
                     : t.player.play
               }
               title={!currentTrack ? t.player.selectFirst : isPlaying ? t.player.pause : t.player.play}
-              className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white min-[360px]:h-12 min-[360px]:w-12 text-black transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {isPlaying ? (
                 <PauseIcon className="h-6 w-6 sm:h-5 sm:w-5" />
@@ -790,7 +790,7 @@ export function Player({
               disabled={!currentTrack || !canGoNext}
               aria-label={t.player.nextTrack}
               title={canGoNext ? t.player.nextTrack : t.player.noNextTrack}
-              className="flex h-11 w-11 items-center justify-center rounded-full text-[#B3B3B3] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full min-[360px]:h-11 min-[360px]:w-11 text-[#B3B3B3] transition-colors hover:text-white focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <NextIcon className="h-6 w-6 sm:h-5 sm:w-5" />
             </button>
@@ -812,7 +812,7 @@ export function Player({
                     ? t.player.repeatContext
                     : t.player.repeatOne
               }
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
+              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full min-[360px]:h-11 min-[360px]:w-11 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1DB954] ${
                 repeatMode === "off"
                   ? "text-[#B3B3B3] hover:text-white"
                   : repeatMode === "context"
@@ -822,7 +822,7 @@ export function Player({
             >
               <RepeatIcon className="h-6 w-6 sm:h-5 sm:w-5" one={repeatMode === "one"} />
             </button>
-            <div className="relative">
+            <div className="relative shrink-0">
               <button
                 ref={menuButtonRef}
                 type="button"
@@ -832,7 +832,7 @@ export function Player({
                 aria-expanded={menuVisible}
                 aria-label={t.player.trackMenu}
                 title={t.player.trackMenu}
-                className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full min-[360px]:h-11 min-[360px]:w-11 transition-colors focus-visible:outline-2 focus-visible:outline-[#1DB954] disabled:cursor-not-allowed disabled:opacity-40 ${
                   menuVisible ? "text-white" : "text-[#B3B3B3] hover:text-white"
                 }`}
               >

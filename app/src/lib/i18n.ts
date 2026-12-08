@@ -499,6 +499,8 @@ export interface Messages {
   };
   externalSearch: {
     loading: string;
+    youtubeLink: string;
+    instagramLink: string;
     loadingMore: string;
     noMoreResults: string;
     youtubeQuota: (p: { hours: number }) => string;
@@ -1170,7 +1172,7 @@ const TR: Messages = {
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
     badgePodcast: "Video",
-    youtubeLink: "YouTube bağlantısı",
+    youtubeLink: "YouTube Link",
     dismissError: "Kapat",
     downloadQuality: "Kalite seç",
     audioOnly: "Sadece ses",
@@ -1377,6 +1379,11 @@ const TR: Messages = {
     noticeOpen: "Güncellemeye git",
     noticeDismiss: "Bildirimi kapat",
     close: "Kapat",
+    manual: "APK veya IPA dosyasını resmî Releases sayfasından indirip kurabilirsin.",
+    opening: "Açılıyor…",
+    manualInstall: "APK’yı tarayıcıdan indirip kurarak güncelleyebilirsin.",
+    browserOpened: "İndirme sayfası tarayıcında açıldı. APK’yı indirip kurarak güncelle.",
+    permissionRequired: "Güncellemeyi kurmak için uygulama yükleme izni gerekiyor.",
   },
   track: {
     unknownTitle: "Bilinmeyen Şarkı",
@@ -1845,7 +1852,7 @@ const EN: Messages = {
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
     badgePodcast: "Video",
-    youtubeLink: "YouTube link",
+    youtubeLink: "YouTube Link",
     dismissError: "Dismiss",
     downloadQuality: "Choose quality",
     audioOnly: "Audio only",
@@ -2052,6 +2059,11 @@ const EN: Messages = {
     noticeOpen: "Go to update",
     noticeDismiss: "Dismiss notification",
     close: "Close",
+    manual: "Open the official Releases page and install the APK or IPA.",
+    opening: "Opening…",
+    manualInstall: "Download and install the APK from your browser to update.",
+    browserOpened: "The download page opened in your browser. Download and install the APK to update.",
+    permissionRequired: "Install permission is required to update Turkify.",
   },
   track: {
     unknownTitle: "Unknown song",
@@ -2505,7 +2517,7 @@ const AZ: Messages = {
     badgeSpotify: "Spotify",
     badgeYoutube: "YouTube",
     badgePodcast: "Video",
-    youtubeLink: "YouTube keçidi",
+    youtubeLink: "YouTube Link",
     dismissError: "Bağla",
     downloadQuality: "Keyfiyyət seç",
     audioOnly: "Yalnız səs",
@@ -2712,6 +2724,11 @@ const AZ: Messages = {
     noticeOpen: "Yeniləməyə get",
     noticeDismiss: "Bildirişi bağla",
     close: "Bağla",
+    manual: "Rəsmi Releases səhifəsini açıb APK və ya IPA faylını quraşdır.",
+    opening: "Açılır…",
+    manualInstall: "APK-nı brauzerdən endirib quraşdıraraq yenilə.",
+    browserOpened: "Yükləmə səhifəsi brauzerdə açıldı. APK-nı endirib quraşdıraraq yenilə.",
+    permissionRequired: "Yeniləməni quraşdırmaq üçün tətbiq yükləmə icazəsi lazımdır.",
   },
   track: {
     unknownTitle: "Naməlum mahnı",
@@ -2814,6 +2831,18 @@ const __turkifyRadioI18n: any = {
 for (const locale of ["tr", "en", "az"]) {
   Object.assign(MESSAGES[locale].player, __turkifyRadioI18n[locale].player);
   Object.assign(MESSAGES[locale].queuePanel, __turkifyRadioI18n[locale].queuePanel);
+}
+
+const __turkifyV161I18n: any = {
+  tr: { externalSearch: { youtubeLink: "YouTube Link", instagramLink: "Instagram Link" }, youtubeLink: { sourceLabel: "YouTube Link", inputLabel: "YouTube Link" } },
+  en: { externalSearch: { youtubeLink: "YouTube Link", instagramLink: "Instagram Link" }, youtubeLink: { sourceLabel: "YouTube Link", inputLabel: "YouTube Link" } },
+  az: { externalSearch: { youtubeLink: "YouTube Link", instagramLink: "Instagram Link" }, youtubeLink: { sourceLabel: "YouTube Link", inputLabel: "YouTube Link" } },
+};
+for (const locale of ["tr", "en", "az"]) {
+  Object.assign(MESSAGES[locale].externalSearch, __turkifyV161I18n[locale].externalSearch);
+  if (MESSAGES[locale].youtubeLink) {
+    Object.assign(MESSAGES[locale].youtubeLink, __turkifyV161I18n[locale].youtubeLink);
+  }
 }
 
 /** Accepts only the three supported locales; anything else is null. */

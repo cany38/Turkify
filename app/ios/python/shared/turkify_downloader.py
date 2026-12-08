@@ -252,6 +252,113 @@ def _is_youtube_url(value: str) -> bool:
     return parsed.scheme == "https" and (host == "youtu.be" or host.endswith(".youtube.com") or host == "youtube.com")
 
 
+# --- Instagram ---------------------------------------------------------------
+#
+# The same closed parser as `src/lib/instagram-link.ts` and the Swift twin:
+# only the public link shapes are accepted, the shortcode is validated, and
+# the URL handed to yt-dlp is rebuilt from parts. A caller therefore cannot
+# smuggle a host, port, credential or private address into the extractor.
+
+INSTAGRAM_HOSTS = frozenset(
+    {
+        "instagram.com",
+        "www.instagram.com",
+        "m.instagram.com",
+        "instagr.am",
+        "www.instagr.am",
+    }
+)
+INSTAGRAM_SHORTCODE_RE = re.compile(r"^[A-Za-z0-9_-]{5,64}$")
+# Media hosts Instagram/Facebook CDNs use. Suffix match, never substring.
+INSTAGRAM_MEDIA_SUFFIXES = (
+    "cdninstagram.com",
+    "fbcdn.net",
+    "instagram.com",
+    "facebook.com",
+    "fb.com",
+)
+# Path families that keep their own canonical form; everything else is /p/.
+INSTAGRAM_KINDS = ("reel", "p", "tv")
+
+
+def _canonical_instagram(kind: str, shortcode: str) -> str:
+    return f"https://www.instagram.com/{kind}/{shortcode}/"
+
+
+def parse_instagram_url(value: str) -> str | None:
+    """The canonical public URL for a supported Instagram link, else None.
+
+    A bare shortcode is deliberately refused: the user must paste a link.
+    """
+    raw = (value or "").strip()
+    if not raw or len(raw) > 2048:
+        return None
+    normalized = raw if re.match(r"^https?://", raw, re.I) else f"https://{raw}"
+    try:
+        parsed = urlparse(normalized)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("https", "http"):
+        return None
+    if parsed.username or parsed.password:
+        return None
+    if port not in (None, 80, 443):
+        return None
+    host = (parsed.hostname or "").lower()
+    if host not in INSTAGRAM_HOSTS:
+        return None
+
+    parts = [part for part in parsed.path.split("/") if part]
+    if not parts:
+        return None
+
+    def clean(candidate: str | None) -> str | None:
+        shortcode = (candidate or "").strip()
+        return shortcode if INSTAGRAM_SHORTCODE_RE.fullmatch(shortcode) else None
+
+    if host in ("instagr.am", "www.instagr.am"):
+        if len(parts) < 2 or parts[0] != "p":
+            return None
+        shortcode = clean(parts[1])
+        return _canonical_instagram("p", shortcode) if shortcode else None
+
+    first = parts[0]
+    second = parts[1] if len(parts) > 1 else None
+    third = parts[2] if len(parts) > 2 else None
+    if first in ("reel", "reels"):
+        shortcode = clean(second)
+        return _canonical_instagram("reel", shortcode) if shortcode else None
+    if first == "p":
+        shortcode = clean(second)
+        return _canonical_instagram("p", shortcode) if shortcode else None
+    if first == "tv":
+        shortcode = clean(second)
+        return _canonical_instagram("tv", shortcode) if shortcode else None
+    if first == "share":
+        # A share shortcode has no reliable type, so /p/ is the safest form.
+        shortcode = clean(third if second == "reel" else second)
+        return _canonical_instagram("p", shortcode) if shortcode else None
+    return None
+
+
+def is_allowed_instagram_media_url(value: str) -> bool:
+    """True for an HTTPS media URL on an allowlisted Instagram/Facebook CDN."""
+    try:
+        parsed = urlparse(value)
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return False
+    if port not in (None, 443):
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return False
+    return any(host == base or host.endswith(f".{base}") for base in INSTAGRAM_MEDIA_SUFFIXES)
+
+
 def _cancel_requested(progress: Any) -> bool:
     checker = getattr(progress, "isCancelled", None)
     try:
@@ -799,7 +906,14 @@ def download_audio(
     video_height: int = 0,
 ) -> dict[str, Any]:
     if not _is_youtube_url(url):
-        raise ValueError("Only HTTPS YouTube URLs are supported")
+        # Instagram is the second source the app downloads: only the canonical
+        # URL the closed parser produced is accepted here.
+        canonical = parse_instagram_url(url)
+        if not canonical:
+            raise ValueError("Only HTTPS YouTube or Instagram URLs are supported")
+        return _download(
+            canonical, title, music_directory, progress, ydl_factory,
+            audio_format=audio_format, video_height=video_height)
     return _download(url, title, music_directory, progress, ydl_factory, audio_format=audio_format, video_height=video_height)
 
 
@@ -923,6 +1037,39 @@ def search_youtube_json(query: str, limit: int = 10, podcast: bool = False) -> s
     return json.dumps(search_youtube(query, limit, podcast), ensure_ascii=False)
 
 
+def instagram_info(
+    url: str,
+    ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+    music_directory: str = "",
+) -> dict[str, Any]:
+    """What a public Instagram link is: title, artist, duration, thumbnail.
+
+    The card and the download must agree on the row, so both go through the
+    same canonical URL. `--dump-single-json` semantics: extract without
+    touching the disk. Errors stay yt-dlp's own text - the link route maps
+    them to the private/deleted wording the user sees.
+    """
+    canonical = parse_instagram_url(url)
+    if not canonical:
+        raise ValueError("Geçersiz Instagram bağlantısı.")
+    if ydl_factory is None:
+        from yt_dlp import YoutubeDL
+
+        ydl_factory = YoutubeDL
+    options = {
+        **_yt_base_options(music_directory),
+        "noplaylist": True,
+        "skip_download": True,
+        "socket_timeout": 15,
+    }
+    with ydl_factory(options) as downloader:
+        return _first_entry(downloader.extract_info(canonical, download=False)) or {}
+
+
+def instagram_info_json(url: str, music_directory: str = "") -> str:
+    return json.dumps(instagram_info(url, None, music_directory), ensure_ascii=False)
+
+
 STREAM_MIME_TYPES = {"m4a": "audio/mp4", "mp4": "audio/mp4", "webm": "audio/webm", "opus": "audio/ogg"}
 VIDEO_MIME_TYPES = {"mp4": "video/mp4", "webm": "video/webm"}
 
@@ -968,6 +1115,13 @@ def resolve_stream(
         target = f"https://www.youtube.com/watch?v={value}"
         if not _is_youtube_url(target):
             raise ValueError("Only HTTPS YouTube URLs are supported")
+    elif source == "instagram":
+        # Playback of an Instagram row: the canonical URL is the only input
+        # the extractor may see, and there is no search fallback for it.
+        canonical = parse_instagram_url(value)
+        if not canonical:
+            raise ValueError("Geçersiz Instagram bağlantısı.")
+        target = canonical
     else:
         # Same matching as download_search, so a later download picks the same record.
         query = " ".join((value or "").split())[:200]
@@ -981,7 +1135,7 @@ def resolve_stream(
 
         ydl_factory = YoutubeDL
 
-    if source != "youtube" and expected_duration > 0:
+    if source != "youtube" and source != "instagram" and expected_duration > 0:
         # Same pick as download_search, so a later download gets this video.
         matched = match_by_duration(query, expected_duration, ydl_factory, music_directory)
         if matched:

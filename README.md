@@ -16,23 +16,27 @@ It deliberately **cannot download catalog audio from Spotify or YouTube**. Downl
 
 ## Host the PWA
 
-The PWA itself is independent of your computer after deployment, but online search and Spotify-to-YouTube matching need the Next.js server routes. Deploy `app/` to an HTTPS-capable Next.js host such as Vercel and configure these server environment variables:
+The PWA itself is independent of your computer after deployment, but online search and Spotify-to-YouTube matching need the hosted Next.js server routes. Hosting is opt-in through `TURKIFY_PWA_HOSTS`: a comma-separated, case-insensitive list of bare public host names. Empty or missing env leaves hosting disabled; no listener is opened by `server/start.mjs` without at least one host.
 
-- `YOUTUBE_API_KEY` — needed for YouTube search and Spotify-result matching.
+- `TURKIFY_PWA_HOSTS` — required public host list, for example `turkify.example`.
+- `PORT` — server port; the verification smoke uses `3410`.
+- `HOSTNAME` — bind address; the smoke uses `127.0.0.1`.
 
-Do not put secrets in `public/`, commit `.env.local`, or bake them into the client bundle. For local testing, run the app on the computer and open `http://127.0.0.1:3403/pwa`; installation on a real iPhone should use the deployed HTTPS URL.
+Hosting mode disables all local/LAN fallbacks, including requests that arrive on loopback. `/` redirects to `/pwa` with 307. Only the shell, static assets, `/api/search` and `/api/suggest` GET, and `/api/pwa/resolve` POST remain available. Every other API route returns 404, including downloads, media writes, device transfer, codec migration and server administration.
+
+The server does **not** need a YouTube API key. Search and matching use the keyless road first. A backup key may stay on the user's phone and travel only in the request header; hosting mode never reads `YOUTUBE_API_KEY` from the server environment. Do not put secrets in `public/`, commit `.env.local`, or bake them into the client bundle.
+
+Use an HTTPS reverse proxy before opening the PWA to users: Safari requires HTTPS for installation. An open search proxy can be rate-limited or blocked by YouTube, so choose the hosting location and access policy deliberately. Nothing has been published by this build.
 
 ## Run locally
 
-Requirements: Node.js `>=20.9.0` and npm. From `app/`:
+Requirements: Node.js 26.12.1 and the existing dependency tree. No new npm dependency is required. From `app/`:
 
 ```text
-npm install
-copy .env.example .env.local
 npm run dev
 ```
 
-Open `http://127.0.0.1:3403/pwa` in a desktop browser. `npm run test:unit`, `npm run typecheck`, `npm run lint`, and `npm run build` are the available verification commands. The Playwright PWA checks run with `npm test -- tests/pwa.spec.ts`.
+Open `http://127.0.0.1:3404/pwa` in a desktop browser. `npm run test:unit`, `npm run typecheck`, `npm run lint`, and `npm run build` are the available verification commands. Run Playwright with `TURKIFY_TEST_PORT=3410 npm test -- tests/pwa.spec.ts`.
 
 ## Install from Safari
 
@@ -81,12 +85,14 @@ It is not an absolute backup guarantee: iOS may remove website data under severe
 
 ## Validation completed on Windows
 
-- Unit tests: 22/22 passed, including the computer transfer import (songs, covers, id mapping, merge, re-import, invalid file, local API listing).
 - TypeScript typecheck: passed.
-- ESLint: 0 errors; 21 pre-existing warnings remain.
+- ESLint: 0 errors; 23 warnings remain.
+- Node unit: 51/51 passed, including hosted proxy rules, service-worker versioning and computer transfer imports.
+- Playwright unit on `127.0.0.1:3410`: 219/219 passed; every non-local URL was stubbed, with 0 external network calls.
 - Next.js production build: passed; `/pwa` is statically generated and `/api/pwa/resolve` is present.
+- Standalone hosted smoke: public host `/pwa`, 307 root redirect, no-cache SW, manifest, API allowlist, all other API GET/POST 404, and port 3410 released afterward.
+- Service worker update: two real builds changed the application-input cache name; old PWA caches were removed while IndexedDB and localStorage survived, with AAC playback still working offline.
 - Computer side of the transfer: archive unit tests pass on the Windows, Windows Beta, macOS and Linux packages; the file itself has not yet been imported on a real iPhone.
-- Chromium Playwright (4/4 assertions): AAC/M4A import survived reload and entered the player while offline; the app shell reopened offline; PWA-only settings stayed hidden; an online result opened in the visible YouTube player.
 
 These checks prove browser behavior, not iPhone hardware behavior.
 

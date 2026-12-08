@@ -1,4 +1,4 @@
-const CACHE_NAME = "turkify-pwa-94a46c4928e6621b";
+const CACHE_NAME = "turkify-pwa-26691ab5480fc65c";
 const APP_SHELL = [
   "/pwa",
   "/manifest.webmanifest",

@@ -191,6 +191,35 @@ test("a streamed smart suggestion retains enough Spotify data to be downloaded",
   });
 });
 
+test("a streamed Instagram reel keeps its shortcode and link for download", () => {
+  // The downloader names an Instagram row `instagram-<shortcode>`; the
+  // external copy must rebuild the canonical page from that id.
+  const streamed: LocalTrack = {
+    id: "instagram-ABCDE12345",
+    title: "Reel",
+    artist: "Creator",
+    album: "Instagram",
+    duration: 21,
+    cover: "/covers/demo-01.svg",
+    source: "local",
+    origin: "instagram",
+    objectUrl: "/api/stream?instagramUrl=https%3A%2F%2Fwww.instagram.com%2Freel%2FABCDE12345%2F&format=aac",
+    podcast: true,
+  };
+  expect(streamedTrackToExternal(streamed)).toEqual({
+    id: "instagram-ABCDE12345",
+    title: "Reel",
+    artist: "Creator",
+    album: "Instagram",
+    duration: 21,
+    cover: "/covers/demo-01.svg",
+    source: "instagram",
+    shortcode: "ABCDE12345",
+    externalUrl: "https://www.instagram.com/p/ABCDE12345/",
+    podcast: true,
+  });
+});
+
 test("smart shuffle covers playlists, Liked, All Songs and Search radio", () => {
   expect(isListContextKey("playlist:abc")).toBe(true);
   expect(isListContextKey("liked")).toBe(true);

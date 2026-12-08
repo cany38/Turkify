@@ -13,7 +13,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 IOS_DIR="$(cd "$HERE/.." && pwd)"            # app/ios
 PROJECT_DIR="$IOS_DIR/App"                   # the Xcode project folder
-BUNDLE_PY="$PROJECT_DIR/app"                 # copied into the app bundle as /app
+BUNDLE_PY="$PROJECT_DIR/pyapp"               # copied into the app bundle as /pyapp (avoids APFS collision with App/)
 REPO_ROOT="$(cd "$IOS_DIR/../../.." 2>/dev/null && pwd || pwd)"
 FORCE="${FORCE:-0}"
 
@@ -24,7 +24,11 @@ FORCE="${FORCE:-0}"
 # latest (3.14 and 3.15 assets exist and would stage the wrong stdlib).
 if [ ! -d "$PROJECT_DIR/Python.xcframework" ] || [ "$FORCE" = "1" ]; then
   echo "==> fetching Python-Apple-support"
-  TAG="$(curl -fsSL 'https://api.github.com/repos/beeware/Python-Apple-support/releases?per_page=100' \
+  AUTH_ARGS=()
+  if [ -n "${GITHUB_TOKEN:-}" ]; then
+    AUTH_ARGS=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  fi
+  TAG="$(curl -fsSL "${AUTH_ARGS[@]}" 'https://api.github.com/repos/beeware/Python-Apple-support/releases?per_page=100' \
         | python3 -c 'import sys,json;d=json.load(sys.stdin);print(next((r["tag_name"] for r in d if str(r.get("tag_name","")).startswith("3.13-")), ""))')"
   if [ -z "$TAG" ]; then
     echo "    could not find a 3.13 release" >&2

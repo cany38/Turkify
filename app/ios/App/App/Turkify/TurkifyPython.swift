@@ -61,7 +61,7 @@ final class TurkifyPython {
             return false
         }
         let home = "\(resources)/python"
-        let app = "\(resources)/app"
+        let app = "\(resources)/pyapp"
         let lib = "\(home)/lib/python3.13"
         let dynload = "\(lib)/lib-dynload"
 
@@ -130,10 +130,15 @@ final class TurkifyPython {
         call { bridge in bridge.search_youtube(query, limit) }
     }
 
+    func instagramInfo(url: String) -> Outcome {
+        let dir = Self.currentMusicDirectory()
+        return call { bridge in bridge.instagram_info(url, dir) }
+    }
+
     func probeFormat(source: String, value: String, format: String,
                      expectedDuration: Int = 0) -> Outcome {
         let dir = Self.currentMusicDirectory()
-        call { bridge in
+        return call { bridge in
             bridge.probe_format(source, value, format, dir, expectedDuration)
         }
     }

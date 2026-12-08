@@ -116,7 +116,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             case ("/api/server", "GET"):
                 resolveJson(call, 200, [
                     "running": true,
-                    "version": "1.6.0-ios",
+                    "version": "1.6.1-ios",
                     "accessMode": "local",
                     "platform": "ios",
                 ])
@@ -229,6 +229,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
         switch (route, method) {
         case ("/api/search", "GET"),
              ("/api/youtube/link", "GET"),
+             ("/api/instagram/link", "GET"),
              ("/api/youtube/trending", "GET"),
              ("/api/format", "GET"),
              ("/api/devices", "GET"),
@@ -255,6 +256,9 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             resolve(call, result.status, result.body, nil)
         case ("/api/youtube/link", "GET"):
             let result = search.youtubeLink(url, headers)
+            resolve(call, result.status, result.body, nil)
+        case ("/api/instagram/link", "GET"):
+            let result = search.instagramLink(url)
             resolve(call, result.status, result.body, nil)
         case ("/api/youtube/trending", "GET"):
             let result = search.trending(url)
@@ -691,6 +695,18 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
                 expectedDuration: Self.durationSeconds(payload["duration"] as? String),
                 videoHeight: videoHeight)
         }
+        if source == "instagram" {
+            // Only the canonical URL the parser rebuilt reaches the downloader:
+            // whatever `instagramUrl` carried, the host and path are re-derived.
+            let raw = payload["instagramUrl"] as? String ?? ""
+            guard let parsed = TurkifySearchService.parseInstagramUrl(raw) else {
+                return .failed("Geçersiz Instagram bağlantısı.")
+            }
+            return TurkifyPython.shared.downloadAudio(
+                url: parsed.canonicalUrl, title: title, directory: directory,
+                progressPath: progressPath, format: format,
+                videoHeight: videoHeight)
+        }
         return .failed("Desteklenmeyen müzik kaynağı.")
     }
 
@@ -889,9 +905,15 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let videoId = Self.queryValue(requestUrl, "v").trimmingCharacters(in: .whitespaces)
+        let instagramUrl = Self.queryValue(requestUrl, "instagramUrl").trimmingCharacters(in: .whitespaces)
         let query = Self.queryValue(requestUrl, "q").trimmingCharacters(in: .whitespaces)
-        guard !videoId.isEmpty || (query.count >= 2 && query.count <= 200) else {
+        guard !instagramUrl.isEmpty || !videoId.isEmpty || (query.count >= 2 && query.count <= 200) else {
             resolveJson(call, 400, TurkifySupport.jsonError("Kaynak belirtilmedi."))
+            return
+        }
+        let instagram = instagramUrl.isEmpty ? nil : TurkifySearchService.parseInstagramUrl(instagramUrl)
+        if !instagramUrl.isEmpty && instagram == nil {
+            resolveJson(call, 400, TurkifySupport.jsonError("Geçersiz Instagram bağlantısı."))
             return
         }
         guard TurkifyPython.shared.start() else {
@@ -899,8 +921,18 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
 
-        let source = videoId.isEmpty ? "spotify" : "youtube"
-        let value = videoId.isEmpty ? query : videoId
+        let source: String
+        let value: String
+        if let instagram = instagram {
+            source = "instagram"
+            value = instagram.canonicalUrl
+        } else if videoId.isEmpty {
+            source = "spotify"
+            value = query
+        } else {
+            source = "youtube"
+            value = videoId
+        }
         let expectedDuration = Self.durationSeconds(Self.queryValue(requestUrl, "duration"))
         switch TurkifyPython.shared.probeFormat(
             source: source, value: value, format: format, expectedDuration: expectedDuration) {
@@ -977,10 +1009,26 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let videoId = Self.queryValue(requestUrl, "v").trimmingCharacters(in: .whitespaces)
+        let instagramUrl = Self.queryValue(requestUrl, "instagramUrl").trimmingCharacters(in: .whitespaces)
         let queryText = Self.queryValue(requestUrl, "q").trimmingCharacters(in: .whitespaces)
         let format = Self.queryValue(requestUrl, "format")
-        let source = videoId.isEmpty ? "spotify" : "youtube"
-        let value = videoId.isEmpty ? queryText : videoId
+        let instagram = instagramUrl.isEmpty ? nil : TurkifySearchService.parseInstagramUrl(instagramUrl)
+        if !instagramUrl.isEmpty && instagram == nil {
+            resolveJson(call, 400, TurkifySupport.jsonError("Geçersiz Instagram bağlantısı."))
+            return
+        }
+        let source: String
+        let value: String
+        if let instagram = instagram {
+            source = "instagram"
+            value = instagram.canonicalUrl
+        } else if videoId.isEmpty {
+            source = "spotify"
+            value = queryText
+        } else {
+            source = "youtube"
+            value = videoId
+        }
 
         let outcome = TurkifyPython.shared.resolveStream(
             source: source, value: value,

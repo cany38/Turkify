@@ -19,6 +19,7 @@ import { TrackList } from "./track-list";
 import { TrackActionMenu, TrackQueueContext, useTrackActionMenu, type TrackQueueActions } from "./track-action-menu";
 import { ExternalResults } from "./external-results";
 import { YoutubeLinkSearch } from "./youtube-link-search";
+import { InstagramLinkSearch } from "./instagram-link-search";
 import { YoutubeKeyPanel } from "./youtube-key-panel";
 import { ConfirmDialog } from "./confirm-dialog";
 import { Player } from "./player";
@@ -62,7 +63,7 @@ import { Discover } from "./discover";
 import { libraryArtistSeeds, pickDiscoverSeeds } from "../lib/discover";
 import { useStableHandler } from "../lib/use-stable-handler";
 import { installNavHistory, pushNavLayer, turkifyBack, useNavLayer } from "../lib/nav-history";
-import { SMART_RECENT_MS } from "../lib/smart-queue";
+import { onlyExternalSmartIds, SMART_RECENT_MS } from "../lib/smart-queue";
 import { pushSearchRecent, readSearchRecents, removeSearchRecent } from "../lib/search-recents";
 import { resolveTrackLikeState } from "../lib/library-identity";
 import { playlistArtwork, playlistTrackCount } from "../lib/playlist-art";
@@ -136,6 +137,9 @@ function externalStreamUrl(track: ExternalTrack, format: AudioFormat): string {
   if (track.source === "youtube") {
     return `/api/stream?v=${encodeURIComponent(track.videoId)}&format=${format}`;
   }
+  if (track.source === "instagram") {
+    return `/api/stream?instagramUrl=${encodeURIComponent(track.externalUrl)}&format=${format}`;
+  }
   // Sent when the duration is known: matching should pick the
   // right-length record instead of a wrong version (remix, live, long edit).
   const title = (track?.title && typeof track.title === "string" ? track.title : "") || "";
@@ -172,9 +176,16 @@ const COMPUTER_STREAM_PREFIX = "turkifystream://stream/?u=";
 
 /** The video-only twin of a streamed podcast's sound address; null when there is none. */
 function streamedVideoUrl(audioUrl: string): string | null {
+  const height = DEFAULT_STREAM_VIDEO_HEIGHT;
+  // A video row names its picture either by a YouTube id or, for an
+  // Instagram reel, by its canonical link.
   const videoQuery = (query: string): string | null => {
-    const videoId = new URLSearchParams(query).get("v");
-    return videoId ? `v=${encodeURIComponent(videoId)}&video=${DEFAULT_STREAM_VIDEO_HEIGHT}` : null;
+    const params = new URLSearchParams(query);
+    const videoId = params.get("v");
+    if (videoId) return `v=${encodeURIComponent(videoId)}&video=${height}`;
+    const instagramUrl = params.get("instagramUrl");
+    if (instagramUrl) return `instagramUrl=${encodeURIComponent(instagramUrl)}&video=${height}`;
+    return null;
   };
   if (audioUrl.startsWith("/api/stream")) {
     const query = videoQuery(audioUrl.split("?")[1] ?? "");
@@ -230,7 +241,9 @@ function externalToStreamedTrack(track: ExternalTrack, format: AudioFormat, t: M
     source: "local",
     objectUrl: objectUrlOverride ?? externalStreamUrl(track, format),
     origin: track?.source || "spotify",
-    ...(track?.source === "youtube" && track?.podcast ? { podcast: true } : {}),
+    // `podcast` is a flag of the row, not of YouTube: an Instagram reel
+    // downloaded as a video carries it too.
+    ...(track?.podcast ? { podcast: true } : {}),
   };
 }
 
@@ -514,7 +527,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
   }, []);
   // Which services each tab offers: Discover only picks YouTube or Spotify.
   const sourceOptions: (keyof SearchSources)[] =
-    searchTab === "discover" ? ["spotify", "youtube"] : ["local", "spotify", "youtube", "youtubeLink"];
+    searchTab === "discover" ? ["spotify", "youtube"] : ["local", "spotify", "youtube", "youtubeLink", "instagramLink"];
   // The ticked services for the open tab: Discover keeps its own set.
   const activeSources = searchTab === "discover" ? discoverSources : searchSources;
   const [dismissedSearches, setDismissedSearches] = useState<string[]>([]);
@@ -1438,13 +1451,13 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
   }, []);
 
   const handleRemoveLocal = useCallback(
-    async (trackId: string, explicitFileName?: string) => {
+    async (trackId: string, explicitFileName?: string): Promise<boolean> => {
       setRemoveError(null);
       // Single source folder: dropping a track from the list must delete the file too.
       const removed =
         localTracks.find((t) => t.id === trackId) ?? downloadedLocalByExternalId.get(trackId);
       const fileName = removed?.fileName ?? explicitFileName;
-      if (!fileName) return;
+      if (!fileName) return false;
       try {
         const response = await fetch("/api/media/delete", {
           method: "POST",
@@ -1461,9 +1474,11 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
         for (const id of aliases) player.removeTrack(id);
         removeRecentAliases(aliases);
         await reloadDisk();
+        return true;
       } catch {
         const title = removed?.title ?? fileName;
         setRemoveError(t.files.removeFailed({ title }));
+        return false;
       }
     },
     [
@@ -1615,7 +1630,9 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
       if (isVideoTrack(track)) {
         const fileName = local?.fileName ?? (track.source === "local" ? track.fileName : undefined);
         if (fileName) {
-          void handleRemoveLocal(local?.id ?? track.id, fileName);
+          void handleRemoveLocal(local?.id ?? track.id, fileName).then((removed) => {
+            if (removed) unlikeWithAliases(track.id);
+          });
           return;
         }
         const aliases = collectTrackAliases(track, local, externalSnapshotById.get(track.id));
@@ -1628,9 +1645,11 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
         ? track
         : downloadedLocalByExternalId.get(track.id);
       if (downloaded?.fileName) {
-        // The liked row is also a real file: remove the like and delete it.
-        unlikeWithAliases(track.id);
-        void handleRemoveLocal(track.id, downloaded.fileName);
+        // The liked row is also a real file: once the file is really gone,
+        // drop the like too. A failed delete keeps both the file and the like.
+        void handleRemoveLocal(track.id, downloaded.fileName).then((removed) => {
+          if (removed) unlikeWithAliases(track.id);
+        });
         return;
       }
       if (externalSnapshotById.has(track.id)) {
@@ -1843,6 +1862,9 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
                   playable.id,
                   allTracks.map(toPlayerTrack),
                   contextKey,
+                  // A link/recents row is a single song: the download must
+                  // keep the same standalone session the streamed path uses.
+                  standalone,
                 );
               },
               undefined,
@@ -1897,8 +1919,8 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
   );
 
   const handlePlayExternal = useCallback(
-    (track: ExternalTrack) => {
-      rememberSearchTap(track);
+    (track: ExternalTrack, remember = true, contextKey?: string) => {
+      if (remember) rememberSearchTap(track);
       const local = downloadedLocalByExternalId.get(track.id);
       if (!local && isPwa) {
         playExternalInPwa(track);
@@ -1949,7 +1971,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
         [playable],
         playable.id,
         allTracks.map(toPlayerTrack),
-        `search:external:${track.id}`,
+        contextKey ?? `search:external:${track.id}`,
         true,
       );
     },
@@ -2091,7 +2113,20 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
   }, [musicSearch.submittedQuery, allTracks]);
 
   const filteredExternalResults = useMemo(
-    () => musicSearch.results.filter((track) => (track.podcast ? searchMode === "podcast" : searchSources[track.source])),
+    () => musicSearch.results.filter((track) => {
+      const sourceKey = track.source === "youtube"
+        ? "youtube"
+        : track.source === "spotify"
+          ? "spotify"
+          : track.source === "instagram"
+            ? "instagramLink"
+            : null;
+      return track.podcast
+        ? searchMode === "podcast"
+        : sourceKey
+          ? searchSources[sourceKey]
+          : true;
+    }),
     [musicSearch.results, searchMode, searchSources],
   );
 
@@ -3002,8 +3037,8 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
                     .filter((source) => !(searchTab === "search" && searchMode === "podcast" && source === "spotify"))
                     .map((source) => (
                       <label key={source} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm">
-                        <input type="checkbox" checked={activeSources[source]} onChange={(event) => toggleSearchSource(source, event.target.checked)} className={`h-4 w-4 ${source === "youtubeLink" ? "accent-[#A855F7]" : "accent-[#1DB954]"}`} />
-                        {source === "local" ? t.search.localSource : source === "youtube" ? "YouTube" : source === "spotify" ? "Spotify" : t.externalSearch.youtubeLink}
+                        <input type="checkbox" checked={activeSources[source]} onChange={(event) => toggleSearchSource(source, event.target.checked)} className={`h-4 w-4 ${source === "youtubeLink" ? "accent-[#A855F7]" : source === "instagramLink" ? "accent-[#E1306C]" : "accent-[#1DB954]"}`} />
+                        {source === "local" ? t.search.localSource : source === "youtube" ? "YouTube" : source === "spotify" ? "Spotify" : source === "youtubeLink" ? t.externalSearch.youtubeLink : t.externalSearch.instagramLink}
                       </label>
                     ))}
                 </div>
@@ -3020,7 +3055,34 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
                     playlists={library.playlists}
                     onToggleLike={handleToggleExternalLike}
                     onAddToPlaylist={addExternalToPlaylistMessage}
-                    onPlay={handlePlayExternal}
+                    onPlay={(track) => handlePlayExternal(track, true, `search:link:${track.id}`)}
+                    downloadsEnabled={canDownload}
+                    {...(canDownload ? {
+                      downloadStates: searchDownloader.states,
+                      onDownloaded: handleDownloaded,
+                      onFeedback: setDownloadFeedback,
+                      onDownloadTrack: (track: ExternalTrack, onSaved: (local: LocalTrack) => void, formatOverride?: AudioFormat, podcastQuality?: PodcastQuality) => {
+                        rememberSearchTap(track);
+                        return searchDownloader.download(track, onSaved, formatOverride, undefined, podcastQuality ? { quality: podcastQuality, podcast: true } : undefined);
+                      },
+                      onClearDownloadTrackError: searchDownloader.clearError,
+                    } : {})}
+                    podcast={searchMode === "podcast"}
+                    podcastQuality={podcastQuality}
+                    onPodcastQualityChange={handlePodcastQualityChange}
+                    notice={isPwa ? t.externalSearch.pwaNotice : undefined}
+                  />
+                  <InstagramLinkSearch
+                    enabled={searchSources.instagramLink}
+                    audioFormat={codecPreference.audioFormat}
+                    downloadedIds={diskLibrary.downloadedExternalIds}
+                    downloadedStems={diskLibrary.downloadedStems}
+                    downloadedFormats={downloadedFormatsByExternalId}
+                    likedIds={likedIdsWithAliases}
+                    playlists={library.playlists}
+                    onToggleLike={handleToggleExternalLike}
+                    onAddToPlaylist={addExternalToPlaylistMessage}
+                    onPlay={(track) => handlePlayExternal(track, true, `search:link:${track.id}`)}
                     downloadsEnabled={canDownload}
                     {...(canDownload ? {
                       downloadStates: searchDownloader.states,
@@ -3091,7 +3153,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
                           <li key={track.id} className={`relative flex flex-wrap select-none [-webkit-touch-callout:none] ${recentsQualityOpen ? "z-30" : ""}`} {...recentsMenu.triggerProps(track)}>
                             <button
                               type="button"
-                              onClick={() => handlePlayExternal(track)}
+                              onClick={() => handlePlayExternal(track, true, `search:recent:${track.id}`)}
                               className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-1 py-1 text-left transition-colors hover:bg-[#282828]/60 focus-visible:outline-2 focus-visible:outline-[#1DB954]"
                             >
                               <img
@@ -4076,9 +4138,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
         onCycleRepeat={player.cycleRepeatMode}
         onCycleShuffle={player.cycleShuffle}
         shuffleMode={player.shuffleMode}
-        isSmartSuggestion={
-          player.currentTrack !== null && player.smartIds.includes(player.currentTrack.id)
-        }
+        isSmartSuggestion={player.isSmartSuggestion}
         radioNotice={player.radioNotice}
         navKey={view}
         nowPlayingContext={nowPlayingContext}
@@ -4096,7 +4156,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
         menuDownloadError={
           menuDownloadState?.stage === "error" ? (menuDownloadState.message ?? null) : null
         }
-        menuPodcast={menuSnapshot?.source === "youtube" && menuSnapshot.podcast === true}
+        menuPodcast={menuSnapshot?.podcast === true}
         menuPodcastQuality={podcastQuality}
         onPodcastQualityChange={handlePodcastQualityChange}
         hasVideo={dockVideoUrl !== null}
@@ -4125,7 +4185,7 @@ export function TurkifyApp({ runtime = "default" }: TurkifyAppProps) {
         levelerFailed={player.levelerFailed}
         keyboardOpen={virtualKeyboardOpen}
         playQueue={player.playQueue}
-        smartIds={player.smartIds}
+        smartIds={onlyExternalSmartIds(player.smartIds, allTracks)}
         playlistTrackCounts={playlistTrackCounts}
       />
       <BackupKeyNotice />

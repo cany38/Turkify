@@ -304,7 +304,7 @@ final class TurkifyLanServer {
             let payload: [String: Any] = ["bundle": bundle ?? NSNull()]
             writeJSON(client, 200, TurkifySupport.jsonString(payload), bodyWanted)
         case "/api/media":
-            serveFile(client, storage: storage, requested: queryValue(query, "f"),
+            serveFile(client, storage: storage, requested: Self.queryValue(query, "f"),
                       range: headers["range"], bodyWanted: bodyWanted)
         default:
             writeError(client, 404, "Bu adres yok.")
@@ -344,7 +344,7 @@ final class TurkifyLanServer {
             return
         }
         let video = isRecordedVideo(storage, requested)
-        guard let contentType = contentTypeFor(requested, video: video) else {
+        guard let contentType = Self.contentTypeFor(requested, video: video) else {
             writeError(client, 400, "Desteklenmeyen dosya turu.")
             return
         }

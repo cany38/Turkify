@@ -4,7 +4,7 @@ import type { Playlist, Track } from "./types";
 import { wrappedMetaKey, type WrappedMeta, type WrappedMetaCache } from "./wrapped-meta";
 
 /** Minimum score a library song needs before the radio may call it similar. */
-export const MIN_LOCAL_SIMILARITY_SCORE = 30;
+export const MIN_LOCAL_SIMILARITY_SCORE = 12;
 
 /** A recent play keeps a song out of the next radio batch. */
 export const SIMILARITY_RECENT_MS = 30 * 60 * 1000;
@@ -21,7 +21,9 @@ export type StyleToken =
   | "piano"
   | "live"
   | "instrumental"
-  | "remix";
+  | "remix"
+  | "prod"
+  | "type beat";
 
 /** Everything the local similarity model may know; every field is optional. */
 export interface SimilarityContext {
@@ -32,6 +34,8 @@ export interface SimilarityContext {
   wrappedMetaCache?: WrappedMetaCache;
   /** Network related-artist hints. They only boost owned songs. */
   relatedArtists?: string[] | ReadonlySet<string>;
+  /** Artists from the external suggestion pool; also used only for owned songs. */
+  externalArtists?: string[] | ReadonlySet<string>;
   /** Artists skipped in under 15 seconds during this radio session. */
   skippedArtists?: string[] | ReadonlySet<string>;
   now?: number;
@@ -44,6 +48,7 @@ export interface SimilarityTrack {
   title: string;
   artist: string;
   album?: string;
+  duration?: number;
   source?: string;
   origin?: string;
   podcast?: boolean;
@@ -69,7 +74,11 @@ export interface RankSimilarOptions {
   excludeIds?: Iterable<string>;
   /** Full records to drop, including their aliases and same-song variants. */
   excludeTracks?: SimilarityTrack[];
+  /** Include tracks played in the last 30 minutes (last-resort continuity). */
+  includeRecent?: boolean;
   relatedArtists?: string[] | ReadonlySet<string>;
+  /** Artists from the external suggestion pool; only boosts owned songs. */
+  externalArtists?: string[] | ReadonlySet<string>;
   skippedArtists?: string[] | ReadonlySet<string>;
   now?: number;
   /** Avoid two consecutive songs by the same artist when the pool allows it. */
@@ -179,6 +188,8 @@ const STYLE_PATTERNS: [StyleToken, RegExp][] = [
   ["live", /\blive\b/i],
   ["instrumental", /\binstrumental\b/i],
   ["remix", /\bremix(?:ed)?\b/i],
+  ["prod", /\bprod\.?\b/i],
+  ["type beat", /\btype\s+beat\b/i],
 ];
 
 /** Style/mood decorations found on the original title and album. */
@@ -192,6 +203,53 @@ export function extractStyleTokens(
   }
   // "super slowed" also contains "slowed"; both are intentional style signals.
   return tokens;
+}
+
+type Alphabet = "latin" | "cyrillic" | "japanese" | "korean" | "arabic" | "";
+
+function alphabetOf(value: string): Alphabet {
+  if (/[\u0400-\u04FF]/.test(value)) return "cyrillic";
+  if (/[\u3040-\u30FF\u3400-\u9FFF]/.test(value)) return "japanese";
+  if (/[\uAC00-\uD7AF]/.test(value)) return "korean";
+  if (/[\u0600-\u06FF]/.test(value)) return "arabic";
+  if (/\p{Script=Latin}/u.test(value)) return "latin";
+  return "";
+}
+
+const MEANING_STOPWORDS = new Set([
+  "the", "and", "feat", "ft", "featuring", "with", "from", "official", "video",
+  "audio", "music", "ve", "bir", "ile", "de", "da", "mi", "mu", "vs",
+]);
+
+function meaningfulWords(value: string): Set<string> {
+  const words = new Set<string>();
+  for (const raw of fold(value).split(" ")) {
+    if (raw.length < 3 || MEANING_STOPWORDS.has(raw)) continue;
+    words.add(raw);
+  }
+  return words;
+}
+
+/**
+ * Language/alphabet proximity and shared title/artist words. One +12 signal:
+ * the two hints are alternatives, not additive, so a same-language song with
+ * one common word does not outrank a real artist/metadata match.
+ */
+function languageAndWordProximity(
+  seed: CleanedSeed,
+  candidate: CleanedSeed,
+): number {
+  const seedText = `${seed.title} ${seed.artist}`;
+  const candidateText = `${candidate.title} ${candidate.artist}`;
+  const seedAlphabet = alphabetOf(seedText);
+  const candidateAlphabet = alphabetOf(candidateText);
+  if (seedAlphabet && seedAlphabet === candidateAlphabet) return 12;
+  const seedWords = meaningfulWords(seedText);
+  const candidateWords = meaningfulWords(candidateText);
+  for (const word of seedWords) {
+    if (candidateWords.has(word)) return 12;
+  }
+  return 0;
 }
 
 function artistParts(value: string): { primary: string; all: string[]; guests: string[] } {
@@ -370,7 +428,10 @@ function prepareContext(seed: SimilarityTrack, ctx: SimilarityContext): Prepared
     if (seedInside) for (const id of ids) seedPlaylistIds.add(id);
   }
   return {
-    relatedArtists: toSet(ctx.relatedArtists),
+    relatedArtists: new Set([
+      ...toSet(ctx.relatedArtists),
+      ...toSet(ctx.externalArtists),
+    ]),
     skippedArtists: toSet(ctx.skippedArtists),
     now: ctx.now ?? Date.now(),
     seed,
@@ -427,7 +488,9 @@ function scorePrepared(
   ) score += 8;
 
   const candidateStyles = extractStyleTokens(candidate);
-  if ([...prepared.seedStyles].some((token) => candidateStyles.has(token))) score += 18;
+  if ([...prepared.seedStyles].some((token) => candidateStyles.has(token))) score += 20;
+
+  score += languageAndWordProximity(prepared.seedClean, candidateClean);
 
   const recent = prepared.listeningHistory?.[candidate.id];
   if (recent && prepared.now - recent.lastPlayed >= 0 && prepared.now - recent.lastPlayed < SIMILARITY_RECENT_MS) {
@@ -513,6 +576,7 @@ export function rankSimilarOwnedTracks(
   const context: SimilarityContext = {
     ...ctx,
     relatedArtists: opts.relatedArtists ?? ctx.relatedArtists,
+    externalArtists: opts.externalArtists ?? ctx.externalArtists,
     skippedArtists: opts.skippedArtists ?? ctx.skippedArtists,
     now: opts.now ?? ctx.now,
   };
@@ -546,6 +610,77 @@ export function rankSimilarOwnedTracks(
   }
   scored.sort((a, b) => b.score - a.score || a.index - b.index);
 
+  const limit = Math.max(0, opts.limit ?? opts.maxResults ?? scored.length);
+  const picked: Track[] = [];
+  const remaining = scored.slice();
+  let previousArtist = "";
+  while (remaining.length > 0 && picked.length < limit) {
+    let index = 0;
+    if (opts.artistDiversity !== false && previousArtist) {
+      const different = remaining.findIndex(
+        (entry) => artistKeyFor(entry.track) !== previousArtist,
+      );
+      if (different >= 0) index = different;
+    }
+    const [next] = remaining.splice(index, 1);
+    if (!next) break;
+    picked.push(next.track);
+    previousArtist = artistKeyFor(next.track);
+  }
+  return picked;
+}
+
+/**
+ * Tier-2 radio continuity pool. When no strong similar song exists, purple
+ * radio still needs an owned song between two external suggestions. This
+ * ranks every other playable library song by freshness, language and duration
+ * proximity. Tracks played in the last 30 minutes are excluded outright: a
+ * radio that just played a song must not immediately pull it back in as a
+ * "fallback". `includeRecent` lifts that for the last-resort pass, when the
+ * whole library has been played recently.
+ */
+export function rankFallbackOwnedTracks(
+  seed: Track | SimilarityTrack,
+  library: Track[],
+  ctx: SimilarityContext = {},
+  opts: RankSimilarOptions = {},
+): Track[] {
+  if (!isRadioEligibleTrack(seed)) return [];
+  const now = opts.now ?? ctx.now ?? Date.now();
+  const history = ctx.listeningHistory;
+  const seen = emptySeenIdentities();
+  for (const id of opts.excludeIds ?? []) seen.ids.add(id);
+  addIdentity(seen, identityKeys(seed));
+  for (const track of opts.excludeTracks ?? []) addIdentity(seen, identityKeys(track));
+  const seedClean = cleanSeedArtistAndTitle(seed);
+  const seedAlphabet = alphabetOf(`${seedClean.title} ${seedClean.artist}`);
+  const seedDuration = seed.duration ?? 0;
+  const scored: { track: Track; score: number; index: number }[] = [];
+  for (let index = 0; index < library.length; index += 1) {
+    const candidate = library[index]!;
+    const identity = identityKeys(candidate);
+    if (hasIdentity(seen, identity)) continue;
+    if (!isRadioEligibleTrack(candidate)) continue;
+    const candidateClean = cleanSeedArtistAndTitle(candidate);
+    let score = 0;
+    const candidateAlphabet = alphabetOf(`${candidateClean.title} ${candidateClean.artist}`);
+    if (seedAlphabet && seedAlphabet === candidateAlphabet) score += 4;
+    const candidateDuration = candidate.duration ?? 0;
+    if (seedDuration > 0 && candidateDuration > 0) {
+      const difference = Math.abs(seedDuration - candidateDuration);
+      if (difference <= 30) score += 3;
+      else if (difference <= 60) score += 1;
+    }
+    const record = history?.[candidate.id];
+    if (record) {
+      const age = now - record.lastPlayed;
+      if (!opts.includeRecent && age >= 0 && age < SIMILARITY_RECENT_MS) continue;
+      score -= Math.min(record.count, 20) * 0.1;
+    }
+    addIdentity(seen, identity);
+    scored.push({ track: candidate, score, index });
+  }
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
   const limit = Math.max(0, opts.limit ?? opts.maxResults ?? scored.length);
   const picked: Track[] = [];
   const remaining = scored.slice();

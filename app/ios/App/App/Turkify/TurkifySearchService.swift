@@ -971,6 +971,185 @@ final class TurkifySearchService {
         ]))
     }
 
+    // MARK: - Instagram
+
+    /// A validated Instagram link: shortcode plus the canonical public URL
+    /// that is safe to hand to yt-dlp. Mirrors the closed parser in
+    /// `src/lib/instagram-link.ts` (same host allowlist, same shapes) so the
+    /// page and the shell agree on what counts as a link.
+    struct InstagramLink {
+        let shortcode: String
+        let canonicalUrl: String
+        let kind: String
+    }
+
+    static let instagramShortcodePattern = "^[A-Za-z0-9_-]{5,64}$"
+    private static let instagramHosts: Set<String> = [
+        "instagram.com", "www.instagram.com", "m.instagram.com",
+        "instagr.am", "www.instagr.am",
+    ]
+    /// Media hosts the Instagram/Facebook CDNs use for images and video.
+    /// Suffix match, never substring, so `fbcdn.net.evil.example` is rejected.
+    private static let instagramMediaSuffixes = [
+        "cdninstagram.com", "fbcdn.net", "instagram.com", "facebook.com", "fb.com",
+    ]
+
+    /// Parses every Instagram URL shape the page accepts, or nil. A bare
+    /// shortcode is deliberately refused: the user pastes a real link.
+    static func parseInstagramUrl(_ value: String) -> InstagramLink? {
+        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || raw.count > 2048 { return nil }
+
+        let normalized = raw.range(of: "^https?://", options: [.regularExpression, .caseInsensitive]) != nil
+            ? raw
+            : "https://\(raw)"
+        guard let components = URLComponents(string: normalized),
+              let url = components.url else { return nil }
+        guard url.scheme?.lowercased() == "https" || url.scheme?.lowercased() == "http" else { return nil }
+        guard url.user == nil, url.password == nil else { return nil }
+        if let port = components.port, port != 80, port != 443 { return nil }
+        guard let host = url.host?.lowercased(), instagramHosts.contains(host) else { return nil }
+
+        let parts = url.path.split(separator: "/").map(String.init).filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return nil }
+
+        func canonical(_ kind: String, _ shortcode: String) -> InstagramLink {
+            InstagramLink(
+                shortcode: shortcode,
+                canonicalUrl: "https://www.instagram.com/\(kind)/\(shortcode)/",
+                kind: kind)
+        }
+        func clean(_ value: String?) -> String? {
+            let shortcode = (value ?? "").trimmingCharacters(in: .whitespaces)
+            guard shortcode.range(of: Self.instagramShortcodePattern, options: .regularExpression) != nil else {
+                return nil
+            }
+            return shortcode
+        }
+
+        // instagr.am only has the /p/<shortcode> shape.
+        if host == "instagr.am" || host == "www.instagr.am" {
+            guard parts.count > 1, parts[0] == "p", let shortcode = clean(parts[1]) else { return nil }
+            return canonical("p", shortcode)
+        }
+
+        let first = parts[0]
+        let second = parts.count > 1 ? parts[1] : nil
+        let third = parts.count > 2 ? parts[2] : nil
+        if first == "reel" || first == "reels" {
+            guard let shortcode = clean(second) else { return nil }
+            return canonical("reel", shortcode)
+        }
+        if first == "p" {
+            guard let shortcode = clean(second) else { return nil }
+            return canonical("p", shortcode)
+        }
+        if first == "tv" {
+            guard let shortcode = clean(second) else { return nil }
+            return canonical("tv", shortcode)
+        }
+        if first == "share" {
+            // /share/<shortcode> and /share/reel/<shortcode>; a share
+            // shortcode has no reliable type, so /p/ is the safest form.
+            guard let shortcode = clean(second == "reel" ? third : second) else { return nil }
+            return canonical("p", shortcode)
+        }
+        return nil
+    }
+
+    /// True when a URL is an HTTPS media URL on an allowlisted Instagram CDN.
+    static func isAllowedInstagramMediaUrl(_ value: String) -> Bool {
+        guard let url = URL(string: value), url.scheme?.lowercased() == "https" else { return false }
+        guard url.user == nil, url.password == nil else { return false }
+        let host = url.host?.lowercased() ?? ""
+        if host.isEmpty || host == "localhost" || host.hasSuffix(".localhost") { return false }
+        return Self.instagramMediaSuffixes.contains { base in
+            host == base || host.hasSuffix(".\(base)")
+        }
+    }
+
+    /// Resolves a pasted Instagram link to a track row through yt-dlp.
+    ///
+    /// The same status codes and wording as the Windows `/api/instagram/link`
+    /// route: 400 invalid, 504 timeout, 404 private/deleted, 502 otherwise.
+    func instagramLink(_ requestUrl: String) -> Result {
+        let raw = queryParameters(requestUrl)["url"] ?? ""
+        guard let parsed = Self.parseInstagramUrl(raw) else {
+            return Result(status: 400, body: TurkifySupport.jsonString([
+                "code": "INVALID_URL",
+                "error": "Geçerli bir Instagram bağlantısı yapıştır.",
+            ]))
+        }
+        guard TurkifyPython.shared.start() else {
+            return Result(status: 502, body: TurkifySupport.jsonString([
+                "code": "FETCH_FAILED",
+                "error": "Instagram içeriği okunamadı.",
+            ]))
+        }
+
+        let outcome = TurkifyPython.shared.instagramInfo(url: parsed.canonicalUrl)
+        switch outcome {
+        case .failed(let message):
+            let lower = message.lowercased()
+            // yt-dlp words a private/deleted post as "empty media response" or
+            // "logged-in"; both mean the same thing to the user.
+            let missing = lower.range(
+                of: "private|log ?ged.?in|login|sign in|not available|unavailable|empty media|404|forbidden",
+                options: .regularExpression) != nil
+            return Result(
+                status: missing ? 404 : 502,
+                body: TurkifySupport.jsonString([
+                    "code": missing ? "UNAVAILABLE" : "FETCH_FAILED",
+                    "error": missing
+                        ? "Bu Instagram içeriği gizli, silinmiş veya giriş istiyor."
+                        : "Instagram içeriği okunamadı.",
+                ]))
+        case .ok(let json):
+            let info = TurkifySupport.parseObject(json)
+            guard !info.isEmpty, info["bridgeError"] == nil else {
+                return Result(status: 404, body: TurkifySupport.jsonString([
+                    "code": "UNAVAILABLE",
+                    "error": "Bu Instagram içeriği gizli, silinmiş veya giriş istiyor.",
+                ]))
+            }
+            return Result(status: 200, body: TurkifySupport.jsonString([
+                "track": Self.instagramTrack(parsed: parsed, info: info),
+            ]))
+        }
+    }
+
+    /// The row the page renders. yt-dlp names the item differently per post
+    /// type, so every known field is tried before the shortcode fallback.
+    static func instagramTrack(parsed: InstagramLink, info: [String: Any]) -> [String: Any] {
+        func text(_ value: Any?, _ max: Int = 300) -> String {
+            guard let string = value as? String else { return "" }
+            return String(string.trimmingCharacters(in: .whitespacesAndNewlines).prefix(max))
+        }
+        let title = text(info["track"]) != "" ? text(info["track"])
+            : text(info["title"]) != "" ? text(info["title"])
+            : "Instagram \(parsed.shortcode)"
+        let artist = text(info["artist"]) != "" ? text(info["artist"])
+            : text(info["creator"]) != "" ? text(info["creator"])
+            : text(info["uploader"]) != "" ? text(info["uploader"])
+            : text(info["channel"]) != "" ? text(info["channel"])
+            : "Instagram"
+        let rawDuration = info["duration"] as? Double ?? Double(info["duration"] as? Int ?? 0)
+        let duration = rawDuration.isFinite && rawDuration > 0 ? Int(rawDuration.rounded()) : 0
+        let thumbnail = text(info["thumbnail"], 2048)
+        let cover = Self.isAllowedInstagramMediaUrl(thumbnail) ? thumbnail : "/covers/demo-01.svg"
+        return [
+            "id": "instagram-\(parsed.shortcode)",
+            "title": title,
+            "artist": artist,
+            "album": "Instagram",
+            "duration": duration,
+            "cover": cover,
+            "source": "instagram",
+            "shortcode": parsed.shortcode,
+            "externalUrl": parsed.canonicalUrl,
+        ]
+    }
+
     // MARK: - Suggestions
 
     private static let suggestUrl = "https://suggestqueries.google.com/complete/search"

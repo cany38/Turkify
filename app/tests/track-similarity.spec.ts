@@ -95,10 +95,10 @@ test("score uses related artists, playlist co-occurrence and Wrapped metadata", 
       },
     },
   };
-  expect(scoreLocalTrackSimilarity(seed, related, { relatedArtists: ["Related Artist"] })).toBe(42);
-  expect(scoreLocalTrackSimilarity(seed, co, { playlists: [playlist("p", ["seed", "c"])] })).toBe(30);
-  expect(scoreLocalTrackSimilarity(seed, meta, { wrappedMetaCache: cache })).toBe(42);
-  expect(MIN_LOCAL_SIMILARITY_SCORE).toBe(30);
+  expect(scoreLocalTrackSimilarity(seed, related, { relatedArtists: ["Related Artist"] })).toBe(54);
+  expect(scoreLocalTrackSimilarity(seed, co, { playlists: [playlist("p", ["seed", "c"])] })).toBe(42);
+  expect(scoreLocalTrackSimilarity(seed, meta, { wrappedMetaCache: cache })).toBe(54);
+  expect(MIN_LOCAL_SIMILARITY_SCORE).toBe(12);
 });
 
 test("video/podcast and same-song candidates are excluded", () => {
@@ -132,11 +132,30 @@ test("radio contexts are smart in search and Most Played, not plain list-only", 
   expect(smartShuffleNotices("smart", "liked", false, "one")).toEqual(["repeat-one"]);
 });
 
-test("repeat context advances radio instead of looping a two-song queue", () => {
+test("repeat context advances every search-radio seed instead of looping it", () => {
   const queue = [track("a", "A", "A"), track("b", "B", "B")];
-  expect(contextRepeatTarget(queue, "a", true, "search:q")?.id).toBe("b");
-  expect(contextRepeatTarget(queue, "b", true, "search:q")?.id).toBe("a");
-  expect(contextRepeatTarget([queue[0]!], "a", true, "featured:track:a")).toBeUndefined();
+  const keys = [
+    "search:q",
+    "search:link:youtube-dQw4w9WgXcQ",
+    "search:recent:youtube-dQw4w9WgXcQ",
+  ];
+  for (const key of keys) {
+    expect(contextRepeatTarget(queue, "a", true, key)?.id).toBe("b");
+    expect(contextRepeatTarget(queue, "b", true, key)?.id).toBe("a");
+    expect(contextRepeatTarget([queue[0]!], "a", true, key)).toBeUndefined();
+  }
+});
+
+test("YouTube Link and search-recents seeds keep smart radio enabled while standalone", () => {
+  const keys = [
+    "search:link:youtube-dQw4w9WgXcQ",
+    "search:recent:spotify-recent",
+  ];
+  for (const key of keys) {
+    expect(isSearchRadioContextKey(key)).toBe(true);
+    expect(effectiveShuffleForContext("smart", key, true)).toBe("smart");
+    expect(smartShuffleNotices("smart", key, true, "off")).toEqual([]);
+  }
 });
 
 test("smart radio alternates external and similar owned songs after the seed", () => {
@@ -149,9 +168,9 @@ test("smart radio alternates external and similar owned songs after the seed", (
 });
 
 test("smart-off radio plays only owned songs then announces a general fallback", () => {
-  const seed = track("seed", "Seed", "Seed Artist");
+  const seed = track("seed", "シード", "アーティスト");
   const library = [
-    track("own", "Owned", "Seed Artist"),
+    track("own", "自分の曲", "アーティスト"),
     track("general", "General", "Unrelated"),
   ];
   const built = buildSearchRadioQueue(seed, library, [track("ext", "External", "X")], "off", {}, {
@@ -164,18 +183,128 @@ test("smart-off radio plays only owned songs then announces a general fallback",
   expect(built.fallbackStartIndex).toBe(2);
 });
 
-test("smart radio continues external-only when no owned song passes the threshold", () => {
-  const seed = track("seed", "Seed", "Seed Artist");
+test("smart radio uses a tier-2 library song instead of a run of external suggestions", () => {
+  const seed = track("seed", "シード", "アーティスト");
   const external = [track("ext1", "External 1", "X"), track("ext2", "External 2", "Y")];
   const built = buildSearchRadioQueue(seed, [track("unrelated", "Other", "Nobody")], external, "smart", {}, { limit: 3 });
-  expect(built.queue.map((entry) => entry.id)).toEqual(["seed", "ext1", "ext2"]);
+  expect(built.queue.map((entry) => entry.id)).toEqual(["seed", "ext1", "unrelated"]);
+  expect(built.smartIds).toEqual(["ext1"]);
   expect(built.ownedExhausted).toBe(true);
+});
+
+test("owned ids never become radio suggestion badges, even when passed as external", () => {
+  const seed = track("seed", "Seed", "Seed Artist");
+  const owned = track("owned", "Owned", "Local Artist");
+  const external = [owned, track("ext", "External", "X")];
+  const built = buildSearchRadioQueue(seed, [owned], external, "smart", {}, { limit: 3 });
+  expect(built.queue.map((entry) => entry.id)).toEqual(["seed", "ext", "owned"]);
+  expect(built.smartIds).toEqual(["ext"]);
+});
+
+test("tier-2 fallback keeps the 1:1 rhythm without reusing recently played songs", () => {
+  const now = 1_700_000_000_000;
+  const seed = track("seed", "シード", "アーティスト");
+  const recent = track("recent", "Recent Local", "Nobody Recent");
+  const fresh = track("fresh", "Fresh Local", "Nobody Fresh");
+  const external = [
+    track("ext1", "External 1", "X", { origin: "spotify" }),
+    track("ext2", "External 2", "Y", { origin: "spotify" }),
+  ];
+  const built = buildSearchRadioQueue(
+    seed,
+    [recent, fresh],
+    external,
+    "smart",
+    {
+      now,
+      listeningHistory: {
+        [recent.id]: { count: 4, lastPlayed: now - 5 * 60 * 1000 },
+      },
+    },
+    { limit: 4, now },
+  );
+
+  expect(built.queue.map((entry) => entry.id)).toEqual(["seed", "ext1", "fresh", "ext2"]);
+  expect(built.queue.map((entry) => entry.id)).not.toContain("recent");
+  expect(built.smartIds).toEqual(["ext1", "ext2"]);
+
+  // Once the 30-minute window has passed the same song may return.
+  const later = buildSearchRadioQueue(
+    seed,
+    [recent],
+    [external[0]!],
+    "smart",
+    {
+      now,
+      listeningHistory: {
+        [recent.id]: { count: 4, lastPlayed: now - 31 * 60 * 1000 },
+      },
+    },
+    { limit: 3, now },
+  );
+  expect(later.queue.map((entry) => entry.id)).toEqual(["seed", "ext1", "recent"]);
+  expect(later.smartIds).toEqual(["ext1"]);
+});
+
+test("a downloaded search-recents seed keeps radio ownership and badge state", () => {
+  const seed = track("youtube-recentVid01", "Recent Seed", "Recent Artist", {
+    origin: "youtube",
+    externalId: "youtube-recentVid01",
+    fileName: "recent-seed.m4a",
+  });
+  const owned = track("owned", "Owned Follow", "Recent Artist");
+  const external = track("ext", "External Follow", "Other Artist", { origin: "spotify" });
+  const built = buildSearchRadioQueue(seed, [seed, owned], [external], "smart", {}, { limit: 3 });
+  expect(built.queue.map((entry) => entry.id)).toEqual([seed.id, "ext", "owned"]);
+  expect(built.smartIds).toEqual(["ext"]);
+});
+
+test("refill does not treat queue/recent ids as smart suggestions when smartIds is omitted", () => {
+  const seed = track("seed", "Seed", "Seed Artist", { origin: "youtube" });
+  const owned = track("owned", "Owned", "Owned Artist");
+  const nextOwned = track("next-owned", "Next Owned", "Owned Artist");
+  const external = track("ext-new", "External New", "External Artist", { origin: "spotify" });
+  const current = [seed, owned];
+  const refilled = refillSearchRadio(
+    current,
+    seed,
+    [owned, nextOwned],
+    [external],
+    "smart",
+    {},
+    {
+      limit: 4,
+      recentIds: current.map((entry) => entry.id),
+    },
+  );
+
+  expect(refilled.queue.map((entry) => entry.id)).toEqual(["seed", "owned", "ext-new", "next-owned"]);
+  expect(refilled.smartIds).toEqual(["ext-new"]);
+  expect(refilled.smartIds).not.toContain("seed");
+  expect(refilled.smartIds).not.toContain("owned");
+  expect(refilled.smartIds).not.toContain("next-owned");
+});
+
+test("external suggestion artists boost owned songs without joining the badge list", () => {
+  const seed = track("seed", "Seed", "Seed Artist");
+  const owned = track("owned", "Owned", "Local Artist");
+  const built = buildSearchRadioQueue(
+    seed,
+    [owned],
+    [track("ext", "External", "Local Artist")],
+    "smart",
+    { externalArtists: ["Local Artist"] },
+    { limit: 3 },
+  );
+  expect(built.queue.map((entry) => entry.id)).toEqual(["seed", "ext", "owned"]);
+  expect(built.smartIds).toEqual(["ext"]);
 });
 
 test("refill appends without duplicating the seed and keeps alternating", () => {
   const seed = track("seed", "Seed", "Seed Artist");
   const library = [track("own1", "Owned 1", "Seed Artist"), track("own2", "Owned 2", "Seed Artist")];
   const first = buildSearchRadioQueue(seed, library, [track("ext1", "External 1", "X")], "smart", {}, { limit: 2 });
+  // Badge/tail state travels in smartIds; recentIds alone only excludes repeats.
   const refilled = refillSearchRadio(
     first.queue,
     seed,
@@ -183,7 +312,11 @@ test("refill appends without duplicating the seed and keeps alternating", () => 
     [track("ext2", "External 2", "Y"), track("ext3", "External 3", "Z")],
     "smart",
     {},
-    { limit: 4, recentIds: first.smartIds },
+    {
+      limit: 4,
+      smartIds: first.smartIds,
+      recentIds: first.smartIds,
+    },
   );
   expect(refilled.queue.map((entry) => entry.id)).toEqual(["seed", "ext1", "own1", "ext2"]);
   expect(refilled.smartIds).toContain("ext1");

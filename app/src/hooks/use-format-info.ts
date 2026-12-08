@@ -111,11 +111,16 @@ export function useFormatInfo(
       batch.map(({ track }) => track),
       audioFormat,
       (key, info) => {
+        const wasAnswered = answeredKeys.has(key);
         answeredKeys.add(key);
         // Only a measured answer counts as known: a null/codec-only reply must
         // stay probeable, or the badge sticks on the optimistic value forever.
         if (info !== null && info.bitrate !== null) knownKeys.add(key);
         setInfoByKey((prev) => mergeFormatInfo(prev, key, info));
+        // A remembered null is replayed synchronously by the queue. Do not
+        // advance the batch again for the same answer, or a failed probe would
+        // re-run this effect forever (React: maximum update depth).
+        if (wasAnswered) return;
         for (const batchKey of batchKeys) {
           if (!answeredKeys.has(batchKey)) return;
         }

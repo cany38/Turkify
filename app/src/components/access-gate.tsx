@@ -9,8 +9,10 @@ import {
   grantAccess,
   isAccessGateE2EMode,
   isAccessGranted,
+  isNativeUiUnlocked,
   isUiUnlocked,
   shouldBypassAccessGate,
+  UI_UNLOCK_STORAGE_KEY,
   verifyAccessPassword,
   type AccessGateParams,
 } from "../lib/access-gate";
@@ -48,13 +50,30 @@ export function AccessGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.resolve().then(() => {
+    void Promise.resolve().then(async () => {
       if (cancelled) return;
       try {
         if (shouldBypassAccessGate(window.location.search, TEST_BUILD)) {
           setGranted(true);
           return;
         }
+        const nativeUi = (
+          window as Window & { __turkifyUiNative?: { status?: () => unknown } }
+        ).__turkifyUiNative;
+        // Cold start with a Keychain-unlocked vault: the native shell already
+        // opened the encrypted UI, so the plain loader (and its unlock marker)
+        // never ran. Ask the shell; only an explicit "open" answer skips the
+        // password screen.
+        if (await isNativeUiUnlocked(nativeUi)) {
+          try {
+            window.localStorage.setItem(UI_UNLOCK_STORAGE_KEY, "1");
+          } catch {
+            // The gate is already past; storage is only an optimisation.
+          }
+          if (!cancelled) setGranted(true);
+          return;
+        }
+        if (cancelled) return;
         const e2e = isAccessGateE2EMode(window.location.search, TEST_BUILD);
         const injected = e2e
           ? (window as Window & { __TURKIFY_ACCESS_GATE_TEST_PARAMS__?: AccessGateParams })

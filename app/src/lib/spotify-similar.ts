@@ -189,6 +189,23 @@ export function streamedTrackToExternal(track: Track | null | undefined): Extern
       previewUrl: null,
     };
   }
+  // Instagram rows stream from the phone's resolver; the downloader keeps
+  // their catalog id (`instagram-<shortcode>`), so the shortcode is the id.
+  if (track.origin === "instagram") {
+    const shortcode = track.id.replace(/^instagram-/, "");
+    return {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      duration: track.duration,
+      cover: track.cover,
+      source: "instagram",
+      shortcode,
+      externalUrl: `https://www.instagram.com/p/${shortcode}/`,
+      ...(track.podcast ? { podcast: true } : {}),
+    };
+  }
   const videoId = track.id.replace(/^youtube-/, "");
   return {
     id: track.id,

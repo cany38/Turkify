@@ -147,7 +147,9 @@ final class TurkifyMigration {
         // Closing the report is the last cleanup the list can get; without this
         // the leftovers would lose their name here and stay forever.
         deleteOrphans(storage, job)
-        try? FileManager.default.removeItem(at: jobFile(storage))
+        if let file = jobFile(storage) {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     // MARK: - Worker

@@ -5,6 +5,7 @@ import {
   MIN_LOCAL_SIMILARITY_SCORE,
   cleanSeedArtistAndTitle,
   isRadioEligibleTrack,
+  rankFallbackOwnedTracks,
   rankSimilarOwnedTracks,
   sameSong,
   type RankSimilarOptions,
@@ -81,6 +82,28 @@ export function isExpandableContextKey(contextKey: string): boolean {
     || contextKey === "all"
     || contextKey === "local"
     || contextKey.startsWith(PLAYLIST_HISTORY_PREFIX);
+}
+
+/**
+ * Ids that belong to the user's library, including external-id aliases. A
+ * purple suggestion badge is only for music that came from outside it.
+ */
+export function libraryIdAliases(library: Track[]): Set<string> {
+  const ids = new Set<string>();
+  for (const track of library) {
+    ids.add(track.id);
+    if (track.externalId) ids.add(track.externalId);
+  }
+  return ids;
+}
+
+/** Drops every owned/library id from a suggestion-badge list. */
+export function onlyExternalSmartIds(
+  smartIds: Iterable<string>,
+  library: Track[],
+): string[] {
+  const owned = libraryIdAliases(library);
+  return [...smartIds].filter((id) => !owned.has(id));
 }
 
 export interface RestoreQueueOptions {
@@ -699,7 +722,7 @@ export function contextRepeatTarget(
   standalone: boolean,
   contextKey = "",
 ): Track | undefined {
-  if (standalone && isSearchRadioContextKey(contextKey)) {
+  if (isSearchRadioContextKey(contextKey)) {
     return queue.find((track) => track.id !== currentId);
   }
   if (standalone) return queue.find((track) => track.id === currentId);
@@ -767,6 +790,8 @@ export interface SearchRadioOptions {
   /** Ids of external suggestions already in the queue (for continuation). */
   smartIds?: Iterable<string>;
   relatedArtists?: string[] | ReadonlySet<string>;
+  /** Artists from external suggestions; boosts owned matching without playing them. */
+  externalArtists?: string[] | ReadonlySet<string>;
   skippedArtists?: string[] | ReadonlySet<string>;
   now?: number;
   rand?: () => number;
@@ -910,6 +935,7 @@ export function buildSearchRadioQueue(
   const baseContext: TrackSimilarityContext = {
     ...context,
     relatedArtists: options.relatedArtists ?? context.relatedArtists,
+    externalArtists: options.externalArtists ?? context.externalArtists,
     skippedArtists: options.skippedArtists ?? context.skippedArtists,
     now,
     driftAnchor: options.driftAnchor ?? context.driftAnchor,
@@ -925,11 +951,42 @@ export function buildSearchRadioQueue(
     excludeIds: recentIds,
     excludeTracks: [seed, ...excludedTracks],
     relatedArtists: baseContext.relatedArtists,
+    externalArtists: baseContext.externalArtists,
     skippedArtists: baseContext.skippedArtists,
     now,
     artistDiversity: options.artistDiversity,
   };
-  const owned = rankSimilarOwnedTracks(seed, library, baseContext, rankOptions);
+  const similarOwned = rankSimilarOwnedTracks(seed, library, baseContext, rankOptions);
+  let owned = similarOwned;
+  if (mode === "smart" && owned.length < Math.max(0, limit - 1)) {
+    // Kademe 2: keep the 1:1 rhythm alive even when no strong similar song
+    // exists. Any playable library song is better than a run of external
+    // suggestions; fresh/language/duration proximity orders the fallback.
+    const missing = Math.max(0, limit - 1 - owned.length);
+    const fallback = rankFallbackOwnedTracks(seed, library, baseContext, {
+      limit: missing,
+      excludeIds: recentIds,
+      excludeTracks: [seed, ...excludedTracks, ...owned],
+      now,
+      artistDiversity: options.artistDiversity,
+    });
+    owned = [...owned, ...fallback];
+    if (owned.length < Math.max(0, limit - 1)) {
+      // The whole library may have been played recently. Keep the 1:1 rhythm
+      // rather than collapsing into a full external queue; fresh songs still
+      // come first, and this last-resort pass only fills the remaining holes.
+      const stillMissing = Math.max(0, limit - 1 - owned.length);
+      const recent = rankFallbackOwnedTracks(seed, library, baseContext, {
+        limit: stillMissing,
+        excludeIds: recentIds,
+        excludeTracks: [seed, ...excludedTracks, ...owned],
+        now,
+        artistDiversity: options.artistDiversity,
+        includeRecent: true,
+      });
+      owned = [...owned, ...recent];
+    }
+  }
   const externalTracks = uniqueRadioTracks(external, [...known, ...library]).slice(0, Math.max(0, limit - 1));
 
   if (mode === "smart") {
@@ -940,9 +997,12 @@ export function buildSearchRadioQueue(
       limit - 1,
     );
     const queue = [seed, ...alternation.queue];
+    // A badge means "came from outside the library". Owned songs may be
+    // interleaved as local suggestions, but never wear the purple badge.
+    const smartIds = onlyExternalSmartIds(alternation.smartIds, library);
     return {
       queue,
-      smartIds: alternation.smartIds,
+      smartIds,
       ownedExhausted: alternation.usedOwned >= owned.length,
       externalExhausted: alternation.usedExternal >= externalTracks.length,
       usedGeneralFallback: false,
@@ -985,10 +1045,9 @@ export function refillSearchRadio(
   options: SearchRadioOptions = {},
 ): SearchRadioResult {
   const current = currentQueue.length > 0 ? currentQueue : [seed];
-  const currentSmart = new Set<string>([
-    ...(options.smartIds ?? []),
-    ...(options.smartIds ? [] : options.recentIds ?? []),
-  ]);
+  // A refill's badge list is the smartIds it was given. Falling back to
+  // recentIds would badge library songs that merely played a while ago.
+  const currentSmart = new Set<string>(options.smartIds ?? []);
   const tailIsExternal = current.length > 0 && currentSmart.has(current[current.length - 1]!.id);
   const desiredTotal = Math.max(current.length, options.limit ?? 31);
   const needed = Math.max(0, desiredTotal - current.length);
@@ -1008,15 +1067,17 @@ export function refillSearchRadio(
   const newSmartIds = built.smartIds.filter((id) =>
     appended.some((track) => track.id === id),
   );
+  const libraryIds = libraryIdAliases(library);
   const baseSmartIds = [...currentSmart].filter((id) =>
-    current.some((track) => track.id === id),
+    current.some((track) => track.id === id) && !libraryIds.has(id),
   );
+  const externalSmartIds = onlyExternalSmartIds(newSmartIds, library);
   const fallbackInAppend = built.fallbackStartIndex >= 0
     ? built.fallbackStartIndex - (built.queue.length - continuation.length)
     : -1;
   return {
     queue: [...current, ...appended],
-    smartIds: [...baseSmartIds, ...newSmartIds],
+    smartIds: [...baseSmartIds, ...externalSmartIds],
     ownedExhausted: built.ownedExhausted,
     externalExhausted: built.externalExhausted,
     usedGeneralFallback: built.usedGeneralFallback,

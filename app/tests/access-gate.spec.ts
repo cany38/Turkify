@@ -8,6 +8,7 @@ import {
   grantAccess,
   isAccessGateE2EMode,
   isAccessGranted,
+  isNativeUiUnlocked,
   revokeAccess,
   shouldBypassAccessGate,
   verifyAccessPassword,
@@ -137,4 +138,40 @@ test("PBKDF2 fallback matches Node with the production parameters", async () => 
     await expect(verifyAccessPassword(wrongPassword, validParams)).resolves.toBe(false);
     await expect(verifyAccessPassword(wrongPassword, wrongParams)).resolves.toBe(true);
   });
+});
+
+test("a Keychain-unlocked native vault skips the web password screen", async () => {
+  await expect(isNativeUiUnlocked({
+    status: async () => JSON.stringify({ locked: false, version: "1.6.1" }),
+  })).resolves.toBe(true);
+  // A synchronous (Android-shaped) bridge answers the same way.
+  await expect(isNativeUiUnlocked({
+    status: () => ({ locked: false, version: "1.6.1" }),
+  })).resolves.toBe(true);
+});
+
+test("a locked or broken native vault never bypasses the gate", async () => {
+  await expect(isNativeUiUnlocked({
+    status: async () => JSON.stringify({ locked: true }),
+  })).resolves.toBe(false);
+  await expect(isNativeUiUnlocked(null)).resolves.toBe(false);
+  await expect(isNativeUiUnlocked(undefined)).resolves.toBe(false);
+  await expect(isNativeUiUnlocked({})).resolves.toBe(false);
+  await expect(isNativeUiUnlocked({ status: "not-a-function" })).resolves.toBe(false);
+  // A malformed answer must not throw the gate into a permanent splash.
+  await expect(isNativeUiUnlocked({ status: async () => "not json" })).resolves.toBe(false);
+  await expect(isNativeUiUnlocked({
+    status: async () => {
+      throw new Error("bridge gone");
+    },
+  })).resolves.toBe(false);
+  // locked must be exactly false, not merely falsy.
+  await expect(isNativeUiUnlocked({ status: () => ({ locked: "false" }) })).resolves.toBe(false);
+  await expect(isNativeUiUnlocked({ status: () => ({ locked: 0 }) })).resolves.toBe(false);
+});
+
+test("a wedged native bridge times out instead of holding the splash screen", async () => {
+  const started = Date.now();
+  await expect(isNativeUiUnlocked({ status: () => new Promise(() => {}) }, 60)).resolves.toBe(false);
+  expect(Date.now() - started).toBeLessThan(2_000);
 });
