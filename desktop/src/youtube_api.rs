@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -63,15 +63,21 @@ fn timeout_error(error: &reqwest::Error, provider: &str) -> RemoteError {
     RemoteError::new(format!("{provider} ({})", slice_text(&reason, 120)))
 }
 
+fn shared_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .build()
+            .expect("YouTube HTTP client")
+    })
+}
+
 async fn post_innertube(path: &str, body: Value) -> RemoteResult<Value> {
     let url = format!("{}/{path}?key={WEB_KEY}", innertube_base());
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|error| timeout_error(&error, "YouTube'a ulaşılamadı"))?;
-    let response = client
+    let response = shared_client()
         .post(url)
+        .timeout(Duration::from_secs(12))
+        .header(reqwest::header::USER_AGENT, USER_AGENT)
         .header("Content-Type", "application/json")
         .header("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.6")
         .json(&body)
@@ -490,12 +496,9 @@ async fn data_get(
 ) -> RemoteResult<reqwest::Response> {
     let url = reqwest::Url::parse(&format!("{}/{path}", data_api_base()))
         .map_err(|error| RemoteError::new(format!("YouTube Data API adresi geçersiz: {error}")))?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_seconds))
-        .build()
-        .map_err(|error| timeout_error(&error, "YouTube Data API'ye ulaşılamadı"))?;
-    client
+    shared_client()
         .get(url)
+        .timeout(Duration::from_secs(timeout_seconds))
         .query(params)
         .send()
         .await

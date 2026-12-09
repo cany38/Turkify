@@ -1,4 +1,4 @@
-﻿Turkify macOS 1.6.1 — source and native package layout
+﻿Turkify macOS 1.6.5 — source and native package layout
 
 Primary native architecture:
   desktop/src/                              Rust/Tauri shell and Rust API modules

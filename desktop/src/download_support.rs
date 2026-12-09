@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use regex::Regex;
+use serde_json::json;
 use tauri::AppHandle;
 use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use crate::download_coordinator::DownloadCoordinator;
 use crate::playback_api::{
     is_age_restricted, is_sign_in_required, is_stream_url_expired, parse_stream_url_expiry,
-    parse_youtube_candidates, pick_best_candidate, push_cookies, push_deno, sanitize_search_title,
     AudioFormat,
 };
 use crate::process_api::{run_cancellable_command, ChildPurpose, CommandResult};
@@ -431,12 +431,75 @@ fn ffmpeg_command() -> String {
     }
 }
 
+pub fn bundled_ffmpeg_dir() -> Option<PathBuf> {
+    let tools_ffmpeg = std::env::var_os("TURKIFY_TOOLS_DIR")
+        .map(PathBuf::from)
+        .map(|tools| tools.join("ffmpeg"))
+        .filter(|dir| dir.join("ffmpeg.exe").is_file());
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    tools_ffmpeg.or_else(|| {
+        home.join(".spotdl")
+            .join("ffmpeg.exe")
+            .is_file()
+            .then_some(home.join(".spotdl"))
+    })
+}
+
+const SNIFF_BYTES: u64 = 4 * 1024 * 1024;
+
+fn sniff_audio(path: &Path) -> Option<InspectedAudio> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(SNIFF_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
+    let codec = if bytes.len() > 12 && &bytes[4..8] == b"ftyp" {
+        if !has(b"moov") {
+            return None;
+        }
+        if has(b"mp4a") {
+            "aac"
+        } else if has(b"Opus") {
+            "opus"
+        } else {
+            return None;
+        }
+    } else if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        if has(b"A_OPUS") {
+            "opus"
+        } else {
+            return None;
+        }
+    } else if bytes.starts_with(b"OggS") && has(b"OpusHead") {
+        "opus"
+    } else {
+        return None;
+    };
+    let ext = path
+        .extension()
+        .map(|value| format!(".{}", value.to_string_lossy().to_lowercase()))
+        .unwrap_or_default();
+    Some(InspectedAudio {
+        codec: codec.into(),
+        ext,
+    })
+}
+
 pub async fn inspect_audio_file(
     app: &AppHandle,
     coordinator: &Arc<DownloadCoordinator>,
     file_path: &Path,
     cancel: Option<watch::Receiver<bool>>,
 ) -> Result<InspectedAudio, String> {
+    if let Some(inspected) = sniff_audio(file_path) {
+        return Ok(inspected);
+    }
     let args = vec![
         "-hide_banner".into(),
         "-i".into(),
@@ -708,23 +771,8 @@ pub async fn resolve_spotify_media_url(
         }
     }
     let canonical = format!("https://open.spotify.com/track/{track_id}");
-    let python = python_bin(app, coordinator, python_cache).await;
-    let result = run_download_command(
-        app,
-        coordinator,
-        &python,
-        &["-m".into(), "spotdl".into(), "url".into(), canonical],
-        45_000,
-        cancel.clone(),
-        None,
-    )
-    .await;
-    let mut media_url = if result.timed_out || result.code != Some(0) {
-        None
-    } else {
-        extract_media_url(&format!("{}\n{}", result.stdout, result.stderr))
-    };
-    if media_url.is_none() {
+    let mut media_url = None;
+    if !title.trim().is_empty() {
         media_url = resolve_youtube_video_id(
             app,
             coordinator,
@@ -733,10 +781,28 @@ pub async fn resolve_spotify_media_url(
             title,
             artist,
             expected_duration,
-            cancel,
+            cancel.clone(),
         )
         .await
         .map(|id| format!("https://www.youtube.com/watch?v={id}"));
+    }
+    if media_url.is_none() {
+        let python = python_bin(app, coordinator, python_cache).await;
+        let result = run_download_command(
+            app,
+            coordinator,
+            &python,
+            &["-m".into(), "spotdl".into(), "url".into(), canonical],
+            45_000,
+            cancel,
+            None,
+        )
+        .await;
+        media_url = if result.timed_out || result.code != Some(0) {
+            None
+        } else {
+            extract_media_url(&format!("{}\n{}", result.stdout, result.stderr))
+        };
     }
     if let Some(url) = &media_url {
         let expiry = parse_stream_url_expiry(url);
@@ -762,80 +828,17 @@ pub async fn resolve_youtube_video_id(
     expected_duration: u64,
     cancel: Option<watch::Receiver<bool>>,
 ) -> Option<String> {
-    let clean_title = sanitize_search_title(title);
-    let clean_artist = artist.replace(':', " ").trim().to_string();
-    let raw_title = title.replace(':', " ").trim().to_string();
-    let mut queries = Vec::new();
-    for query in [
-        format!("{clean_title} {clean_artist}").trim().to_string(),
-        clean_title.trim().to_string(),
-        format!("{raw_title} {clean_artist}").trim().to_string(),
-        raw_title.trim().to_string(),
-    ] {
-        if query.encode_utf16().count() >= 2 && !queries.contains(&query) {
-            queries.push(query);
-        }
-    }
-    let use_duration = expected_duration > 0;
-    for query in queries {
-        let mut args = vec![
-            "-m".into(),
-            "yt_dlp".into(),
-            "--no-playlist".into(),
-            "--flat-playlist".into(),
-            "--no-warnings".into(),
-            "--print".into(),
-            if use_duration {
-                "%(id)s|%(duration)s|%(title)s|%(uploader)s".into()
-            } else {
-                "id".into()
-            },
-        ];
-        push_cookies(&mut args, root);
-        push_deno(&mut args);
-        args.push("--".into());
-        args.push(format!(
-            "{}:{query}",
-            if use_duration {
-                "ytsearch5"
-            } else {
-                "ytsearch1"
-            }
-        ));
-        let python = python_bin(app, coordinator, python_cache).await;
-        let result = run_download_command(
-            app,
-            coordinator,
-            &python,
-            &args,
-            if use_duration { 40_000 } else { 25_000 },
-            cancel.clone(),
-            None,
-        )
-        .await;
-        if result.aborted {
-            return None;
-        }
-        if result.timed_out || result.code != Some(0) {
-            continue;
-        }
-        if !use_duration {
-            if let Some(line) = result
-                .stdout
-                .lines()
-                .map(str::trim)
-                .find(|line| Regex::new(r"^[A-Za-z0-9_-]{11}$").unwrap().is_match(line))
-            {
-                return Some(line.to_string());
-            }
-            continue;
-        }
-        let candidates = parse_youtube_candidates(&result.stdout);
-        if let Some(best) = pick_best_candidate(&candidates, Some(expected_duration), &query) {
-            return Some(best.id.clone());
-        }
-    }
-    None
+    crate::media_extract::resolve_video_id(
+        app,
+        coordinator,
+        python_cache,
+        root,
+        title,
+        artist,
+        (expected_duration > 0).then_some(expected_duration),
+        cancel,
+    )
+    .await
 }
 
 pub fn youtube_enforcement_signal(output: &str) -> bool {
@@ -846,20 +849,6 @@ pub fn youtube_enforcement_signal(output: &str) -> bool {
         || Regex::new(r"sign in to confirm|not a bot|too many requests|rate limit")
             .unwrap()
             .is_match(&lower)
-}
-
-fn download_tracked_audio_args_for_auth_retry(base: &[String]) -> Vec<String> {
-    let mut retry = base.to_vec();
-    let mut fallback = vec![
-        "--extractor-args".into(),
-        "youtube:player_client=web_embedded".into(),
-    ];
-    push_deno(&mut fallback);
-    // `--` and the URL are already at the end of `base`; appending after them
-    // would turn the embedded-player fallback into a positional argument.
-    let insert_at = retry.len().saturating_sub(2);
-    retry.splice(insert_at..insert_at, fallback);
-    retry
 }
 
 pub async fn download_tracked_audio(
@@ -887,121 +876,133 @@ pub async fn download_tracked_audio(
         }
         format!("https://open.spotify.com/track/{id}")
     };
-    let python = python_bin(app, coordinator, python_cache).await;
     let result = if origin == "youtube" {
-        let mut args = vec![
-            "-m".into(),
-            "yt_dlp".into(),
-            "-f".into(),
-            format.probe_selector().into(),
-            "--no-playlist".into(),
-            "-o".into(),
-            output_dir
-                .join("replacement.%(ext)s")
-                .to_string_lossy()
-                .into_owned(),
-        ];
-        push_cookies(&mut args, root);
-        let tools_ffmpeg = std::env::var_os("TURKIFY_TOOLS_DIR")
-            .map(PathBuf::from)
-            .map(|tools| tools.join("ffmpeg"))
-            .filter(|dir| dir.join(crate::executable_name("ffmpeg")).is_file());
-        let home = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let ffmpeg_dir = tools_ffmpeg.or_else(|| {
-            home.join(".spotdl")
-                .join(crate::executable_name("ffmpeg"))
-                .is_file()
-                .then_some(home.join(".spotdl"))
-        });
-        if let Some(dir) = ffmpeg_dir {
-            args.push("--ffmpeg-location".into());
-            args.push(dir.to_string_lossy().into_owned());
+        let mut params = crate::media_extract::base_params(root, false, true);
+        params["formatSelector"] = json!(format.probe_selector());
+        params["outputTemplate"] = json!(output_dir
+            .join("replacement.%(ext)s")
+            .to_string_lossy()
+            .into_owned());
+        if let Some(dir) = bundled_ffmpeg_dir() {
+            params["ffmpegDir"] = json!(dir.to_string_lossy().into_owned());
         }
-        args.push("--".into());
-        args.push(url.clone());
-        let mut result =
-            run_download_command(app, coordinator, &python, &args, 120_000, None, None).await;
+        let mut result = crate::media_extract::command_result(
+            crate::media_extract::download_media(
+                app,
+                coordinator,
+                python_cache,
+                root,
+                &url,
+                params.clone(),
+                120_000,
+                None,
+                None,
+            )
+            .await,
+        );
         if (result.timed_out || result.code != Some(0))
             && is_sign_in_required(&format!("{}\n{}", result.stdout, result.stderr))
         {
-            let retry = download_tracked_audio_args_for_auth_retry(&args);
-            result =
-                run_download_command(app, coordinator, &python, &retry, 120_000, None, None).await;
+            params["fallback"] = json!(true);
+            result = crate::media_extract::command_result(
+                crate::media_extract::download_media(
+                    app,
+                    coordinator,
+                    python_cache,
+                    root,
+                    &url,
+                    params.clone(),
+                    120_000,
+                    None,
+                    None,
+                )
+                .await,
+            );
         }
         if (result.timed_out || result.code != Some(0))
             && is_age_restricted(&format!("{}\n{}", result.stdout, result.stderr))
         {
             let cleaned = title.trim().chars().take(200).collect::<String>();
             if cleaned.encode_utf16().count() >= 2 {
-                let probe_args = vec![
-                    "-m".into(),
-                    "yt_dlp".into(),
-                    "-f".into(),
-                    format.probe_selector().into(),
-                    "--ignore-errors".into(),
-                    "--print".into(),
-                    "id".into(),
-                    format!("ytsearch5:{cleaned}"),
-                ];
-                let probe = run_download_command(
+                if let Ok(candidates) = crate::media_extract::search_flat(
                     app,
                     coordinator,
-                    &python,
-                    &probe_args,
-                    60_000,
-                    None,
+                    python_cache,
+                    root,
+                    &cleaned,
+                    5,
                     None,
                 )
-                .await;
-                if let Some(id) = probe
-                    .stdout
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| Regex::new(r"^[A-Za-z0-9_-]{6,20}$").unwrap().is_match(line))
+                .await
                 {
-                    let length = args.len();
-                    args.splice(
-                        length - 2..,
-                        ["--".into(), format!("https://www.youtube.com/watch?v={id}")],
-                    );
-                    result =
-                        run_download_command(app, coordinator, &python, &args, 120_000, None, None)
-                            .await;
+                    if let Some(best) =
+                        crate::playback_api::pick_best_candidate(&candidates, None, &cleaned)
+                    {
+                        let replacement = format!("https://www.youtube.com/watch?v={}", best.id);
+                        result = crate::media_extract::command_result(
+                            crate::media_extract::download_media(
+                                app,
+                                coordinator,
+                                python_cache,
+                                root,
+                                &replacement,
+                                params,
+                                120_000,
+                                None,
+                                None,
+                            )
+                            .await,
+                        );
+                    }
                 }
             }
         }
         result
     } else {
-        let extension = if format == AudioFormat::Opus {
-            ".opus"
-        } else {
-            ".m4a"
-        };
-        let spotify_format = if format == AudioFormat::Opus {
-            "opus"
-        } else {
-            "m4a"
-        };
-        let args = vec![
-            "-m".into(),
-            "spotdl".into(),
-            "--output".into(),
-            output_dir
-                .join(format!("replacement{extension}"))
-                .to_string_lossy()
-                .into_owned(),
-            "--format".into(),
-            spotify_format.into(),
-            "--bitrate".into(),
-            "disable".into(),
-            "download".into(),
-            "--".into(),
-            url,
-        ];
-        run_download_command(app, coordinator, &python, &args, 120_000, None, None).await
+        let watch = resolve_youtube_video_id(
+            app,
+            coordinator,
+            root,
+            python_cache,
+            title,
+            "",
+            0,
+            None,
+        )
+        .await;
+        match watch {
+            Some(id) => {
+                let mut params = crate::media_extract::base_params(root, false, true);
+                params["formatSelector"] = json!(format.probe_selector());
+                params["outputTemplate"] = json!(output_dir
+                    .join("replacement.%(ext)s")
+                    .to_string_lossy()
+                    .into_owned());
+                if let Some(dir) = bundled_ffmpeg_dir() {
+                    params["ffmpegDir"] = json!(dir.to_string_lossy().into_owned());
+                }
+                let watch_url = format!("https://www.youtube.com/watch?v={id}");
+                crate::media_extract::command_result(
+                    crate::media_extract::download_media(
+                        app,
+                        coordinator,
+                        python_cache,
+                        root,
+                        &watch_url,
+                        params,
+                        120_000,
+                        None,
+                        None,
+                    )
+                    .await,
+                )
+            }
+            None => CommandResult {
+                code: Some(1),
+                stderr: "Eşleşen ses bulunamadı.".into(),
+                ..Default::default()
+            },
+        }
     };
     if result.timed_out || result.code != Some(0) {
         let output = format!("{}\n{}", result.stdout, result.stderr);
@@ -1077,20 +1078,35 @@ mod tests {
     }
 
     #[test]
-    fn auth_wall_retry_args_stay_before_the_separator() {
-        let base = vec![
-            "-m".to_string(),
-            "yt_dlp".to_string(),
-            "--".to_string(),
-            "https://www.youtube.com/watch?v=abc".to_string(),
-        ];
-        let retry = download_tracked_audio_args_for_auth_retry(&base);
-        let separator = retry.iter().position(|arg| arg == "--").unwrap();
-        assert!(retry[..separator]
-            .windows(2)
-            .any(|pair| pair[0] == "--extractor-args"
-                && pair[1] == "youtube:player_client=web_embedded"));
-        assert_eq!(&retry[retry.len() - 2..], &base[base.len() - 2..]);
+    fn audio_containers_are_recognised_without_ffmpeg() {
+        let dir = std::env::temp_dir().join(format!("turkify-sniff-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut mp4 = vec![0, 0, 0, 24];
+        mp4.extend_from_slice(b"ftypM4A ");
+        mp4.extend_from_slice(&[0, 0, 0, 0]);
+        mp4.extend_from_slice(b"M4A ");
+        mp4.extend_from_slice(&[0, 0, 0, 16]);
+        mp4.extend_from_slice(b"moov");
+        mp4.extend_from_slice(&[0, 0, 0, 8]);
+        mp4.extend_from_slice(b"mp4a");
+        let mut ogg = b"OggS".to_vec();
+        ogg.extend_from_slice(&[0, 2]);
+        ogg.extend_from_slice(b"OpusHead");
+        let mut webm = vec![0x1A, 0x45, 0xDF, 0xA3];
+        webm.extend_from_slice(b"A_OPUS");
+        for (name, bytes, codec) in [
+            ("a.m4a", mp4, "aac"),
+            ("b.ogg", ogg, "opus"),
+            ("c.webm", webm, "opus"),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(sniff_audio(&path).expect(name).codec, codec);
+        }
+        fs::write(dir.join("junk.m4a"), b"not audio at all").unwrap();
+        assert!(sniff_audio(&dir.join("junk.m4a")).is_none());
+        assert!(sniff_audio(&dir.join("missing.m4a")).is_none());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

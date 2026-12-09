@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Turkify</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: #121212;
+        color: #f5f5f5;
+        font-family: "Segoe UI", sans-serif;
+      }
+      main { width: min(560px, calc(100vw - 48px)); text-align: center; }
+      img { width: 112px; height: 112px; object-fit: contain; }
+      #spinner {
+        margin: 26px auto 0;
+        width: 24px;
+        height: 24px;
+        border: 2px solid #333;
+        border-top-color: #1db954;
+        border-radius: 50%;
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      #status { margin: 20px 0 0; color: #b3b3b3; font-size: 15px; line-height: 1.5; }
+      #error-title { margin: 24px 0 12px; font-size: 24px; font-weight: 600; }
+      #error {
+        margin: 20px 0 0;
+        padding: 16px;
+        max-height: 45vh;
+        overflow: auto;
+        border: 1px solid #633;
+        border-radius: 10px;
+        background: #241717;
+        color: #ffb4ab;
+        text-align: left;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font: 13px/1.55 Consolas, monospace;
+      }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="turkify-logo.png" alt="Turkify" />
+      <div id="spinner" aria-hidden="true"></div>
+      <p id="status" hidden></p>
+      <h1 id="error-title" hidden>Turkify açılamadı.</h1>
+      <pre id="error" hidden></pre>
+    </main>
+    <script>
+      const statusElement = document.getElementById("status");
+      const spinnerElement = document.getElementById("spinner");
+      const errorTitleElement = document.getElementById("error-title");
+      const errorElement = document.getElementById("error");
+      window.turkifySplash = {
+        status(text) {
+          statusElement.textContent = text;
+          statusElement.hidden = !text;
+        },
+        error(text) {
+          spinnerElement.hidden = true;
+          statusElement.hidden = true;
+          errorTitleElement.hidden = false;
+          errorElement.textContent = text;
+          errorElement.hidden = false;
+        },
+      };
+    </script>
+  </body>
+</html>

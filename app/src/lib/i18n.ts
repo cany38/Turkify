@@ -642,6 +642,16 @@ export interface Messages {
     summarySongs: string;
     summaryMinutes: string;
     summaryGenre: string;
+    audioTwinTitle: string;
+    audioTwinKicker: string;
+    audioTwinShared: string;
+    audioTwinCity: (p: { city: string; country: string }) => string;
+    audioTwinHours: (p: { start: string; end: string }) => string;
+    audioTwinYourPeak: (p: { hour: string }) => string;
+    audioTwinGift: string;
+    audioTwinPlay: string;
+    audioTwinSource: string;
+
     footer: (p: { year: number }) => string;
     mixedGenre: string;
     status: {
@@ -1295,6 +1305,16 @@ const TR: Messages = {
     summarySongs: "En Çok Dinlenen Şarkılar",
     summaryMinutes: "Dinlenen Dakika",
     summaryGenre: "En Çok Dinlenen Tür",
+    audioTwinTitle: "Müzik İkizin",
+    audioTwinKicker: "GERÇEK DİNLEYİCİLER · SUNUCUSUZ",
+    audioTwinShared: "Ortak sanatçılar",
+    audioTwinCity: (p) => `Müzik zevkinizin kesiştiği yer: ${p.city}, ${p.country}`,
+    audioTwinHours: (p) => `En çok ${p.start} – ${p.end} arası dinliyor`,
+    audioTwinYourPeak: (p) => `Senin zirve saatin: ${p.hour}`,
+    audioTwinGift: "İkizinden hediye şarkı",
+    audioTwinPlay: "Önizle",
+    audioTwinSource: "MusicBrainz · ListenBrainz · Spotify gerçek verileri",
+
     footer: (p) => `TURKIFY WRAPPED ${p.year}`,
     mixedGenre: "Karma / Mix",
     status: {
@@ -1941,6 +1961,16 @@ const EN: Messages = {
     summarySongs: "Top Songs",
     summaryMinutes: "Minutes Listened",
     summaryGenre: "Top Genre",
+    audioTwinTitle: "Your Audio Twin",
+    audioTwinKicker: "REAL LISTENERS · NO SERVER",
+    audioTwinShared: "Shared artists",
+    audioTwinCity: (p) => `Where your tastes overlap: ${p.city}, ${p.country}`,
+    audioTwinHours: (p) => `They mostly listen between ${p.start} – ${p.end}`,
+    audioTwinYourPeak: (p) => `Your peak hour: ${p.hour}`,
+    audioTwinGift: "A gift from your twin",
+    audioTwinPlay: "Preview",
+    audioTwinSource: "Real MusicBrainz · ListenBrainz · Spotify data",
+
     footer: (p) => `TURKIFY WRAPPED ${p.year}`,
     mixedGenre: "Mixed / Mix",
     status: {
@@ -2572,6 +2602,16 @@ const AZ: Messages = {
     summarySongs: "Ən Çox Dinlənən Mahnılar",
     summaryMinutes: "Dinlənən Dəqiqə",
     summaryGenre: "Ən Çox Dinlənən Janr",
+    audioTwinTitle: "Musiqi İkizin",
+    audioTwinKicker: "REAL DİNLƏYİCİLƏR · SERVERSİZ",
+    audioTwinShared: "Ortaq ifaçılar",
+    audioTwinCity: (p) => `Musiqi zövqünüzün kəsişdiyi yer: ${p.city}, ${p.country}`,
+    audioTwinHours: (p) => `Ən çox ${p.start} – ${p.end} arası dinləyir`,
+    audioTwinYourPeak: (p) => `Sənin zirvə saatın: ${p.hour}`,
+    audioTwinGift: "İkizindən hədiyyə mahnı",
+    audioTwinPlay: "Önizlə",
+    audioTwinSource: "MusicBrainz · ListenBrainz · Spotify real məlumatları",
+
     footer: (p) => `TURKIFY WRAPPED ${p.year}`,
     mixedGenre: "Qarışıq / Mix",
     status: {
