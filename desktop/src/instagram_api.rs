@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -7,7 +8,7 @@ use hyper::{Method, Request, Response, StatusCode};
 use serde_json::json;
 use tauri::AppHandle;
 
-use crate::download_coordinator::DownloadCoordinator;
+use crate::download_api::DownloadShared;
 use crate::instagram::{fetch_cover, lookup_track};
 use crate::media::ResponseBody;
 use crate::settings_api::json_response;
@@ -45,7 +46,8 @@ fn binary_response(status: StatusCode, content_type: &str, bytes: Vec<u8>) -> Re
 pub async fn handle_instagram_request(
     request: Request<Incoming>,
     app: &AppHandle,
-    coordinator: &Arc<DownloadCoordinator>,
+    shared: &Arc<DownloadShared>,
+    root: &Path,
 ) -> Option<Response<ResponseBody>> {
     if request.method() != Method::GET {
         return None;
@@ -59,7 +61,7 @@ pub async fn handle_instagram_request(
                     json!({"error": "Geçerli bir Instagram bağlantısı yapıştır.", "code": "INVALID_URL"}),
                     true,
                 ),
-                Some(_) => match lookup_track(app, coordinator, &raw).await {
+                Some(_) => match lookup_track(app, &shared.coordinator, &shared.python_cache, root, &raw).await {
                     Ok(track) => json_response(StatusCode::OK, json!({ "track": track }), true),
                     Err(error) => json_response(
                         StatusCode::BAD_GATEWAY,

@@ -18,6 +18,8 @@ pub struct DownloadCoordinator {
     starts: Mutex<Vec<u64>>,
     cooldown_until: Mutex<u64>,
     download_pause_until: Mutex<u64>,
+    pub media: crate::media_cache::MediaExtractCache,
+    pub workers: crate::ytdlp_worker::Pool,
 }
 
 impl DownloadCoordinator {
@@ -27,6 +29,8 @@ impl DownloadCoordinator {
             starts: Mutex::new(Vec::new()),
             cooldown_until: Mutex::new(0),
             download_pause_until: Mutex::new(0),
+            media: crate::media_cache::MediaExtractCache::default(),
+            workers: crate::ytdlp_worker::Pool::new(),
         }
     }
 

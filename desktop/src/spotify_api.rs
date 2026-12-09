@@ -615,6 +615,58 @@ async fn artist_overview(
     Ok((top, related))
 }
 
+/// Real `stats.topCities` and `monthlyListeners` for an exactly matched artist.
+/// Wrapped's Audio Twin skips this optional section when Spotify has no answer.
+pub(crate) async fn artist_city_stats(
+    state: &SpotifyState,
+    artist: &str,
+) -> RemoteResult<Option<Value>> {
+    let mut variables = json!({"searchTerm":artist,"offset":0,"limit":5});
+    variables
+        .as_object_mut()
+        .unwrap()
+        .extend(search_flags().as_object().unwrap().clone());
+    let found = pathfinder(state, "searchArtists", variables).await?;
+    let wanted = compact_name(artist);
+    let uri = found
+        .get("searchV2")
+        .and_then(|search| search.get("artists"))
+        .and_then(|artists| artists.get("items"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+        .iter()
+        .find(|entry| {
+            entry
+                .get("data")
+                .and_then(|data| data.get("profile"))
+                .and_then(|profile| profile.get("name"))
+                .and_then(Value::as_str)
+                .map(compact_name)
+                .is_some_and(|name| name == wanted)
+        })
+        .and_then(|entry| {
+            entry
+                .get("data")
+                .and_then(|data| data.get("uri"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+    let Some(uri) = uri else {
+        return Ok(None);
+    };
+    let data = pathfinder(
+        state,
+        "queryArtistOverview",
+        json!({"uri":uri,"locale":"","includePrerelease":false}),
+    )
+    .await?;
+    Ok(data
+        .get("artistUnion")
+        .and_then(|artist| artist.get("stats"))
+        .cloned())
+}
+
 async fn spotify_similar_tracks(state: &SpotifyState, artist: &str) -> RemoteResult<Vec<Value>> {
     let names = similar_seed_names(artist);
     if names.is_empty() {

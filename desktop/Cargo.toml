@@ -1,6 +1,6 @@
 [package]
 name = "turkify-desktop"
-version = "1.6.1"
+version = "1.6.5"
 description = "Turkify desktop shell"
 edition = "2021"
 rust-version = "1.77.2"
@@ -38,6 +38,7 @@ html-escape = "0.2"
 unicode-normalization = "0.1"
 time = { version = "=0.3.36", features = ["formatting", "macros"] }
 async-stream = "0.3"
+lofty = "0.21"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

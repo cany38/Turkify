@@ -6,7 +6,7 @@
 import { readDesktopMarker } from "./update";
 import { HTML_TO_IMAGE_SOURCE } from "./html-to-image-source";
 
-export type WrappedCardSlide = 2 | 3 | 4 | 5 | 6;
+export type WrappedCardSlide = 2 | 3 | 4 | 5 | 6 | 7;
 
 const CAPTURE_WIDTH = 405;
 const CAPTURE_HEIGHT = 720;

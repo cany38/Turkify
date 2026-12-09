@@ -1,11 +1,13 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tauri::AppHandle;
+use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 use crate::download_coordinator::DownloadCoordinator;
-use crate::process_api::{run_command, ChildPurpose};
+use crate::ytdlp_worker::WorkerError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstagramLink {
@@ -189,105 +191,86 @@ fn text(value: Option<&Value>, max: usize) -> String {
 pub async fn lookup_track(
     app: &AppHandle,
     coordinator: &Arc<DownloadCoordinator>,
+    python_cache: &AsyncMutex<Option<String>>,
+    root: &Path,
     raw_url: &str,
 ) -> Result<Value, String> {
     let link = parse_instagram_url(raw_url).ok_or_else(|| "Geçersiz Instagram bağlantısı.".to_string())?;
-    let args: Vec<String> = [
-        "-m",
-        "yt_dlp",
-        "--dump-single-json",
-        "--no-playlist",
-        "--no-warnings",
-        "--socket-timeout",
-        "15",
-        "--",
+    let info = match crate::media_extract::extract_into_cache(
+        app,
+        coordinator,
+        python_cache,
+        root,
         &link.canonical_url,
-    ]
-    .iter()
-    .map(|value| value.to_string())
-    .collect();
-
-    let mut last_error = "Instagram içeriği okunamadı.".to_string();
-    for python in crate::youtube_api::python_candidates() {
-        let result = run_command(
-            app,
-            coordinator,
-            &python,
-            &args,
-            30_000,
-            ChildPurpose::Download,
-        )
-        .await;
-        if result.aborted {
-            return Err("İstek iptal edildi.".to_string());
+        None,
+        false,
+        true,
+    )
+    .await
+    {
+        Ok(entry) => entry.info,
+        Err(WorkerError::Timeout) => {
+            return Err("Instagram bağlantısı zaman aşımına uğradı.".to_string())
         }
-        if result.timed_out {
-            return Err("Instagram bağlantısı zaman aşımına uğradı.".to_string());
-        }
-        if result.code == Some(0) && !result.stdout.trim().is_empty() {
-            let info: Value = serde_json::from_str(&result.stdout)
-                .map_err(|_| "Instagram yanıtı okunamadı.".to_string())?;
-            let title = {
-                let value = text(info.get("track"), 300);
-                if value.is_empty() {
-                    let fallback = text(info.get("title"), 300);
-                    if fallback.is_empty() {
-                        format!("Instagram {}", link.shortcode)
-                    } else {
-                        fallback
-                    }
-                } else {
-                    value
-                }
-            };
-            let artist = [
-                text(info.get("artist"), 300),
-                text(info.get("creator"), 300),
-                text(info.get("uploader"), 300),
-                text(info.get("channel"), 300),
-            ]
-            .into_iter()
-            .find(|value| !value.is_empty())
-            .unwrap_or_else(|| "Instagram".to_string());
-            let duration = info
-                .get("duration")
-                .and_then(Value::as_f64)
-                .filter(|value| value.is_finite() && *value > 0.0)
-                .map(|value| value.round() as u64)
-                .unwrap_or(0);
-            let thumbnail = text(info.get("thumbnail"), 2_048);
-            let cover = if is_allowed_media_url(&thumbnail) {
-                thumbnail
-            } else {
-                "/covers/demo-01.svg".to_string()
-            };
-            return Ok(json!({
-                "id": format!("instagram-{}", link.shortcode),
-                "title": title,
-                "artist": artist,
-                "album": "Instagram",
-                "duration": duration,
-                "cover": cover,
-                "source": "instagram",
-                "shortcode": link.shortcode,
-                "externalUrl": link.canonical_url,
-            }));
-        }
-        if result.code.is_some() {
-            let detail = format!("{}\n{}", result.stdout, result.stderr);
+        Err(WorkerError::Cancelled) => return Err("İstek iptal edildi.".to_string()),
+        Err(WorkerError::Remote(detail)) => {
+            let lower = detail.to_ascii_lowercase();
             let missing = ["private", "login", "sign in", "not available", "unavailable", "404", "forbidden"]
                 .iter()
-                .any(|needle| detail.to_ascii_lowercase().contains(needle));
-            last_error = if missing {
+                .any(|needle| lower.contains(needle));
+            return Err(if missing {
                 "Bu Instagram içeriği gizli, silinmiş veya giriş istiyor.".to_string()
             } else {
                 "Instagram içeriği okunamadı.".to_string()
-            };
-            break;
+            });
         }
-        last_error = "python veya yt-dlp çalıştırılamadı.".to_string();
-    }
-    Err(last_error)
+        Err(_) => return Err("python veya yt-dlp çalıştırılamadı.".to_string()),
+    };
+    let title = {
+        let value = text(info.get("track"), 300);
+        if value.is_empty() {
+            let fallback = text(info.get("title"), 300);
+            if fallback.is_empty() {
+                format!("Instagram {}", link.shortcode)
+            } else {
+                fallback
+            }
+        } else {
+            value
+        }
+    };
+    let artist = [
+        text(info.get("artist"), 300),
+        text(info.get("creator"), 300),
+        text(info.get("uploader"), 300),
+        text(info.get("channel"), 300),
+    ]
+    .into_iter()
+    .find(|value| !value.is_empty())
+    .unwrap_or_else(|| "Instagram".to_string());
+    let duration = info
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| value.round() as u64)
+        .unwrap_or(0);
+    let thumbnail = text(info.get("thumbnail"), 2_048);
+    let cover = if is_allowed_media_url(&thumbnail) {
+        thumbnail
+    } else {
+        "/covers/demo-01.svg".to_string()
+    };
+    Ok(json!({
+        "id": format!("instagram-{}", link.shortcode),
+        "title": title,
+        "artist": artist,
+        "album": "Instagram",
+        "duration": duration,
+        "cover": cover,
+        "source": "instagram",
+        "shortcode": link.shortcode,
+        "externalUrl": link.canonical_url,
+    }))
 }
 
 pub async fn fetch_cover(raw_url: &str) -> Result<(Vec<u8>, String), String> {

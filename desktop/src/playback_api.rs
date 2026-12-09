@@ -14,15 +14,14 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::download_coordinator::{BadgeSlot, DownloadCoordinator};
 use crate::media::{BodyError, ResponseBody};
-use crate::process_api::{run_command, ChildPurpose, CommandResult};
-use crate::remote_error::{now_ms, slice_text};
+use crate::process_api::ChildPurpose;
+use crate::ytdlp_worker::WorkerError;
+use crate::remote_error::now_ms;
 
 const CACHE_TTL_MS: u64 = 30 * 60 * 1000;
 const NEGATIVE_TTL_MS: u64 = 10_000;
 const CACHE_MAX_ENTRIES: usize = 500;
-const PROBE_TIMEOUT_MS: u64 = 20_000;
-const RESOLVE_TIMEOUT_MS: u64 = 25_000;
-const ALTERNATE_TIMEOUT_MS: u64 = 40_000;
+const STALE_STREAM_HEADER: &str = "x-turkify-stale-stream";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AudioFormat {
@@ -45,7 +44,7 @@ impl AudioFormat {
         }
     }
 
-    fn stream_selector(self) -> &'static str {
+    pub(crate) fn stream_selector(self) -> &'static str {
         match self {
             Self::Opus => "bestaudio[acodec=opus]/bestaudio[ext=webm]/bestaudio[ext=m4a]/bestaudio",
             Self::Aac => {
@@ -546,15 +545,6 @@ fn cookies_file_path(root: &Path) -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn push_cookies(args: &mut Vec<String>, root: &Path) -> bool {
-    let Some(file) = cookies_file_path(root) else {
-        return false;
-    };
-    args.push("--cookies".to_string());
-    args.push(file.to_string_lossy().into_owned());
-    true
-}
-
 fn deno_path() -> Option<PathBuf> {
     if let Some(tools) = std::env::var_os("TURKIFY_TOOLS_DIR") {
         let candidate = PathBuf::from(tools).join("deno").join("deno.exe");
@@ -569,10 +559,18 @@ fn deno_path() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-pub(crate) fn push_deno(args: &mut Vec<String>) {
-    if let Some(path) = deno_path() {
-        args.push("--js-runtimes".to_string());
-        args.push(format!("deno:{}", path.to_string_lossy()));
+pub(crate) fn cookies_path_for(root: &Path) -> Option<PathBuf> {
+    cookies_file_path(root)
+}
+
+pub(crate) fn deno_path_for_worker() -> Option<String> {
+    deno_path().map(|path| path.to_string_lossy().into_owned())
+}
+
+pub(crate) fn timing_log(root: &Path, message: &str) {
+    let runtime = root.join(".runtime");
+    if runtime.is_dir() {
+        crate::desktop_log(&runtime, message);
     }
 }
 
@@ -819,64 +817,6 @@ fn key_prefix_for(spec: &StreamTarget) -> String {
         .unwrap_or_else(|| spec.format.as_str().to_string())
 }
 
-fn command_error_lines(result: &CommandResult) -> String {
-    let errors = result
-        .stderr
-        .split('\n')
-        .map(str::trim)
-        .filter(|line| line.starts_with("ERROR:"))
-        .collect::<Vec<_>>();
-    if !errors.is_empty() {
-        return slice_text(&errors.join(" "), 400);
-    }
-    let trimmed = result.stderr.trim();
-    trimmed
-        .chars()
-        .rev()
-        .take(400)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect()
-}
-
-async fn python_bin(app: &AppHandle, state: &Arc<PlaybackState>) -> String {
-    if let Some(command) = std::env::var("TURKIFY_PYTHON")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    {
-        return command;
-    }
-    if let Some(tools) = std::env::var_os("TURKIFY_TOOLS_DIR") {
-        let candidate = PathBuf::from(tools).join("python").join("python.exe");
-        if candidate.is_file() {
-            return candidate.to_string_lossy().into_owned();
-        }
-    }
-    let mut cached = state.python.lock().await;
-    if let Some(command) = cached.clone() {
-        return command;
-    }
-    let result = run_command(
-        app,
-        &state.coordinator,
-        "python",
-        &["--version".to_string()],
-        RESOLVE_TIMEOUT_MS,
-        ChildPurpose::Download,
-    )
-    .await;
-    let command = if result.code == Some(0) {
-        "python"
-    } else {
-        "python3"
-    }
-    .to_string();
-    *cached = Some(command.clone());
-    command
-}
-
 async fn probe(
     app: &AppHandle,
     state: &Arc<PlaybackState>,
@@ -884,45 +824,35 @@ async fn probe(
     target: &str,
     format: AudioFormat,
 ) -> ProbeOutcome {
-    match state.coordinator.take_badge_slot().await {
-        BadgeSlot::Cooldown => return ProbeOutcome::Cooldown,
-        BadgeSlot::Ok => {}
-    }
-    let mut args = vec![
-        "-m".to_string(),
-        "yt_dlp".to_string(),
-        "--print".to_string(),
-        "%(acodec)s|%(abr)s|%(tbr)s|%(ext)s|%(asr)s|%(filesize)s|%(filesize_approx)s|%(duration)s"
-            .to_string(),
-        "-f".to_string(),
-        format.probe_selector().to_string(),
-        "--no-warnings".to_string(),
-    ];
-    push_cookies(&mut args, root);
-    push_deno(&mut args);
-    args.push(target.to_string());
-    let python = python_bin(app, state).await;
-    let result = run_command(
-        app,
-        &state.coordinator,
-        &python,
-        &args,
-        PROBE_TIMEOUT_MS,
-        ChildPurpose::Badge,
-    )
-    .await;
-    if result.aborted || result.timed_out {
-        return ProbeOutcome::None;
-    }
-    let Some(line) = result
-        .stdout
-        .split('\n')
-        .map(str::trim)
-        .find(|line| line.contains('|'))
-    else {
+    let cached = cache_key_for(target).and_then(|key| state.coordinator.media.get(&key));
+    let entry = match cached {
+        Some(entry) => entry,
+        None => {
+            match state.coordinator.take_badge_slot().await {
+                BadgeSlot::Cooldown => return ProbeOutcome::Cooldown,
+                BadgeSlot::Ok => {}
+            }
+            match crate::media_extract::extract_into_cache(
+                app,
+                &state.coordinator,
+                &state.python,
+                root,
+                target,
+                None,
+                false,
+                true,
+            )
+            .await
+            {
+                Ok(entry) => entry,
+                Err(_) => return ProbeOutcome::None,
+            }
+        }
+    };
+    let Some(line) = entry.probe_lines.get(format.as_str()).cloned().flatten() else {
         return ProbeOutcome::None;
     };
-    let Some(info) = parse_probe_format_line(line) else {
+    let Some(info) = parse_probe_format_line(&line) else {
         return ProbeOutcome::None;
     };
     if !matches_audio_format(format, &info.codec, &info.ext) {
@@ -931,15 +861,7 @@ async fn probe(
     ProbeOutcome::Info(info)
 }
 
-async fn resolve_youtube_video_id(
-    app: &AppHandle,
-    state: &Arc<PlaybackState>,
-    root: &Path,
-    title: &str,
-    artist: &str,
-    expected_duration: Option<u64>,
-    purpose: ChildPurpose,
-) -> Option<String> {
+pub(crate) fn youtube_queries(title: &str, artist: &str) -> Vec<String> {
     let clean_title = sanitize_search_title(title);
     let clean_artist = artist.replace(':', " ").trim().to_string();
     let raw_title = title.replace(':', " ").trim().to_string();
@@ -955,69 +877,68 @@ async fn resolve_youtube_video_id(
             queries.push(query);
         }
     }
-    let use_duration = expected_duration.is_some_and(|duration| duration > 0);
-    for query in queries {
-        let mut args = vec![
-            "-m".to_string(),
-            "yt_dlp".to_string(),
-            "--no-playlist".to_string(),
-            "--flat-playlist".to_string(),
-            "--no-warnings".to_string(),
-            "--print".to_string(),
-            if use_duration {
-                "%(id)s|%(duration)s|%(title)s|%(uploader)s".to_string()
-            } else {
-                "id".to_string()
-            },
-        ];
-        push_cookies(&mut args, root);
-        push_deno(&mut args);
-        args.push("--".to_string());
-        args.push(format!(
-            "{}:{query}",
-            if use_duration {
-                "ytsearch5"
-            } else {
-                "ytsearch1"
-            }
-        ));
-        let python = python_bin(app, state).await;
-        let result = run_command(
-            app,
-            &state.coordinator,
-            &python,
-            &args,
-            if use_duration {
-                ALTERNATE_TIMEOUT_MS
-            } else {
-                RESOLVE_TIMEOUT_MS
-            },
-            purpose,
-        )
-        .await;
-        if result.aborted {
-            return None;
-        }
-        if result.timed_out || result.code != Some(0) {
+    queries
+}
+
+pub(crate) async fn innertube_video_id(
+    title: &str,
+    artist: &str,
+    expected_duration: Option<u64>,
+) -> Option<String> {
+    for query in youtube_queries(title, artist) {
+        let Ok(page) = crate::youtube_api::search_youtube(&query, None, false).await else {
             continue;
-        }
-        if !use_duration {
-            if let Some(id) = result
-                .stdout
-                .split('\n')
-                .map(str::trim)
-                .find(|line| Regex::new(r"^[A-Za-z0-9_-]{11}$").unwrap().is_match(line))
-            {
-                return Some(id.to_string());
-            }
-            continue;
-        }
-        let parsed = parse_youtube_candidates(&result.stdout);
-        if let Some(best) = pick_best_candidate(&parsed, expected_duration, &query) {
+        };
+        let candidates = page
+            .tracks
+            .iter()
+            .filter_map(|track| {
+                let id = track.get("videoId")?.as_str()?.to_string();
+                Some(YoutubeCandidate {
+                    id,
+                    duration: track
+                        .get("duration")
+                        .and_then(|value| value.as_f64())
+                        .filter(|seconds| *seconds > 0.0)
+                        .map(|seconds| seconds.round() as i64),
+                    title: track
+                        .get("title")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string),
+                    channel: track
+                        .get("artist")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string),
+                })
+            })
+            .collect::<Vec<_>>();
+        if let Some(best) = pick_best_candidate(&candidates, expected_duration, &query) {
             return Some(best.id.clone());
         }
     }
     None
+}
+
+async fn resolve_youtube_video_id(
+    app: &AppHandle,
+    state: &Arc<PlaybackState>,
+    root: &Path,
+    title: &str,
+    artist: &str,
+    expected_duration: Option<u64>,
+    _purpose: ChildPurpose,
+) -> Option<String> {
+    crate::media_extract::resolve_video_id(
+        app,
+        &state.coordinator,
+        &state.python,
+        root,
+        title,
+        artist,
+        expected_duration,
+        None,
+    )
+    .await
 }
 
 async fn probe_fallback(
@@ -1132,154 +1053,157 @@ async fn handle_format(
     }
 }
 
-async fn run_resolve(
+async fn worker_alternate(
+    app: &AppHandle,
+    state: &Arc<PlaybackState>,
+    root: &Path,
+    query: &str,
+    selector: &str,
+) -> ResolvePart {
+    let cleaned = query.trim();
+    if cleaned.encode_utf16().count() < 2 {
+        return ResolvePart::none();
+    }
+    let found = crate::media_extract::search_flat(
+        app,
+        &state.coordinator,
+        &state.python,
+        root,
+        cleaned,
+        5,
+        None,
+    )
+    .await;
+    match found {
+        Ok(candidates) => {
+            for candidate in candidates.iter() {
+                let target = crate::media_extract::video_watch_url(&candidate.id);
+                let part = worker_resolve(app, state, root, &target, selector, false).await;
+                if part.url.is_some() || part.aborted {
+                    return part;
+                }
+            }
+            ResolvePart::none()
+        }
+        Err(error) => worker_part_error(error),
+    }
+}
+
+pub(crate) fn cache_key_for(target: &str) -> Option<String> {
+    if let Some(id) = watch_video_id(target) {
+        return Some(crate::media_cache::youtube_key(&id));
+    }
+    if let Some(query) = target.strip_prefix("ytsearch1:") {
+        return Some(crate::media_cache::search_key(query));
+    }
+    crate::instagram::parse_instagram_url(target)
+        .map(|link| crate::media_cache::instagram_key(&link.shortcode))
+}
+
+fn watch_video_id(target: &str) -> Option<String> {
+    let parsed = url::Url::parse(target).ok()?;
+    if parsed.host_str()? != "www.youtube.com" {
+        return None;
+    }
+    parsed
+        .query_pairs()
+        .find(|(key, _)| key == "v")
+        .map(|(_, value)| value.into_owned())
+}
+
+async fn worker_resolve(
     app: &AppHandle,
     state: &Arc<PlaybackState>,
     root: &Path,
     target: &str,
     selector: &str,
     fallback: bool,
-    mut skip_cookies: bool,
 ) -> ResolvePart {
-    let mut current_selector = selector.to_string();
-    loop {
-        let mut args = vec![
-            "-m".to_string(),
-            "yt_dlp".to_string(),
-            "-g".to_string(),
-            "-f".to_string(),
-            current_selector.clone(),
-        ];
-        if !skip_cookies {
-            push_cookies(&mut args, root);
-        }
-        if fallback {
-            args.push("--extractor-args".to_string());
-            args.push("youtube:player_client=web_embedded".to_string());
-            push_deno(&mut args);
-        }
-        args.push("--".to_string());
-        args.push(target.to_string());
-        let python = python_bin(app, state).await;
-        let result = run_command(
-            app,
-            &state.coordinator,
-            &python,
-            &args,
-            RESOLVE_TIMEOUT_MS,
-            ChildPurpose::Playback,
-        )
-        .await;
-        if result.aborted {
-            return ResolvePart {
-                url: None,
-                error: "İstek iptal edildi.".to_string(),
-                aborted: true,
-            };
-        }
-        if result.timed_out {
-            return ResolvePart {
-                url: None,
-                error: "Ses adresi çözülürken zaman aşımı.".to_string(),
-                aborted: false,
-            };
-        }
-        let output = format!("{}\n{}", result.stdout, result.stderr);
-        if !skip_cookies && result.code != Some(0) && is_cookie_error(&output) {
-            skip_cookies = true;
-            continue;
-        }
-        if result.code != Some(0)
-            && Regex::new(r"(?i)requested format is not available")
-                .unwrap()
-                .is_match(&output)
-            && current_selector != "bestaudio"
-        {
-            current_selector = "bestaudio".to_string();
-            continue;
-        }
-        let url = result
-            .stdout
-            .split('\n')
-            .map(str::trim)
-            .find(|line| line.starts_with("http"))
-            .map(str::to_string);
+    let cached = if fallback {
+        None
+    } else {
+        cache_key_for(target).and_then(|key| state.coordinator.media.get(&key))
+    };
+    if let Some(url) = cached
+        .as_ref()
+        .and_then(|entry| crate::media_extract::stream_url(entry, selector))
+    {
         return ResolvePart {
-            url,
-            error: command_error_lines(&result),
-            aborted: false,
-        };
-    }
-}
-
-async fn run_resolve_alternates(
-    app: &AppHandle,
-    state: &Arc<PlaybackState>,
-    root: &Path,
-    query: &str,
-    selector: &str,
-    mut skip_cookies: bool,
-) -> ResolvePart {
-    let cleaned = query.trim();
-    if cleaned.encode_utf16().count() < 2 {
-        return ResolvePart::none();
-    }
-    loop {
-        let mut args = vec![
-            "-m".to_string(),
-            "yt_dlp".to_string(),
-            "-g".to_string(),
-            "-f".to_string(),
-            selector.to_string(),
-            "--ignore-errors".to_string(),
-        ];
-        if !skip_cookies {
-            push_cookies(&mut args, root);
-        }
-        args.push("--".to_string());
-        args.push(format!("ytsearch5:{cleaned}"));
-        let python = python_bin(app, state).await;
-        let result = run_command(
-            app,
-            &state.coordinator,
-            &python,
-            &args,
-            ALTERNATE_TIMEOUT_MS,
-            ChildPurpose::Playback,
-        )
-        .await;
-        if result.aborted {
-            return ResolvePart {
-                url: None,
-                error: "İstek iptal edildi.".to_string(),
-                aborted: true,
-            };
-        }
-        if result.timed_out {
-            return ResolvePart {
-                url: None,
-                error: "Ses adresi çözülürken zaman aşımı.".to_string(),
-                aborted: false,
-            };
-        }
-        if !skip_cookies
-            && result.code != Some(0)
-            && is_cookie_error(&format!("{}\n{}", result.stdout, result.stderr))
-        {
-            skip_cookies = true;
-            continue;
-        }
-        let url = result
-            .stdout
-            .split('\n')
-            .map(str::trim)
-            .find(|line| line.starts_with("http"))
-            .map(str::to_string);
-        return ResolvePart {
-            url,
+            url: Some(url),
             error: String::new(),
             aborted: false,
         };
+    }
+    let entry = match cached {
+        Some(entry) => entry,
+        None => match crate::media_extract::extract_into_cache(
+            app,
+            &state.coordinator,
+            &state.python,
+            root,
+            target,
+            None,
+            fallback,
+            true,
+        )
+        .await
+        {
+            Ok(entry) => entry,
+            Err(error) => return worker_part_error(error),
+        },
+    };
+    if let Some(url) = crate::media_extract::stream_url(&entry, selector) {
+        return ResolvePart {
+            url: Some(url),
+            error: String::new(),
+            aborted: false,
+        };
+    }
+    let reason = crate::media_extract::stream_error(&entry, selector)
+        .unwrap_or_else(|| "Ses akışı bulunamadı.".to_string());
+    match crate::media_extract::select_stream(
+        app,
+        &state.coordinator,
+        &state.python,
+        root,
+        &entry,
+        selector,
+    )
+    .await
+    {
+        Ok(stream) => match stream.get("url").and_then(serde_json::Value::as_str) {
+            Some(url) => ResolvePart {
+                url: Some(url.to_string()),
+                error: String::new(),
+                aborted: false,
+            },
+            None => ResolvePart {
+                url: None,
+                error: reason,
+                aborted: false,
+            },
+        },
+        Err(error) => worker_part_error(error),
+    }
+}
+
+fn worker_part_error(error: WorkerError) -> ResolvePart {
+    match error {
+        WorkerError::Cancelled => ResolvePart {
+            url: None,
+            error: "İstek iptal edildi.".to_string(),
+            aborted: true,
+        },
+        WorkerError::Timeout => ResolvePart {
+            url: None,
+            error: "Ses adresi çözülürken zaman aşımı.".to_string(),
+            aborted: false,
+        },
+        other => ResolvePart {
+            url: None,
+            error: other.to_string(),
+            aborted: false,
+        },
     }
 }
 
@@ -1292,7 +1216,7 @@ async fn resolve_direct_url(
     alternate_query: &str,
     source: StreamSource,
 ) -> ResolvePart {
-    let first = run_resolve(app, state, root, target, selector, false, false).await;
+    let first = worker_resolve(app, state, root, target, selector, false).await;
     // Instagram has no YouTube road: no embedded player, no "next upload".
     // Its own extractor error is the honest answer.
     if source == StreamSource::Instagram {
@@ -1301,12 +1225,12 @@ async fn resolve_direct_url(
     if first.url.is_some() || first.aborted || !is_sign_in_required(&first.error) {
         return first;
     }
-    let second = run_resolve(app, state, root, target, selector, true, false).await;
+    let second = worker_resolve(app, state, root, target, selector, true).await;
     if second.url.is_some() || second.aborted {
         return if second.url.is_some() { second } else { first };
     }
     let alternate =
-        run_resolve_alternates(app, state, root, alternate_query, selector, false).await;
+        worker_alternate(app, state, root, alternate_query, selector).await;
     if alternate.url.is_some() || alternate.aborted {
         return if alternate.url.is_some() {
             alternate
@@ -1734,6 +1658,20 @@ async fn handle_stream(
     state: &Arc<PlaybackState>,
     root: &Path,
 ) -> Response<ResponseBody> {
+    let first = stream_attempt(request, app, state, root, true).await;
+    if first.headers().contains_key(STALE_STREAM_HEADER) {
+        return stream_attempt(request, app, state, root, false).await;
+    }
+    first
+}
+
+async fn stream_attempt(
+    request: &Request<Incoming>,
+    app: &AppHandle,
+    state: &Arc<PlaybackState>,
+    root: &Path,
+    may_retry: bool,
+) -> Response<ResponseBody> {
     let query = request.uri().query().unwrap_or_default();
     let spec = match read_stream_target(query) {
         Ok(spec) => spec,
@@ -1799,6 +1737,22 @@ async fn handle_stream(
             return error_response(StatusCode::BAD_GATEWAY, error);
         }
     };
+    if may_retry && matches!(upstream.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
+        let status = upstream.status();
+        state.forget_stream_url(&spec.cache_key);
+        if let Some(key) = cache_key_for(&spec.target) {
+            state.coordinator.media.invalidate(&key);
+        }
+        timing_log(
+            root,
+            &format!("stream stale status={} action=re-extract", status.as_u16()),
+        );
+        let mut marker = error_response(StatusCode::BAD_GATEWAY, "Ses kaynağı yenilenecek.");
+        marker
+            .headers_mut()
+            .insert(STALE_STREAM_HEADER, http::HeaderValue::from_static("1"));
+        return marker;
+    }
     if !upstream.status().is_success() && upstream.status() != StatusCode::PARTIAL_CONTENT {
         let status = upstream.status();
         state.forget_stream_url(&spec.cache_key);

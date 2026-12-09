@@ -77,8 +77,18 @@ impl ServerDownloadQueue {
     pub async fn acquire(
         self: &Arc<Self>,
         codec: bool,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<QueuePermit, ()> {
+        self.acquire_for(codec, false, cancel).await
+    }
+
+    pub async fn acquire_for(
+        self: &Arc<Self>,
+        codec: bool,
+        from_cache: bool,
         mut cancel: watch::Receiver<bool>,
     ) -> Result<QueuePermit, ()> {
+        let gap_ms: u64 = if from_cache { 0 } else { 5_000 };
         let id = {
             let mut state = self.state.lock().unwrap();
             state.next_id += 1;
@@ -116,7 +126,7 @@ impl ServerDownloadQueue {
                     && chosen == Some(id)
                     && state
                         .last_finished
-                        .map(|last| now.saturating_sub(last) >= 5_000)
+                        .map(|last| now.saturating_sub(last) >= gap_ms)
                         .unwrap_or(true)
                 {
                     state.pending.remove(selected);
@@ -128,7 +138,7 @@ impl ServerDownloadQueue {
                 if state.paused_until > now {
                     Some(state.paused_until - now)
                 } else if let Some(last) = state.last_finished {
-                    let remaining = 5_000_u64.saturating_sub(now.saturating_sub(last));
+                    let remaining = gap_ms.saturating_sub(now.saturating_sub(last));
                     (remaining > 0).then_some(remaining)
                 } else {
                     None
@@ -190,6 +200,7 @@ impl DownloadShared {
         for kill in self.kills.lock().unwrap().values() {
             let _ = kill.send(true);
         }
+        self.coordinator.workers.stop_all();
     }
 }
 
@@ -271,7 +282,7 @@ const MAX_JSON_BODY_BYTES: usize = 1024 * 1024;
 
 /// Reads a JSON body with a hard size cap; an oversized request is rejected
 /// with 413 instead of being buffered whole first.
-async fn read_json_body<B>(body: B) -> Result<Value, Response<ResponseBody>>
+pub(crate) async fn read_json_body<B>(body: B) -> Result<Value, Response<ResponseBody>>
 where
     B: http_body::Body<Data = Bytes> + Unpin,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
@@ -659,9 +670,12 @@ async fn download_post(
             .unwrap()
             .insert(progress_id.clone(), guard.cancel.clone());
     }
+    let from_cache = crate::playback_api::cache_key_for(&url)
+        .and_then(|key| shared.coordinator.media.get(&key))
+        .is_some();
     let permit = match shared
         .queue
-        .acquire(codec_priority, guard.cancel.subscribe())
+        .acquire_for(codec_priority, from_cache, guard.cancel.subscribe())
         .await
     {
         Ok(permit) => permit,
@@ -709,6 +723,7 @@ async fn download_post(
         },
         80,
     );
+    let started = now_ms();
     let result = perform_download(
         app,
         shared,
@@ -737,6 +752,10 @@ async fn download_post(
         },
     )
     .await;
+    crate::playback_api::timing_log(
+        root,
+        &format!("download total_ms={}", now_ms().saturating_sub(started)),
+    );
     result
 }
 
@@ -814,6 +833,11 @@ async fn perform_download(
             },
         )
     });
+    let cover_task = (!input.cover.is_empty()).then(|| {
+        let client = shared.client.clone();
+        let cover = input.cover.clone();
+        tauri::async_runtime::spawn(async move { fetch_cover_asset(&client, &cover).await })
+    });
     let mut result = run_yt_dlp(
         app,
         shared,
@@ -862,42 +886,34 @@ async fn perform_download(
         };
         let cleaned = search.trim().chars().take(200).collect::<String>();
         if cleaned.encode_utf16().count() >= 2 {
-            let args = vec![
-                "-m".into(),
-                "yt_dlp".into(),
-                "-f".into(),
-                input.format.probe_selector().into(),
-                "--ignore-errors".into(),
-                "--print".into(),
-                "id".into(),
-                format!("ytsearch5:{cleaned}"),
-            ];
-            let probe = run_download_command(
+            let found = crate::media_extract::search_flat(
                 app,
                 &shared.coordinator,
-                "python",
-                &args,
-                60_000,
+                &shared.python_cache,
+                root,
+                &cleaned,
+                5,
                 Some(guard.cancel.subscribe()),
-                None,
             )
             .await;
-            if let Some(id) = probe.stdout.lines().map(str::trim).find(|line| {
-                regex::Regex::new(r"^[A-Za-z0-9_-]{6,20}$")
-                    .unwrap()
-                    .is_match(line)
-            }) {
-                result = run_yt_dlp(
-                    app,
-                    shared,
-                    root,
-                    guard,
-                    &input,
-                    &format!("https://www.youtube.com/watch?v={id}"),
-                    false,
-                    primary.as_ref(),
-                )
-                .await;
+            if let Ok(candidates) = found {
+                let duration = (input.expected_duration > 0).then_some(input.expected_duration);
+                if let Some(best) =
+                    crate::playback_api::pick_best_candidate(&candidates, duration, &cleaned)
+                {
+                    let target = format!("https://www.youtube.com/watch?v={}", best.id);
+                    result = run_yt_dlp(
+                        app,
+                        shared,
+                        root,
+                        guard,
+                        &input,
+                        &target,
+                        false,
+                        primary.as_ref(),
+                    )
+                    .await;
+                }
             }
         }
     }
@@ -1070,7 +1086,7 @@ async fn perform_download(
             );
         }
     }
-    let Some(mut audio_path) = find_first_media(&input.workdir, input.video_mode) else {
+    let Some(audio_path) = find_first_media(&input.workdir, input.video_mode) else {
         let output = format!("{}\n{}", result.stdout, result.stderr)
             .trim()
             .chars()
@@ -1081,37 +1097,36 @@ async fn perform_download(
             format!("Dosya bulunamadi. {output}").trim(),
         );
     };
-    let cover_asset = if input.cover.is_empty() {
-        None
-    } else {
-        let mut cancel = guard.cancel.subscribe();
-        tokio::select! {
-            biased;
-            _ = wait_for_cancel(&mut cancel) => return abort(),
-            asset = fetch_cover_asset(&shared.client, &input.cover) => asset,
+    let cover_asset = match cover_task {
+        Some(task) => {
+            let mut cancel = guard.cancel.subscribe();
+            tokio::select! {
+                biased;
+                _ = wait_for_cancel(&mut cancel) => return abort(),
+                asset = task => asset.ok().flatten(),
+            }
         }
+        None => None,
     };
     if *guard.cancel.borrow() {
         return abort();
     }
     if !input.video_mode && input.format == AudioFormat::Aac {
-        if let Some(asset) = &cover_asset {
-            let temporary = input.workdir.join(format!("cover{}", asset.extension));
-            if fs::write(&temporary, &asset.data).is_ok() {
-                match embed_cover_in_m4a(
-                    app,
-                    &shared.coordinator,
-                    &audio_path,
-                    &temporary,
-                    Some(guard.cancel.subscribe()),
-                )
-                .await
-                {
-                    Ok(path) => audio_path = path,
-                    Err(_) if *guard.cancel.borrow() => return abort(),
-                    Err(_) => {}
-                }
-            }
+        let tags = crate::audio_tags::Tags {
+            title: &input.decoded_title,
+            artist: &input.decoded_artist,
+            album: &input.decoded_album,
+            cover: cover_asset.as_ref().map(|asset| asset.data.as_slice()),
+        };
+        let tag_started = now_ms();
+        let outcome = crate::audio_tags::write(&audio_path, tags);
+        let tag_ms = now_ms().saturating_sub(tag_started);
+        match outcome {
+            Ok(()) => crate::playback_api::timing_log(root, &format!("tags tag_ms={tag_ms}")),
+            Err(reason) => crate::playback_api::timing_log(
+                root,
+                &format!("tags skipped tag_ms={tag_ms}: {reason}"),
+            ),
         }
     }
     if *guard.cancel.borrow() {
@@ -1420,64 +1435,36 @@ async fn run_yt_dlp(
     let template = input
         .workdir
         .join(format!("{}.%(ext)s", input.display_base.replace('%', "%%")));
-    let mut args = vec![
-        "-m".into(),
-        "yt_dlp".into(),
-        "--newline".into(),
-        "--progress".into(),
-        "-f".into(),
-        override_selector
-            .map(|value| value.0.clone())
-            .unwrap_or_else(|| input.format.probe_selector().into()),
-        "--embed-metadata".into(),
-        "-o".into(),
-        template.to_string_lossy().into_owned(),
-    ];
+    let mut params = crate::media_extract::base_params(root, fallback, true);
+    params["formatSelector"] = json!(override_selector
+        .map(|value| value.0.clone())
+        .unwrap_or_else(|| input.format.probe_selector().into()));
+    params["outputTemplate"] = json!(template.to_string_lossy());
+    params["embedMetadata"] = json!(input.video_mode || input.format == AudioFormat::Opus);
     if let Some((_, merge)) = override_selector {
-        args.push("--merge-output-format".into());
-        args.push(merge.clone());
+        params["mergeOutputFormat"] = json!(merge);
     }
-    crate::playback_api::push_cookies(&mut args, root);
-    if fallback {
-        args.push("--extractor-args".into());
-        args.push("youtube:player_client=web_embedded".into());
-        crate::playback_api::push_deno(&mut args);
+    if let Some(dir) = bundled_ffmpeg_dir() {
+        params["ffmpegDir"] = json!(dir.to_string_lossy());
     }
-    let tools_ffmpeg = std::env::var_os("TURKIFY_TOOLS_DIR")
-        .map(PathBuf::from)
-        .map(|tools| tools.join("ffmpeg"))
-        .filter(|dir| dir.join("ffmpeg.exe").is_file());
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let ffmpeg_dir = tools_ffmpeg.or_else(|| {
-        home.join(".spotdl")
-            .join("ffmpeg.exe")
-            .is_file()
-            .then_some(home.join(".spotdl"))
-    });
-    if let Some(dir) = ffmpeg_dir {
-        args.push("--ffmpeg-location".into());
-        args.push(dir.to_string_lossy().into_owned());
-    }
-    args.push("--".into());
-    args.push(url.into());
     let progress_shared = shared.clone();
     let progress_id = input.progress_id.clone();
     let progress = Arc::new(move |value: f64| {
         on_progress(&progress_shared, &progress_id, value.floor() as u64)
     });
-    run_download_command(
+    let outcome = crate::media_extract::download_media(
         app,
         &shared.coordinator,
-        "python",
-        &args,
+        &shared.python_cache,
+        root,
+        url,
+        params,
         if input.video_mode { 300_000 } else { 120_000 },
         Some(guard.cancel.subscribe()),
         Some(progress),
     )
-    .await
+    .await;
+    crate::media_extract::command_result(outcome)
 }
 
 #[cfg(test)]
@@ -1499,6 +1486,23 @@ mod tests {
             let ok_body = http_body_util::Full::new(Bytes::from_static(b"{\"progressId\":\"abc\"}"));
             let parsed = read_json_body(ok_body).await.expect("small body rejected");
             assert_eq!(parsed["progressId"], json!("abc"));
+        });
+    }
+
+    #[test]
+    fn a_cache_served_download_skips_the_five_second_gap() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let queue = Arc::new(ServerDownloadQueue::new());
+            let (_first_cancel, first_rx) = watch::channel(false);
+            drop(queue.acquire_for(false, false, first_rx).await.unwrap());
+            let (_second_cancel, second_rx) = watch::channel(false);
+            let started = std::time::Instant::now();
+            let _permit = queue.acquire_for(true, true, second_rx).await.unwrap();
+            assert!(started.elapsed() < Duration::from_millis(1_000));
         });
     }
 

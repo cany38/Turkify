@@ -15,7 +15,10 @@ mod job;
 mod library;
 mod library_write;
 mod media;
+mod audio_tags;
+mod media_cache;
 mod media_delete;
+mod media_extract;
 mod media_list;
 mod media_save;
 mod migration;
@@ -46,6 +49,9 @@ mod ui_vault;
 #[cfg(test)]
 mod ui_vault_tests;
 mod youtube_api;
+mod wrapped_twin;
+mod wrapped_twin_api;
+mod ytdlp_worker;
 
 use std::env;
 use std::ffi::OsString;
