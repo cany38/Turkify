@@ -142,11 +142,11 @@ test("PBKDF2 fallback matches Node with the production parameters", async () => 
 
 test("a Keychain-unlocked native vault skips the web password screen", async () => {
   await expect(isNativeUiUnlocked({
-    status: async () => JSON.stringify({ locked: false, version: "1.6.1" }),
+    status: async () => JSON.stringify({ locked: false, version: "1.6.5" }),
   })).resolves.toBe(true);
   // A synchronous (Android-shaped) bridge answers the same way.
   await expect(isNativeUiUnlocked({
-    status: () => ({ locked: false, version: "1.6.1" }),
+    status: () => ({ locked: false, version: "1.6.5" }),
   })).resolves.toBe(true);
 });
 

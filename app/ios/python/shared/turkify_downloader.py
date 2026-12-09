@@ -3,12 +3,14 @@ import os
 import re
 import struct
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 from uuid import uuid4
 
 import turkify_mp4
+import turkify_info_cache as info_cache
 
 
 MAX_AUDIO_BYTES = 80 * 1024 * 1024
@@ -579,7 +581,6 @@ def _download_video(
         v_options["default_search"] = default_search
 
     final_path = root / f"{file_id}.mp4"
-    # Stage times go to the log: "slow" is one of three different stages.
     stage_started = time.monotonic()
 
     def stage(label: str, path: Path | None = None) -> None:
@@ -589,21 +590,49 @@ def _download_video(
         print(f"[turkify-video] {label}: {now - stage_started:.1f} s{size}")
         stage_started = now
 
+    def process(options: dict[str, Any], info: dict[str, Any], target_value: str) -> dict[str, Any]:
+        with ydl_factory(options) as downloader:
+            return info_cache.process_info(downloader, info, target_value, True)
+
     try:
-        # Step 1: Download video stream with retries & fallbacks
         attempt = 0
         used_fallback = False
         used_alternate = False
         alternate_query = search_query if search_query is not None else title
+        a_info = None
         while True:
             try:
-                with ydl_factory(v_options) as downloader:
-                    info = downloader.extract_info(target, download=True)
+                info = info_cache.extract_info(target, v_options, ydl_factory, refresh=attempt > 0)
+                real_video_id = str(info.get("id") or "")
+                a_target = f"https://www.youtube.com/watch?v={real_video_id}" if real_video_id else target
+                a_template = str(root / f"{file_id}_a.%(ext)s")
+                a_options = {
+                    **_yt_base_options(music_directory, used_fallback),
+                    "format": a_selector,
+                    "outtmpl": a_template,
+                    "noplaylist": True,
+                    "max_filesize": MAX_VIDEO_BYTES,
+                    "retries": 5,
+                    "fragment_retries": 5,
+                    "socket_timeout": 30,
+                    "progress_hooks": [a_progress],
+                }
+                if (info.get("acodec") or "") and info.get("acodec") != "none":
+                    info = process(v_options, info, a_target)
+                else:
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        video_future = pool.submit(process, v_options, info, a_target)
+                        audio_future = pool.submit(process, a_options, info, a_target)
+                        info = video_future.result()
+                        a_info = audio_future.result()
                 break
             except Exception as error:
                 if _is_stream_refused(error) and attempt < STREAM_REFUSED_RETRIES:
                     attempt += 1
+                    info_cache.invalidate(target, v_options)
                     for leftover in root.glob(f"{file_id}_v*"):
+                        leftover.unlink(missing_ok=True)
+                    for leftover in root.glob(f"{file_id}_a*"):
                         leftover.unlink(missing_ok=True)
                     continue
                 if not used_fallback and _is_sign_in_required(error):
@@ -643,41 +672,10 @@ def _download_video(
 
         stage("picture", v_path)
         a_codec = info.get("acodec") or ""
-        real_video_id = str(info.get("id") or "")
 
-        # If already muxed (has audio stream)
         if a_codec and a_codec != "none":
             v_path.replace(final_path)
         else:
-            # Step 2: Download separate audio stream
-            a_target = f"https://www.youtube.com/watch?v={real_video_id}" if real_video_id else target
-            a_template = str(root / f"{file_id}_a.%(ext)s")
-            a_options = {
-                **_yt_base_options(music_directory, used_fallback),
-                "format": a_selector,
-                "outtmpl": a_template,
-                "noplaylist": True,
-                # Not the song cap: two and a half hours of AAC is ~140 MB.
-                "max_filesize": MAX_VIDEO_BYTES,
-                "retries": 5,
-                "fragment_retries": 5,
-                "socket_timeout": 30,
-                "progress_hooks": [a_progress],
-            }
-            attempt = 0
-            while True:
-                try:
-                    with ydl_factory(a_options) as downloader:
-                        a_info = downloader.extract_info(a_target, download=True)
-                    break
-                except Exception as a_error:
-                    if _is_stream_refused(a_error) and attempt < STREAM_REFUSED_RETRIES:
-                        attempt += 1
-                        for leftover in root.glob(f"{file_id}_a*"):
-                            leftover.unlink(missing_ok=True)
-                        continue
-                    raise
-
             a_info = _first_entry(a_info) or {}
             a_path = _downloaded_path(a_info, root)
             if not a_path.is_file():
@@ -692,15 +690,12 @@ def _download_video(
                     raise _missing_stream(a_info, "Ses")
 
             stage("sound", a_path)
-            # Step 3: join the two files
             if progress is not None:
                 try:
                     progress.onProgress(70)
                 except Exception:
                     pass
 
-            # YouTube's two DASH files are joined right here by copying; only
-            # another container shape goes to the platform's own muxer.
             if turkify_mp4 is not None and turkify_mp4.is_fragmented(v_path) and turkify_mp4.is_fragmented(a_path):
                 _join_fragmented(v_path, a_path, final_path, progress)
                 v_path.unlink(missing_ok=True)
@@ -748,7 +743,6 @@ def _download_video(
         "size": size,
         "title": (title or "Downloaded track")[:80],
     }
-
 
 def _download(
     target: str,
@@ -822,13 +816,13 @@ def _download(
         alternate_query = search_query if search_query is not None else title
         while True:
             try:
-                with ydl_factory(options) as downloader:
-                    info = downloader.extract_info(target, download=True)
+                info = info_cache.extract_and_process(target, options, ydl_factory, refresh=attempt > 0)
                 break
             except Exception as error:
                 # YouTube now and then refuses one signed stream URL with a
                 # 403; a fresh extraction gets a new URL that usually works.
                 if _is_stream_refused(error) and attempt < STREAM_REFUSED_RETRIES:
+                    info_cache.invalidate(target, options)
                     attempt += 1
                     for leftover in root.glob(f"{file_id}.*"):
                         leftover.unlink(missing_ok=True)
@@ -1062,8 +1056,7 @@ def instagram_info(
         "skip_download": True,
         "socket_timeout": 15,
     }
-    with ydl_factory(options) as downloader:
-        return _first_entry(downloader.extract_info(canonical, download=False)) or {}
+    return _first_entry(info_cache.extract_info(canonical, options, ydl_factory)) or {}
 
 
 def instagram_info_json(url: str, music_directory: str = "") -> str:
@@ -1152,8 +1145,7 @@ def resolve_stream(
         options["default_search"] = default_search
 
     try:
-        with ydl_factory(options) as downloader:
-            info = downloader.extract_info(target, download=False)
+        info = info_cache.extract_info(target, options, ydl_factory)
     except Exception as error:
         # The sign-in wall: the very same video plays through the embedded
         # player, and the user is waiting for sound, not for an error.
@@ -1161,8 +1153,7 @@ def resolve_stream(
             raise _friendly_yt_error(error) from error
         fallback_options = {**options, **_yt_base_options(music_directory, True)}
         try:
-            with ydl_factory(fallback_options) as downloader:
-                info = downloader.extract_info(target, download=False)
+            info = info_cache.extract_info(target, fallback_options, ydl_factory)
         except Exception as retry_error:
             # The age gate is answered by nothing but a session, so the next
             # road is the next upload of the same song.

@@ -92,8 +92,8 @@ final class TurkifyStreamHandler: NSObject, WKURLSchemeHandler {
         let format = TurkifyStreamHandler.queryValue(query, "format")
         let duration = TurkifyStreamHandler.queryValue(query, "duration")
         let instagram = instagramUrl.isEmpty ? nil : TurkifySearchService.parseInstagramUrl(instagramUrl)
-        let source: String
-        let value: String
+        var source: String
+        var value: String
         if let instagram = instagram {
             source = "instagram"
             value = instagram.canonicalUrl
@@ -112,6 +112,8 @@ final class TurkifyStreamHandler: NSObject, WKURLSchemeHandler {
         let reqFormat = format.isEmpty ? "aac" : format
         let expectedDuration = TurkifyStreamHandler.durationSeconds(duration)
         let videoHeight = Int(TurkifyStreamHandler.queryValue(query, "video")) ?? 0
+        let streamTitle = TurkifyStreamHandler.queryValue(query, "title")
+        let streamArtist = TurkifyStreamHandler.queryValue(query, "artist")
 
         // BUG #021: Run yt-dlp Python resolution off the WebKit main thread
         // onto a background queue to eliminate Watchdog Crash (0x8badf00d).
@@ -126,8 +128,17 @@ final class TurkifyStreamHandler: NSObject, WKURLSchemeHandler {
 
             guard !state.isStopped, !state.isFinished else { return }
 
+            var resolvedSource = source
+            var resolvedValue = value
+            if source == "spotify" {
+                if let matched = TurkifySearchService().matchVideoId(title: streamTitle, artist: streamArtist, expectedDuration: expectedDuration)
+                    ?? TurkifySearchService().matchVideoId(title: value, artist: "", expectedDuration: expectedDuration) {
+                    resolvedSource = "youtube"
+                    resolvedValue = matched
+                }
+            }
             let outcome = TurkifyPython.shared.resolveStream(
-                source: source, value: value,
+                source: resolvedSource, value: resolvedValue,
                 format: reqFormat,
                 expectedDuration: expectedDuration,
                 videoHeight: videoHeight

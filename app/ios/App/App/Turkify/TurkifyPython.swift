@@ -126,6 +126,22 @@ final class TurkifyPython {
         }
     }
 
+    func downloadFromCache(url: String, format: String, directory: String) -> Bool {
+        guard start() else { return false }
+        return Self.withGIL { () -> Bool in
+            do {
+                let bridge = try Python.attemptImport("turkify_ios_bridge")
+                return bridge.download_from_cache(url, format, directory).description == "true"
+            } catch {
+                return false
+            }
+        }
+    }
+
+    func wrappedAudioTwin(rawJson: String) -> Outcome {
+        call { bridge in bridge.wrapped_audio_twin(rawJson) }
+    }
+
     func searchYoutube(query: String, limit: Int) -> Outcome {
         call { bridge in bridge.search_youtube(query, limit) }
     }

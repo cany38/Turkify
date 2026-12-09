@@ -83,7 +83,7 @@ test("an already-open native vault skips the second password screen", async ({ p
     }).__turkifyUiNative = {
       // The iOS bridge is a WKScriptMessageHandlerWithReply: status answers
       // with a promise, not a plain value.
-      status: async () => JSON.stringify({ locked: false, version: "1.6.1" }),
+      status: async () => JSON.stringify({ locked: false, version: "1.6.5" }),
     };
   });
   await page.goto(GATE_URL);
@@ -96,7 +96,7 @@ test("a locked native vault never bypasses the web gate", async ({ page }) => {
     (window as unknown as {
       __turkifyUiNative: { status: () => Promise<string> };
     }).__turkifyUiNative = {
-      status: async () => JSON.stringify({ locked: true, version: "1.6.1" }),
+      status: async () => JSON.stringify({ locked: true, version: "1.6.5" }),
     };
   });
   await page.goto(GATE_URL);

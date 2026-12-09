@@ -202,20 +202,20 @@ test("a missing route hides the updater and a failed open keeps the reason", asy
   }
 });
 
-test("the native updater is wired to the ios.json contract and current 1.6.1/160", () => {
+test("the native updater is wired to the ios.json contract and current 1.6.5/161", () => {
   const pbx = fs.readFileSync(
     path.join(appDir, "ios/App/App.xcodeproj/project.pbxproj"),
     "utf8",
   );
-  expect(pbx).toContain("MARKETING_VERSION = 1.6.1;");
-  expect(pbx).toContain("CURRENT_PROJECT_VERSION = 160;");
+  expect(pbx).toContain("MARKETING_VERSION = 1.6.5;");
+  expect(pbx).toContain("CURRENT_PROJECT_VERSION = 161;");
   expect(pbx).toContain("TurkifyUpdater.swift in Sources");
 
   const manifest = JSON.parse(
     fs.readFileSync(path.join(appDir, "ios.json"), "utf8"),
   ) as { versionCode: number; versionName: string; url: string };
-  expect(manifest.versionCode).toBe(160);
-  expect(manifest.versionName).toBe("1.6.1");
+  expect(manifest.versionCode).toBe(161);
+  expect(manifest.versionName).toBe("1.6.5");
   expect(manifest.url.startsWith("https://github.com/cany38/Turkify/releases/")).toBe(true);
 
   const plugin = fs.readFileSync(

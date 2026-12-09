@@ -808,6 +808,33 @@ final class TurkifySearchService {
         return (tracks, next ?? "")
     }
 
+    static func pickInnerTubeMatch(_ tracks: [[String: Any]], _ expectedDuration: Int) -> String? {
+        var first: String?
+        var closest: String?
+        var closestDelta = Int.max
+        for track in tracks {
+            guard let videoId = track["videoId"] as? String, !videoId.isEmpty else { continue }
+            if first == nil { first = videoId }
+            let duration = track["duration"] as? Int ?? 0
+            if expectedDuration <= 0 || duration <= 0 { continue }
+            let delta = abs(duration - expectedDuration)
+            if delta <= 3 { return videoId }
+            if delta < closestDelta {
+                closestDelta = delta
+                closest = videoId
+            }
+        }
+        return expectedDuration > 0 ? closest ?? first : first
+    }
+
+    func matchVideoId(title: String, artist: String, expectedDuration: Int) -> String? {
+        let query = "\(title.trimmingCharacters(in: .whitespaces)) \(artist.trimmingCharacters(in: .whitespaces))"
+            .trimmingCharacters(in: .whitespaces)
+        if query.count < 2 { return nil }
+        guard let page = try? innerTubeSearch(query, "", false) else { return nil }
+        return TurkifySearchService.pickInnerTubeMatch(page.items, expectedDuration)
+    }
+
     /// One video's metadata through the player endpoint; nil when unusable.
     private func innerTubeVideo(_ videoId: String) throws -> [String: Any]? {
         let body: [String: Any] = [

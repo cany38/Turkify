@@ -98,6 +98,16 @@ def download_search(query: str, title: str, music_directory: str,
 
 
 @_reporting_failures
+def download_from_cache(url: str, audio_format: str = "aac", music_directory: str = "") -> str:
+    return turkify_downloader.download_from_cache_json(url, audio_format, music_directory)
+
+
+def wrapped_audio_twin(raw_json: str) -> str:
+    import turkify_wrapped_twin
+
+    return turkify_wrapped_twin.audio_twin_json(json.loads(raw_json or "{}"))
+
+
 def search_youtube(query: str, limit: int = 10, podcast: bool = False) -> str:
     return turkify_downloader.search_youtube_json(query, limit, podcast)
 

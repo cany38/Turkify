@@ -1,7 +1,7 @@
 {
-  "versionCode": 160,
-  "versionName": "1.6.1",
+  "versionCode": 161,
+  "versionName": "1.6.5",
   "url": "https://github.com/cany38/Turkify/releases/latest",
-  "notes": "Turkify 1.6.1 for iOS. The app checks this file and opens the official release page; installation is completed by the user with SideStore/AltStore or a signed IPA.",
+  "notes": "Turkify 1.6.5 for iOS. The app checks this file and opens the official release page; installation is completed by the user with SideStore/AltStore or a signed IPA.",
   "date": "2026-12-08T00:00:00Z"
 }

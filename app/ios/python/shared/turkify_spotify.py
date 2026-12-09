@@ -313,7 +313,7 @@ def _compact(value: Any) -> str:
 
 
 VERSION_ARTIST_RE = re.compile(
-    r"^(?:slowed|super\s+slowed|sped\s+up|speed\s*up|reverb|nightcore|phonk|remix|cover|live|official|audio|video|lyrics?|instrumental|acoustic|piano|8d)\b",
+    r"^(?:slowed|super\s+slowed|sped\s+up|speed\s*up|reverb|nightcore|phonk|remix|remaster(?:ed)?|cover|live|official|audio|video|lyrics?|instrumental|acoustic|piano|8d)\b",
     re.I,
 )
 
@@ -323,8 +323,11 @@ def clean_title_artist(title: str) -> str:
     "playboi carti - cathedral (prod. yngcloud) (Reversed intro + slowed)"
     gives "playboi carti". Channels are often only reuploaders, so the title
     is the better seed. Version words or a placeholder give no name."""
-    match = re.match(r"^(.{1,80}?)\s+[-\u2013\u2014]\s+\S", (title or "").strip(), re.S)
+    match = re.match(r"^(.{1,80}?)\s+[-\u2013\u2014]\s+(\S.*)$", (title or "").strip(), re.S)
     if not match:
+        return ""
+    # "Yesterday - Remastered 2009" is one song, not artist "Yesterday".
+    if VERSION_ARTIST_RE.match(match.group(2).strip()):
         return ""
     candidate = re.sub(r"\s*[\(\[] .*$", "", match.group(1), flags=re.S).strip()
     candidate = re.sub(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", "", candidate, flags=re.I).strip()
@@ -332,7 +335,7 @@ def clean_title_artist(title: str) -> str:
         return ""
     if VERSION_ARTIST_RE.match(candidate):
         return ""
-    if re.search(r"\b(?:slowed|reverb|sped\s+up|phonk|remix|cover|lyrics?)\b", candidate, re.I):
+    if re.search(r"\b(?:slowed|reverb|sped\s+up|phonk|remix|remaster(?:ed)?|cover|lyrics?)\b", candidate, re.I):
         return ""
     return "" if _fold(candidate) in PLACEHOLDER_ARTISTS else candidate
 
@@ -379,6 +382,29 @@ def _artist_overview(fetch: Fetch, uri: str) -> tuple[list[dict[str, Any]], list
         name = profile.get("name") if isinstance(profile.get("name"), str) else ""
         artists.append((related_uri, name.strip()))
     return tracks, artists
+
+
+def artist_city_stats(artist: str, fetch: Fetch | None = None) -> dict[str, Any] | None:
+    """Real Spotify `stats.topCities`; None when no exact artist matches."""
+    fetch = fetch or _http
+    wanted = _compact(artist)
+    found = query(fetch, "searchArtists", {"searchTerm": artist, "offset": 0, "limit": 5, **SEARCH_FLAGS})
+    items = ((found.get("searchV2") or {}).get("artists") or {}).get("items") or []
+    uri = None
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
+        if _compact(profile.get("name")) == wanted and isinstance(data.get("uri"), str) and data["uri"]:
+            uri = data["uri"]
+            break
+    if not uri:
+        return None
+    data = query(fetch, "queryArtistOverview", {"uri": uri, "locale": "", "includePrerelease": False})
+    artist_data = data.get("artistUnion") if isinstance(data.get("artistUnion"), dict) else {}
+    stats = artist_data.get("stats")
+    return stats if isinstance(stats, dict) else None
 
 
 def _similar_selection(fetch: Fetch, artist: str, title: str = "") -> tuple[list[dict[str, Any]], list[str]]:

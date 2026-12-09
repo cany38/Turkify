@@ -116,7 +116,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             case ("/api/server", "GET"):
                 resolveJson(call, 200, [
                     "running": true,
-                    "version": "1.6.1-ios",
+                    "version": "1.6.5-ios",
                     "accessMode": "local",
                     "platform": "ios",
                 ])
@@ -235,6 +235,7 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
              ("/api/devices", "GET"),
              ("/api/stream/resolve", "GET"),
              ("/api/spotify/similar", "GET"),
+             ("/api/wrapped/audio-twin", "POST"),
              ("/api/youtube/verify", "POST"),
              ("/api/spotify/playlist", "POST"),
              ("/api/youtube/playlist", "POST"),
@@ -271,6 +272,13 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             streamResolve(call, requestUrl: url)
         case ("/api/spotify/similar", "GET"):
             similarRoute(call, requestUrl: url)
+        case ("/api/wrapped/audio-twin", "POST"):
+            switch TurkifyPython.shared.wrappedAudioTwin(rawJson: body ?? "{}") {
+            case .ok(let json):
+                resolveJson(call, 200, TurkifySupport.parseObject(json))
+            case .failed(let message):
+                resolveJson(call, 502, TurkifySupport.jsonError(message))
+            }
         case ("/api/youtube/verify", "POST"):
             resolve(call, 200, verify.verifyYoutube(body),
                     ["Content-Type": "application/x-ndjson; charset=utf-8"])
@@ -638,8 +646,25 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
 
         let backgroundGrace = TurkifyBackgroundGrace(name: "Turkify download")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            defer { backgroundGrace.end() }
-            guard let self = self else { return }
+            guard let self = self else { backgroundGrace.end(); return }
+            let cachedTarget: String?
+            if source == "youtube", let videoId = payload["videoId"] as? String,
+               videoId.range(of: "^[A-Za-z0-9_-]{6,20}$", options: .regularExpression) != nil {
+                cachedTarget = "https://www.youtube.com/watch?v=\(videoId)"
+            } else if source == "instagram", let parsed = TurkifySearchService.parseInstagramUrl(payload["instagramUrl"] as? String ?? "") {
+                cachedTarget = parsed.canonicalUrl
+            } else {
+                cachedTarget = nil
+            }
+            let fromCache = cachedTarget.map {
+                TurkifyPython.shared.downloadFromCache(url: $0, format: format, directory: directory)
+            } ?? false
+            TurkifyDownloadGate.shared.acquire(
+                codec: payload["priority"] as? String == "codec", fromCache: fromCache)
+            defer {
+                TurkifyDownloadGate.shared.release()
+                backgroundGrace.end()
+            }
             var outcome = self.runDownloader(
                 payload: payload, source: source, title: title, format: format,
                 directory: directory, progressPath: progressPath,
@@ -664,6 +689,9 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
             }
             switch outcome {
             case .failed(let message):
+                if message.range(of: "429|too many requests|not a bot|sign in to confirm", options: [.regularExpression, .caseInsensitive]) != nil {
+                    TurkifyDownloadGate.shared.pauseForEnforcement()
+                }
                 self.resolveJson(call, 502, TurkifySupport.jsonError(message))
             case .ok(let json):
                 self.finishDownloadWithFile(call, json: json, payload: payload, title: title)
@@ -688,11 +716,19 @@ public class TurkifyPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         if source == "spotify" {
             let artist = payload["artist"] as? String ?? ""
+            let expectedDuration = Self.durationSeconds(payload["duration"] as? String)
+            if let matched = TurkifySearchService().matchVideoId(title: title, artist: artist, expectedDuration: expectedDuration) {
+                return TurkifyPython.shared.downloadAudio(
+                    url: "https://www.youtube.com/watch?v=\(matched)",
+                    title: title, directory: directory,
+                    progressPath: progressPath, format: format,
+                    videoHeight: videoHeight)
+            }
             let query = "\(title) \(artist)".trimmingCharacters(in: .whitespaces)
             return TurkifyPython.shared.downloadSearch(
                 query: query, title: title, directory: directory,
                 progressPath: progressPath, format: format,
-                expectedDuration: Self.durationSeconds(payload["duration"] as? String),
+                expectedDuration: expectedDuration,
                 videoHeight: videoHeight)
         }
         if source == "instagram" {

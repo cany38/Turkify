@@ -29,8 +29,9 @@ import {
   type WrappedAudioState,
 } from "../lib/wrapped-audio";
 import { saveWrappedCard, type WrappedCardSlide } from "../lib/wrapped-canvas";
+import { audioTwinGiftTrack, buildAudioTwinRequest, fetchAudioTwin, type AudioTwinResult } from "../lib/wrapped-audio-twin";
 
-const SLIDE_COUNT = 6;
+const BASE_SLIDE_COUNT = 6;
 const SLIDE_MS = 7_500;
 
 declare global {
@@ -74,6 +75,8 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
   // An open story keeps the year it opened in, even across New Year's Eve.
   const storyYear = useRef(year).current;
   const [slide, setSlide] = useState(0);
+  const [audioTwin, setAudioTwin] = useState<AudioTwinResult | null>(null);
+  const audioTwinRequestRef = useRef<{ key: string; promise: Promise<AudioTwinResult | null> } | null>(null);
   const [manualPaused, setManualPaused] = useState(false);
   const [holdPaused, setHoldPaused] = useState(false);
   const paused = manualPaused || holdPaused;
@@ -106,6 +109,27 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
     () => computeWrappedStats({ year: storyYear, tracks, history, yearly, meta, previousAge }),
     [storyYear, tracks, history, yearly, meta, previousAge],
   );
+  const audioTwinSignature = stats.topArtists.slice(0, 15).map((artist) => `${artist.name}:${artist.plays}`).join("|");
+  const slideCount = audioTwin ? BASE_SLIDE_COUNT + 1 : BASE_SLIDE_COUNT;
+
+  useEffect(() => {
+    if (!stats.hasData) {
+      setAudioTwin(null);
+      return;
+    }
+    let active = true;
+    const input = buildAudioTwinRequest(stats, tracks);
+    const key = `${stats.year}:${audioTwinSignature}`;
+    if (audioTwinRequestRef.current?.key !== key) {
+      audioTwinRequestRef.current = { key, promise: fetchAudioTwin(input) };
+    }
+    void audioTwinRequestRef.current.promise.then((result) => {
+      if (active) setAudioTwin(result);
+    });
+    return () => {
+      active = false;
+    };
+  }, [stats.hasData, stats.year, audioTwinSignature, tracks]);
 
   useEffect(() => {
     let cancelled = false;
@@ -144,10 +168,14 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
     persistWrappedAge(storyYear, stats.listeningAge);
   }, [candidates, metaCompletion, storyYear, stats.listeningAge]);
 
-  const audioSlots = useMemo(
-    () => (stats.hasData ? buildWrappedAudioSlots(stats, tracks) : []),
-    [stats, tracks],
-  );
+  const audioSlots = useMemo(() => {
+    const slots = stats.hasData ? buildWrappedAudioSlots(stats, tracks) : [];
+    if (audioTwin) {
+      while (slots.length < BASE_SLIDE_COUNT) slots.push(null);
+      slots.push(audioTwin.gift ? audioTwinGiftTrack(audioTwin.gift) : null);
+    }
+    return slots;
+  }, [stats, tracks, audioTwin]);
   const audioSlotsRef = useRef(audioSlots);
   audioSlotsRef.current = audioSlots;
   const hasAudio = audioSlots.some((slot) => slot !== null);
@@ -188,10 +216,10 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
   }, [slide]);
 
   useEffect(() => {
-    if (paused || !stats.hasData || slide >= SLIDE_COUNT - 1) return;
+    if (paused || !stats.hasData || slide >= slideCount - 1) return;
     const startedAt = performance.now();
     const timer = window.setTimeout(
-      () => setSlide((current) => Math.min(SLIDE_COUNT - 1, current + 1)),
+      () => setSlide((current) => Math.min(slideCount - 1, current + 1)),
       remainingMsRef.current,
     );
     return () => {
@@ -248,7 +276,7 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
         requestClose();
       } else if (event.key === "ArrowRight") {
         event.preventDefault();
-        setSlide((current) => Math.min(SLIDE_COUNT - 1, current + 1));
+        setSlide((current) => Math.min(slideCount - 1, current + 1));
       } else if (event.key === "ArrowLeft") {
         event.preventDefault();
         setSlide((current) => Math.max(0, current - 1));
@@ -281,6 +309,10 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
     }
   }, [saving, slide, stats, t]);
 
+  const previewGift = useCallback(() => {
+    void engineRef.current?.play(BASE_SLIDE_COUNT);
+  }, []);
+
   const audioControlLabel = audioState.blocked
     ? t.player.play
     : audioState.muted ? t.wrapped.unmute : t.wrapped.mute;
@@ -305,7 +337,7 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
         if (performance.now() - pressStartedRef.current > 260) return;
         const rect = event.currentTarget.getBoundingClientRect();
         const x = (event.clientX - rect.left) / Math.max(1, rect.width);
-        if (x > 0.62) setSlide((current) => Math.min(SLIDE_COUNT - 1, current + 1));
+        if (x > 0.62) setSlide((current) => Math.min(slideCount - 1, current + 1));
         else if (x < 0.38) setSlide((current) => Math.max(0, current - 1));
       }}
       onPointerCancel={() => setHoldPaused(false)}
@@ -323,7 +355,7 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
         const dy = touch.clientY - start.y;
         if (Math.abs(dx) < 55 || Math.abs(dy) > 80) return;
         setSlide((current) => dx < 0
-          ? Math.min(SLIDE_COUNT - 1, current + 1)
+          ? Math.min(slideCount - 1, current + 1)
           : Math.max(0, current - 1));
       }}
     >
@@ -338,7 +370,7 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
       <header className="wrapped-top">
         {stats.hasData ? (
           <div className="wrapped-progress" role="group" aria-label={t.wrapped.storyAria}>
-            {Array.from({ length: SLIDE_COUNT }, (_, index) => (
+            {Array.from({ length: slideCount }, (_, index) => (
               <button
                 key={index}
                 type="button"
@@ -384,13 +416,15 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
 
       {stats.hasData ? (
         <div className="wrapped-viewport">
-          {Array.from({ length: SLIDE_COUNT }, (_, index) => (
+          {Array.from({ length: slideCount }, (_, index) => (
             <WrappedSlide
               key={index}
               index={index}
               active={index === slide}
               stats={stats}
               t={t}
+              audioTwin={audioTwin}
+              onGiftPreview={previewGift}
             />
           ))}
         </div>
@@ -426,11 +460,11 @@ export function WrappedStory({ year, tracks, history, onClose }: WrappedStoryPro
           >
             <ArrowIcon left />
           </button>
-          <span className="wrapped-counter">{slide + 1} / {SLIDE_COUNT}</span>
+          <span className="wrapped-counter">{slide + 1} / {slideCount}</span>
           <button
             type="button"
-            onClick={() => setSlide((current) => Math.min(SLIDE_COUNT - 1, current + 1))}
-            disabled={slide === SLIDE_COUNT - 1}
+            onClick={() => setSlide((current) => Math.min(slideCount - 1, current + 1))}
+            disabled={slide === slideCount - 1}
             aria-label={t.wrapped.next}
             title={t.wrapped.next}
             className="wrapped-nav-button"
