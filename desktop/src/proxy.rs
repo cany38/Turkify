@@ -100,6 +100,7 @@ pub(crate) fn needs_same_origin_gate(path: &str) -> bool {
         "/api/youtube",
         "/api/instagram",
         "/api/spotify",
+        "/api/wrapped",
         "/api/device-keys",
         "/api/download-dir",
         "/api/transfer",
@@ -288,6 +289,14 @@ pub fn start_front_server(
     }
     let playback = Arc::new(PlaybackState::new());
     let download = Arc::new(DownloadShared::new(playback.coordinator.clone()));
+    {
+        let warm_app = app.clone();
+        let warm_shared = download.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            crate::media_extract::warm_up(&warm_app, &warm_shared).await;
+        });
+    }
     app.state::<crate::ShellState>()
         .register_download(download.clone());
     let ui_data_dir = runtime.parent().unwrap_or(&runtime).to_path_buf();
@@ -449,7 +458,8 @@ async fn handle_request(
         (&Method::GET, "/api/instagram/link") | (&Method::GET, "/api/instagram/cover")
     );
     if instagram_route && rust_routes_enabled(&state.runtime) {
-        let response = handle_instagram_request(request, &state.app, &state.download.coordinator)
+        let root = state.runtime.parent().unwrap_or(&state.runtime);
+        let response = handle_instagram_request(request, &state.app, &state.download, root)
             .await
             .expect("Instagram route was matched before dispatch");
         log_startup_response(&state, &method, &path, request_started, &response);
@@ -463,6 +473,13 @@ async fn handle_request(
         let response = handle_spotify_request(request, &state.spotify, &state.install_root)
             .await
             .expect("Spotify route was matched before dispatch");
+        log_startup_response(&state, &method, &path, request_started, &response);
+        return Ok(response);
+    }
+    if matches!((request.method(), request.uri().path()), (&Method::POST, "/api/wrapped/audio-twin"))
+        && rust_routes_enabled(&state.runtime)
+    {
+        let response = crate::wrapped_twin_api::handle_audio_twin(request, &state.spotify).await;
         log_startup_response(&state, &method, &path, request_started, &response);
         return Ok(response);
     }
@@ -709,6 +726,7 @@ const KNOWN_API_PATHS: &[&str] = &[
     "/api/transfer",
     "/api/transfer-export",
     "/api/server",
+    "/api/wrapped",
     "/api/app-handoff",
 ];
 

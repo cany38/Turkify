@@ -6,8 +6,8 @@ Turkify is a local personal music app with a native Rust/Tauri shell and a stati
 
 Three runnable forms are produced:
 
-- `Turkify_1.6.1_amd64.AppImage` — portable AppImage.
-- `Turkify_1.6.1_amd64.deb` — Debian/Ubuntu package.
+- `Turkify_1.6.5_amd64.AppImage` — portable AppImage.
+- `Turkify_1.6.5_amd64.deb` — Debian/Ubuntu package.
 - `app/` — portable folder containing `turkify-desktop`, the static UI, and bundled tools.
 
 The AppImage/deb were extracted and exercised in a fake root during the build; this build did **not** install or uninstall either package on the real system.
@@ -17,7 +17,7 @@ The AppImage/deb were extracted and exercised in a fake root during the build; t
 - Ubuntu 24.04 / x86-64.
 - WebKitGTK 4.1 and GTK 3 runtime libraries. The deb declares `libwebkit2gtk-4.1-0` and `libgtk-3-0`.
 - System `python3` 3.12 for the bundled Python wrapper. Required Python packages are already inside `tools/python/site-packages`; the .deb declares `python3 (>= 3.12)`.
-- FUSE 2 for the AppImage: `libfuse2t64` on Ubuntu 24.04 (or `libfuse2` on older releases). Without FUSE run `./Turkify_1.6.1_amd64.AppImage --appimage-extract-and-run`.
+- FUSE 2 for the AppImage: `libfuse2t64` on Ubuntu 24.04 (or `libfuse2` on older releases). Without FUSE run `./Turkify_1.6.5_amd64.AppImage --appimage-extract-and-run`.
 - A working Wayland or X11 desktop. WSLg works for native GUI startup.
 
 FFmpeg 4.4 static, Deno 2.9.7 and the Python package tree are bundled under `app/tools/`.
@@ -27,8 +27,8 @@ FFmpeg 4.4 static, Deno 2.9.7 and the Python package tree are bundled under `app
 AppImage:
 
 ```sh
-chmod +x Turkify_1.6.1_amd64.AppImage
-./Turkify_1.6.1_amd64.AppImage
+chmod +x Turkify_1.6.5_amd64.AppImage
+./Turkify_1.6.5_amd64.AppImage
 ```
 
 Portable folder:

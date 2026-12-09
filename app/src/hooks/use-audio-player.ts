@@ -88,6 +88,7 @@ import { fetchSimilarTracks, toStreamedTrack } from "../lib/spotify-similar";
 import type { AudioFormat } from "../lib/audio-format";
 import { markPlaybackAudioSession } from "../lib/audio-session";
 import { createTrackedTimeout, type TrackedTimeout } from "../lib/tracked-timeout";
+import { prefetchQuery, shouldPrefetchNext } from "../lib/prefetch-next";
 
 /** How long a paused Web Audio graph idles before its output stream is closed. */
 const GRAPH_SUSPEND_DELAY_MS = 1500;
@@ -816,6 +817,9 @@ export function useAudioPlayer(options: Options = {}) {
   const streamRetryRef = useRef<string | null>(null);
   /** Track whose next resolve must bypass the server's cached address. */
   const freshResolveRef = useRef<string | null>(null);
+  /** Next track address, resolved ahead of time in the last seconds of a song. */
+  const prefetchAbortRef = useRef<AbortController | null>(null);
+  const prefetchedKeyRef = useRef("");
   /** Gives a failed stream track its one silent re-resolve; false once used. */
   const retryStreamOnceRef = useRef((track: Track): boolean => {
     if (!isStreamTrack(track) || streamRetryRef.current === track.id) return false;
@@ -1086,6 +1090,10 @@ export function useAudioPlayer(options: Options = {}) {
     radioAbortRef.current?.abort();
     radioAbortRef.current = null;
     radioRequestRef.current += 1;
+  }, []);
+
+  useEffect(() => () => {
+    prefetchAbortRef.current?.abort();
   }, []);
 
   /**
@@ -1410,6 +1418,9 @@ export function useAudioPlayer(options: Options = {}) {
     resolveAbortRef.current = null;
     isResolvingRef.current = false;
     setIsResolving(false);
+    prefetchAbortRef.current?.abort();
+    prefetchAbortRef.current = null;
+    prefetchedKeyRef.current = "";
     cancelAllFormatWork();
     const url = getPlayableUrl(track);
     if (!el || !url) {
@@ -1882,6 +1893,28 @@ export function useAudioPlayer(options: Options = {}) {
       if (bucket !== persistedTimeBucketRef.current) {
         persistedTimeBucketRef.current = bucket;
         persistPlaybackSession(track, contextKeyRef.current, position);
+      }
+      if (shouldPrefetchNext(position, el.duration) && repeatModeRef.current !== "one") {
+        const upcoming = playQueueRef.current;
+        const list = queueRef.current;
+        const at = list.findIndex((entry) => entry.id === track.id);
+        const next = hasUpcoming(upcoming)
+          ? upcoming.entries[upcomingIndex(upcoming)]?.track
+          : orderIdsRef.current || at < 0
+            ? undefined
+            : list.slice(at + 1).find(canPlayTrack);
+        const query = prefetchQuery(getPlayableUrl(next));
+        const key = JSON.stringify([track.id, next?.id ?? ""]);
+        if (next && query !== null && prefetchedKeyRef.current !== key) {
+          prefetchAbortRef.current?.abort();
+          const controller = new AbortController();
+          prefetchAbortRef.current = controller;
+          prefetchedKeyRef.current = key;
+          void fetch(`/api/stream/resolve?${query}`, {
+            cache: "no-store",
+            signal: controller.signal,
+          }).catch(() => {});
+        }
       }
       if (isSearchRadioContextKey(contextKeyRef.current)) {
         radioFallbackCheckRef.current();

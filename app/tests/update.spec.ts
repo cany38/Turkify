@@ -154,13 +154,13 @@ test("only the desktop shell is an update host", () => {
   expect(readDesktopMarker(null)).toBeNull();
 });
 
-test("all available desktop packages ship version 1.6.1", () => {
+test("all available desktop packages ship version 1.6.5", () => {
   expect(AVAILABLE_DESKTOP_APPS.length).toBeGreaterThanOrEqual(3);
   for (const app of AVAILABLE_DESKTOP_APPS) {
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, app, "package.json"), "utf8")) as {
       version?: string;
     };
-    expect(pkg.version, `${app} must be 1.6.1`).toBe("1.6.1");
+    expect(pkg.version, `${app} must be 1.6.5`).toBe("1.6.5");
   }
 });
 
