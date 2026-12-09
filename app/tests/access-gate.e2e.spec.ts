@@ -81,7 +81,7 @@ test("an already-open native vault skips the second password screen", async ({ p
     (window as unknown as {
       __turkifyUiNative: { status: () => string };
     }).__turkifyUiNative = {
-      status: () => JSON.stringify({ locked: false, version: "1.6.1" }),
+      status: () => JSON.stringify({ locked: false, version: "1.6.5" }),
     };
   });
   await page.goto(GATE_URL);
@@ -94,7 +94,7 @@ test("a locked native vault never bypasses the web gate", async ({ page }) => {
     (window as unknown as {
       __turkifyUiNative: { status: () => string };
     }).__turkifyUiNative = {
-      status: () => JSON.stringify({ locked: true, version: "1.6.1" }),
+      status: () => JSON.stringify({ locked: true, version: "1.6.5" }),
     };
   });
   await page.goto(GATE_URL);

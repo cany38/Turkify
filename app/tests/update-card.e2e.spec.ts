@@ -36,7 +36,7 @@ test("the Android update card installs after the permission hand-off", async ({ 
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        current: "1.6.1",
+        current: "1.6.5",
         available: true,
         supported: true,
         version: "1.6.2",
@@ -64,7 +64,7 @@ test("the Android update card installs after the permission hand-off", async ({ 
     .getByRole("button", { name: "Settings", exact: true }).click();
 
   await expect(page.getByRole("heading", { name: "Updates" })).toBeVisible();
-  await expect(page.getByText("1.6.1")).toBeVisible();
+  await expect(page.getByText("1.6.5")).toBeVisible();
   await expect(page.getByText("Turkify 1.6.2 is ready")).toBeVisible();
 
   const install = page.getByRole("button", { name: "Download and install", exact: true });

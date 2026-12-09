@@ -825,6 +825,39 @@ final class TurkifySearchService {
         return new YoutubePage(tracks, next == null ? "" : next);
     }
 
+    /** First InnerTube hit whose real duration fits the expected length. */
+    static String pickInnerTubeMatch(List<JSONObject> tracks, int expectedDuration) {
+        if (tracks == null || tracks.isEmpty()) return null;
+        String first = null;
+        String closest = null;
+        int closestDelta = Integer.MAX_VALUE;
+        for (JSONObject track : tracks) {
+            String videoId = track.optString("videoId", "");
+            if (videoId.isEmpty()) continue;
+            if (first == null) first = videoId;
+            int duration = track.optInt("duration", 0);
+            if (expectedDuration <= 0 || duration <= 0) continue;
+            int delta = Math.abs(duration - expectedDuration);
+            if (delta <= 3) return videoId;
+            if (delta < closestDelta) {
+                closestDelta = delta;
+                closest = videoId;
+            }
+        }
+        return expectedDuration > 0 && closest != null ? closest : first;
+    }
+
+    /** Native, keyless matching before the Python yt-dlp search fallback. */
+    static String matchVideoId(String title, String artist, int expectedDuration) {
+        String query = ((title == null ? "" : title.trim()) + " " + (artist == null ? "" : artist.trim())).trim();
+        if (query.length() < 2) return null;
+        try {
+            return pickInnerTubeMatch(innerTubeSearch(query, "", false).items, expectedDuration);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     /** One video's metadata through the player endpoint; null when unusable. */
     private static JSONObject innerTubeVideo(String videoId) throws Exception {
         JSONObject body = new JSONObject()

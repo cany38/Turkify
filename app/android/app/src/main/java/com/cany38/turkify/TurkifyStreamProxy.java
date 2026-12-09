@@ -214,6 +214,14 @@ final class TurkifyStreamProxy {
 
     private static Resolved resolveNow(Target target) {
         try {
+            if ("search".equals(target.source) && (!target.title.isEmpty() || !target.artist.isEmpty())) {
+                String matched = TurkifySearchService.matchVideoId(target.title, target.artist, target.expectedDuration);
+                if (matched == null) matched = TurkifySearchService.matchVideoId(target.value, "", target.expectedDuration);
+                if (matched != null) {
+                    target = new Target("youtube", matched, target.format, target.expectedDuration,
+                            target.videoHeight, target.title, target.artist);
+                }
+            }
             PyObject result = Python.getInstance()
                     .getModule("turkify_downloader")
                     .callAttr("resolve_stream_json", target.source, target.value, target.format,

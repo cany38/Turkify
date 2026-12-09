@@ -6,12 +6,17 @@ import { useEffect, useState } from "react";
 import { trimCoverBorders } from "../lib/cover-trim";
 import type { Messages } from "../lib/i18n";
 import { isPlaceholderCover, type WrappedStats, type WrappedTrackStat } from "../lib/wrapped";
+import type { AudioTwinResult } from "../lib/wrapped-audio-twin";
+import type { TwinGift } from "../lib/audio-twin-core";
+import { AudioTwinSlide } from "./wrapped-audio-twin-slide";
 
 interface SlideProps {
   index: number;
   active: boolean;
   stats: WrappedStats;
   t: Messages;
+  audioTwin?: AudioTwinResult | null;
+  onGiftPreview?: (gift: TwinGift) => void;
 }
 
 function Cover({ src, alt, className }: { src?: string; alt: string; className: string }) {
@@ -370,5 +375,16 @@ export function WrappedSlide(props: SlideProps) {
   if (props.index === 2) return <ArtistSlide {...props} />;
   if (props.index === 3) return <PersonaSlide {...props} />;
   if (props.index === 4) return <Top3Slide {...props} />;
+  if (props.index === 6 && props.audioTwin) {
+    return (
+      <AudioTwinSlide
+        index={props.index}
+        active={props.active}
+        result={props.audioTwin}
+        t={props.t}
+        onPreview={props.onGiftPreview}
+      />
+    );
+  }
   return <SummarySlide {...props} />;
 }

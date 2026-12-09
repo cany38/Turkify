@@ -384,6 +384,29 @@ def _artist_overview(fetch: Fetch, uri: str) -> tuple[list[dict[str, Any]], list
     return tracks, artists
 
 
+def artist_city_stats(artist: str, fetch: Fetch | None = None) -> dict[str, Any] | None:
+    """Real Spotify `stats.topCities`; None when no exact artist matches."""
+    fetch = fetch or _http
+    wanted = _compact(artist)
+    found = query(fetch, "searchArtists", {"searchTerm": artist, "offset": 0, "limit": 5, **SEARCH_FLAGS})
+    items = ((found.get("searchV2") or {}).get("artists") or {}).get("items") or []
+    uri = None
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
+        if _compact(profile.get("name")) == wanted and isinstance(data.get("uri"), str) and data["uri"]:
+            uri = data["uri"]
+            break
+    if not uri:
+        return None
+    data = query(fetch, "queryArtistOverview", {"uri": uri, "locale": "", "includePrerelease": False})
+    artist_data = data.get("artistUnion") if isinstance(data.get("artistUnion"), dict) else {}
+    stats = artist_data.get("stats")
+    return stats if isinstance(stats, dict) else None
+
+
 def _similar_selection(fetch: Fetch, artist: str, title: str = "") -> tuple[list[dict[str, Any]], list[str]]:
     """Tracks and related artist names for one seed, from the Spotify web player."""
     names = similar_seed_names(artist, title)

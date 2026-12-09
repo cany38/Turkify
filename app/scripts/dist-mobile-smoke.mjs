@@ -135,7 +135,7 @@ await page.addInitScript(() => {
     nativePromise: (_plugin, _method, options) => nativeRequest(options),
   };
   window.__turkifyUiNative = {
-    status: () => JSON.stringify({ locked: false, version: "1.6.1" }),
+    status: () => JSON.stringify({ locked: false, version: "1.6.5" }),
   };
 
   class FakeAudio extends EventTarget {

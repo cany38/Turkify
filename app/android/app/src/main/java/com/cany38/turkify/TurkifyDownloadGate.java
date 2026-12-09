@@ -18,13 +18,17 @@ final class TurkifyDownloadGate {
     private TurkifyDownloadGate() {}
 
     static Lease acquire(boolean codec) throws InterruptedException {
+        return acquire(codec, false);
+    }
+
+    static Lease acquire(boolean codec, boolean fromCache) throws InterruptedException {
         Waiter waiter = new Waiter(codec);
         synchronized (LOCK) {
             WAITING.add(waiter);
             try {
                 for (;;) {
                     long now = android.os.SystemClock.elapsedRealtime();
-                    long gapReadyAt = lastFinishedAt == 0L ? 0L : lastFinishedAt + GAP_MS;
+                    long gapReadyAt = fromCache || lastFinishedAt == 0L ? 0L : lastFinishedAt + GAP_MS;
                     long readyAt = Math.max(gapReadyAt, pausedUntil);
                     if (!active && now >= readyAt && isNext(waiter)) {
                         WAITING.remove(waiter);

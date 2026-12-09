@@ -375,6 +375,11 @@ public class TurkifyPlugin extends Plugin {
                 } else {
                     resolve(call, result.status, result.body, null);
                 }
+            } else if (route.equals("/api/wrapped/audio-twin") && method.equals("POST")) {
+                PyObject result = Python.getInstance()
+                        .getModule("turkify_wrapped_twin")
+                        .callAttr("audio_twin_json", new JSONObject(body == null ? "{}" : body).toString());
+                resolveJson(call, 200, new JSONObject(result == null ? "{\"available\":false}" : result.toString()));
             } else if (route.equals("/api/spotify/similar") && method.equals("GET")) {
                 TurkifySearchService.Result result = searchService.similar(requestUrl);
                 resolve(call, result.status, result.body, null);
@@ -1357,7 +1362,9 @@ public class TurkifyPlugin extends Plugin {
         // sweep must not read a download that is still starting as a zombie id
         // and drop the cancel the user just gave it.
         IN_FLIGHT.add(progressId);
-        try (TurkifyDownloadGate.Lease ignored = TurkifyDownloadGate.acquire("codec".equals(payload.optString("priority", "")))) {
+        boolean fromCache = downloadFromCache(payload, source);
+        try (TurkifyDownloadGate.Lease ignored = TurkifyDownloadGate.acquire(
+                "codec".equals(payload.optString("priority", "")), fromCache)) {
             // Cancelled while it waited for its turn: nothing starts.
             if (CANCELLED.contains(progressId)) {
                 resolveJson(call, 499, jsonError("İndirme iptal edildi."));
@@ -1403,10 +1410,24 @@ public class TurkifyPlugin extends Plugin {
                             videoHeight
                     );
                 } else if (source.equals("spotify")) {
-                    String query = (title + " " + payload.optString("artist", "")).trim();
                     // Spotify's length picks the right-length YouTube upload, same as playback.
                     int expectedDuration = TurkifyStreamProxy.durationSeconds(payload.optString("duration", ""));
-                    result = module.callAttr("download_search_json", query, title, storage.musicDirectory().getAbsolutePath(), reporter, null, format, expectedDuration, videoHeight);
+                    String matched = TurkifySearchService.matchVideoId(title, payload.optString("artist", ""), expectedDuration);
+                    if (matched != null) {
+                        result = module.callAttr(
+                                "download_audio_json",
+                                "https://www.youtube.com/watch?v=" + matched,
+                                title,
+                                storage.musicDirectory().getAbsolutePath(),
+                                reporter,
+                                null,
+                                format,
+                                videoHeight
+                        );
+                    } else {
+                        String query = (title + " " + payload.optString("artist", "")).trim();
+                        result = module.callAttr("download_search_json", query, title, storage.musicDirectory().getAbsolutePath(), reporter, null, format, expectedDuration, videoHeight);
+                    }
                 } else if (source.equals("instagram")) {
                     TurkifyInstagram.Link link = TurkifyInstagram.parse(payload.optString("instagramUrl", ""));
                     if (link == null) throw new IllegalArgumentException("Geçersiz Instagram bağlantısı.");
@@ -1546,6 +1567,32 @@ public class TurkifyPlugin extends Plugin {
     private static void sweepCancelled() {
         for (String id : CANCELLED) {
             if (!IN_FLIGHT.contains(id)) CANCELLED.remove(id);
+        }
+    }
+
+    /** A cached extraction lets the downloader skip the fresh-extraction gap. */
+    private boolean downloadFromCache(JSONObject payload, String source) {
+        try {
+            String target = "";
+            if ("youtube".equals(source)) {
+                String videoId = payload.optString("videoId", "");
+                if (!videoId.matches("[A-Za-z0-9_-]{6,20}")) return false;
+                target = "https://www.youtube.com/watch?v=" + videoId;
+            } else if ("instagram".equals(source)) {
+                TurkifyInstagram.Link link = TurkifyInstagram.parse(payload.optString("instagramUrl", ""));
+                if (link == null) return false;
+                target = link.canonicalUrl;
+            } else {
+                return false;
+            }
+            PyObject module = Python.getInstance().getModule("turkify_downloader");
+            PyObject result = module.callAttr(
+                    "download_from_cache_json", target,
+                    payload.optString("format", "aac"),
+                    storage.musicDirectory().getAbsolutePath());
+            return result != null && "true".equals(result.toString());
+        } catch (Exception ignored) {
+            return false;
         }
     }
 

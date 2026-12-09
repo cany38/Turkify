@@ -12,6 +12,7 @@ PYTHON_SOURCE = Path(__file__).parents[2] / "main" / "python"
 sys.path.insert(0, str(PYTHON_SOURCE))
 
 import turkify_downloader
+import turkify_info_cache
 
 
 class FakeYoutubeDL:
@@ -205,6 +206,12 @@ def write_muxed_file(video, audio, output, progress):
 
 
 class DownloaderTest(unittest.TestCase):
+    def setUp(self):
+        turkify_info_cache.reset_cache()
+
+    def tearDown(self):
+        turkify_info_cache.reset_cache()
+
     def test_download_json_exposes_mapping_fields_to_java_bridge(self):
         serializer = getattr(turkify_downloader, "download_audio_json", None)
         self.assertIsNotNone(serializer, "Downloader needs a JSON bridge result")
@@ -325,6 +332,7 @@ class DownloaderTest(unittest.TestCase):
     def resolve_with_title_fallback(self, title, artist):
         full = " ".join(f"{title} {artist}".split())[:200]
         title_query = " ".join(title.split())[:200]
+        turkify_info_cache.reset_cache()
         FakeQueryFallbackYoutubeDL.calls = []
         FakeQueryFallbackYoutubeDL.success_query = title_query
         stream = turkify_downloader.resolve_stream(
@@ -470,6 +478,7 @@ class DownloaderTest(unittest.TestCase):
         original = FakeInstagramStreamYoutubeDL.media_url
         try:
             FakeInstagramStreamYoutubeDL.media_url = "https://evil.example/video.mp4"
+            turkify_info_cache.reset_cache()
             with self.assertRaises(ValueError):
                 turkify_downloader.resolve_stream(
                     "instagram",
@@ -638,9 +647,10 @@ class DownloaderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, fake_java_muxer(write_muxed_file):
             result = self.download_two_stream_video(directory)
 
-            self.assertEqual(
-                [turkify_downloader.MAX_VIDEO_BYTES] * 2,
-                [options["max_filesize"] for options in FakeTwoStreamYoutubeDL.options_seen],
+            self.assertTrue(FakeTwoStreamYoutubeDL.options_seen)
+            self.assertTrue(
+                all(options["max_filesize"] == turkify_downloader.MAX_VIDEO_BYTES
+                    for options in FakeTwoStreamYoutubeDL.options_seen)
             )
             self.assertEqual([result["fileName"]], [item.name for item in Path(directory).iterdir()])
             self.assertTrue(result["fileName"].endswith(".mp4"))

@@ -27,7 +27,7 @@ test("startup checks once and the update card is localized in all three language
       status: 200,
       contentType: "application/json",
       body: JSON.stringify({
-        current: "1.6.1",
+        current: "1.6.5",
         currentVersionCode: 160,
         available: true,
         supported: true,

@@ -358,6 +358,27 @@ async function artistOverview(uri: string): Promise<{ topTracks: SpotifyTrack[];
   };
 }
 
+/** Real `stats.topCities` for the Wrapped Audio Twin; null when no exact artist matches. */
+export async function spotifyArtistCityStats(artist: string): Promise<Record<string, unknown> | null> {
+  const found = await pathfinder<{
+    searchV2?: {
+      artists?: {
+        items?: Array<{ data?: { uri?: unknown; profile?: { name?: unknown } } } | null>;
+      };
+    };
+  }>("searchArtists", { searchTerm: artist, offset: 0, limit: 5, ...SEARCH_FLAGS });
+  const wanted = compactName(artist);
+  const entry = (found.searchV2?.artists?.items ?? []).find(
+    (item) => compactName(item?.data?.profile?.name) === wanted,
+  );
+  const uri = entry?.data?.uri;
+  if (typeof uri !== "string" || !uri) return null;
+  const overview = await pathfinder<{
+    artistUnion?: { stats?: Record<string, unknown> };
+  }>("queryArtistOverview", { uri, locale: "", includePrerelease: false });
+  return overview.artistUnion?.stats ?? null;
+}
+
 /** Artist fields that name nobody; they never seed suggestions. */
 const PLACEHOLDER_ARTISTS = new Set(["bilinmeyen sanatci", "unknown artist", "youtube", "various artists", "cesitli sanatcilar"]);
 

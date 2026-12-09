@@ -103,7 +103,7 @@ test("production mode never enables the Playwright bypass or test params", () =>
 });
 
 test("the Android vault bridge bypasses only after the native vault is open", () => {
-  expect(isNativeUiUnlocked({ status: () => JSON.stringify({ locked: false, version: "1.6.1" }) })).toBe(true);
+  expect(isNativeUiUnlocked({ status: () => JSON.stringify({ locked: false, version: "1.6.5" }) })).toBe(true);
   expect(isNativeUiUnlocked({ status: () => ({ locked: false }) })).toBe(true);
   expect(isNativeUiUnlocked({ status: () => JSON.stringify({ locked: true }) })).toBe(false);
   expect(isNativeUiUnlocked({ status: () => JSON.stringify({ locked: false, error: "stale" }) })).toBe(true);
