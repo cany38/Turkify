@@ -6,9 +6,7 @@ Turkify is my personal music app for Windows, macOS, Linux, Android and iPhone. 
 
 [![Linux Download](https://img.shields.io/badge/Linux_Download_(.deb)-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.deb) [![Linux AppImage](https://img.shields.io/badge/Linux_AppImage-FFA726?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.AppImage)
 
-[![macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon-6E6E73?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-arm64.dmg) [![macOS Intel](https://img.shields.io/badge/macOS_Intel-86868B?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-x64.dmg)
-
-[![iPhone Download (.ipa)](https://img.shields.io/badge/iPhone_Download_(.ipa)-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-iOS-unsigned.ipa) [![SideStore / AltStore Source](https://img.shields.io/badge/SideStore_%2F_AltStore_Source-1C1C1E?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/source.json)
+[![macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon-6E6E73?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-arm64-experimental.dmg) [![macOS Intel](https://img.shields.io/badge/macOS_Intel-86868B?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-x64-experimental.dmg)
 
 > [!NOTE]
 > You'll need a password to use Turkify. If you want to try it, email me at [canyildizted2@gmail.com](mailto:canyildizted2@gmail.com) and I'll send access to you.
@@ -76,10 +74,10 @@ Paste a public playlist link. Turkify keeps the name, cover and track list witho
 Grab the file for your system from the buttons above or from the [Releases](https://github.com/cany38/Turkify/releases) page. Everything Turkify needs (FFmpeg, yt-dlp and the rest) comes inside, so there's nothing else to install.
 
 - Windows 10 or 11: run `Turkify-Windows-Setup.exe`. It installs for your user only and doesn't ask for admin rights. The installer isn't signed, so Windows SmartScreen may stop it the first time; click "More info", then "Run anyway". You can remove Turkify later from the Windows Apps list.
-- macOS: download `Turkify-macos-arm64.dmg` (Apple Silicon M1–M4) or `Turkify-macos-x64.dmg` (Intel), open it and drag `Turkify.app` to Applications. The app isn't signed with a paid Apple Developer certificate, so if macOS blocks the first launch, run `xattr -cr /Applications/Turkify.app` in Terminal and open it normally.
+- macOS: download `Turkify-macos-arm64-experimental.dmg` (Apple Silicon M1–M4) or `Turkify-macos-x64-experimental.dmg` (Intel), open it and drag `Turkify.app` to Applications. The app isn't signed with a paid Apple Developer certificate, so if macOS blocks the first launch, run `xattr -cr /Applications/Turkify.app` in Terminal and open it normally.
 - Linux: on Ubuntu or Debian install the package with `sudo apt install ./Turkify-linux-x64.deb`. On anything else, make the AppImage executable with `chmod +x Turkify-linux-x64.AppImage` and run it.
 - Android 8 or newer (64 bit ARM phones): open `Turkify-Android.apk` and let your browser or file manager install apps when Android asks.
-- iPhone (iOS 15 or newer, free sideload): add the SideStore / AltStore source URL `https://github.com/cany38/Turkify/releases/latest/download/source.json` in SideStore or AltStore and tap Install (or download `Turkify-iOS-unsigned.ipa` and install over USB with Sideloadly using your own Apple ID).
+- iPhone: the current release doesn't include an iPhone download.
 
 The first time Turkify opens, it asks for that password. You only enter it once.
 
