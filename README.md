@@ -2,11 +2,16 @@
 
 Turkify is my personal music app for Windows, macOS, Linux, Android and iPhone. It runs on your own computer or phone, and your library, likes and settings stay there.
 
-[![Windows Download](https://img.shields.io/badge/Windows_Download-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iI2ZmZmZmZiI%2BPHBhdGggZD0iTTIgMmg5LjV2OS41SDJWMnptMTAuNSAwSDIydjkuNWgtOS41VjJ6TTIgMTIuNWg5LjVWMjJIMnYtOS41em0xMC41IDBIMjJWMjJoLTkuNXYtOS41eiIvPjwvc3ZnPg%3D%3D)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-Windows-Setup.exe) [![Android Download](https://img.shields.io/badge/Android_Download-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-Android.apk)
-
-[![Linux Download](https://img.shields.io/badge/Linux_Download_(.deb)-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.deb) [![Linux AppImage](https://img.shields.io/badge/Linux_AppImage-FFA726?style=for-the-badge&logo=linux&logoColor=black)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.AppImage)
-
-[![macOS Apple Silicon](https://img.shields.io/badge/macOS_Apple_Silicon-6E6E73?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-arm64-experimental.dmg) [![macOS Intel](https://img.shields.io/badge/macOS_Intel-86868B?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-x64-experimental.dmg)
+<p>
+  <a href="https://github.com/cany38/Turkify/releases/latest/download/Turkify-Windows-Setup.exe"><img src="docs/assets/download-windows.svg" alt="Download Turkify for Windows (.exe)" height="44" /></a>
+  <a href="https://github.com/cany38/Turkify/releases/latest/download/Turkify-Android.apk"><img src="docs/assets/download-android.svg" alt="Download Turkify for Android (.apk)" height="44" /></a>
+  <br />
+  <a href="https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.deb"><img src="docs/assets/download-linux-deb.svg" alt="Download Turkify for Linux x64 (.deb)" height="44" /></a>
+  <a href="https://github.com/cany38/Turkify/releases/latest/download/Turkify-linux-x64.AppImage"><img src="docs/assets/download-linux-appimage.svg" alt="Download Turkify for Linux x64 (AppImage)" height="44" /></a>
+  <br />
+  <a href="https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-arm64-experimental.dmg"><img src="docs/assets/download-mac-arm64.svg" alt="Download Turkify for macOS (Apple Silicon)" height="44" /></a>
+  <a href="https://github.com/cany38/Turkify/releases/latest/download/Turkify-macos-x64-experimental.dmg"><img src="docs/assets/download-mac-intel.svg" alt="Download Turkify for macOS (Intel)" height="44" /></a>
+</p>
 
 > [!NOTE]
 > You'll need a password to use Turkify. If you want to try it, email me at [canyildizted2@gmail.com](mailto:canyildizted2@gmail.com) and I'll send access to you.
