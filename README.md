@@ -1,4 +1,4 @@
-# Turkify
+# <img src="docs/icon.png" width="36" height="36" align="absmiddle" alt=""> Turkify
 
 Turkify is my personal music app for Windows, macOS, Linux, Android and iPhone. It runs on your own computer or phone, and your library, likes and settings stay there.
 
